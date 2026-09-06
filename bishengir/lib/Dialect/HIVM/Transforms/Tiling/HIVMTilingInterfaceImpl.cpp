@@ -61,8 +61,12 @@ namespace {
 inline SmallVector<utils::IteratorType>
 getLoopIteratorTypesImpl(Operation *op) {
   HIVMStructuredOp concreteOp = cast<HIVMStructuredOp>(op);
-  return tiling_helper::convertToLinalgIteratorTypes(
-      concreteOp.getIteratorTypesArray());
+  FailureOr<SmallVector<utils::IteratorType>> converted =
+      tiling_helper::convertToLinalgIteratorTypes(
+          concreteOp.getIteratorTypesArray());
+  if (failed(converted))
+    return {};
+  return *converted;
 }
 
 /// Return the iteration domain range.
@@ -103,10 +107,19 @@ inline FailureOr<TilingResult>
 getTiledImplementationImpl(Operation *op, OpBuilder &b,
                            ArrayRef<OpFoldResult> offsets,
                            ArrayRef<OpFoldResult> sizes) {
+  auto hivmOp = cast<HIVMStructuredOp>(op);
+  if (failed(tiling_helper::convertToLinalgIteratorTypes(
+          hivmOp.getIteratorTypesArray()))) {
+    return op->emitOpError("unhandled iterator types for tiling");
+  }
+  if (hivmOp.hasIndexSemantics()) {
+    return op->emitOpError(
+        "tiling operations with index semantics is not supported");
+  }
+
   // Leave the `sizeBounds` value empty. That is only needed when the `sizes`
   // specified could lead to out of bounds accesses.
   Location loc = op->getLoc();
-  auto hivmOp = cast<HIVMStructuredOp>(op);
   SmallVector<Value> valuesToTile = hivmOp->getOperands();
   SmallVector<Value, 4> tiledOperands = tiling_helper::makeTiledShapes(
       b, loc, hivmOp, valuesToTile, offsets, sizes, {}, true);
@@ -115,8 +128,6 @@ getTiledImplementationImpl(Operation *op, OpBuilder &b,
       tiling_helper::getTensorOutputTypes(hivmOp, tiledOperands);
 
   Operation *tiledOp = clone(b, hivmOp, resultTensorTypes, tiledOperands);
-  // TODO: if it has body, should handle index semantics
-  assert(!hivmOp.hasIndexSemantics());
   return TilingResult{{tiledOp}, SmallVector<Value>(tiledOp->getResults())};
 }
 
@@ -248,9 +259,9 @@ generateResultTileValueImpl(Operation *op, OpBuilder &b, unsigned resultNumber,
 }
 
 inline LogicalResult generateScalarImplementationImpl(
-    [[maybe_unused]] Operation *op, [[maybe_unused]] OpBuilder &builder,
+    Operation *op, [[maybe_unused]] OpBuilder &builder,
     [[maybe_unused]] Location loc, [[maybe_unused]] ValueRange ivs) {
-  llvm::report_fatal_error("HIVM Op doesn't have body");
+  return op->emitOpError("scalar tiling is not supported");
 }
 
 //===----------------------------------------------------------------------===//
@@ -324,7 +335,7 @@ inline LogicalResult generateScalarImplementationImpl(
 template <typename HIVMOpTy>
 struct HIVMOpTilingInterface
     : public TilingInterface::ExternalModel<HIVMOpTilingInterface<HIVMOpTy>,
-                                     HIVMOpTy> {
+                                            HIVMOpTy> {
   DECLARE_DEFAULT_GET_LOOP_ITERATOR_TYPES
   DECLARE_DEFAULT_GET_LOOP_ITERATION_DOMAIN
   DECLARE_DEFAULT_GET_RESULT_TILE_POSITION
@@ -354,10 +365,15 @@ struct MmadL1OpTilingInterface
   getTiledImplementation(Operation *op, OpBuilder &b,
                          ArrayRef<OpFoldResult> offsets,
                          ArrayRef<OpFoldResult> sizes) const {
+    auto mmadOp = cast<hivm::MmadL1Op>(op);
+    if (offsets.size() != mmadOp.getNumLoops() ||
+        sizes.size() != mmadOp.getNumLoops())
+      return op->emitOpError("expected one offset and tile size per loop");
+
     // Leave the `sizeBounds` value empty. That is only needed when the `sizes`
     // specified could lead to out of bounds accesses.
     Location loc = op->getLoc();
-    auto hivmOp = cast<HIVMStructuredOp>(op);
+    HIVMStructuredOp hivmOp = mmadOp;
     SmallVector<Value> valuesToTile = hivmOp->getOperands();
     // Compute the tiled operands.
     SmallVector<Value, 4> tiledOperands = tiling_helper::makeTiledShapes(
@@ -367,7 +383,11 @@ struct MmadL1OpTilingInterface
     // Make a clone of the original op but with tiled operands.
     Operation *tiledOp = clone(b, hivmOp, resultTensorTypes, tiledOperands);
     // Adjust the Real M/K/N values according to tile size.
-    tryAdjustRealMKN(b, cast<hivm::MmadL1Op>(tiledOp), offsets, sizes);
+    if (failed(tryAdjustRealMKN(b, cast<hivm::MmadL1Op>(tiledOp), offsets,
+                                sizes))) {
+      tiledOp->erase();
+      return failure();
+    }
     return TilingResult{{tiledOp}, SmallVector<Value>(tiledOp->getResults())};
   }
 
@@ -396,11 +416,12 @@ private:
   /// For example, Matrix A has shape tensor<128x?xf16> and the real M is 127.
   /// If the tile size is 64, the real M should be a variable depending on the
   /// iv.
-  void tryAdjustRealMKN(OpBuilder &b, hivm::MmadL1Op tiledOp,
-                        ArrayRef<OpFoldResult> offsets,
-                        ArrayRef<OpFoldResult> tileSizes) const {
-    if (tileSizes.size() != tiledOp.getNumLoops())
-      llvm::report_fatal_error("Invalid tiling");
+  LogicalResult tryAdjustRealMKN(OpBuilder &b, hivm::MmadL1Op tiledOp,
+                                 ArrayRef<OpFoldResult> offsets,
+                                 ArrayRef<OpFoldResult> tileSizes) const {
+    if (offsets.size() != tiledOp.getNumLoops() ||
+        tileSizes.size() != tiledOp.getNumLoops())
+      return tiledOp.emitOpError("expected one offset and tile size per loop");
 
     OpBuilder::InsertionGuard g(b);
     Location loc = tiledOp->getLoc();
@@ -411,6 +432,7 @@ private:
         b, loc, offsets[1], tiledOp.getRealN(), tileSizes[1]));
     tiledOp.getRealKMutable().assign(getBoundedRealMKN(
         b, loc, offsets[2], tiledOp.getRealK(), tileSizes[2]));
+    return success();
   }
 };
 
@@ -599,5 +621,6 @@ void hivm::registerTilingInterfaceExternalModels(DialectRegistry &registry) {
         registerOne<hivm::StoreOp>(ctx);
         hivm::LoadOp::attachInterface<LoadOpTilingInterface>(*ctx);
         hivm::MmadL1Op::attachInterface<MmadL1OpTilingInterface>(*ctx);
+        registerVReducePartialReductionInterface(ctx);
       });
 }
