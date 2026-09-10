@@ -173,19 +173,6 @@ LogicalResult validateExplicitCubeAllocs(func::FuncOp func, ModuleOp module) {
   return failure(result.wasInterrupted());
 }
 
-bool isCVModule(ModuleOp op) {
-  bool hasAIV = false;
-  bool hasAIC = false;
-  op->walk([&](func::FuncOp funcOp) {
-    if (queryFuncCoreType(funcOp) == TFuncCoreType::AIV) {
-      hasAIV = true;
-    } else if (queryFuncCoreType(funcOp) == TFuncCoreType::AIC) {
-      hasAIC = true;
-    }
-  });
-  return hasAIV && hasAIC;
-}
-
 bool isReusableCastOp(hivm::VCastOp &castOp, Value output, Value input) {
   auto rank = dyn_cast<MemRefType>(output.getType()).getRank();
   if (rank > 1 || !isLastDimContiguous(output) || !isLastDimContiguous(input)) {
@@ -492,10 +479,12 @@ void MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
   //          scf.yield %alloc0 : memref<16xf16,#hivm.address_space<ub>>
   // need to handle kill buffer.
   auto *forBeginSeq = UpdateLinearOperation(forOp.getOperation());
-  UpdateOpGenInfo(forBeginSeq, GetLiveBuffersInLoop(forOp, live));
+  activeLoopEntries.push_back(forBeginSeq);
+  UpdateOpGenInfo(forBeginSeq, forOp.getInitArgs());
   UpdateForOpInitArgsAlias(forOp);
   UpdateForOpBufferAlias(forOp);
   RecursionIR(&forOp.getRegion(), live);
+  activeLoopEntries.pop_back();
 
   // Select-init loop-carried values use hasCond aliases, so
   // InitializeInplacePairList will not mark the yielded dest ignoreInplace.
@@ -576,12 +565,14 @@ void MemLivenessAnalysis::RecursiveWhileOp(scf::WhileOp whileOp,
   //          scf.yield %allocA
   // need to handle kill buffer.
   auto *whileBeginSeq = UpdateLinearOperation(whileOp.getOperation());
-  UpdateOpGenInfo(whileBeginSeq, GetLiveBuffersInLoop(whileOp, live));
+  activeLoopEntries.push_back(whileBeginSeq);
+  UpdateOpGenInfo(whileBeginSeq, whileOp.getInits());
   UpdateWhileOpInitArgsAlias(whileOp);
   UpdateWhileOpBufferAlias(whileOp);
   UpdateConditionOpBufferAlias(whileOp.getConditionOp());
   RecursionIR(&whileOp.getBefore(), live);
   RecursionIR(&whileOp.getAfter(), live);
+  activeLoopEntries.pop_back();
   auto *whileEndSeq = UpdateLinearOperation(whileOp.getOperation());
   OpKillHandle(whileEndSeq, live, whileOp->getBlock());
 }
@@ -665,34 +656,6 @@ void MemLivenessAnalysis::RecursiveScopeOp(scope::ScopeOp scopeOp,
   RecursionIR(&scopeRegion, live);
   auto *scopeEndSeq = UpdateLinearOperation(scopeOp.getOperation());
   OpKillHandle(scopeEndSeq, live, scopeOp->getBlock());
-}
-
-SmallVector<Value>
-MemLivenessAnalysis::GetLiveBuffersInLoop(LoopLikeOpInterface loopOp,
-                                          const Liveness &live) {
-  SmallVector<Value> allocBeforeLoopBuffers;
-  const auto *liveBlockInfo = live.getLiveness(loopOp->getBlock());
-  assert(liveBlockInfo != nullptr);
-
-  SetVector<Value> currentLiveValues =
-      currentlyLiveValuesOrdered(liveBlockInfo, loopOp.getOperation());
-  if (currentLiveValues.empty()) {
-    return allocBeforeLoopBuffers;
-  }
-
-  // TODO: Remove once plan-memory no longer depends on traversal order.
-  auto currentLiveValuesShuffled =
-      getShuffledRange(currentLiveValues.takeVector());
-  for (const Value &operand : currentLiveValuesShuffled) {
-    auto aliasBuffers = GetAliasBuffers(operand);
-    aliasBuffers.insert(operand);
-    for (auto buffer : aliasBuffers) {
-      auto iter = buffer2status.find(buffer);
-      if (iter != buffer2status.end())
-        allocBeforeLoopBuffers.push_back(buffer);
-    }
-  }
-  return allocBeforeLoopBuffers;
 }
 
 void MemLivenessAnalysis::UpdateMultiBufferInfo(annotation::MarkOp markOp,
@@ -914,11 +877,30 @@ void MemLivenessAnalysis::UpdateOpGenInfo(OpInfo *opInfo,
   }
 }
 
+OpInfo *MemLivenessAnalysis::GetLoopGenInfo(OpInfo *opInfo,
+                                            Value operand) const {
+  // A buffer captured from outside a loop can carry data across iterations:
+  //   %buf = memref.alloc() : memref<1xf32>
+  //   scf.for %i = %c0 to %cN step %c1 {
+  //     memref.store %v, %buf[%c0] : memref<1xf32>
+  //   }
+  // Start its gen at the loop entry to cover the backedge. `operand` is the
+  // allocation root, so subviews created inside the loop do not look local.
+  Operation *defOp = operand.getDefiningOp();
+  assert(defOp && "tracked buffer must have a defining operation");
+  for (OpInfo *entry : activeLoopEntries) {
+    if (!entry->operation->isAncestor(defOp))
+      return entry;
+  }
+  return opInfo;
+}
+
 void MemLivenessAnalysis::UpdateOperandGenInfo(OpInfo *opInfo, Value operand) {
   auto iterBuffer = buffer2status.find(operand);
   if (iterBuffer == buffer2status.end())
     return;
   if (iterBuffer->second == BufferStatus::DEFFINED) {
+    opInfo = GetLoopGenInfo(opInfo, operand);
     if (IsPreloadBuffer(operand))
       preloadBufferReuseableInfo[operand].genInfo = opInfo;
     genKillMap[opInfo].gen.push_back(operand);
@@ -928,6 +910,7 @@ void MemLivenessAnalysis::UpdateOperandGenInfo(OpInfo *opInfo, Value operand) {
         "The buffer memory has been released and cannot be used again! ");
   }
 }
+
 bool MemLivenessAnalysis::IsPreloadBuffer(Value operand) const {
   auto aliasBuffers = GetAliasBuffers(operand);
   aliasBuffers.insert(operand);
