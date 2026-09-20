@@ -2762,6 +2762,7 @@ module {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c4 = arith.constant 4 : index
+    %zero = arith.constant 0.0 : f32
     scf.for %i = %c0 to %c4 step %c1 {
       %pad = memref.alloc() : memref<49152xi8, #hivm.address_space<ub>>
       hivm.hir.load ins(%arg2 : memref<49152xi8, #hivm.address_space<gm>>)
@@ -2777,8 +2778,10 @@ module {
       scope.scope : () -> () {
         %in = memref.alloc() : memref<12288xf32, #hivm.address_space<ub>>
         // CHECK: %[[IN:.*]] = hivm.hir.pointer_cast(%[[SRC:[^,)]+]]) : memref<12288xf32
-        // CHECK: hivm.hir.load ins(%arg0{{.*}} outs(%[[IN]]
-        hivm.hir.load ins(%arg0 : memref<12288xf32, #hivm.address_space<gm>>)
+        // Initialize without DMA so input/dead inplace reuse is not blocked
+        // by the loop pipeline stall policy.
+        // CHECK: hivm.hir.vbrc ins({{.*}} : f32) outs(%[[IN]]
+        hivm.hir.vbrc ins(%zero : f32)
                       outs(%in : memref<12288xf32, #hivm.address_space<ub>>)
         %dead = memref.alloc() : memref<12288xi32, #hivm.address_space<ub>>
         // CHECK: %[[DEAD:.*]] = hivm.hir.pointer_cast(%[[SRC]]) : memref<12288xi32
@@ -2873,8 +2876,11 @@ module {
             {hivm.vector_function, no_inline}
             : (memref<160x128xf32, #hivm.address_space<ub>>,
                memref<160x128xbf16, #hivm.address_space<ub>>) -> ()
-        hivm.hir.store ins(%tail : memref<160x128xbf16, #hivm.address_space<ub>>)
-                       outs(%arg1 : memref<160x128xbf16, #hivm.address_space<gm>>)
+        // Keep the tail live without a DMA store: this tests preload lifetime
+        // folding independently of the VF DMA pipeline stall policy.
+        hivm.hir.debug {debugtype = "print", hex = false, prefix = "tail: ",
+                        tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>}
+            %tail : memref<160x128xbf16, #hivm.address_space<ub>>
         scope.return
       } {hivm.preload_num = 0 : i32}
     }

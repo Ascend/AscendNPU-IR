@@ -142,8 +142,7 @@ generateMemoryInfo(const StorageEntry *storageEntry,
   assert(storageEntry->bufInfo != nullptr);
   memoryInfo.extent =
       AlignUp(storageEntry->bufInfo->constBits, utils::kBitsToByte);
-  std::optional<BufferLifeView> life =
-      storageEntry->GetBufferLifeByValue(value);
+  std::optional<BufferLifeView> life = storageEntry->bufferLifeVec.find(value);
   // An interior buffer dropped by merge has no stored life.
   if (life) {
     memoryInfo.lifeTimeInIR = std::make_pair(life->allocTime, life->freeTime);

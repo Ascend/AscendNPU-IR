@@ -392,15 +392,19 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_950z">} {
 
 // -----
 
-// Two kill buffers cannot both be reused by gen; gen reuses kill_1, store gets a new slot.
+// DMA reachability prevents in-place reuse throughout the single-buffer VF
+// chain inside the loop. Both kills, gen, and store need separate slots.
 // CHECK-LABEL: func.func @kernel_two_kill
 // CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i64
 // CHECK-DAG: %[[C256:.*]] = arith.constant 256 : i64
-// CHECK-DAG: hivm.hir.pointer_cast(%[[C0]])
-// CHECK-DAG: hivm.hir.pointer_cast(%[[C256]])
-// CHECK-DAG: hivm.hir.pointer_cast(%[[C0]])
-// CHECK-DAG: hivm.hir.pointer_cast(%{{.*}}512
-// CHECK-NOT: pointer_cast(%{{.*}}768
+// CHECK-DAG: %[[C512:.*]] = arith.constant 512 : i64
+// CHECK-DAG: %[[C768:.*]] = arith.constant 768 : i64
+// CHECK: %[[KILL1:.*]] = hivm.hir.pointer_cast(%[[C0]])
+// CHECK: %[[KILL2:.*]] = hivm.hir.pointer_cast(%[[C256]])
+// CHECK: %[[GEN:.*]] = hivm.hir.pointer_cast(%[[C512]])
+// CHECK: func.call @vf_a(%[[KILL1]], %[[KILL2]], %[[GEN]])
+// CHECK: %[[STORE:.*]] = hivm.hir.pointer_cast(%[[C768]])
+// CHECK: func.call @vf_b(%[[GEN]], %[[STORE]])
 
 module {
   func.func @vf_a(%kill_1: memref<64xf32, #hivm.address_space<ub>>, %kill_2: memref<64xf32, #hivm.address_space<ub>>, %gen: memref<64xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function, no_inline} {
@@ -442,11 +446,17 @@ module {
 
 // -----
 
-// Single kill can be reused into gen; store uses a separate slot.
+// A single-buffer load/VF/store chain inside a loop uses separate slots
+// to avoid introducing cross-iteration DMA pipeline stalls.
 // CHECK-LABEL: func.func @kernel_one_kill
-// CHECK-DAG: hivm.hir.pointer_cast(%{{.*}}0
-// CHECK-DAG: hivm.hir.pointer_cast(%{{.*}}0
-// CHECK-DAG: hivm.hir.pointer_cast(%{{.*}}256
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[C256:.*]] = arith.constant 256 : i64
+// CHECK-DAG: %[[C512:.*]] = arith.constant 512 : i64
+// CHECK: %[[KILL:.*]] = hivm.hir.pointer_cast(%[[C0]])
+// CHECK: %[[GEN:.*]] = hivm.hir.pointer_cast(%[[C256]])
+// CHECK: func.call @vf_a(%[[KILL]], %[[GEN]])
+// CHECK: %[[STORE:.*]] = hivm.hir.pointer_cast(%[[C512]])
+// CHECK: func.call @vf_b(%[[GEN]], %[[STORE]])
 
 module {
   func.func @vf_a(%kill_1: memref<64xf32, #hivm.address_space<ub>>, %gen: memref<64xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function, no_inline} {

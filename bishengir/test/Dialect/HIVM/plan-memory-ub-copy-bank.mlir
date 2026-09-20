@@ -227,7 +227,8 @@ func.func @reinterpret_cast_skipped(%src: memref<72xf32, #hivm.address_space<gm>
 
 //--- bank-level1-reuse.mlir
 // The first pair is multibuffered but has no UB copy edge. The later copy
-// reuses all four slots in both modes.
+// reuses all four slots in both modes. Separate store/load operations keep
+// the first pair out of eager operand reuse, exercising allocation-time reuse.
 // LEVEL1-LABEL: func.func @level1_bank_reuse
 // LEVEL1: %[[FIRST:.*]] = hivm.hir.pointer_cast(%[[A0:[^, )]+]], %[[A1:[^, )]+]], %[[A2:[^, )]+]], %[[A3:[^, )]+]])
 // LEVEL1: %[[SECOND:.*]] = hivm.hir.pointer_cast(%[[B0:[^, )]+]], %[[B1:[^, )]+]], %[[B2:[^, )]+]], %[[B3:[^, )]+]])
@@ -249,7 +250,8 @@ func.func @level1_bank_reuse(%src1: memref<7168xf32, #hivm.address_space<gm>>,
     annotation.mark %c {hivm.multi_buffer = 4 : i32} : memref<7168xf32, #hivm.address_space<ub>>
     %d = memref.alloc() : memref<7168xf32, #hivm.address_space<ub>>
     hivm.hir.load ins(%src1 : memref<7168xf32, #hivm.address_space<gm>>) outs(%a : memref<7168xf32, #hivm.address_space<ub>>)
-    hivm.hir.vadd ins(%a, %a : memref<7168xf32, #hivm.address_space<ub>>, memref<7168xf32, #hivm.address_space<ub>>) outs(%c : memref<7168xf32, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%a : memref<7168xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7168xf32, #hivm.address_space<gm>>)
+    hivm.hir.load ins(%src1 : memref<7168xf32, #hivm.address_space<gm>>) outs(%c : memref<7168xf32, #hivm.address_space<ub>>)
     hivm.hir.store ins(%c : memref<7168xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7168xf32, #hivm.address_space<gm>>)
     hivm.hir.load ins(%src2 : memref<7168xf32, #hivm.address_space<gm>>) outs(%b : memref<7168xf32, #hivm.address_space<ub>>)
     hivm.hir.copy ins(%b : memref<7168xf32, #hivm.address_space<ub>>) outs(%d : memref<7168xf32, #hivm.address_space<ub>>)
@@ -287,7 +289,8 @@ func.func @level1_padded_reuse(%src1: memref<7200xf32, #hivm.address_space<gm>>,
     annotation.mark %c {hivm.multi_buffer = 4 : i32} : memref<7200xf32, #hivm.address_space<ub>>
     %d = memref.alloc() : memref<7200xf32, #hivm.address_space<ub>>
     hivm.hir.load ins(%src1 : memref<7200xf32, #hivm.address_space<gm>>) outs(%a : memref<7200xf32, #hivm.address_space<ub>>)
-    hivm.hir.vadd ins(%a, %a : memref<7200xf32, #hivm.address_space<ub>>, memref<7200xf32, #hivm.address_space<ub>>) outs(%c : memref<7200xf32, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%a : memref<7200xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7200xf32, #hivm.address_space<gm>>)
+    hivm.hir.load ins(%src1 : memref<7200xf32, #hivm.address_space<gm>>) outs(%c : memref<7200xf32, #hivm.address_space<ub>>)
     hivm.hir.store ins(%c : memref<7200xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7200xf32, #hivm.address_space<gm>>)
     hivm.hir.load ins(%src2 : memref<7200xf32, #hivm.address_space<gm>>) outs(%b : memref<7200xf32, #hivm.address_space<ub>>)
     hivm.hir.copy ins(%b : memref<7200xf32, #hivm.address_space<ub>>) outs(%d : memref<7200xf32, #hivm.address_space<ub>>)
@@ -330,7 +333,8 @@ func.func @level1_unaligned_slots(%src1: memref<7176xf32, #hivm.address_space<gm
     annotation.mark %c {hivm.multi_buffer = 4 : i32} : memref<7176xf32, #hivm.address_space<ub>>
     %d = memref.alloc() : memref<7176xf32, #hivm.address_space<ub>>
     hivm.hir.load ins(%src1 : memref<7176xf32, #hivm.address_space<gm>>) outs(%a : memref<7176xf32, #hivm.address_space<ub>>)
-    hivm.hir.vadd ins(%a, %a : memref<7176xf32, #hivm.address_space<ub>>, memref<7176xf32, #hivm.address_space<ub>>) outs(%c : memref<7176xf32, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%a : memref<7176xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7176xf32, #hivm.address_space<gm>>)
+    hivm.hir.load ins(%src1 : memref<7176xf32, #hivm.address_space<gm>>) outs(%c : memref<7176xf32, #hivm.address_space<ub>>)
     hivm.hir.store ins(%c : memref<7176xf32, #hivm.address_space<ub>>) outs(%dst1 : memref<7176xf32, #hivm.address_space<gm>>)
     hivm.hir.load ins(%src2 : memref<7176xf32, #hivm.address_space<gm>>) outs(%b : memref<7176xf32, #hivm.address_space<ub>>)
     hivm.hir.copy ins(%b : memref<7176xf32, #hivm.address_space<ub>>) outs(%d : memref<7176xf32, #hivm.address_space<ub>>)

@@ -28,6 +28,7 @@
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -1743,104 +1744,25 @@ mlir::SetVector<Value> MemLivenessAnalysis::currentlyLiveValuesOrdered(
   return liveSet;
 }
 
-std::optional<BufferLifeView>
-StorageEntry::GetBufferLifeByValue(Value v) const {
-  return bufferLifeVec.find(v);
-}
-
-bool MemPlan::IsInplaceMultiBuffer(
-    Value src, const SmallVector<ValuePair> &inplaceList) const {
-  // Check if src or its paired buffer in inplaceList has multi-buffer attribute
-  // (buffer2MultiNum > 1)
-  auto srcMultiBufferIter = buffer2MultiNum.find(src);
-  if (srcMultiBufferIter != buffer2MultiNum.end() &&
-      srcMultiBufferIter->second > 1) {
-    return true;
+void MemPlan::InitReachableMap(const SmallVector<ValuePair> &inplaceList) {
+  reachableMap.clear();
+  // Mark each multi-buffer buffer on its own singleton component first;
+  // unite() below propagates the flag when components merge.
+  for (const auto &[buffer, multiNum] : buffer2MultiNum) {
+    if (multiNum > 1) {
+      reachableMap.putMultiBuffer(buffer);
+    }
   }
   for (const auto &pair : inplaceList) {
-    Value pairedBuffer;
-    if (pair.first == src) {
-      pairedBuffer = pair.second;
-    } else if (pair.second == src) {
-      pairedBuffer = pair.first;
-    } else {
-      continue;
-    }
-    auto multiBufferIter = buffer2MultiNum.find(pairedBuffer);
-    if (multiBufferIter != buffer2MultiNum.end() &&
-        multiBufferIter->second > 1) {
-      return true;
-    }
+    // Reachability is recorded on the component root, so after unite() it is
+    // shared by the whole pair (and by every buffer transitively paired with
+    // them), just like the multi-buffer flag propagated inside unite().
+    (void)IsInplaceReuseReachable<PIPE::PIPE_MTE3>(pair.first);
+    (void)IsInplaceReuseReachable<PIPE::PIPE_MTE3>(pair.second);
+    (void)IsInplaceReuseReachable<PIPE::PIPE_MTE2>(pair.first);
+    (void)IsInplaceReuseReachable<PIPE::PIPE_MTE2>(pair.second);
+    reachableMap.unite(pair.first, pair.second);
   }
-  return false;
-}
-
-template <typename DstOpType>
-bool MemPlan::VisitDstOpTypeReachable(
-    Value src, DenseSet<Value> &visited,
-    const SmallVector<ValuePair> &inplaceList) const {
-  if (visited.contains(src)) {
-    return false;
-  }
-  visited.insert(src);
-
-  auto srcBuffer = utils::tracebackMemRefToAlloc(src);
-  if (!srcBuffer.has_value()) {
-    LDBG("inplace-reuse src allocOp is not found: " << src << "\n");
-    return false;
-  }
-  for (Operation *user : src.getUsers()) {
-    if (isa<DstOpType>(user)) {
-      // successfully reach `DstOpType`
-      LDBG("inplace-reuse reachable to op: " << *user << "\n");
-      return true;
-    }
-
-    if (auto viewLikeOp = dyn_cast<ViewLikeOpInterface>(user)) {
-      // recursively visit ViewLikeOp result users
-      return VisitDstOpTypeReachable<DstOpType>(
-          viewLikeOp.getOperation()->getResult(0), visited, inplaceList);
-    }
-  }
-  // check alias and inplace buffers
-  for (auto pair : inplaceList) {
-    if (pair.first == pair.second) {
-      continue;
-    }
-    if (pair.first == srcBuffer.value()) {
-      if (VisitDstOpTypeReachable<DstOpType>(pair.second, visited,
-                                             inplaceList)) {
-        return true;
-      }
-    }
-    if (pair.second == srcBuffer.value()) {
-      if (VisitDstOpTypeReachable<DstOpType>(pair.first, visited,
-                                             inplaceList)) {
-        return true;
-      }
-    }
-  }
-
-  // not reachable for all paths
-  LDBG("not inplace-reuse reachable from: "
-       << src << ", to: " << DstOpType::getOperationName() << "\n");
-  return false;
-}
-
-/// Determines whether the value `src` is reachable to an operand of a
-/// `DstOpType` operation.
-///
-/// Recursively traces the use chain of `src` through:
-/// 1. ViewLikeOpInterface operations (e.g. `memref.subview`)
-/// 2. alias buffers
-/// 3. Other op's operands that support inplace reuse
-template <typename DstOpType>
-bool MemPlan::HasUser(Value src,
-                      const SmallVector<ValuePair> &inplaceList) const {
-  LDBG("-- start visiting inplace-reuse path from: "
-       << src << ", to: " << DstOpType::getOperationName() << "\n");
-  DenseSet<Value> visited;
-  return VisitDstOpTypeReachable<DstOpType>(src, visited, inplaceList);
 }
 
 /// True when eager inplace of `gen` onto `kill` would stall the mte2/mte3
@@ -1854,36 +1776,28 @@ bool MemPlan::HasUser(Value src,
 ///       vector op ins(%kill) outs(%gen)
 ///       store ins(%gen)
 /// Stage 0 does not ask this and can still share the address.
-bool MemPlan::InplaceStallPipeline(Operation *op, Value gen, Value kill,
-                                   const SmallVector<ValuePair> &inplaceList) {
+bool MemPlan::IsInplaceStallPipeline(Operation *op, Value gen, Value kill) {
   if (disableVFReachableCheck)
     return false;
+  assert(isa<memref::AllocOp>(gen.getDefiningOp()) &&
+         isa<memref::AllocOp>(kill.getDefiningOp()) &&
+         "gen and kill must be alloc ops");
+  auto genReachStore = IsInplaceReuseReachable<PIPE::PIPE_MTE3>(gen);
+  auto killReachLoad = IsInplaceReuseReachable<PIPE::PIPE_MTE2>(kill);
 
-  auto genAlloc = utils::tracebackMemRefToAlloc(gen);
-  auto killAlloc = utils::tracebackMemRefToAlloc(kill);
-  if (!genAlloc.has_value() || !killAlloc.has_value())
-    return true;
-
-  if (IsInplaceMultiBuffer(genAlloc.value(), inplaceList) &&
-      IsInplaceMultiBuffer(killAlloc.value(), inplaceList) &&
-      HasUser<hivm::StoreOp>(genAlloc.value(), inplaceList) &&
-      HasUser<hivm::LoadOp>(killAlloc.value(), inplaceList))
-    return true;
-
-  // The loop pipe check is the old VF reachable check. An HIVM op keeps the
-  // multi-buffer case above and does not take this one.
-  if (!op || !hivm::isVFCall(op))
+  if (!isVFCall(op)) {
+    if (reachableMap.isMultiBuffer(gen) && reachableMap.isMultiBuffer(kill)) {
+      // both multi buffer
+      return genReachStore && killReachLoad;
+    }
     return false;
-  Value genRoot = genAlloc.value().getResult();
-  Value killRoot = killAlloc.value().getResult();
-  bool genReachStore = IsInplaceReuseReachable<PIPE::PIPE_MTE3>(genRoot);
-  bool killReachLoad = IsInplaceReuseReachable<PIPE::PIPE_MTE2>(killRoot);
-  auto loopParent = genAlloc.value()->getParentOfType<LoopLikeOpInterface>();
-  if (genReachStore && killReachLoad && loopParent) {
-    LDBG("can't reuse " << genRoot << " and " << killRoot << "\n");
-    return true;
   }
-  return false;
+  auto loopParent = gen.getDefiningOp()->getParentOfType<LoopLikeOpInterface>();
+  if (!reachableMap.isMultiBuffer(gen) && !reachableMap.isMultiBuffer(kill)) {
+    // both single buffer
+    return (genReachStore || killReachLoad) && loopParent;
+  }
+  return genReachStore && killReachLoad && loopParent;
 }
 
 bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
@@ -1933,15 +1847,13 @@ bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
 }
 
 template <PIPE Pipe> bool MemPlan::IsInplaceReuseReachable(Value allocValue) {
-  if (auto computedReachable = reachableMap.get<Pipe>(allocValue)) {
-    return computedReachable.value();
-  }
+  if (reachableMap.get<Pipe>(allocValue))
+    return true;
   if (dmaFirstPipelineOpt.IsDmaBuffer(Pipe, allocValue)) {
-    reachableMap.put<Pipe>(allocValue, true);
+    reachableMap.put<Pipe>(allocValue);
     LDBG(allocValue << " is reachable to " << stringifyPIPE(Pipe) << "\n");
     return true;
   }
-  reachableMap.put<Pipe>(allocValue, false);
   LDBG(allocValue << " is not reachable to " << stringifyPIPE(Pipe) << "\n");
   return false;
 }
@@ -1991,6 +1903,7 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   DenseMap<Operation *, bool> hasTouchOp;
   inplaceList.insert(inplaceList.end(), inplacePairList.begin(),
                      inplacePairList.end());
+  InitReachableMap(inplaceList);
   for (auto &operationSeq : linearOperation) {
     auto it = genKillMap.find(operationSeq.get());
     if (it == genKillMap.end())
@@ -2035,14 +1948,18 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
           continue;
         }
 
-        // IsInplaceReusableOp is the analyzer. InplaceStallPipeline is the
+        // IsInplaceReusableOp is the analyzer. IsInplaceStallPipeline is the
         // eager-merge stall check for a VF call and an HIVM op.
-        if (IsInplaceReusableOp(op, genBuffer, killBuffer) &&
-            !InplaceStallPipeline(op, genBuffer, killBuffer, inplaceList)) {
-          reusedKill.insert(killBuffer);
-          reachableMap.unite(genBuffer, killBuffer);
-          inplaceList.emplace_back(genBuffer, killBuffer);
-          break;
+        if (IsInplaceReusableOp(op, genBuffer, killBuffer)) {
+          bool stallPipe = IsInplaceStallPipeline(op, genBuffer, killBuffer);
+          if (!stallPipe) {
+            reusedKill.insert(killBuffer);
+            reachableMap.unite(genBuffer, killBuffer);
+            inplaceList.emplace_back(genBuffer, killBuffer);
+            LDBG("can reuse " << genBuffer << " and " << killBuffer << "\n");
+            break;
+          }
+          LDBG("can not reuse " << genBuffer << " and " << killBuffer << "\n");
         }
       }
     }

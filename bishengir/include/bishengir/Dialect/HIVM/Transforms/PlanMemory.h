@@ -213,9 +213,6 @@ struct StorageEntry {
   /// Conflict-memo id, assigned at construction from the owning MemPlan's
   /// id counter; unique per MemPlan instance, never reused.
   const EntryMemoId memoId;
-
-  /// The buffer's own life, if this entry still stores it as an endpoint.
-  std::optional<BufferLifeView> GetBufferLifeByValue(Value v) const;
 };
 
 struct MemoryBound {
@@ -1100,6 +1097,9 @@ private:
   /// Update extra addresses offset caused by multi buffer reuse.
   void UpdateMultiBufferReuseExtraOffset();
 
+  /// Init inplace reachable map.
+  void InitReachableMap(const SmallVector<ValuePair> &inplaceList);
+
   /// generate inplace list by some rules
   SmallVector<ValuePair> GenerateInplaceList();
 
@@ -1115,11 +1115,6 @@ private:
   bool IsGenKillPointReuse(BufferLifeView lifeA, BufferLifeView lifeB,
                            int64_t time) const;
 
-  /// Check if src or its paired buffer in inplaceList has multi-buffer
-  /// attribute (multi-buffer num > 1).
-  bool IsInplaceMultiBuffer(Value src,
-                            const SmallVector<ValuePair> &inplaceList) const;
-
   /// Check if src can be reachable under DstOpType OP.
   template <typename DstOpType>
   bool VisitDstOpTypeReachable(Value src, DenseSet<Value> &visited,
@@ -1133,8 +1128,7 @@ private:
   /// A multi-buffer store/load pair stalls for any `op`. A VF call also stalls
   /// inside a loop when `gen` reaches the store pipe and `kill` reaches the
   /// load pipe. `disableVFReachableCheck` makes this return false.
-  bool InplaceStallPipeline(Operation *op, Value gen, Value kill,
-                            const SmallVector<ValuePair> &inplaceList);
+  bool IsInplaceStallPipeline(Operation *op, Value gen, Value kill);
 
   /// the hivmop that can reuse dst address and src address in limited situation
   bool IsReuseHIVMOp(Operation *op, const Value &genBuffer,
