@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Analysis/VFFusion/Utils.h"
+#include "bishengir/Dialect/Analysis/VFFusion/VFFusionBlock.h"
 #include "bishengir/Dialect/Analysis/VFFusion/VFStackInfo.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
@@ -70,6 +71,10 @@ using namespace mlir::hfusion;
 using mlir::hfusion::RetriedOptions;
 
 namespace {
+
+// Marks the scope.scope wrapped around each fused node, as opposed to scopes
+// already present in the input.
+static constexpr StringLiteral kNodeScopeAttr = "hfusion.fused_node_scope";
 
 static bool isCubeScopeOp(Operation *op) {
   auto scopeOp = dyn_cast<scope::ScopeOp>(op);
@@ -284,7 +289,8 @@ static bool hasFusionOpportunity(Operation *producer, PlanContext &ctx) {
   // If all consumers share the same fusedNode (loop), producer can fuse there.
   std::set<std::string> consumerLabels;
   llvm::for_each(tileableProducer->getUsers(), [&](Operation *user) {
-    const std::string &fusedNodeLabel = ctx.getInfo(user).fusedNode->getLabel();
+    const std::string &fusedNodeLabel =
+        ctx.getInfo(user).fusedNode->getScopeLabel();
     LLVM_DEBUG(llvm::dbgs() << "fusedNodeLabel: " << fusedNodeLabel << "\n");
     consumerLabels.insert(fusedNodeLabel);
   });
@@ -834,6 +840,60 @@ tileReductionOp(OpBuilder &builder, transform::SequenceOp seqOp, Operation *op,
   return parallelAxisTilingResult.getLoops().front();
 }
 
+// Wrap each fused node's ops — which are contiguous and block-ordered — in a
+// single scope.scope. scope.scope is not isolated-from-above, so operands
+// defined before the node stay visible inside the region for free; only results
+// consumed by ops outside the node need to be forwarded through scope.return.
+// It carries `no_inline` so the later canonicalization/InlineScope passes leave
+// it in place (unlike scf.execute_region, which canonicalization eagerly
+// inlines away). The scope keeps every op the node lowers to, including the
+// final combining vector ops of a full (0-d) reduction that land after the
+// reduction loop, in one region so OutlineVectorFunction is able to recognize
+// them as an outline target.
+// TODO: Provide scope-based outlining (see #651, 1.2-1.3). At this time it is
+// used only to check that scope wrapping doesn't alter the semantics.
+static void wrapNodesInScope(Block *block, PlanContext &ctx) {
+  if (ctx.nodes().empty())
+    return;
+  MLIRContext *context = block->getParentOp()->getContext();
+  for (auto &node : ctx.nodes()) {
+    Operation *first = *node->ops().begin();
+
+    analysis::VFFusionBlock fusionBlock;
+    for (Operation *op : node->ops())
+      fusionBlock.fuseOp(op);
+    SmallVector<Value> liveOut = fusionBlock.recomputeOutputs().takeVector();
+
+    SmallVector<Type> liveOutTypes;
+    liveOutTypes.reserve(liveOut.size());
+    for (Value v : liveOut)
+      liveOutTypes.push_back(v.getType());
+
+    OpBuilder b(context);
+    b.setInsertionPoint(first);
+    auto scopeOp = b.create<scope::ScopeOp>(first->getLoc(), liveOutTypes,
+                                            /*no_inline=*/true);
+    scopeOp.getRegion().emplaceBlock();
+    Block *regionBlock = &scopeOp.getRegion().front();
+
+    for (Operation *op : node->ops())
+      op->moveBefore(regionBlock, regionBlock->end());
+
+    b.setInsertionPointToEnd(regionBlock);
+    b.create<scope::ReturnOp>(scopeOp.getLoc(), liveOut);
+
+    for (auto [idx, v] : llvm::enumerate(liveOut))
+      v.replaceUsesWithIf(scopeOp.getResult(idx), [&](OpOperand &use) {
+        return !scopeOp->isProperAncestor(use.getOwner());
+      });
+
+    // Mark the scope with the node's own `outlined-scope-target-N` label so
+    // later phases treat the ops it contains as an outline target.
+    scopeOp->setAttr(node->getScopeLabel(), b.getUnitAttr());
+    scopeOp->setAttr(kNodeScopeAttr, b.getUnitAttr());
+  }
+}
+
 static void
 collectFusableFuncInModule(ModuleOp moduleOp,
                            SmallVector<func::FuncOp> &fusableFuncList) {
@@ -1111,7 +1171,7 @@ void AutoVectorizeV2::tileAndFuseSiblingForLeafNodes(
     // Establish the slice boundary before the first global cleanup. Reuse the
     // node label that is preserved when the sibling loops are fused.
     for (Value loop : tiledLoopHandles)
-      builder.create<transform::AnnotateOp>(loc, loop, node->getLabel(),
+      builder.create<transform::AnnotateOp>(loc, loop, node->getLoopLabel(),
                                             nullptr);
     assert(!std::empty(tiledLoopHandles) && "Should fuse more than one loops");
     applyCleanUp(builder, seqOp);
@@ -1133,7 +1193,7 @@ void AutoVectorizeV2::tileAndFuseSiblingForLeafNodes(
       builder.create<transform::AnnotateOp>(loc, fusedLoopHandle,
                                             "outlinedLoopWithFill", nullptr);
     builder.create<transform::AnnotateOp>(loc, fusedLoopHandle,
-                                          node->getLabel(), nullptr);
+                                          node->getLoopLabel(), nullptr);
     if (tiledLoopHandles.size() > 1)
       applyCleanUp(builder, seqOp);
   }
@@ -1151,7 +1211,7 @@ void AutoVectorizeV2::fuseProducersIntoConsumers(
           getOpTransformHandle(producerInfo.label, builder, seqOp);
       std::shared_ptr<FusedNode> fusedNode = producerInfo.fusedNode;
       Value containingLoopHandle =
-          getOpTransformHandle(fusedNode->getLabel(), builder, seqOp);
+          getOpTransformHandle(fusedNode->getLoopLabel(), builder, seqOp);
       builder.create<transform::ApplyPatternsOp>(
           loc, containingLoopHandle, [](OpBuilder &innerBuilder, Location loc) {
             innerBuilder.create<transform::ApplyCanonicalizationPatternsOp>(
@@ -1193,7 +1253,7 @@ void AutoVectorizeV2::fuseProducersIntoConsumers(
           ArrayRef<StringRef>({func::FuncOp::getOperationName()}));
       builder.create<transform::EliminateSingleIterationScfForOp>(loc,
                                                                   funcHandle);
-      applyCleanUp(builder, seqOp, fusedNode->getLabel());
+      applyCleanUp(builder, seqOp, fusedNode->getLoopLabel());
     }
 }
 
@@ -1213,6 +1273,8 @@ void AutoVectorizeV2::buildTileAndFuseTransformSequenceForBlock(
       failed(verify(block->getParentOp())))
     llvm::report_fatal_error("AV2 fusion planning produced invalid IR");
   ctx.computeTileSize();
+  if (ctx.getEnableScopeWrapping())
+    wrapNodesInScope(block, ctx);
 #ifndef NDEBUG
   LLVM_DEBUG(llvm::dbgs() << "========Dumping LeafNodeGroups begin========\n");
   for (auto &node : ctx.nodes()) {
@@ -1326,7 +1388,7 @@ void AutoVectorizeV2::applyCleanUp(OpBuilder &builder,
 transform::SequenceOp AutoVectorizeV2::buildTransformSequence(
     func::FuncOp func, RetriedOptions &retryCtx, OpBuilder &builder) {
   analysis::VFStackInfoBuilder vfStack{retryCtx.enableVFStackLimit};
-  PlanContext ctx(retryCtx, vfStack);
+  PlanContext ctx(retryCtx, vfStack, enableScopeWrapping);
   ctx.initFusableOpInfoFrom(func);
   SmallVector<std::pair<std::string, SmallVector<int64_t>>>
       otherVectorizableOps;
@@ -1342,6 +1404,19 @@ transform::SequenceOp AutoVectorizeV2::buildTransformSequence(
       buildTileAndFuseTransformSequenceForBlock(builder, seqOp, block,
                                                 otherVectorizableOps, ctx);
   });
+  // Normalize each scope after tiling: the reduction tiling creates the
+  // accumulator tensor.empty inside the scope, and NormalizeScopeOp extracts it
+  // so outlining forwards it as a VF argument instead of cloning a memref.alloc
+  // into the VF body.
+  if (enableScopeWrapping) {
+    auto scopeMatch = builder.create<transform::MatchOp>(
+        seqOp.getLoc(), seqOp.getBodyBlock()->getArguments().front(),
+        ArrayRef<StringRef>({scope::ScopeOp::getOperationName()}));
+    scopeMatch.setOpAttrsAttr(builder.getDictionaryAttr(
+        builder.getNamedAttr(kNodeScopeAttr, builder.getUnitAttr())));
+    builder.create<transform::NormalizeScopeOp>(seqOp.getLoc(),
+                                                scopeMatch.getResults());
+  }
   buildVectorizeTransformSequence(builder, seqOp, otherVectorizableOps, ctx);
   return seqOp;
 }

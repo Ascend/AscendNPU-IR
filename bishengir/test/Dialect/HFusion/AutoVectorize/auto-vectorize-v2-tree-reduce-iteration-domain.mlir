@@ -1,5 +1,6 @@
 // RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="emit-transform-sequence=true tree-reduce=true" | FileCheck %s --check-prefix=TRANSFORM
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s --check-prefix=VERIFY
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true enable-scope-wrapping=true" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s --check-prefix=VERIFY --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true enable-scope-wrapping=false" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s --check-prefix=VERIFY --implicit-check-not=scope.scope
 
 // The first input is projected and has extent 64 at dimension 0, while the
 // reduction loop extent is 16.  The tree size must come from the iteration

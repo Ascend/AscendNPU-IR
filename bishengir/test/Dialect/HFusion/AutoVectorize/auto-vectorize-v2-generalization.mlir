@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion --hfusion-auto-vectorize-v2 -outline-vector-function -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion --hfusion-auto-vectorize-v2="enable-scope-wrapping=true" -outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion --hfusion-auto-vectorize-v2="enable-scope-wrapping=false" -outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
 //
 //==============================================================================
 // TEST SPECIFICATION: AutoVectorizeV2 Generalization Tests

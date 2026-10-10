@@ -1,12 +1,18 @@
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true" -remove-redundant-write-and-read-pair --split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=true" -remove-redundant-write-and-read-pair --split-input-file | FileCheck %s --check-prefixes=CHECK,SCOPE
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=false" -remove-redundant-write-and-read-pair --split-input-file | FileCheck %s --check-prefixes=CHECK,NOSCOPE --implicit-check-not=scope.scope
 
 // CHECK-LABEL: func.func @closest_user_non_fusable
-// CHECK:         %[[fused:.*]]:2 = scf.for
+// SCOPE:         %[[fused:.*]]:2 = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[fused:.*]]:2 = scf.for
 // CHECK:           %[[add:.*]] = arith.addf
 // CHECK:           %[[mul:.*]] = arith.mulf %[[add]]
 // CHECK:         } {"outlined-loop-target-1"}
-// CHECK:         %[[collapsed:.*]] = tensor.collapse_shape %[[fused]]#1
-// CHECK:         return %[[fused]]#0, %[[collapsed]]
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-1"}
+// SCOPE:         %[[collapsed:.*]] = tensor.collapse_shape %[[fused]]#0
+// SCOPE:         return %[[fused]]#1, %[[collapsed]]
+// NOSCOPE:       %[[collapsed:.*]] = tensor.collapse_shape %[[fused]]#1
+// NOSCOPE:       return %[[fused]]#0, %[[collapsed]]
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module {
@@ -31,22 +37,33 @@ module {
 
 
 // CHECK-LABEL: func.func @closest_user_non_fusable
-// CHECK:         %[[fused:.*]]:2 = scf.for
+// SCOPE:         %[[fused:.*]]:2 = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[fused:.*]]:2 = scf.for
 // CHECK:           arith.addf
 // CHECK:           arith.mulf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 //
-// CHECK:         %[[reduce:.*]] = scf.for
+// SCOPE:         %[[reduce:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[reduce:.*]] = scf.for
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 //
-// CHECK:         %[[transpose:.*]] = scf.for
-// CHECK-DAG:       tensor.extract_slice %[[fused]]#1
+// SCOPE:         %[[transpose:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[transpose:.*]] = scf.for
+// SCOPE-DAG:       tensor.extract_slice %[[fused]]#0
+// NOSCOPE-DAG:     tensor.extract_slice %[[fused]]#1
 // CHECK-DAG:       tensor.extract_slice %[[reduce]]
 // CHECK:           arith.subf
 // CHECK:           vector.shape_cast
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 //
-// CHECK:         return %[[fused]]#0, %[[transpose]]
+// SCOPE:         return %[[fused]]#1, %[[transpose]]
+// NOSCOPE:       return %[[fused]]#0, %[[transpose]]
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 #map1 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>

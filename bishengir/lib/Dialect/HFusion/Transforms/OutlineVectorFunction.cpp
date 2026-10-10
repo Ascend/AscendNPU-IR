@@ -10,6 +10,7 @@
 #include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/SCF/Utils/Utils.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Transform/IR/TransformOps.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -60,6 +61,45 @@ static bool loopHasOutlinedLoopAttr(Operation *op) {
     }
   }
   return false;
+}
+
+// A scope.scope wrapped around one AutoVectorizeV2 fused node. Uses a distinct
+// prefix from `loopHasOutlinedLoopAttr` so the fused loop inside the scope is
+// never mistaken for the scope.
+static bool scopeHasOutlineAttr(Operation *op) {
+  for (NamedAttribute attr : op->getAttrs()) {
+    if (attr.getName().strref().starts_with("outlined-scope-target-")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Unpack the temporary scope.scope that AutoVectorizeV2 wraps each fused node
+// in. This stage still outlines at loop granularity, so once the scope has
+// served its purpose (keeping every op the node lowers to, including a full
+// reduction's combining ops) it is hoisted back into the parent block; the
+// fused loops it contained then outline exactly as they did before the scope
+// existed.
+// TODO: Replace this code with scope-based outlining (see #651, 1.2-1.3).
+static void eliminateOutlineScopes(func::FuncOp func) {
+  SmallVector<scope::ScopeOp> scopes;
+  func.walk([&](scope::ScopeOp scope) {
+    if (scopeHasOutlineAttr(scope))
+      scopes.push_back(scope);
+  });
+  for (scope::ScopeOp scope : scopes) {
+    Block &body = scope.getRegion().front();
+    auto ret = cast<scope::ReturnOp>(body.getTerminator());
+    SmallVector<Value> results(ret.getOperands());
+    SmallVector<Operation *> ops;
+    for (Operation &op : body.without_terminator())
+      ops.push_back(&op);
+    for (Operation *op : ops)
+      op->moveBefore(scope);
+    scope->replaceAllUsesWith(results);
+    scope->erase();
+  }
 }
 
 /// `isFill` marks a vector function outlined around a fill, so that a later
@@ -218,6 +258,11 @@ static LogicalResult splitLargeTripOutlinedLoops(func::FuncOp func,
 void OutlineVectorFunctionPass::runOnOperation() {
   ModuleOp module = getOperation();
   OpBuilder builder(module.getContext());
+  // Outlining still works at loop granularity, so unpack the scopes first and
+  // let the existing loop path below see the fused loops in their original
+  // block.
+  // TODO: Replace this code with scope-based outlining (see #651, 1.2-1.3).
+  module.walk([&](func::FuncOp func) { eliminateOutlineScopes(func); });
   module.walk([&](func::FuncOp func) {
     func.walk([&](scf::ForOp forOp) {
       if (!loopHasOutlinedLoopAttr(forOp))

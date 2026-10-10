@@ -193,6 +193,9 @@ def AutoVectorizeV2 : Pass<"hfusion-auto-vectorize-v2", "ModuleOp"> {
     Option<"treeReduce", "tree-reduce", "bool", "false", "use tree reduce">,
     Option<"enableCrossIfFusion", "enable-cross-if-fusion", "bool", "false",
            "Enable fusion op cross region-bearing op in AutoVectorizeV2">,
+    Option<"enableScopeWrapping", "enable-scope-wrapping", "bool", "true",
+           "Wrap each fused node's lowered ops in scope.scope so it acts "
+           "as precise outline target.">,
   ];
 }
 

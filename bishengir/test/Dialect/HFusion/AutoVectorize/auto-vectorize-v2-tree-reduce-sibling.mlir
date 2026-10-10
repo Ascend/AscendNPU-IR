@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true enable-scope-wrapping=true" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="tree-reduce=true enable-scope-wrapping=false" -outline-vector-function -hfusion-auto-vectorize-verifier 2>&1 | FileCheck %s --implicit-check-not=scope.scope
 // RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="emit-transform-sequence=true tree-reduce=true" | FileCheck %s --check-prefix=TRANSFORM
 
 // A direct register tree gets a dedicated containing loop.  An independent

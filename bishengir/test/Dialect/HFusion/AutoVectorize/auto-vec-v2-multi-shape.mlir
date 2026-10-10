@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2 --outline-vector-function 2>&1 | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=true" --outline-vector-function 2>&1 | FileCheck %s --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=false" --outline-vector-function 2>&1 | FileCheck %s --implicit-check-not=scope.scope
 
 // CHECK-NOT: operations cannot be fused
 // CHECK-NOT: AutoVectorizeV2 failed;

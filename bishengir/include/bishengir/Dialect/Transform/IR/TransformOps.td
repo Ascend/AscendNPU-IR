@@ -386,6 +386,51 @@ def MergeProducerExtractUsesOp : Op<Transform_Dialect, "loop.merge_producer_extr
 }
 
 //===----------------------------------------------------------------------===//
+// NormalizeScopeOp
+//===----------------------------------------------------------------------===//
+
+def NormalizeScopeOp : Op<Transform_Dialect, "scope.normalize", [
+    TransformOpInterface,
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+    ReportTrackingListenerFailuresOpTrait]> {
+  let summary = "Normalize a target scope after tiling";
+  let description = [{
+    Normalizes each payload op held by the `target` handle after tiling. The
+    only normalization today extracts `tensor.empty` ops at the top level of
+    the target's single-block region. Reduction tiling creates the accumulator
+    empty inside the scope; moving it before the scope makes it a VF argument
+    rather than a `memref.alloc` inside the VF after outlining. If an equivalent
+    `tensor.empty` already dominates the scope, it is reused instead of cloned.
+    This avoids duplicates for fused nodes sharing a scratch shape, which could
+    otherwise split their reduction loops apart during outlining.
+
+    Each target op must have exactly one region with exactly one block, and the
+    region must not be isolated-from-above (e.g. `scope.scope`), so the
+    extracted value stays visible to the region.
+
+    Only the `tensor.empty` is extracted; the computation of its dynamic sizes
+    is not. If a dynamic size is defined inside the target, the empty cannot be
+    moved before the target, so the op emits a warning and leaves that empty in
+    place instead of hoisting it.
+
+    This operation reads the `target` handle and modifies the payload IR; it
+    produces no handles. Silently succeeds when there is nothing to extract.
+  }];
+
+  let arguments = (ins TransformHandleTypeInterface:$target);
+  let results = (outs);
+
+  let extraClassDeclaration = [{
+    ::mlir::DiagnosedSilenceableFailure apply(
+        ::mlir::transform::TransformRewriter &rewriter,
+        ::mlir::transform::TransformResults &transformResults,
+        ::mlir::transform::TransformState &state);
+  }];
+
+  let assemblyFormat = "$target attr-dict `:` type($target)";
+}
+
+//===----------------------------------------------------------------------===//
 // ExtendedFuseIntoContainingOp
 //===----------------------------------------------------------------------===//
 

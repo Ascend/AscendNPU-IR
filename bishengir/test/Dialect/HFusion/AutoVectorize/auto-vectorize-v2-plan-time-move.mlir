@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true" --remove-redundant-write-and-read-pair -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=true" --remove-redundant-write-and-read-pair -split-input-file | FileCheck %s --check-prefixes=CHECK,SCOPE
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=false" --remove-redundant-write-and-read-pair -split-input-file | FileCheck %s --check-prefixes=CHECK,NOSCOPE --implicit-check-not=scope.scope
 // RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true emit-transform-sequence" -split-input-file | FileCheck %s --check-prefix=CHECK-ORDER
 
 // Test: producer consolidation with forward-slice users.
@@ -37,7 +38,9 @@
 
 // CHECK:         func.func @test_producer_consolidate_to_tail
 // CHECK-COUNT-1:   %[[collapsed:.*]] = tensor.collapse_shape
-// CHECK:           %[[res:.*]]:3 = scf.for
+// SCOPE:           %[[res:.*]]:3 = scope.scope
+// SCOPE:             scf.for
+// NOSCOPE:         %[[res:.*]]:3 = scf.for
 // CHECK-DAG:         %[[p0:.*]] = arith.addf
 // CHECK-DAG:         %[[l0:.*]] = arith.mulf %[[p0]]
 // CHECK-DAG:         %[[p1:.*]] = arith.subf
@@ -54,6 +57,7 @@
 // CHECK-DAG:         %[[inserted_l2:.*]] = tensor.insert_slice %[[write_l2]]
 // CHECK-DAG:         scf.yield %[[inserted_l0]], %[[inserted_l1]], %[[inserted_l2]]
 // CHECK:           {"outlined-loop-target-1"}
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-1"}
 // CHECK-DAG:       %[[e0:.*]] = tensor.expand_shape %[[res]]#0
 // CHECK-DAG:       %[[e1:.*]] = tensor.expand_shape %[[res]]#1
 // CHECK-DAG:       %[[e2:.*]] = tensor.expand_shape %[[res]]#2
@@ -127,15 +131,22 @@ module {
 // CHECK-ORDER: transform.sequence
 
 // CHECK-LABEL: func.func @mcf_producer_fuse_into_later_node
-// CHECK:         %[[producer:.*]]:2 = scf.for
+// SCOPE:         %[[producer:.*]]:2 = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[producer:.*]]:2 = scf.for
 // CHECK:           arith.addf
 // CHECK:           arith.subf
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[other:.*]]:2 = scf.for
-// CHECK:           %[[producer]]#1
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[other:.*]]:2 = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[other:.*]]:2 = scf.for
+// SCOPE:           %[[producer]]#0
+// NOSCOPE:         %[[producer]]#1
 // CHECK:           arith.mulf
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         hivm.hir.sync_block_set
 
 #map = affine_map<(d0) -> (d0)>

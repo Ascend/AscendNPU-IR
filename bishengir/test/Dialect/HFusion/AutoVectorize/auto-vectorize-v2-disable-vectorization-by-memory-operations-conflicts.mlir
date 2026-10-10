@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2 -outline-vector-function -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=true" -outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=false" -outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
 
 // CHECK-LABEL: func.func @fused_recurrent_gated_delta_rule_update_fwd_kernel(%arg0
 // CHECK: bufferization.materialize_in_destination

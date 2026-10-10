@@ -51,6 +51,14 @@ enum class AcceptContext {
 /// Contiguity and order are stable regardless of the planning scheme.
 class FusedNode : public std::enable_shared_from_this<FusedNode> {
   PlanContext &ctx;
+  // `outlined-scope-target-N`, carried by the wrapping scope that
+  // will act as an outline target, more accurate that the target carried
+  // arround the loop.
+  // TODO: Provide scope-based outlining (see #651, 1.2-1.3). At this time it is
+  // used only to check that scope wrapping doesn't alter the semantics.
+  std::string scopeLabel;
+  // `outlined-loop-target-N`, carried by the fused loop; re-matched at apply
+  // time by producer fusion and later outlined by OutlineVectorFunction.
   std::string loopLabel;
   SetVector<Operation *> leaf;
   SetVector<Operation *> producers;
@@ -59,9 +67,11 @@ class FusedNode : public std::enable_shared_from_this<FusedNode> {
   SmallVector<Operation *> opsOrdered;
 
 public:
-  FusedNode(PlanContext &ctx, const std::string &loopLabel)
-      : ctx(ctx), loopLabel(loopLabel) {}
-  const std::string &getLabel() const { return loopLabel; }
+  FusedNode(PlanContext &ctx, const std::string &scopeLabel,
+            const std::string &loopLabel)
+      : ctx(ctx), scopeLabel(scopeLabel), loopLabel(loopLabel) {}
+  const std::string &getScopeLabel() const { return scopeLabel; }
+  const std::string &getLoopLabel() const { return loopLabel; }
 
   size_t leafCnt() const { return leaf.size(); }
   size_t size() const { return leaf.size() + producers.size(); }

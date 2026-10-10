@@ -1121,6 +1121,105 @@ void MergeProducerExtractUsesOp::getEffects(
 }
 
 //===----------------------------------------------------------------------===//
+// NormalizeScopeOp
+//===----------------------------------------------------------------------===//
+
+// Return an existing `tensor.empty` that dominates `target` and is equivalent
+// to `empty`, or null if there is none. A node's reduction tiling creates the
+// scratch empties inside its scope, so several nodes fusing into the same
+// consumer each get their own copy while they live in separate scopes. Reusing
+// an already-materialized empty instead of cloning a duplicate keeps the two
+// reduction loops block-adjacent after the scopes are unpacked, so outlining
+// still groups them into a single vector function.
+static tensor::EmptyOp findDominatingEquivalentEmpty(Operation *target,
+                                                     tensor::EmptyOp empty) {
+  Block *block = target->getBlock();
+  Operation *limit = target;
+  while (block && limit) {
+    for (Operation &candidate :
+         llvm::make_range(block->begin(), limit->getIterator())) {
+      auto other = dyn_cast<tensor::EmptyOp>(&candidate);
+      if (other && OperationEquivalence::isEquivalentTo(
+                       other, empty, OperationEquivalence::IgnoreLocations))
+        return other;
+    }
+    if (isa<func::FuncOp>(limit))
+      break;
+    limit = block->getParentOp();
+    block = limit ? limit->getBlock() : nullptr;
+  }
+  return nullptr;
+}
+
+// The un-scoped pipeline creates a node's scratch tensor.empty at the tiling
+// site and lets LICM pull it out of the enclosing loops. normalize instead
+// materializes it just before the scope, which is still inside those loops, so
+// hoist it the rest of the way to settle where the un-scoped IR leaves it.
+static void hoistOutOfEnclosingLoops(Operation *op, Operation *scope) {
+  Operation *cur = scope->getParentOp();
+  while (cur) {
+    auto loop = dyn_cast<LoopLikeOpInterface>(cur);
+    if (!loop)
+      break;
+    if (!llvm::all_of(op->getOperands(),
+                      [&](Value v) { return loop.isDefinedOutsideOfLoop(v); }))
+      break;
+    Operation *loopOp = loop.getOperation();
+    op->moveBefore(loopOp);
+    cur = loopOp->getParentOp();
+  }
+}
+
+DiagnosedSilenceableFailure
+NormalizeScopeOp::apply(TransformRewriter &rewriter,
+                        TransformResults &transformResults,
+                        TransformState &state) {
+  for (Operation *target : state.getPayloadOps(getTarget())) {
+    if (target->getNumRegions() != 1 || !target->getRegion(0).hasOneBlock())
+      return emitDefiniteFailure()
+             << "requires each target to have exactly one region containing "
+                "exactly one block";
+    Block &block = target->getRegion(0).front();
+    SmallVector<tensor::EmptyOp> empties;
+    for (Operation &op : block.getOperations())
+      if (auto empty = dyn_cast<tensor::EmptyOp>(&op))
+        empties.push_back(empty);
+    // Only the empty is extracted, not the computation of its dynamic sizes, so
+    // every size must already be defined outside the scope. If a size is
+    // computed inside the scope, the empty cannot be moved before it without
+    // referencing a value that does not dominate the extraction point. Warn and
+    // leave that empty in place instead of hoisting it.
+    Region &region = target->getRegion(0);
+    for (tensor::EmptyOp empty : empties) {
+      if (llvm::any_of(empty.getDynamicSizes(), [&](Value size) {
+            return region.isAncestor(size.getParentRegion());
+          })) {
+        empty.emitWarning()
+            << "dynamic size of tensor.empty is defined inside the scope, so "
+               "it is not available before the scope; leaving the empty in "
+               "place instead of hoisting it";
+        continue;
+      }
+      rewriter.setInsertionPoint(target);
+      tensor::EmptyOp newEmpty = findDominatingEquivalentEmpty(target, empty);
+      if (!newEmpty) {
+        newEmpty = cast<tensor::EmptyOp>(rewriter.clone(*empty.getOperation()));
+        hoistOutOfEnclosingLoops(newEmpty, target);
+      }
+      rewriter.replaceAllUsesWith(empty.getResult(), newEmpty.getResult());
+      rewriter.eraseOp(empty);
+    }
+  }
+  return DiagnosedSilenceableFailure::success();
+}
+
+void NormalizeScopeOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  onlyReadsHandle(getTargetMutable(), effects);
+  modifiesPayload(effects);
+}
+
+//===----------------------------------------------------------------------===//
 // ExtendedFuseIntoContainingOp
 //===----------------------------------------------------------------------===//
 
