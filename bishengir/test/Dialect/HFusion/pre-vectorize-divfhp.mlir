@@ -1,5 +1,5 @@
-// RUN: bishengir-opt %s -hfusion-pre-vectorization-fusion | FileCheck %s --check-prefix=DIRECT
-// RUN: bishengir-opt %s --hfusion-normalize-ops="use-regbase=true" \
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 %s -hfusion-pre-vectorization-fusion | FileCheck %s --check-prefix=DIRECT
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 %s --hfusion-normalize-ops \
 // RUN:   -hfusion-pre-vectorization-fusion | FileCheck %s --check-prefix=MOD
 
 // Verify that generalizing an HFusion high-precision division preserves its
