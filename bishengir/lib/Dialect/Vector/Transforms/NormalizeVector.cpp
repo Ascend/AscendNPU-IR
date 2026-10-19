@@ -1715,6 +1715,38 @@ static Value materializeScalarAsVector(PatternRewriter &rewriter, Location loc,
       .getResult(0);
 }
 
+template <typename... OpTypes> struct ScalarToVectorOpList {
+  template <template <typename> class Pattern>
+  static void addPatterns(RewritePatternSet &patterns) {
+    patterns.add<Pattern<OpTypes>...>(patterns.getContext());
+  }
+  static bool contains(Operation *op) { return isa<OpTypes...>(op); }
+};
+
+/// The scalar ops this pass rewrites to vector form
+using UnaryScalarToVectorOps =
+    ScalarToVectorOpList<math::AbsFOp, math::LogOp, math::RoundOp>;
+using BinaryScalarToVectorOps =
+    ScalarToVectorOpList<mathExt::DivFHPOp, arith::AndIOp, arith::XOrIOp,
+                         arith::MulFOp, arith::SubFOp, arith::CmpFOp>;
+
+/// Whether one of this pass' scalar-to-vector patterns also rewrites `op` to
+/// vector form, so that a vector result feeding it needs no cast back to
+/// scalar
+static bool isVectorizable(Operation *op) {
+  if (UnaryScalarToVectorOps::contains(op) ||
+      BinaryScalarToVectorOps::contains(op))
+    return true;
+  // FmaOpScalarToVectorPattern is not a list entry: it only fires when every
+  // operand is f32, so repeat that guard here.
+  if (auto fma = dyn_cast<math::FmaOp>(op)) {
+    auto types = fma.getOperandTypes();
+    return std::all_of(types.begin(), types.end(),
+                       [](Type t) { return t.isF32(); });
+  }
+  return false;
+}
+
 /// Before conversion:
 /// ```mlir
 ///    %17 = arith.cmpf oeq, %arg3, %arg10 : f32
@@ -1743,6 +1775,16 @@ struct BinaryScalarOpToVectorPattern : public OpRewritePattern<BinaryOpType> {
     int numOperands = static_cast<int>(op.getNumOperands());
     if (numOperands != 2)
       return failure();
+    // Reject if any user is neither a broadcast, a conversion cast inserted
+    // by sibling patterns, nor an op this pass will vectorize: the cast-back
+    // we'd emit cannot be folded (its producer is a vector op) and leaks to
+    // LLVM lowering, where the AIC vec backend cannot select it.
+    for (auto user : op->getUsers()) {
+      if (isa<vector::BroadcastOp, UnrealizedConversionCastOp>(user))
+        continue;
+      if (!isVectorizable(user))
+        return failure();
+    }
     Value leftOperand = op.getOperand(0);
     Value rightOperand = op.getOperand(1);
 
@@ -1892,7 +1934,7 @@ struct UnaryScalarOpToVectorPattern : public OpRewritePattern<UnaryOpType> {
       }
       if (isa<UnrealizedConversionCastOp>(user))
         continue;
-      if (!isVectorizableByThisPass(user))
+      if (!isVectorizable(user))
         return failure();
     }
 
@@ -1916,23 +1958,6 @@ struct UnaryScalarOpToVectorPattern : public OpRewritePattern<UnaryOpType> {
       rewriter.replaceOp(op, castOp.getResult(0));
     }
     return success();
-  }
-
-  // Whether `user` is rewritten to vector form by this pass, so the cast-back
-  // feeding it folds. Mirrors the op list in
-  // NormalizeVectorPass::runOnOperation.
-  static bool isVectorizableByThisPass(Operation *user) {
-    if (isa<math::AbsFOp, math::LogOp, math::RoundOp>(user))
-      return true;
-    if (isa<mathExt::DivFHPOp, arith::AndIOp, arith::XOrIOp, arith::MulFOp,
-            arith::SubFOp, arith::CmpFOp>(user))
-      return true;
-    if (auto fma = dyn_cast<math::FmaOp>(user)) {
-      auto types = fma.getOperandTypes();
-      return std::all_of(types.begin(), types.end(),
-                         [](Type t) { return t.isF32(); });
-    }
-    return false;
   }
 
   void copyRoundAttributes(Operation *src, Operation *dst) const {
@@ -2143,19 +2168,14 @@ void NormalizeVectorPass::runOnOperation() {
                ConvertCreateMaskTo1D, ConvertConstantMaskTo1D,
                TruncfScalarToVector, FixBitTypeBroadcastTransferReadPattern>(
       patterns.getContext());
-  if (funcOp->hasAttr(hivm::VectorFunctionAttr::name))
+  if (funcOp->hasAttr(hivm::VectorFunctionAttr::name)) {
+    UnaryScalarToVectorOps::addPatterns<UnaryScalarOpToVectorPattern>(patterns);
+    BinaryScalarToVectorOps::addPatterns<BinaryScalarOpToVectorPattern>(
+        patterns);
     patterns
-        .add<UnaryScalarOpToVectorPattern<math::AbsFOp>,
-             UnaryScalarOpToVectorPattern<math::LogOp>,
-             UnaryScalarOpToVectorPattern<math::RoundOp>,
-             BinaryScalarOpToVectorPattern<mathExt::DivFHPOp>,
-             BinaryScalarOpToVectorPattern<arith::AndIOp>,
-             BinaryScalarOpToVectorPattern<arith::XOrIOp>,
-             BinaryScalarOpToVectorPattern<arith::MulFOp>,
-             BinaryScalarOpToVectorPattern<arith::SubFOp>,
-             BinaryScalarOpToVectorPattern<arith::CmpFOp>,
-             FmaOpScalarToVectorPattern, ScalarChainBroadcastToVectorPattern>(
+        .add<FmaOpScalarToVectorPattern, ScalarChainBroadcastToVectorPattern>(
             patterns.getContext());
+  }
   patterns.add<TransferReadToGatheringLoadPattern>(patterns.getContext());
   vector::ExtractOp::getCanonicalizationPatterns(patterns, ctx);
   vector::ShapeCastOp::getCanonicalizationPatterns(patterns, ctx);
