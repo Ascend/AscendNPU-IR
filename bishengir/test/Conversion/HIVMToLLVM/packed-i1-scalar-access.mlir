@@ -1,4 +1,6 @@
 // RUN: bishengir-opt %s -split-input-file -convert-hivm-to-llvm -canonicalize -cse -reconcile-unrealized-casts | FileCheck %s
+// RUN: sed 's/Ascend950/Ascend910B1/g' %s | bishengir-opt -split-input-file -convert-hivm-to-llvm -canonicalize -cse -reconcile-unrealized-casts | FileCheck %s
+// RUN: sed 's/Ascend950/Ascend910_9362/g' %s | bishengir-opt -split-input-file -convert-hivm-to-llvm -canonicalize -cse -reconcile-unrealized-casts | FileCheck %s
 
 module attributes {hacc.target = #hacc.target<"Ascend950">} {
   // The dynamic descriptor offset and both index/stride products form one bit position.
