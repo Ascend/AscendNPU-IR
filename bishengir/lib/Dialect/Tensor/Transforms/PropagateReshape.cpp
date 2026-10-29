@@ -69,7 +69,6 @@ void PropagateReshapePass::runOnOperation() {
   options.forHIVM = forHIVM;
   options.forRegbased = forRegbased;
   options.skipScope = skipScope;
-  options.maxUnitDimsForPropagation = maxUnitDimsForPropagation;
 
   if (auto coreType = mlir::hivm::queryFuncCoreType(f);
       coreType && *coreType == mlir::hivm::TFuncCoreType::AIC)
@@ -84,6 +83,30 @@ void PropagateReshapePass::runOnOperation() {
   if (options.forRegbased && options.skipScope && hasScopeOperation(f))
     return;
 
+  // Freeze the rank bound at pass entry, before any rewrite happens. Function
+  // signatures and nested block arguments count as well, even when no
+  // operation produces those types.
+  unsigned entryMaxRank = 0;
+  auto recordType = [&](Type type) {
+    if (auto tensor = dyn_cast<RankedTensorType>(type))
+      entryMaxRank =
+          std::max(entryMaxRank, static_cast<unsigned>(tensor.getRank()));
+  };
+  for (Type type : f.getFunctionType().getInputs())
+    recordType(type);
+  for (Type type : f.getFunctionType().getResults())
+    recordType(type);
+  f.walk([&](Operation *op) {
+    for (Type type : op->getOperandTypes())
+      recordType(type);
+    for (Type type : op->getResultTypes())
+      recordType(type);
+    for (Region &region : op->getRegions())
+      for (Block &block : region)
+        for (BlockArgument argument : block.getArguments())
+          recordType(argument.getType());
+  });
+
   RewritePatternSet patterns(context);
   patterns.add<PropagateCollapseDownToI1Cast>(context);
   if (!options.forRegbased)
@@ -92,9 +115,9 @@ void PropagateReshapePass::runOnOperation() {
   tensor::ExpandShapeOp::getCanonicalizationPatterns(patterns, context);
   memref::CollapseShapeOp::getCanonicalizationPatterns(patterns, context);
   memref::ExpandShapeOp::getCanonicalizationPatterns(patterns, context);
-  patterns.add<SwapCollapseExpand>(context, options);
-  patterns.add<PropagateExpandUp>(context, options);
-  patterns.add<PropagateCollapseDown>(context, options);
+  patterns.add<SwapCollapseExpand>(context, options, entryMaxRank);
+  patterns.add<PropagateExpandUp>(context, options, entryMaxRank);
+  patterns.add<PropagateCollapseDown>(context, options, entryMaxRank);
   if (!options.forRegbased)
     patterns.add<memref::SwapMemrefCollapseExpand>(context);
   patterns.add<memref::PropagateMemrefExpandUp>(context, options);

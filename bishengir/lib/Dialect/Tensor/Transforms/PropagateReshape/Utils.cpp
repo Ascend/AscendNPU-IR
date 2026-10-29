@@ -44,11 +44,6 @@ namespace mlir {
 namespace tensor {
 namespace reshape_utils {
 
-bool exceedsUnitDimPropagationLimit(ArrayRef<int64_t> shape,
-                                    unsigned maxUnitDims) {
-  return llvm::count(shape, int64_t{1}) > maxUnitDims;
-}
-
 template <class OpDimTy>
 void updateDimensionalOp(OpDimTy op, PatternRewriter &rewriter,
                          ArrayRef<int64_t> newDimensions) {
@@ -1150,9 +1145,13 @@ void updateHFusionReduceWithIndexDim(
 
 bool isUnitDimReshape(ArrayRef<int64_t> expandedShape,
                       ArrayRef<mlir::ReassociationIndices> reassociation) {
+  if (reassociation.empty())
+    return llvm::all_of(expandedShape, [](int64_t dim) { return dim == 1; });
   for (const auto &group : reassociation) {
     int nonUnitDimCount = 0;
     for (int64_t dimIdx : group) {
+      if (dimIdx < 0 || static_cast<size_t>(dimIdx) >= expandedShape.size())
+        return false;
       if (expandedShape[dimIdx] != 1) {
         nonUnitDimCount++;
       }
@@ -1162,6 +1161,34 @@ bool isUnitDimReshape(ArrayRef<int64_t> expandedShape,
     }
   }
   return true;
+}
+
+bool exceedsEntryRankWithUnitDims(ArrayRef<int64_t> originalShape,
+                                  ArrayRef<int64_t> candidateShape,
+                                  unsigned entryMaxRank) {
+  if (candidateShape.size() <= entryMaxRank ||
+      candidateShape.size() <= originalShape.size())
+    return false;
+  // Match every original coordinate in order; only additional static units
+  // may be skipped. Existing unit coordinates cannot be deleted or moved.
+  size_t oldIndex = 0;
+  for (int64_t size : candidateShape) {
+    if (oldIndex < originalShape.size() && size == originalShape[oldIndex]) {
+      ++oldIndex;
+      continue;
+    }
+    if (size != 1)
+      return false;
+  }
+  return oldIndex == originalShape.size();
+}
+
+bool exceedsEntryRankWithUnitDims(Value original,
+                                  ArrayRef<int64_t> candidateShape,
+                                  unsigned entryMaxRank) {
+  auto type = dyn_cast<RankedTensorType>(original.getType());
+  return type && exceedsEntryRankWithUnitDims(type.getShape(), candidateShape,
+                                              entryMaxRank);
 }
 
 void createTransposedReassoc(

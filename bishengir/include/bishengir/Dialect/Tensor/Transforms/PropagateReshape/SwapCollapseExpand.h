@@ -36,15 +36,17 @@ class SwapCollapseExpand
     : public mlir::OpRewritePattern<tensor::ExpandShapeOp> {
 public:
   explicit SwapCollapseExpand(MLIRContext *context,
-                              PropagateReshapeOptions opts)
+                              PropagateReshapeOptions opts,
+                              unsigned entryMaxRank = ~0u)
       : OpRewritePattern<tensor::ExpandShapeOp>(context, /*benefit=*/1),
-        options(opts) {}
+        options(opts), entryMaxRank(entryMaxRank) {}
 
   LogicalResult matchAndRewrite(tensor::ExpandShapeOp expandOp,
                                 PatternRewriter &rewriter) const override;
 
 private:
   PropagateReshapeOptions options;
+  unsigned entryMaxRank;
 };
 
 } // namespace tensor

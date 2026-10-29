@@ -36,14 +36,16 @@ namespace tensor {
 class PropagateExpandUp : public mlir::OpRewritePattern<tensor::ExpandShapeOp> {
 public:
   explicit PropagateExpandUp(MLIRContext *context,
-                             PropagateReshapeOptions options)
+                             PropagateReshapeOptions options,
+                             unsigned entryMaxRank = ~0u)
       : OpRewritePattern<tensor::ExpandShapeOp>(context, /*benefit=*/1),
-        options(options) {}
+        options(options), entryMaxRank(entryMaxRank) {}
   LogicalResult matchAndRewrite(tensor::ExpandShapeOp expandOp,
                                 PatternRewriter &rewriter) const override;
 
 private:
   PropagateReshapeOptions options;
+  unsigned entryMaxRank;
 };
 
 } // namespace tensor

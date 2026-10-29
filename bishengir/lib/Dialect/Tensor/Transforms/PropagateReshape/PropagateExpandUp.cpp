@@ -26,6 +26,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/PropagatableOp.h"
+#include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/RankGrowthAnalysis.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
@@ -813,13 +814,6 @@ LogicalResult handleReduceLikeOp(tensor::ExpandShapeOp expandOp,
   SmallVector<ReassociationIndices> newReassociation;
   SmallVector<int64_t> newOutputShape; // output: the expanded input of reduce
   SmallVector<int64_t> newDimensions;
-  // On RegBase this rewrite can alternate with collapse propagation and fail
-  // to reach a fixed point. Other pipelines rely on this propagation.
-  if (options.forRegbased && expandOp.getSrcType().getRank() == 0 &&
-      isUnitDimReshape(expandOp.getResultType().getShape(),
-                       reassociationIndices))
-    return failure();
-
   // Step 2: obtains dimensions and reassociations
   auto opResult = cast<OpResult>(expandOp.getSrc());
   auto oldReplaceIndex = opResult.getResultNumber();
@@ -1078,10 +1072,6 @@ LogicalResult handleExtractSliceOp(tensor::ExpandShapeOp expandOp,
                                    const PropagateReshapeOptions &options) {
   auto reassociation = expandOp.getReassociationIndices();
   auto extractSliceOp = dyn_cast<tensor::ExtractSliceOp>(definingOp);
-  // Avoid a RegBase-only rewrite cycle for reshapes that just add unit dims.
-  if (options.forRegbased &&
-      isUnitDimReshape(expandOp.getResultType().getShape(), reassociation))
-    return failure();
   if (!options.forRegbased && extractSliceOp.getDroppedDims().any())
     return failure();
   SmallVector<OpFoldResult> newMixedOffsets;
@@ -1276,17 +1266,175 @@ LogicalResult handleArangeOp(tensor::ExpandShapeOp expandOp,
   return success();
 }
 
+// Pure type planning: do not materialize dynamic sizes or adapters here.
+static bool exceedsProducerEntryRank(tensor::ExpandShapeOp expandOp,
+                                     Operation *producer, unsigned entryMaxRank,
+                                     PatternRewriter &rewriter) {
+  auto outputShape = expandOp.getResultType().getShape();
+  auto reassociation = expandOp.getReassociationIndices();
+  for (Value result : producer->getResults()) {
+    if (isa<scf::ForOp>(producer) && result != expandOp.getSrc())
+      continue;
+    if (exceedsEntryRankWithUnitDims(result, outputShape, entryMaxRank))
+      return true;
+  }
+  if (isa<tensor::ExtractSliceOp, tensor::InsertSliceOp>(producer)) {
+    auto dropped = isa<tensor::ExtractSliceOp>(producer)
+                       ? cast<tensor::ExtractSliceOp>(producer).getDroppedDims()
+                       : cast<tensor::InsertSliceOp>(producer).getDroppedDims();
+    bool isSubview = isa<tensor::ExtractSliceOp>(producer);
+    auto reference =
+        isSubview
+            ? getUndroppedExpandedShape(outputShape, reassociation, dropped)
+            : llvm::to_vector(outputShape);
+    auto plan =
+        getSliceRankGrowthPlan(producer, reassociation, reference, isSubview);
+    if (!plan)
+      return false; // The same slice mapping is unsupported by the rewriter.
+    SmallVector<int64_t> reduced;
+    for (auto [index, group] : llvm::enumerate(plan->fullReassociation))
+      if (!dropped.test(index))
+        for (int64_t dim : group)
+          reduced.push_back(plan->subviewShape[dim]);
+    if (auto slice = dyn_cast<tensor::ExtractSliceOp>(producer))
+      return exceedsEntryRankWithUnitDims(slice.getSource(),
+                                          plan->superviewShape, entryMaxRank);
+    auto slice = cast<tensor::InsertSliceOp>(producer);
+    return exceedsEntryRankWithUnitDims(slice.getSource(), reduced,
+                                        entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(slice.getDest(), plan->superviewShape,
+                                        entryMaxRank);
+  }
+  if (auto concat = dyn_cast<tensor::ConcatOp>(producer)) {
+    PatternRewriter::InsertionGuard guard(rewriter);
+    auto mixedShape = getMixedValues(expandOp.getStaticOutputShape(),
+                                     expandOp.getOutputShape(), rewriter);
+    uint64_t axis = 0;
+    SmallVector<OpFoldResult> expandedShape;
+    SmallVector<OpFoldResult> operandExtents;
+    if (failed(computeExpandConcat(rewriter, concat, reassociation, mixedShape,
+                                   axis, expandedShape, operandExtents)))
+      return false;
+    auto candidate = convertToConstantValues(expandedShape);
+    for (auto [index, operand] : llvm::enumerate(concat.getInputs())) {
+      candidate[axis] = getConstantIntValue(operandExtents[index])
+                            .value_or(ShapedType::kDynamic);
+      if (exceedsEntryRankWithUnitDims(operand, candidate, entryMaxRank))
+        return true;
+    }
+    return false;
+  }
+  if (auto pad = dyn_cast<tensor::PadOp>(producer)) {
+    auto candidate = llvm::to_vector(outputShape);
+    auto oldSourceShape = pad.getSource().getType().getShape();
+    auto low = pad.getStaticLow();
+    auto high = pad.getStaticHigh();
+    for (auto [index, group] : llvm::enumerate(reassociation)) {
+      if (low[index] == 0 && high[index] == 0)
+        continue;
+      int64_t coordinate = group.back();
+      unsigned nonUnits = 0;
+      for (int64_t dim : group)
+        if (outputShape[dim] != 1) {
+          coordinate = dim;
+          ++nonUnits;
+        }
+      if (nonUnits > 1)
+        return false;
+      candidate[coordinate] = oldSourceShape[index];
+    }
+    return exceedsEntryRankWithUnitDims(pad.getSource(), candidate,
+                                        entryMaxRank);
+  }
+  SmallVector<int64_t> inputShape(outputShape.begin(), outputShape.end());
+  SmallVector<ReassociationIndices> inputReassociation;
+  SmallVector<int64_t> newDimensions;
+  bool dimensional = false;
+  if (auto op = dyn_cast<linalg::BroadcastOp>(producer)) {
+    auto dimensions = op.getDimensions();
+    auto bits = createBitVector(op->getResult(0), dimensions);
+    inputShape.clear();
+    obtainUpDimIncReassocs(bits, reassociation, outputShape, dimensions,
+                           inputReassociation, inputShape, newDimensions);
+    dimensional = true;
+  } else if (isa<linalg::ReduceOp, hfusion::ReduceWithIndexOp>(producer)) {
+    SmallVector<int64_t> dimensions;
+    if (auto op = dyn_cast<linalg::ReduceOp>(producer))
+      dimensions = llvm::to_vector(op.getDimensions());
+    else
+      dimensions = llvm::to_vector(
+          cast<hfusion::ReduceWithIndexOp>(producer).getDimensions());
+    Value input =
+        cast<DestinationStyleOpInterface>(producer).getDpsInputs().front();
+    auto bits = createBitVector(input, dimensions);
+    inputShape.clear();
+    obtainUpDimDecReassocs(
+        bits, reassociation, utils::getShape(input.getType()), outputShape,
+        dimensions, inputReassociation, inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<hivm::VBrcOp>(producer)) {
+    auto dimensions = op.getBroadcastDims();
+    auto bits = createBitVector(op->getResult(0), dimensions);
+    inputShape.clear();
+    obtainHIVMUpDimIncReassocs(bits, reassociation, outputShape, dimensions,
+                               inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<hivm::VReduceOp>(producer)) {
+    auto dimensions = op.getReduceDims();
+    Value input = op.getDpsInputs().front();
+    auto bits = createBitVector(input, dimensions);
+    inputShape.clear();
+    obtainHIVMUpDimDecReassocs(bits, reassociation,
+                               utils::getShape(input.getType()), outputShape,
+                               inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<linalg::TransposeOp>(producer)) {
+    SmallVector<int64_t, 4> transposedShape;
+    SmallVector<ReassociationIndices, 4> transposedReassociation;
+    createTransposedReassoc(reassociation, outputShape,
+                            getInversePermutation(op.getPermutation()),
+                            transposedShape, transposedReassociation);
+    return exceedsEntryRankWithUnitDims(op.getDpsInputOperand(0)->get(),
+                                        transposedShape, entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getDpsInitOperand(0)->get(),
+                                        outputShape, entryMaxRank);
+  } else if (auto op = dyn_cast<hfusion::DeinterleaveOp>(producer)) {
+    if (!inputShape.empty() && !ShapedType::isDynamic(inputShape.back()))
+      inputShape.back() *= op.getDeInterLeaveChannelNum();
+  } else if (auto op = dyn_cast<hfusion::InterleaveOp>(producer)) {
+    if (!inputShape.empty() && !ShapedType::isDynamic(inputShape.back()))
+      inputShape.back() /= op.getInterLeaveChannelNums();
+  }
+  if (auto op = dyn_cast<scf::ForOp>(producer)) {
+    auto index = cast<OpResult>(expandOp.getSrc()).getResultNumber();
+    Value yielded =
+        cast<scf::YieldOp>(op.getBody()->getTerminator())->getOperand(index);
+    return exceedsEntryRankWithUnitDims(yielded, outputShape, entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getRegionIterArg(index), outputShape,
+                                        entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getInits()[index], outputShape,
+                                        entryMaxRank);
+  }
+  auto dps = dyn_cast<DestinationStyleOpInterface>(producer);
+  for (OpOperand &operand : producer->getOpOperands()) {
+    auto type = dyn_cast<RankedTensorType>(operand.get().getType());
+    if (!type)
+      continue;
+    auto candidate = dimensional && dps && dps.isDpsInit(&operand)
+                         ? outputShape
+                         : ArrayRef<int64_t>(inputShape);
+    if (dimensional || type.getRank() == expandOp.getSrcType().getRank())
+      if (exceedsEntryRankWithUnitDims(operand.get(), candidate, entryMaxRank))
+        return true;
+  }
+  return false;
+}
+
 } // namespace
 
 LogicalResult
 PropagateExpandUp::matchAndRewrite(tensor::ExpandShapeOp expandOp,
                                    PatternRewriter &rewriter) const {
-  if (options.forRegbased &&
-      exceedsUnitDimPropagationLimit(expandOp.getResultType().getShape(),
-                                     options.maxUnitDimsForPropagation)) {
-    return rewriter.notifyMatchFailure(
-        expandOp, "expanded shape exceeds the unit-dimension threshold");
-  }
   Value source = expandOp.getSrc();
   Operation *definingOp = source.getDefiningOp();
   if (!definingOp)
@@ -1312,6 +1460,10 @@ PropagateExpandUp::matchAndRewrite(tensor::ExpandShapeOp expandOp,
     if (!liftNonUnitExpand)
       return rewriter.notifyMatchFailure(expandOp, "All user of expand is out");
   }
+  if (options.forRegbased &&
+      exceedsProducerEntryRank(expandOp, definingOp, entryMaxRank, rewriter))
+    return rewriter.notifyMatchFailure(
+        expandOp, "unit-only rank growth exceeds pass-entry rank");
   if (isa<bufferization::ToTensorOp>(definingOp)) {
     return handleBufferizationToTensor(expandOp, rewriter, definingOp, options);
   }

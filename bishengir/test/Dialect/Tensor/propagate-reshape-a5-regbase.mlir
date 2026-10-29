@@ -352,16 +352,19 @@ func.func @memref_collapse_mark_shared() -> memref<6xf32> {
 
 // -----
 
-// A5 permits a single collapse user in a nested region. A3 keeps the original
-// region boundary.
+// Entry rank 3 permits moving the collapse through the rank-3 extract_slice;
+// its old-result adapter is no longer independently rejected as a live bridge.
 // A3-LABEL: func.func @collapse_single_cross_region_user(
 // A3: %[[COLLAPSED:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]
 // A3: scf.if
 // A3: tensor.extract_slice %[[COLLAPSED]][0, 0] [1, 4] [1, 1]
 // REGBASE-LABEL: func.func @collapse_single_cross_region_user(
+// REGBASE: %[[SOURCE:.*]] = math.absf %arg0 : tensor<2x3x4xf32>
 // REGBASE: scf.if
-// REGBASE: %[[HIGH:.*]] = tensor.extract_slice %{{.*}}[0, 0, 0] [1, 1, 4] [1, 1, 1]
-// REGBASE: tensor.collapse_shape %[[HIGH]] {{\[\[}}0, 1], [2]
+// REGBASE-NOT: tensor.expand_shape
+// REGBASE: %[[SLICE:.*]] = tensor.extract_slice %[[SOURCE]][0, 0, 0] [1, 1, 4] [1, 1, 1] : tensor<2x3x4xf32> to tensor<1x1x4xf32>
+// REGBASE: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[SLICE]] {{\[\[}}0, 1], [2]] : tensor<1x1x4xf32> into tensor<1x4xf32>
+// REGBASE: scf.yield %[[COLLAPSED]] : tensor<1x4xf32>
 func.func @collapse_single_cross_region_user(
     %arg0: tensor<2x3x4xf32>, %fallback: tensor<1x4xf32>, %condition: i1)
     -> tensor<1x4xf32> {
@@ -380,17 +383,21 @@ func.func @collapse_single_cross_region_user(
 
 // -----
 
-// RegBase propagates both live ReduceWithIndex inputs to expanded rank. The A3
-// operation canonicalizer then keeps equivalent low-rank init/results rather
-// than A5's explicit expand/collapse pairs.
+// Entry rank is 3. Moving the unit-only collapse through this broadcast would
+// produce rank 4 by inserting only a unit dimension, so the narrow policy still
+// preserves the broadcast/reduction ranks (not because result bridges are live).
 // A3-LABEL: func.func @reduce_with_index_live_results(
 // A3: %[[COLLAPSED:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0], [1, 2]
 // A3: hfusion.reduce_with_index
 // A3-SAME: ins(%[[COLLAPSED]], %arg1 : tensor<1x8x4xf32>, tensor<1x8x4xi32>)
 // REGBASE-LABEL: func.func @reduce_with_index_live_results(
-// REGBASE: %[[INDEX:.*]] = tensor.expand_shape %arg1 {{\[\[}}0], [1, 2], [3]]
-// REGBASE: hfusion.reduce_with_index
-// REGBASE-SAME: ins(%{{.*}}, %[[INDEX]] : tensor<1x8x1x4xf32>, tensor<1x8x1x4xi32>)
+// REGBASE-NOT: tensor.expand_shape
+// REGBASE: %[[COLLAPSED:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0], [1, 2]] : tensor<1x8x1xf32> into tensor<1x8xf32>
+// REGBASE: %[[BCAST:.*]] = linalg.broadcast ins(%[[COLLAPSED]] : tensor<1x8xf32>) outs(%{{.*}} : tensor<1x8x4xf32>) dimensions = [2]
+// REGBASE: %[[RESULT:.*]]:2 = hfusion.reduce_with_index
+// REGBASE-SAME: ins(%[[BCAST]], %arg1 : tensor<1x8x4xf32>, tensor<1x8x4xi32>)
+// REGBASE-SAME: outs(%{{.*}}, %{{.*}} : tensor<1x4xf32>, tensor<1x4xi32>) dimensions = [1]
+// REGBASE: return %[[RESULT]]#0, %[[RESULT]]#1 : tensor<1x4xf32>, tensor<1x4xi32>
 func.func @reduce_with_index_live_results(
     %arg0: tensor<1x8x1xf32>, %arg1: tensor<1x8x4xi32>)
     -> (tensor<1x4xf32>, tensor<1x4xi32>) {

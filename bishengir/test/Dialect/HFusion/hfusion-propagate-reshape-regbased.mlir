@@ -227,8 +227,13 @@ func.func @collapse_arg_reduce(%arg0: tensor<2x3x4x5x6x7x8x9x10xf32>) -> tensor<
 // CHECK-SAME: memref<?xi8> to memref<1x32x1x1xi8, strided<[32, 256, 1, 1], offset: ?>>
 // CHECK: memref.reinterpret_cast
 // CHECK-SAME: memref<?xi8> to memref<1x32x1x1xi8, strided<[32, 256, 1, 1], offset: ?>>
-// CHECK: memref.reinterpret_cast
+// Entry tensor rank 4 permits expanding the non-trigger destination to rank 4;
+// a live adapter alone no longer stops propagation. Check the preserved stride.
+// CHECK: %[[INTERLEAVED:.*]] = hfusion.interleave
+// CHECK-NOT: tensor.collapse_shape
+// CHECK: %[[DEST:.*]] = memref.reinterpret_cast
 // CHECK-SAME: memref<?xi8> to memref<1x32x1x2xi8, strided<[64, 512, 2, 1], offset: ?>>
+// CHECK: bufferization.materialize_in_destination %[[INTERLEAVED]] in writable %[[DEST]]
 
 func.func @reinterpret_cast_with_stride(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sync_block_lock>}, %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}, %arg2: memref<?xi8> {tt.divisibility = 16 : i32, tt.tensor_kind = 1 : i32}, %arg3: memref<?xi8> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg4: memref<?xi8> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg5: i32, %arg6: i32, %arg7: i32, %arg8: i32, %arg9: i32, %arg10: i32) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
   %c512 = arith.constant 512 : index
@@ -321,9 +326,15 @@ func.func @if_fill_kernel(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sy
 
 // -----
 
+// The real input split may exceed entry rank 4, but lifting the later unit-only
+// result expand through reduce would add further unit axes above that cap.
+// Keep the reduction/annotation result low-rank and expand only its consumer.
 // CHECK-LABEL: @saturate(
-// CHECK: annotation.mark
-// CHECK-SAME: tensor<24x32x1x1xf32>
+// CHECK: %[[REDUCED:.*]] = linalg.reduce
+// CHECK-SAME: outs(%{{.*}} : tensor<24x32xf32>) dimensions = [2, 3, 4]
+// CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[REDUCED]] {{\[\[}}0], [1, 2, 3]] output_shape [24, 32, 1, 1]
+// CHECK: annotation.mark %[[REDUCED]] {overflow_mode = "saturate"} : tensor<24x32xf32>
+// CHECK: math.absf %[[EXPANDED]] : tensor<24x32x1x1xf32>
 module {
   func.func @saturate(%arg0: tensor<24x128x256x192xbf16>) -> tensor<24x32x1x1xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %0 = tensor.empty() : tensor<24x128x256x192xf32>
