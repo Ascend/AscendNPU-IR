@@ -22,11 +22,15 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/SymbolTable.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 #include <cassert>
@@ -46,7 +50,11 @@ struct InferSimtVFMemEffectPass
     : public impl::InferSimtVFMemEffectBase<InferSimtVFMemEffectPass> {
   void runOnOperation() override;
 
-  void inferFuncArgMemEffect(func::FuncOp funcOp);
+  LogicalResult inferFuncArgMemEffect(func::FuncOp funcOp);
+
+  LogicalResult handleTritonPointer(Operation *memOp, Value ptr,
+                                    func::FuncOp funcOp,
+                                    hivm::MemoryEffect memEffect);
 
   void setFuncArgMemEffect(func::FuncOp funcOp, Value blockArg,
                            hivm::MemoryEffect memEffect);
@@ -109,8 +117,86 @@ void InferSimtVFMemEffectPass::handleMemOp(OpTy op, func::FuncOp funcOp,
   setFuncArgMemEffect(funcOp, blockArg, memEffect);
 }
 
-void InferSimtVFMemEffectPass::inferFuncArgMemEffect(func::FuncOp funcOp) {
-  funcOp->walk([this, &funcOp](Operation *op) {
+LogicalResult
+InferSimtVFMemEffectPass::handleTritonPointer(Operation *memOp, Value ptr,
+                                              func::FuncOp funcOp,
+                                              hivm::MemoryEffect memEffect) {
+  SmallVector<Value> worklist{ptr};
+  DenseSet<Value> visited;
+  while (!worklist.empty()) {
+    Value value = worklist.pop_back_val();
+    if (!visited.insert(value).second)
+      continue;
+
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (isa<BaseMemRefType>(arg.getType())) {
+        setFuncArgMemEffect(funcOp, arg, memEffect);
+        continue;
+      }
+
+      if (auto forOp = dyn_cast<scf::ForOp>(arg.getOwner()->getParentOp())) {
+        if (auto *init = forOp.getTiedLoopInit(arg)) {
+          // Follow both zero-trip and backedge sources. The visited set breaks
+          // recurrences such as yield(addptr(iter_arg, offset)).
+          worklist.push_back(init->get());
+          worklist.push_back(forOp.getTiedLoopYieldedValue(arg)->get());
+          continue;
+        }
+      }
+      return memOp->emitError(
+          "cannot trace Triton pointer to SIMT VF memory arguments");
+    }
+
+    // Trace only the pointer operand. Indices, masks and stored values may
+    // depend on other buffers, but do not identify this access's destination.
+    Operation *producer = value.getDefiningOp();
+    if (auto forOp = dyn_cast<scf::ForOp>(producer)) {
+      worklist.push_back(forOp.getTiedLoopRegionIterArg(cast<OpResult>(value)));
+    } else if (auto addPtr = dyn_cast<triton::AddPtrOp>(producer)) {
+      worklist.push_back(addPtr.getPtr());
+    } else if (auto splat = dyn_cast<triton::SplatOp>(producer)) {
+      worklist.push_back(splat.getSrc());
+    } else if (auto broadcast = dyn_cast<triton::BroadcastOp>(producer)) {
+      worklist.push_back(broadcast.getSrc());
+    } else if (auto expand = dyn_cast<triton::ExpandDimsOp>(producer)) {
+      worklist.push_back(expand.getSrc());
+    } else if (auto select = dyn_cast<arith::SelectOp>(producer)) {
+      worklist.push_back(select.getTrueValue());
+      worklist.push_back(select.getFalseValue());
+    } else if (auto cast = dyn_cast<UnrealizedConversionCastOp>(producer);
+               cast && cast.getInputs().size() == 1 &&
+               cast.getOutputs().size() == 1 &&
+               isa<BaseMemRefType>(cast.getInputs().front().getType())) {
+      worklist.push_back(cast.getInputs().front());
+    } else {
+      return memOp->emitError(
+          "cannot trace Triton pointer to SIMT VF memory arguments");
+    }
+  }
+  return success();
+}
+
+LogicalResult
+InferSimtVFMemEffectPass::inferFuncArgMemEffect(func::FuncOp funcOp) {
+  WalkResult result = funcOp->walk([this,
+                                    &funcOp](Operation *op) -> WalkResult {
+    if (auto load = dyn_cast<triton::LoadOp>(op)) {
+      if (failed(handleTritonPointer(op, load.getPtr(), funcOp,
+                                     hivm::MemoryEffect::READ)))
+        return WalkResult::interrupt();
+    } else if (auto store = dyn_cast<triton::StoreOp>(op)) {
+      if (failed(handleTritonPointer(op, store.getPtr(), funcOp,
+                                     hivm::MemoryEffect::WRITE)))
+        return WalkResult::interrupt();
+    } else if (auto atomic = dyn_cast<triton::AtomicRMWOp>(op)) {
+      if (failed(handleTritonPointer(op, atomic.getPtr(), funcOp,
+                                     hivm::MemoryEffect::READ_WRITE)))
+        return WalkResult::interrupt();
+    } else if (auto atomic = dyn_cast<triton::AtomicCASOp>(op)) {
+      if (failed(handleTritonPointer(op, atomic.getPtr(), funcOp,
+                                     hivm::MemoryEffect::READ_WRITE)))
+        return WalkResult::interrupt();
+    }
     if (auto loadOp = llvm::dyn_cast<hivm::LoadOp>(op)) {
       handleMemOp(
           loadOp, funcOp, [](hivm::LoadOp op) { return op.getSrc(); },
@@ -151,9 +237,10 @@ void InferSimtVFMemEffectPass::inferFuncArgMemEffect(func::FuncOp funcOp) {
           [](hivm::LocalStoreOp op) { return op.getAddr(); },
           hivm::MemoryEffect::WRITE);
     }
+    return WalkResult::advance();
   });
+  return failure(result.wasInterrupted());
 }
-
 
 void InferSimtVFMemEffectPass::markReadOnlyInputToMemrefs(Operation &mod) const {
   // A `bufferization.to_memref` created to feed a value into a SIMT-VF scope is
@@ -224,12 +311,13 @@ void InferSimtVFMemEffectPass::markWritableOutputToTensors(Operation &mod) const
 
 void InferSimtVFMemEffectPass::runOnOperation() {
   auto mod = getOperation();
-  mod->walk([this](func::FuncOp funcOp) {
-    if (!util::isSIMTVF(funcOp)) {
-      return;
-    }
-    inferFuncArgMemEffect(funcOp);
+  WalkResult result = mod->walk([this](func::FuncOp funcOp) -> WalkResult {
+    if (util::isSIMTVF(funcOp) && failed(inferFuncArgMemEffect(funcOp)))
+      return WalkResult::interrupt();
+    return WalkResult::advance();
   });
+  if (result.wasInterrupted())
+    return signalPassFailure();
   // All SIMT-VF callee arg effects are now inferred. Propagate them onto the
   // caller-side materializations: read-only inputs and writable outputs.
   markReadOnlyInputToMemrefs(*mod);

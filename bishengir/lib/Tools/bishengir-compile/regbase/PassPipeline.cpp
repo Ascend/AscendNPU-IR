@@ -187,8 +187,8 @@ void setupHIVMPipelineOptions(hivm::HIVMPipelineOptions &hivmPipelineOptions,
   }
 }
 
-void buildAffinityPipeline(OpPassManager &pm,
-                           const BiShengIRCompileMainConfig &config) {
+void buildAffinitySplitPipeline(OpPassManager &pm,
+                                const BiShengIRCompileMainConfig &config) {
   // Prepare and normalize the input IR for subsequent affinity passes.
   pm.addPass(
       hacc::createAppendDeviceSpecPass(hacc::AppendTargetDeviceSpecOptions{
@@ -210,6 +210,13 @@ void buildAffinityPipeline(OpPassManager &pm,
   outlineScopeOptions.outlineMarkedScopesOnly = true;
   pm.addPass(scope::createOutlineScopePass(outlineScopeOptions));
 
+  pm.addPass(hivm::createInferSimtVFMemEffectPass());
+  pm.addPass(hivm::createInferSimtVFMemScopeHintPass());
+  pm.addPass(hivm::createSplitSimtModulePass());
+}
+
+void buildAffinityPipeline(OpPassManager &pm,
+                           const BiShengIRCompileMainConfig &config) {
   // Resolve scalar ownership before inlining erases the MIX task scopes.
   // Kernel splitting uses these annotations with or without automatic sync.
   MarkRealCoreTypeOptions markOptions;
@@ -428,7 +435,10 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   if (config.getPureSimt() && config.getUseDPX()) {
     auto tritonGridDim = config.getSimtTritonGrid();
     bishengir::AdaptGPUKernelOptions options;
-    options.isSimdSimtMixCompile = config.getEnableSimdSimtMixCompile();
+    // Ordinary mixed VFs retain their own coordinate decomposition. TLA
+    // preserves logical program-ID queries and decodes them in the wrapper.
+    options.passRawProgramId =
+        config.getEnableSimdSimtMixCompile() && !config.getEnableTlaMode();
     if (!tritonGridDim.empty()) {
       options.gridDimX = static_cast<int>(tritonGridDim[0]);
       options.useGridFlag = true;
@@ -548,6 +558,14 @@ void setupLowerTritonPipelineOptions(
 #if BISHENGIR_ENABLE_TRITON_COMPILE
   options.protonGPUCompileConfig = getProtonGPUCompileConfig();
 #endif
+
+  if (config.getEnableTlaMode()) {
+    // Affinity programs already specify their program loops and tile sizes.
+    options.enableSIMTAutoBlockify = false;
+    options.superBlockFactor = 1;
+    options.superBlockBarrier = false;
+    options.requireZeroSharedMemory = true;
+  }
 }
 
 void buildRequestLayoutInputPipeline(OpPassManager &pm,

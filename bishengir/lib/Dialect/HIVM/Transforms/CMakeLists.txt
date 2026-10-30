@@ -217,6 +217,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   LINK_LIBS PUBLIC
   BiShengIRArithTransforms
   BiShengIRVectorTransforms
+  TritonIR
   MLIRAffineDialect
   MLIRAffineTransforms
   MLIRAnalysis

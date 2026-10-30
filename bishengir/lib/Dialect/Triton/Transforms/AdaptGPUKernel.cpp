@@ -202,18 +202,16 @@ struct AdaptGPUKernelPass
     Value px;
     Value py;
     Value pz;
-    if (isSimdSimtMixCompile) {
-      // In the SIMD-SIMT mixed path, HIVMToTriton lowers the one-dimensional
-      // HIVM block id to tt.get_program_id x and the VF body performs the
-      // logical 1D -> 3D decomposition itself.  Pass the raw linear NPU block
-      // id as program_id x so the decomposition only happens once.
+    if (passRawProgramId) {
+      // A VF with its own 1D-to-3D decomposition needs the raw linear ID.
+      // HIVMToTriton uses program ID x for this root in ordinary mixed mode.
       px = newIdx;
       py = builder.create<LLVM::ConstantOp>(loc, int64Ty,
                                             builder.getI64IntegerAttr(0));
       pz = builder.create<LLVM::ConstantOp>(loc, int64Ty,
                                             builder.getI64IntegerAttr(0));
     } else {
-      // get grid x,y,z from linear grid id using x
+      // TLA and pure-SIMT VFs consume logical program coordinates.
       // px = pid % Gx
       // tmp = pid / Gx
       // py = tmp % Gy

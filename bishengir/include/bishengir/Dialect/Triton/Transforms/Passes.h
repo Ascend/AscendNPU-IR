@@ -38,6 +38,9 @@ namespace triton {
 /// is unsupported in a way that will not be resolved by the triton pipeline
 std::unique_ptr<mlir::Pass> createCatchUnsupportedKernelsPass();
 
+/// Reject missing or nonzero actual shared-memory size in affinity SIMT VFs.
+std::unique_ptr<mlir::Pass> createVerifyNoImplicitSharedMemoryPass();
+
 /// Creates a pass that converts tensors with non power of 2 dimensions
 /// into tensors with power of 2 dimensions
 std::unique_ptr<mlir::Pass> createConvertNonPowerTwoTensorsPass();

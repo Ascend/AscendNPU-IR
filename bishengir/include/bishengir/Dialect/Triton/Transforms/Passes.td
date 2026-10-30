@@ -26,6 +26,16 @@ def CatchUnsupportedKernels : Pass<"catch-unsupported-kernels", "mlir::triton::F
   let dependentDialects = [];
 }
 
+def VerifyNoImplicitSharedMemory
+    : Pass<"verify-no-implicit-shared-memory", "mlir::ModuleOp"> {
+  let summary = "Reject implicit shared memory in affinity SIMT modules";
+  let constructor = "bishengir::triton::createVerifyNoImplicitSharedMemoryPass()";
+  let description = [{
+    Check the actual ttg.shared size after SIMT shared-memory allocation.
+    Affinity tile-level SIMT VFs require it to be present and equal to zero.
+  }];
+}
+
 def ConvertNonPowerTwoTensors
   : Pass<"convert-non-power-two-tensors", "mlir::triton::FuncOp"> {
   let summary = "Converts tensors with dimension sizes that are not powers of 2 into tensors with powers of 2";
@@ -517,8 +527,8 @@ def AdaptGPUKernel : Pass<"adapt-gpu-kernel", "mlir::ModuleOp"> {
     Option<"gridDimY", "dim-y", "int", "1", "Grid dimension for y axis">,
     Option<"gridDimZ", "dim-z", "int", "1", "Grid dimension for z axis">,
     Option<"useGridFlag", "use-grid-flag", "bool", "false", "Override the argument dim x,y,z with the dim given by flag">,
-    Option<"isSimdSimtMixCompile", "is-simd-simt-mix-compile", "bool", "false",
-           "Whether the SIMT kernel is lowered from the SIMD-SIMT mixed pipeline">
+    Option<"passRawProgramId", "pass-raw-program-id", "bool", "false",
+           "Pass the raw linear block ID as program ID x and zero as y/z; the VF must decode logical coordinates">
   ];
 }
 

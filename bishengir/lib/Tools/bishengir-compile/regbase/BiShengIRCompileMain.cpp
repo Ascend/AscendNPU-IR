@@ -553,8 +553,21 @@ static bool runHIRPipelines(ModuleOp module,
 
 static bool runAffinityPipelines(ModuleOp affinityModule,
                                  BiShengIRCompileMainConfig &config) {
-  return runModulePipeline(affinityModule, regbase::buildAffinityPipeline,
-                           config, "AffinityHIR");
+  // Fast division introduces implicit shared storage. Keep the TTIR,
+  // backend-tail and HIVMC configurations consistent for affinity programs.
+  config.setEnableSIMTFastDiv(false);
+
+  if (!runModulePipeline(affinityModule, regbase::buildAffinitySplitPipeline,
+                         config, "AffinitySplit"))
+    return false;
+
+  auto [mainMod, simtMods] = getMixedModules(affinityModule);
+  if (!runModulePipelines(simtMods, regbase::buildBiShengTTIRPipeline, config,
+                          "AffinitySIMT"))
+    return false;
+
+  return runModulePipeline(mainMod, regbase::buildAffinityPipeline, config,
+                           "AffinityHIR");
 }
 
 LogicalResult handleSaveTemps(ModuleOp module,

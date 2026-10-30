@@ -226,9 +226,9 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   canonicalizerOptions.enableExtendedPattern = true;
   pm.nest<func::FuncOp>().addPass(
       createCanonicalizerPass(canonicalizerOptions));
-  // Convert tt.load/tt.store with ptr<6> to ttg.local_load/local_store.
-  // Runs post-CDITL on purpose: see comment above.
-  pm.addPass(bishengir::triton::createLowerDotBuffersAndSharedMemPass());
+  // Affinity VFs lower explicit UB accesses directly as pointers.
+  if (!options.requireZeroSharedMemory)
+    pm.addPass(bishengir::triton::createLowerDotBuffersAndSharedMemPass());
   if (options.enableSIMTFastDiv && options.useDPX)
     pm.addNestedPass<mlir::triton::FuncOp>(
         bishengir::triton::createSIMTFastDivPass());
@@ -257,6 +257,8 @@ void buildLowerTritonPipeline(OpPassManager &pm,
       options.protonGPUCompileConfig.clockExtension));
   pm.addPass(createCSEPass());
   pm.addPass(mlir::triton::proton::gpu::createAllocateProtonSharedMemoryPass());
+  if (options.requireZeroSharedMemory)
+    pm.addPass(bishengir::triton::createVerifyNoImplicitSharedMemoryPass());
   mlir::triton::ConvertTritonAscendGPUToLLVMOptions convertOptions;
   convertOptions.enableCGroupingDotTileLowering =
       options.enableCGroupingDotTileLowering;
