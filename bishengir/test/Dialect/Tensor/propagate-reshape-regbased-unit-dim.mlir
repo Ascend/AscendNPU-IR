@@ -57,11 +57,13 @@ func.func @extract_slice_unit_expand(
 // DEFAULT: %[[INSERTED:.*]] = tensor.insert_slice {{.*}} into %[[EXPANDED_DEST]][1, 0] [2, 1] [1, 1]
 // DEFAULT: tensor.collapse_shape %[[INSERTED]] {{\[\[}}0, 1]]
 // REGBASE-LABEL: func.func @collapse_unit_insert_slice(
-// Entry rank 2 allows destination expansion and moving the collapse below insert.
-// REGBASE: %[[EXPANDED_DEST:.*]] = tensor.expand_shape %arg2 {{\[\[}}0, 1]] output_shape [4, 1]
-// REGBASE: %[[INSERTED:.*]] = tensor.insert_slice {{.*}} into %[[EXPANDED_DEST]][1, 0] [2, 1] [1, 1]
-// REGBASE: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[INSERTED]] {{\[\[}}0, 1]]
-// REGBASE: return %[[COLLAPSED]] : tensor<4xi32>
+// RegBase does not lift a collapse that only drops unit dimensions into
+// insert_slice: the expanded source would be rank-preserving, so the rewrite
+// recreates the matched collapse and never reaches a fixed point (issue #527).
+// REGBASE: %[[COPIED:.*]] = linalg.copy ins(%arg0 : tensor<2x1xi32>) outs(%arg1 : tensor<2x1xi32>) -> tensor<2x1xi32>
+// REGBASE: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[COPIED]] {{\[\[}}0, 1]] : tensor<2x1xi32> into tensor<2xi32>
+// REGBASE: %[[INSERTED:.*]] = tensor.insert_slice %[[COLLAPSED]] into %arg2[1] [2] [1] : tensor<2xi32> into tensor<4xi32>
+// REGBASE: return %[[INSERTED]] : tensor<4xi32>
 func.func @collapse_unit_insert_slice(
     %src: tensor<2x1xi32>, %init: tensor<2x1xi32>,
     %dest: tensor<4xi32>) -> tensor<4xi32> {

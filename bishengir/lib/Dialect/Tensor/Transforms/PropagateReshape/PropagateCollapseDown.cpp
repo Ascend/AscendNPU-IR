@@ -1102,6 +1102,11 @@ LogicalResult handleInsertSliceOp(tensor::CollapseShapeOp collapseOp,
     return failure();
   auto expandedShape =
       getMixedSizesOrOutputShape(rewriter, collapseOp.getSrc());
+  // On RegBase, propagating a collapse that only removes unit dimensions can
+  // alternate with expand propagation and fail to reach a fixed point.
+  if (options.forRegbased &&
+      isUnitDimReshape(convertToConstantValues(expandedShape), reassociation))
+    return failure();
 
   SmallVector<OpFoldResult> newMixedOffsets;
   SmallVector<OpFoldResult> newMixedSizes;
