@@ -87,7 +87,7 @@ void PropagateReshapePass::runOnOperation() {
   // signatures and nested block arguments count as well, even when no
   // operation produces those types.
   unsigned entryMaxRank = 0;
-  auto recordType = [&](Type type) {
+  auto recordType = [&entryMaxRank](Type type) {
     if (auto tensor = dyn_cast<RankedTensorType>(type))
       entryMaxRank =
           std::max(entryMaxRank, static_cast<unsigned>(tensor.getRank()));
