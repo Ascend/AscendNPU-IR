@@ -115,17 +115,17 @@ def PropagateReshape : Pass<"propagate-reshape", "func::FuncOp"> {
 
     The pass then replaces all occurrences of the original %reshape with %a.
   }];
-  let options = [
-      Option<"forHIVM", "for-hivm", "bool",
-             /*default=*/"false",
-             "Do propagate reshape for HIVM, which has special behavior">,
-      Option<"forRegbased", "for-regbased", "bool",
-             /*default=*/"false",
-             "Do propagate reshape for register based, which has special behavior">,
-      Option<"skipScope", "skip-scope", "bool",
-             /*default=*/"true",
-             "Skip this pass when the function contains scope operations">
-  ];
+  let options =
+      [Option<"forHIVM", "for-hivm", "bool",
+              /*default=*/"false",
+              "Do propagate reshape for HIVM, which has special behavior">,
+       Option<"forRegbased", "for-regbased", "bool",
+              /*default=*/"false",
+              "Do propagate reshape for register based, which has special "
+              "behavior">,
+       Option<"skipScope", "skip-scope", "bool",
+              /*default=*/"true",
+              "Skip this pass when the function contains scope operations">];
   let constructor = "mlir::tensor::createPropagateReshapePass()";
   let dependentDialects = [
     "mlir::func::FuncDialect",

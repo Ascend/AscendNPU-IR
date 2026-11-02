@@ -1407,12 +1407,12 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
   // These handlers expand all tensor operands. Expanding the triggering
   // collapse is an inverse pair and folds away; another operand really needs
   // a new type adapter.
-  bool expandsOperands =
-      dimensional || hivmDimensional || isMarkedAsElementwiseOp(userOp) ||
-      mlir::hivm::detail::isElemwiseNaryOpImpl(userOp) ||
-      isa<hivm::CopyOp, hivm::StoreOp, hivm::LoadOp, hivm::BitcastOp,
-          hivm::VBrcOp, hivm::VReduceOp, hfusion::InterleaveOp,
-          hfusion::MulExtOp>(userOp);
+  bool expandsOperands = dimensional || hivmDimensional ||
+                         isMarkedAsElementwiseOp(userOp) ||
+                         mlir::hivm::detail::isElemwiseNaryOpImpl(userOp) ||
+                         isa<hivm::CopyOp, hivm::StoreOp, hivm::LoadOp,
+                             hivm::BitcastOp, hivm::VBrcOp, hivm::VReduceOp,
+                             hfusion::InterleaveOp, hfusion::MulExtOp>(userOp);
   if (expandsOperands) {
     auto dps = dyn_cast<DestinationStyleOpInterface>(userOp);
     for (OpOperand &operand : userOp->getOpOperands()) {
