@@ -23,6 +23,7 @@
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
+#include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/RankGrowthAnalysis.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Tensor/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -469,75 +470,6 @@ getExtendHyperrectangleFromArray(int64_t superviewShape, int64_t offset,
                                  : std::nullopt;
 }
 
-static bool adjustSubviewExpansion(int64_t totalSrc, int64_t innermostStride,
-                                   int64_t operandStride,
-                                   SmallVector<int64_t> &resultShape,
-                                   SmallVector<int64_t> &srcShape) {
-
-  int64_t k = (int64_t)resultShape.size();
-  if (k == 0)
-    return false;
-
-  // Step 1: Calculate the number of elements spanned by a unit increment along
-  // dimension i
-  SmallVector<int64_t> inner(k);
-  inner[k - 1] = 1;
-  for (int i = k - 2; i >= 0; --i) {
-    if (resultShape[i + 1] <= 0)
-      return false;
-    inner[i] = inner[i + 1] * resultShape[i + 1];
-  }
-
-  // Step 2: Calculate subview result strides
-  SmallVector<int64_t> resStrides(k);
-  for (int i = 0; i < k; ++i) {
-    resStrides[i] = operandStride * innermostStride * inner[i];
-  }
-
-  // Step 3: Calculate subview operand strides: [1, 1, ..., T]
-  SmallVector<int64_t> subStrides(k, 1);
-  subStrides[k - 1] = operandStride;
-
-  // Step 4: Calculate srcMemref strides
-  SmallVector<int64_t> srcStrides(k);
-  for (int i = 0; i < k; ++i) {
-    if (resStrides[i] % subStrides[i] != 0)
-      return false;
-    srcStrides[i] = resStrides[i] / subStrides[i];
-  }
-
-  if (srcStrides[k - 1] != innermostStride)
-    return false;
-
-  // Step 5: Calculate dimensions from last to first.
-  srcShape.resize(k);
-  srcShape[k - 1] = -1;
-  for (int i = k - 2; i >= 0; --i) {
-    if (srcStrides[i + 1] == 0 || srcStrides[i] % srcStrides[i + 1] != 0) {
-      return false;
-    }
-    srcShape[i + 1] = srcStrides[i] / srcStrides[i + 1];
-  }
-  int64_t runningProduct = 1;
-  for (int i = 1; i < k; ++i) {
-    if (srcShape[i] <= 0)
-      return false;
-    runningProduct *= srcShape[i];
-  }
-
-  if (runningProduct == 0 || totalSrc % runningProduct != 0) {
-    return false;
-  }
-  srcShape[0] = totalSrc / runningProduct;
-
-  // Verify result
-  int64_t total = std::accumulate(srcShape.begin(), srcShape.end(), 1LL,
-                                  std::multiplies<int64_t>());
-  if (total != totalSrc)
-    return false;
-  return true;
-}
-
 static std::optional<SmallVector<int64_t>>
 getConstantStrides(MemRefType memrefType) {
   SmallVector<int64_t> strides;
@@ -828,9 +760,9 @@ checkHyperRectangle(PatternRewriter &rewriter,
       return failure();
     }
     // Compute totalSize and check if all dimensions are static
-    bool adjusted =
-        adjustSubviewExpansion(superviewShape, laststride, staticStride.value(),
-                               resSlicedRef, srcSlicedRef);
+    bool adjusted = rank_growth_detail::adjustSubviewExpansion(
+        superviewShape, laststride, staticStride.value(), resSlicedRef,
+        srcSlicedRef);
     if (!adjusted) {
       LDBG("[failed] Hyperrectangle case can't be adjusted");
       return failure();
