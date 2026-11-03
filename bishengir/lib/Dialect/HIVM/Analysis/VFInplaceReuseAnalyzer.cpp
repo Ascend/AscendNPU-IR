@@ -270,6 +270,7 @@ bool isNoWideningWrite(vector::TransferReadOp read,
 // 4. `read` op must precedes `write` op
 // 5. `read` op should have same subview iterations as `write` op
 // 6. `write` element width should not be wider than `read` element width
+// 7. parameter layouts (strides and offset) must match
 void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
   ReadMapT arg2reads;
   WriteMapT arg2writes;
@@ -294,7 +295,8 @@ void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
           auto readArg = getReadArg(read, arg2reads);
           if (!readArg.has_value() || !onlyReadOnce(readArg.value()) ||
               !isNoWideningWrite(read, write) ||
-              !hasSameIteration(read, write)) {
+              !hasSameIteration(read, write) ||
+              !util::haveSameInplaceLayout(ba, readArg.value())) {
             return;
           }
           reusableReadArgs.insert(readArg.value());

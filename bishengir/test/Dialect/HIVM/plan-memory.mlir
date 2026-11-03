@@ -3139,3 +3139,143 @@ module {
     return
   }
 }
+
+// -----
+
+// The vadd operands have the same shape. The gen alloc is larger than the
+// killed alloc, so eager inplace refuses the pair. Their lifetimes only
+// touch on the vadd, which IsReuseHIVMOp accepts, so multi-spec shares the
+// address. Without that the sum does not fit in UB.
+// CHECK-LABEL: func.func @plan_memory_hivm_overlap_only_on_vadd
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i64
+// CHECK: hivm.hir.pointer_cast(%[[C0]]) : memref<16384xf32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[C0]]) : memref<40000xf32, #hivm.address_space<ub>>
+// CHECK-REORDER-LABEL: func.func @plan_memory_hivm_overlap_only_on_vadd
+// CHECK-REORDER-DAG: %[[REORDER_C0:.*]] = arith.constant 0 : i64
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_C0]]) : memref<16384xf32, #hivm.address_space<ub>>
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_C0]]) : memref<40000xf32, #hivm.address_space<ub>>
+func.func @plan_memory_hivm_overlap_only_on_vadd(
+    %src: memref<16384xf32, #hivm.address_space<gm>>,
+    %dst: memref<40000xf32, #hivm.address_space<gm>>) {
+  %kill = memref.alloc() : memref<16384xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<16384xf32, #hivm.address_space<gm>>)
+               outs(%kill : memref<16384xf32, #hivm.address_space<ub>>)
+  %gen = memref.alloc() : memref<40000xf32, #hivm.address_space<ub>>
+  %gen_v = memref.subview %gen[0] [16384] [1]
+      : memref<40000xf32, #hivm.address_space<ub>>
+      to memref<16384xf32, strided<[1]>, #hivm.address_space<ub>>
+  hivm.hir.vadd ins(%kill, %kill : memref<16384xf32, #hivm.address_space<ub>>,
+                    memref<16384xf32, #hivm.address_space<ub>>)
+                outs(%gen_v : memref<16384xf32, strided<[1]>, #hivm.address_space<ub>>)
+  hivm.hir.store ins(%gen : memref<40000xf32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<40000xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Widening cast is not accepted by IsReuseHIVMOp. The same point overlap
+// stays a lifetime conflict and the plan overflows.
+// expected-error@below {{ub overflow}}
+func.func @plan_memory_hivm_overlap_not_inplace(
+    %src: memref<40000xf16, #hivm.address_space<gm>>,
+    %dst: memref<40000xf32, #hivm.address_space<gm>>) {
+  %kill = memref.alloc() : memref<40000xf16, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<40000xf16, #hivm.address_space<gm>>)
+               outs(%kill : memref<40000xf16, #hivm.address_space<ub>>)
+  %gen = memref.alloc() : memref<40000xf32, #hivm.address_space<ub>>
+  hivm.hir.vcast ins(%kill : memref<40000xf16, #hivm.address_space<ub>>)
+                 outs(%gen : memref<40000xf32, #hivm.address_space<ub>>)
+  hivm.hir.store ins(%gen : memref<40000xf32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<40000xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Same point overlap on vadd, but the operands' strides differ
+// ([512, 1] vs [1024, 1]). IsReuseHIVMOp must reject the pair.
+// expected-error@below {{ub overflow}}
+func.func @plan_memory_hivm_overlap_layout_mismatch(
+    %src: memref<32x512xf32, #hivm.address_space<gm>>,
+    %dst: memref<40x1024xf32, #hivm.address_space<gm>>) {
+  %kill = memref.alloc() : memref<32x512xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<32x512xf32, #hivm.address_space<gm>>)
+               outs(%kill : memref<32x512xf32, #hivm.address_space<ub>>)
+  %gen = memref.alloc() : memref<40x1024xf32, #hivm.address_space<ub>>
+  %gen_view = memref.subview %gen[0, 0] [32, 512] [1, 1]
+      : memref<40x1024xf32, #hivm.address_space<ub>>
+      to memref<32x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>
+  hivm.hir.vadd ins(%kill, %kill : memref<32x512xf32, #hivm.address_space<ub>>,
+                    memref<32x512xf32, #hivm.address_space<ub>>)
+                outs(%gen_view : memref<32x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>)
+  hivm.hir.store ins(%gen : memref<40x1024xf32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<40x1024xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// load -> in -> out -> store.
+// The load fills [0, 192000), so the DMA store cannot be placed after it and
+// reuses [0, 8192). `in` is a vector buffer (the widening cast is not
+// inplace) whose lifetime misses the store, so it reuses [0, 80000). `out`
+// is 16 elements wider than `in`, so eager inplace does not merge them, and
+// it must not overlap the store. Starting at 8192 still covers `in`. The
+// same-address window at 0 is occupied by the store, so `out` starts at
+// 80000. largest-first plans the larger `in` after `out`, so `out` stays at
+// 8192 and `in` starts at 88224; the two ranges still do not overlap.
+// CHECK-LABEL: func.func @plan_memory_hivm_shifted_point_overlap
+// CHECK-DAG: %[[SHIFT_C0:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[SHIFT_CLOAD:.*]] = arith.constant 192000 : i64
+// CHECK-DAG: %[[SHIFT_CN:.*]] = arith.constant 80000 : i64
+// CHECK: hivm.hir.pointer_cast(%[[SHIFT_C0]]) : memref<96000xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[SHIFT_CLOAD]]) : memref<1024xf32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[SHIFT_C0]]) : memref<40000xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[SHIFT_CN]]) : memref<40016xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[SHIFT_C0]]) : memref<2048xf32, #hivm.address_space<ub>>
+// CHECK-REORDER-LABEL: func.func @plan_memory_hivm_shifted_point_overlap
+// CHECK-REORDER-DAG: %[[REORDER_SHIFT_C0:.*]] = arith.constant 0 : i64
+// CHECK-REORDER-DAG: %[[REORDER_SHIFT_CX:.*]] = arith.constant 8192 : i64
+// CHECK-REORDER-DAG: %[[REORDER_SHIFT_CLOAD:.*]] = arith.constant 192000 : i64
+// CHECK-REORDER-DAG: %[[REORDER_SHIFT_CN:.*]] = arith.constant 88224 : i64
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_SHIFT_C0]]) : memref<96000xf16, #hivm.address_space<ub>>
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_SHIFT_CLOAD]]) : memref<1024xf32, #hivm.address_space<ub>>
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_SHIFT_CN]]) : memref<40000xf16, #hivm.address_space<ub>>
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_SHIFT_CX]]) : memref<40016xf16, #hivm.address_space<ub>>
+// CHECK-REORDER: hivm.hir.pointer_cast(%[[REORDER_SHIFT_C0]]) : memref<2048xf32, #hivm.address_space<ub>>
+func.func @plan_memory_hivm_shifted_point_overlap(
+    %src: memref<96000xf16, #hivm.address_space<gm>>,
+    %dst: memref<2048xf32, #hivm.address_space<gm>>) {
+  %load = memref.alloc() : memref<96000xf16, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<96000xf16, #hivm.address_space<gm>>)
+               outs(%load : memref<96000xf16, #hivm.address_space<ub>>)
+  %scratch = memref.alloc() : memref<1024xf32, #hivm.address_space<ub>>
+  %load_s = memref.subview %load[0] [1024] [1]
+      : memref<96000xf16, #hivm.address_space<ub>>
+      to memref<1024xf16, strided<[1]>, #hivm.address_space<ub>>
+  hivm.hir.vcast ins(%load_s : memref<1024xf16, strided<[1]>, #hivm.address_space<ub>>)
+                 outs(%scratch : memref<1024xf32, #hivm.address_space<ub>>)
+  %in = memref.alloc() : memref<40000xf16, #hivm.address_space<ub>>
+  %in_s = memref.subview %in[0] [1024] [1]
+      : memref<40000xf16, #hivm.address_space<ub>>
+      to memref<1024xf16, strided<[1]>, #hivm.address_space<ub>>
+  hivm.hir.vcast ins(%scratch : memref<1024xf32, #hivm.address_space<ub>>)
+                 outs(%in_s : memref<1024xf16, strided<[1]>, #hivm.address_space<ub>>)
+  %out = memref.alloc() : memref<40016xf16, #hivm.address_space<ub>>
+  %out_v = memref.subview %out[0] [40000] [1]
+      : memref<40016xf16, #hivm.address_space<ub>>
+      to memref<40000xf16, strided<[1]>, #hivm.address_space<ub>>
+  hivm.hir.vadd ins(%in, %in : memref<40000xf16, #hivm.address_space<ub>>,
+                    memref<40000xf16, #hivm.address_space<ub>>)
+                outs(%out_v : memref<40000xf16, strided<[1]>, #hivm.address_space<ub>>)
+  %store = memref.alloc() : memref<2048xf32, #hivm.address_space<ub>>
+  %out_s = memref.subview %out[0] [2048] [1]
+      : memref<40016xf16, #hivm.address_space<ub>>
+      to memref<2048xf16, strided<[1]>, #hivm.address_space<ub>>
+  hivm.hir.vcast ins(%out_s : memref<2048xf16, strided<[1]>, #hivm.address_space<ub>>)
+                 outs(%store : memref<2048xf32, #hivm.address_space<ub>>)
+  hivm.hir.store ins(%store : memref<2048xf32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<2048xf32, #hivm.address_space<gm>>)
+  return
+}

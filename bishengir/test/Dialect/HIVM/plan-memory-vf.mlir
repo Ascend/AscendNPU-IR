@@ -684,3 +684,90 @@ func.func @plan_memory_vf_no_inplace_reuse_with_reshape_user(
   }
   return
 }
+
+// -----
+
+// Kill is smaller than gen, so eager VF inplace refuses the pair. The two
+// buffers are nevertheless live only at the VF boundary, and the VF body
+// proves them inplace-safe. Multi-spec must share the address; without that
+// the sum does not fit in UB.
+func.func @vf_overlap_only_on_vf(
+    %kill: memref<32768xf32, #hivm.address_space<ub>>,
+    %gen: memref<49152xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %kill[%c0], %cst {in_bounds = [true]} : memref<32768xf32, #hivm.address_space<ub>>, vector<32768xf32>
+  vector.transfer_write %0, %gen[%c0] {in_bounds = [true]} : vector<32768xf32>, memref<49152xf32, #hivm.address_space<ub>>
+  return
+}
+
+// CHECK-LABEL: func.func @plan_memory_vf_overlap_only_on_vf
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i64
+// CHECK: hivm.hir.pointer_cast(%[[C0]]) : memref<32768xf32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.pointer_cast(%[[C0]]) : memref<49152xf32, #hivm.address_space<ub>>
+func.func @plan_memory_vf_overlap_only_on_vf(
+    %src: memref<32768xf32, #hivm.address_space<gm>>,
+    %dst: memref<49152xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
+  %kill = memref.alloc() : memref<32768xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<32768xf32, #hivm.address_space<gm>>) outs(%kill : memref<32768xf32, #hivm.address_space<ub>>) eviction_policy = <EvictFirst>
+  %gen = memref.alloc() : memref<49152xf32, #hivm.address_space<ub>>
+  func.call @vf_overlap_only_on_vf(%kill, %gen) {hivm.vector_function} : (memref<32768xf32, #hivm.address_space<ub>>, memref<49152xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%gen : memref<49152xf32, #hivm.address_space<ub>>) outs(%dst : memref<49152xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Same point overlap, but the kill is read twice so inplace analysis does
+// not mark the pair safe. Multi-spec must keep the conflict and overflow.
+func.func @vf_overlap_not_inplace(
+    %kill: memref<49152xf32, #hivm.address_space<ub>>,
+    %gen: memref<49152xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %kill[%c0], %cst {in_bounds = [true]} : memref<49152xf32, #hivm.address_space<ub>>, vector<49152xf32>
+  %1 = vector.transfer_read %kill[%c0], %cst {in_bounds = [true]} : memref<49152xf32, #hivm.address_space<ub>>, vector<49152xf32>
+  %2 = arith.addf %0, %1 : vector<49152xf32>
+  vector.transfer_write %2, %gen[%c0] {in_bounds = [true]} : vector<49152xf32>, memref<49152xf32, #hivm.address_space<ub>>
+  return
+}
+
+// expected-error@below {{ub overflow}}
+func.func @plan_memory_vf_overlap_not_inplace(
+    %src: memref<49152xf32, #hivm.address_space<gm>>,
+    %dst: memref<49152xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
+  %kill = memref.alloc() : memref<49152xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<49152xf32, #hivm.address_space<gm>>) outs(%kill : memref<49152xf32, #hivm.address_space<ub>>) eviction_policy = <EvictFirst>
+  %gen = memref.alloc() : memref<49152xf32, #hivm.address_space<ub>>
+  func.call @vf_overlap_not_inplace(%kill, %gen) {hivm.vector_function} : (memref<49152xf32, #hivm.address_space<ub>>, memref<49152xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%gen : memref<49152xf32, #hivm.address_space<ub>>) outs(%dst : memref<49152xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Same point overlap, and the VF reads the kill once and writes the gen once.
+// The parameter layouts differ (strides [512, 1] vs [1024, 1]), so the pair
+// is not inplace-safe. Multi-spec must keep the conflict and overflow.
+func.func @vf_overlap_layout_mismatch(
+    %kill: memref<48x512xf32, #hivm.address_space<ub>>,
+    %gen: memref<48x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %kill[%c0, %c0], %cst {in_bounds = [true, true]} : memref<48x512xf32, #hivm.address_space<ub>>, vector<48x512xf32>
+  vector.transfer_write %0, %gen[%c0, %c0] {in_bounds = [true, true]} : vector<48x512xf32>, memref<48x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>
+  return
+}
+
+// expected-error@below {{ub overflow}}
+func.func @plan_memory_vf_overlap_layout_mismatch(
+    %src: memref<48x512xf32, #hivm.address_space<gm>>,
+    %dst: memref<48x1024xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
+  %kill = memref.alloc() : memref<48x512xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<48x512xf32, #hivm.address_space<gm>>) outs(%kill : memref<48x512xf32, #hivm.address_space<ub>>) eviction_policy = <EvictFirst>
+  %gen = memref.alloc() : memref<48x1024xf32, #hivm.address_space<ub>>
+  %gen_view = memref.subview %gen[0, 0] [48, 512] [1, 1] : memref<48x1024xf32, #hivm.address_space<ub>> to memref<48x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>
+  func.call @vf_overlap_layout_mismatch(%kill, %gen_view) {hivm.vector_function} : (memref<48x512xf32, #hivm.address_space<ub>>, memref<48x512xf32, strided<[1024, 1]>, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%gen : memref<48x1024xf32, #hivm.address_space<ub>>) outs(%dst : memref<48x1024xf32, #hivm.address_space<gm>>)
+  return
+}

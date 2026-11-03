@@ -304,6 +304,38 @@ bool isStaticShapeSame(Operation *op, const Value &genBuffer,
   return true;
 }
 
+/// Inplace is not safe when the gen and kill operands use different strides
+/// or offsets. Compare the operands of `op`, not the alloc roots: a subview
+/// can change the layout while the alloc stays contiguous.
+bool haveSameInplaceOperandLayout(Operation *op, Value genBuffer,
+                                  Value killBuffer) {
+  Value genOperand = genBuffer;
+  Value killOperand = killBuffer;
+  for (Value operand : op->getOperands()) {
+    Value traced = utils::tracebackMemRef(operand);
+    if (genBuffer == traced)
+      genOperand = operand;
+    if (killBuffer == traced)
+      killOperand = operand;
+  }
+  return haveSameInplaceLayout(genOperand, killOperand);
+}
+
+/// True when a stage-0 life verdict conflicts for a window that starts at
+/// `allocOffset`. A waived point overlap is the same address analysis proved
+/// only when that start equals the already placed entry's base.
+bool stage0WindowConflicts(Stage0Conflict verdict, uint64_t allocOffset,
+                           const StorageEntry *placed) {
+  if (verdict == Stage0Conflict::Conflict)
+    return true;
+  if (verdict != Stage0Conflict::WaiveAtSameBase)
+    return false;
+  if (!placed || allocOffset != placed->bitsOffset)
+    return true;
+  LDBG("multi-spec reuses inplace point overlap at the same base\n");
+  return false;
+}
+
 /// Get allocOp and CVMixId from markOp. If failed, it will return std::nullopt.
 std::optional<memref::AllocOp>
 getCVMixIdAndAllocOpFromMarkOp(annotation::MarkOp markOp, int32_t &cvMixId) {
@@ -1748,9 +1780,8 @@ bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
   // means multi-buffer will be not useful.
   if (HasUser<hivm::StoreOp>(genAlloc.value(), inplaceList) &&
       HasUser<hivm::LoadOp>(killAlloc.value(), inplaceList)) {
-    // Record the pair of buffers that can inplace but should not be reused due
-    // to pipeline stalls
-    inplacableBufferPairs.emplace_back(genAlloc.value(), killAlloc.value());
+    // Eager merge would stall the mte2/mte3 pipeline. Stage 0 asks
+    // IsReuseHIVMOp on its own and can still share this address.
     return true;
   }
   return false;
@@ -1758,6 +1789,9 @@ bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
 
 bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
                             const Value &killBuffer) const {
+  if (!haveSameInplaceOperandLayout(op, genBuffer, killBuffer))
+    return false;
+
   auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(op);
   if (!hivmOp || !isReusableByOffset(hivmOp))
     return false;
@@ -1839,6 +1873,98 @@ bool MemPlan::IsReuseVFCall(Operation *op, Value genBuffer, Value killBuffer) {
          vfInplaceReuseInfo->isInplaceReusable(op, genBuffer, killBuffer);
 }
 
+bool MemPlan::IsVFInplaceOnlyOverlap(Value bufferA, Value bufferB,
+                                     int64_t time) const {
+  if (!vfInplaceReuseInfo || time < 0)
+    return false;
+  auto timeIndex = static_cast<size_t>(time);
+  if (timeIndex >= linearOperation.size())
+    return false;
+  // Buffer lifetimes use the linear-op index as alloc/free time.
+  OpInfo *opInfo = linearOperation[timeIndex].get();
+  Operation *op = opInfo ? opInfo->operation : nullptr;
+  if (!op || !hivm::isVFCall(op) || VFCallInplaceReuseInfo::hasAliasArgRisk(op))
+    return false;
+  auto genKillIt = genKillMap.find(opInfo);
+  if (genKillIt == genKillMap.end())
+    return false;
+
+  auto entryOf = [this](Value buffer) -> const StorageEntry * {
+    auto it = buffer2storageEntry.find(buffer);
+    return it == buffer2storageEntry.end() ? nullptr : it->second;
+  };
+  const StorageEntry *entryA = entryOf(bufferA);
+  const StorageEntry *entryB = entryOf(bufferB);
+  if (!entryA || !entryB || entryA == entryB)
+    return false;
+
+  auto holds = [](const StorageEntry *entry, Value buffer) {
+    return llvm::is_contained(entry->inplaceBuffers, buffer);
+  };
+  // The touch is reusable only when this VF both kills one buffer and gens
+  // the other, and the analyzer proved that pair inplace-safe at this call.
+  for (Value genBuffer : genKillIt->second.gen) {
+    for (Value killBuffer : genKillIt->second.kill) {
+      if (!vfInplaceReuseInfo->isInplaceReusable(op, genBuffer, killBuffer))
+        continue;
+      bool forward = holds(entryA, genBuffer) && holds(entryB, killBuffer);
+      bool reverse = holds(entryA, killBuffer) && holds(entryB, genBuffer);
+      if (forward || reverse)
+        return true;
+    }
+  }
+  return false;
+}
+
+bool MemPlan::IsHIVMInplaceOnlyOverlap(Value bufferA, Value bufferB,
+                                       int64_t time) const {
+  if (time < 0)
+    return false;
+  auto timeIndex = static_cast<size_t>(time);
+  if (timeIndex >= linearOperation.size())
+    return false;
+  OpInfo *opInfo = linearOperation[timeIndex].get();
+  Operation *op = opInfo ? opInfo->operation : nullptr;
+  if (!op || !isa<hivm::HIVMStructuredOp>(op))
+    return false;
+  auto genKillIt = genKillMap.find(opInfo);
+  if (genKillIt == genKillMap.end())
+    return false;
+
+  auto entryOf = [this](Value buffer) -> const StorageEntry * {
+    auto it = buffer2storageEntry.find(buffer);
+    return it == buffer2storageEntry.end() ? nullptr : it->second;
+  };
+  const StorageEntry *entryA = entryOf(bufferA);
+  const StorageEntry *entryB = entryOf(bufferB);
+  if (!entryA || !entryB || entryA == entryB)
+    return false;
+
+  auto holds = [](const StorageEntry *entry, Value buffer) {
+    return llvm::is_contained(entry->inplaceBuffers, buffer);
+  };
+  auto isIgnored = [this](Value buffer) {
+    auto *info = bufferInfos.find(buffer);
+    return info != bufferInfos.end() && info->second.ignoreInplace;
+  };
+  // The touch is reusable only when this op both kills one buffer and gens
+  // the other, and IsReuseHIVMOp accepts that pair. ignoreInplace buffers
+  // have incomplete lifetimes and must stay conflicts.
+  for (Value genBuffer : genKillIt->second.gen) {
+    if (isIgnored(genBuffer))
+      continue;
+    for (Value killBuffer : genKillIt->second.kill) {
+      if (isIgnored(killBuffer) || !IsReuseHIVMOp(op, genBuffer, killBuffer))
+        continue;
+      bool forward = holds(entryA, genBuffer) && holds(entryB, killBuffer);
+      bool reverse = holds(entryA, killBuffer) && holds(entryB, genBuffer);
+      if (forward || reverse)
+        return true;
+    }
+  }
+  return false;
+}
+
 SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   SmallVector<ValuePair> inplaceList;
   DenseMap<Operation *, bool> hasTouchOp;
@@ -1896,6 +2022,8 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
           break;
         }
 
+        // IsReuseHIVMOp is the analysis. The stall check is the eager-merge
+        // decision; stage 0 calls IsReuseHIVMOp on its own.
         if (IsReuseHIVMOp(op, genBuffer, killBuffer) &&
             !InplaceStallPipeline(genBuffer, killBuffer, inplaceList)) {
           reusedKill.insert(killBuffer);
@@ -3354,18 +3482,21 @@ LogicalResult MemPlan::SpecAlloc(MemBoundList &outline, PlanRecHis &his,
 MemPlan::SpecAllocStep MemPlan::TrySpecAllocSection(
     MemBoundList &outline, PlanRecHis &his, StorageEntry *e, const SpecInfo &si,
     int localLevel, MemBoundListConstIter &start, MemBoundListConstIter end,
-    uint64_t size, std::optional<uint64_t> candidate,
-    SmallVector<ValuePair> &stallPipelineInplacePairs) {
+    uint64_t size, std::optional<uint64_t> candidate) {
   const auto &bound = *end;
-  // Stage-0 results are stable for the current entry and bound.
+  // Stage-0 verdicts are stable per (entry, bound): both life vectors and the
+  // buffer metadata they consult are immutable while planning. A waived point
+  // overlap is reusable only when the window starts at the placed entry's base.
   auto key = std::make_pair(e->memoId, bound->memoId);
-  auto [it, inserted] = stage0ConflictMemo.try_emplace(key, false);
+  auto [it, inserted] =
+      stage0ConflictMemo.try_emplace(key, Stage0Conflict::Clear);
   if (inserted)
-    it->second = VerifyConflictStage0(e, bound, stallPipelineInplacePairs);
+    it->second = VerifyConflictStage0(e, bound);
 
   const uint64_t offset = candidate.value_or((*start)->offset);
   // Do not repeat the same entry and address after rollback.
-  if (IsSamePlanAsLastRollBack(offset, e->childIdx, si) || it->second)
+  if (IsSamePlanAsLastRollBack(offset, e->childIdx, si) ||
+      stage0WindowConflicts(it->second, offset, bound->lastStorageEntry))
     return SpecAllocStep::SkipCoveredBounds;
   if (size < e->alignedConstBits)
     return SpecAllocStep::Continue;
@@ -3390,11 +3521,6 @@ MemPlan::SpecAllocStep MemPlan::TrySpecAllocSection(
     for (uint64_t otherOffset : otherBufferOffsets)
       SpecAllocRelationOtherBufferEntry(outline, his, e, otherOffset);
   }
-  if (localLevel == SPEC_LEVEL_0) {
-    for ([[maybe_unused]] const auto &pair : stallPipelineInplacePairs)
-      LDBG("Store/Load inplace reuse buffer pair: " << pair.first << " and "
-                                                    << pair.second << "\n");
-  }
   RecordAllocatedEntry(e);
   return SpecAllocStep::Success;
 }
@@ -3402,16 +3528,14 @@ MemPlan::SpecAllocStep MemPlan::TrySpecAllocSection(
 LogicalResult MemPlan::SpecAllocNormal(MemBoundList &outline, PlanRecHis &his,
                                        StorageEntry *e, const SpecInfo &si,
                                        int localLevel) {
-  SmallVector<ValuePair> stallPipelineInplacePairs;
   for (MemBoundListConstIter start = outline.begin(); start != outline.end();
        ++start) {
     uint64_t size = 0;
     for (MemBoundListConstIter end = start; end != outline.end(); ++end) {
       std::shared_ptr<MemoryBound> last = *end;
       size += last->extent;
-      SpecAllocStep step =
-          TrySpecAllocSection(outline, his, e, si, localLevel, start, end, size,
-                              std::nullopt, stallPipelineInplacePairs);
+      SpecAllocStep step = TrySpecAllocSection(outline, his, e, si, localLevel,
+                                               start, end, size, std::nullopt);
       if (step == SpecAllocStep::Continue)
         continue;
       if (step == SpecAllocStep::Success)
@@ -3429,7 +3553,6 @@ MemPlan::SpecAllocConflictBoundChange(MemBoundList &outline, PlanRecHis &his,
                                       StorageEntry *e, const SpecInfo &si,
                                       int localLevel, uint64_t residue) {
   constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
-  SmallVector<ValuePair> stallPipelineInplacePairs;
   for (MemBoundListConstIter start = outline.begin(); start != outline.end();
        ++start) {
     const uint64_t allocOffset = (*start)->offset;
@@ -3442,9 +3565,8 @@ MemPlan::SpecAllocConflictBoundChange(MemBoundList &outline, PlanRecHis &his,
         size = last->offset + last->extent - allocOffset;
       else
         size += last->extent;
-      SpecAllocStep step =
-          TrySpecAllocSection(outline, his, e, si, localLevel, start, end, size,
-                              std::nullopt, stallPipelineInplacePairs);
+      SpecAllocStep step = TrySpecAllocSection(outline, his, e, si, localLevel,
+                                               start, end, size, std::nullopt);
       if (step == SpecAllocStep::Continue)
         continue;
       if (step == SpecAllocStep::Success)
@@ -3476,7 +3598,6 @@ LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
     int localLevel, uint64_t residue) {
   // Try the first candidate and at most two additional bank periods.
   constexpr unsigned kMaxAdditionalCandidates = 2;
-  SmallVector<ValuePair> stallPipelineInplacePairs;
   for (MemBoundListConstIter start = outline.begin(); start != outline.end();
        ++start) {
     auto candidate = findBankCandidate(**start, residue, ubAlignSize);
@@ -3509,7 +3630,7 @@ LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
           size += last->extent;
         SpecAllocStep step =
             TrySpecAllocSection(outline, his, e, si, localLevel, start, end,
-                                size, *candidate, stallPipelineInplacePairs);
+                                size, *candidate);
         if (step == SpecAllocStep::Continue)
           continue;
         if (step == SpecAllocStep::Success)
@@ -4013,12 +4134,11 @@ bool MemPlan::IsSamePlanAsLastRollBack(uint64_t allocOffset, int curChildIdx,
 }
 
 // spec_level == SPEC_LEVEL_0
-inline bool MemPlan::VerifyConflictStage0(
-    StorageEntry *e, const std::shared_ptr<MemoryBound> &last,
-    SmallVector<ValuePair> &stallPipelineInplacePairs) {
-  if (e->bufferLifeVec.empty() || last->bufferLifeVec.empty()) {
-    return false;
-  }
+Stage0Conflict
+MemPlan::VerifyConflictStage0(StorageEntry *e,
+                              const std::shared_ptr<MemoryBound> &last) const {
+  if (e->bufferLifeVec.empty() || last->bufferLifeVec.empty())
+    return Stage0Conflict::Clear;
   // if buffer in b1 has mem_unique, b1 will have only one element.
   auto bufferInfoIt1 = bufferInfos.find(e->bufferLifeVec.frontBuffer());
   auto bufferInfoIt2 = bufferInfos.find(last->bufferLifeVec.frontBuffer());
@@ -4026,58 +4146,32 @@ inline bool MemPlan::VerifyConflictStage0(
          bufferInfoIt2 != bufferInfos.end());
   if (bufferInfoIt1->second.memoryUnique ||
       bufferInfoIt2->second.memoryUnique) {
-    return true;
+    return Stage0Conflict::Conflict;
   }
   // Wider than a point is a real overlap. A point touch, including a [t, t]
-  // interval sitting inside a longer one, is inplace only when the buffers
-  // alive at that time are an inplacable pair.
+  // interval sitting inside a longer one, is reusable only when every buffer
+  // alive at that time is an inplace-safe VF or HIVM gen/kill pair. The
+  // caller still requires the window to start at the placed entry's base.
+  bool sawWaivable = false;
   for (auto [lo, hi] : e->bufferLifeVec.timeOverlaps(last->bufferLifeVec)) {
     if (lo != hi)
-      return true;
+      return Stage0Conflict::Conflict;
     SmallVector<BufferLifeView> left = e->bufferLifeVec.buffersAt(lo);
     SmallVector<BufferLifeView> right = last->bufferLifeVec.buffersAt(lo);
-    // Empty -> Intersection point is not at the edge of interval -> it is a
-    // real overlap.
+    // Empty -> the intersection point is not an endpoint of this interval.
     if (left.empty() || right.empty())
-      return true;
+      return Stage0Conflict::Conflict;
     for (const BufferLifeView &life1 : left) {
       for (const BufferLifeView &life2 : right) {
-        if (!IsInplacableBufferPairMatched(life1.buffer, life2.buffer,
-                                           stallPipelineInplacePairs))
-          return true;
+        if (IsVFInplaceOnlyOverlap(life1.buffer, life2.buffer, lo) ||
+            IsHIVMInplaceOnlyOverlap(life1.buffer, life2.buffer, lo))
+          continue;
+        return Stage0Conflict::Conflict;
       }
     }
+    sawWaivable = true;
   }
-  // Conflict pairs are all in inplacableBufferPairs, which means can reuse
-  // memory, return not conflict. But it will cause pipeline stalls.
-  return false;
-}
-
-bool MemPlan::IsInplacableBufferPairMatched(
-    Value buffer, Value conflictBuffer,
-    SmallVector<ValuePair> &matchedPairs) const {
-  auto iter = buffer2storageEntry.find(buffer);
-  auto iter2 = buffer2storageEntry.find(conflictBuffer);
-  assert(iter != buffer2storageEntry.end() &&
-         iter2 != buffer2storageEntry.end());
-  auto *storageEntry = iter->second;
-  auto *conflictStorageEntry = iter2->second;
-  assert(storageEntry != nullptr && conflictStorageEntry != nullptr);
-  for (const auto &inplaceBuffer : storageEntry->inplaceBuffers) {
-    for (const auto &conflictInplaceBuffer :
-         conflictStorageEntry->inplaceBuffers) {
-      for (const auto &pair : inplacableBufferPairs) {
-        if ((inplaceBuffer == pair.first &&
-             conflictInplaceBuffer == pair.second) ||
-            (inplaceBuffer == pair.second &&
-             conflictInplaceBuffer == pair.first)) {
-          matchedPairs.emplace_back(inplaceBuffer, conflictInplaceBuffer);
-          return true;
-        }
-      }
-    }
-  }
-  return false;
+  return sawWaivable ? Stage0Conflict::WaiveAtSameBase : Stage0Conflict::Clear;
 }
 
 PlanStatus MemPlan::ApplyFailStrategy(StatusWrapper &statusWrapper,

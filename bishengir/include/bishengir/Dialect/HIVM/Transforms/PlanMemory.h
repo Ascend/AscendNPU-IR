@@ -977,8 +977,7 @@ private:
   TrySpecAllocSection(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
                       const SpecInfo &si, int localLevel,
                       MemBoundListConstIter &start, MemBoundListConstIter end,
-                      uint64_t size, std::optional<uint64_t> candidate,
-                      SmallVector<ValuePair> &stallPipelineInplacePairs);
+                      uint64_t size, std::optional<uint64_t> candidate);
 
 protected:
   using BankOffsetLookup =
@@ -1044,16 +1043,12 @@ private:
                                 const SpecInfo &si) const;
 
   /// spec_level == SPEC_LEVEL_0, life time reuse.
-  inline bool
+  /// A `WaiveAtSameBase` result is a conflict unless the candidate window
+  /// starts at `last`'s placed entry. That check stays at the call site so
+  /// the memo key can remain the (entry, bound) pair.
+  Stage0Conflict
   VerifyConflictStage0(StorageEntry *e,
-                       const std::shared_ptr<MemoryBound> &last,
-                       SmallVector<ValuePair> &stallPipelineInplacePairs);
-
-  /// Check if any pair formed by inplaceBuffers from buffer and conflictBuffer
-  /// matches a pair in inplacableBufferPairs.
-  bool
-  IsInplacableBufferPairMatched(Value buffer, Value conflictBuffer,
-                                SmallVector<ValuePair> &matchedPairs) const;
+                       const std::shared_ptr<MemoryBound> &last) const;
 
   /// Update the outline information and record history
   void UpdateOutline(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
@@ -1105,6 +1100,15 @@ private:
 
   /// generate inplace list by some rules
   SmallVector<ValuePair> GenerateInplaceList();
+
+  /// True when `bufferA` and `bufferB` touch only at `time`, that time is a
+  /// VF, and vfInplaceReuseInfo marks the gen/kill pair inplace-safe.
+  bool IsVFInplaceOnlyOverlap(Value bufferA, Value bufferB, int64_t time) const;
+
+  /// True when `bufferA` and `bufferB` touch only at `time`, that time is an
+  /// HIVM op, and IsReuseHIVMOp accepts the gen/kill pair.
+  bool IsHIVMInplaceOnlyOverlap(Value bufferA, Value bufferB,
+                                int64_t time) const;
 
   /// Check if src or its paired buffer in inplaceList has multi-buffer
   /// attribute (multi-buffer num > 1).
@@ -1269,10 +1273,6 @@ private:
   /// map from operation to its gen and kill buffer.
   DenseMap<OpInfo *, GenKillEntry> genKillMap;
 
-  /// Record pairs of buffers that can be inplaced but not be inplaced due to
-  /// pipeline stalls at earlier phase.
-  SmallVector<ValuePair> inplacableBufferPairs;
-
   /// record all storage entry to be plan address.
   SmallVector<std::unique_ptr<StorageEntry>> StorageEntryVec;
 
@@ -1342,8 +1342,11 @@ private:
 
   /// Entry-scoped memo of VerifyConflictStage0 per (entry, bound) pair,
   /// keyed by memo ids. Bounds are immutable after creation and MemPlan is
-  /// rebuilt per planning attempt, so verdicts are stable.
-  DenseMap<std::pair<EntryMemoId, BoundMemoId>, bool> stage0ConflictMemo;
+  /// rebuilt per planning attempt, so the life verdict is stable. Whether a
+  /// `WaiveAtSameBase` verdict is actually reused depends on the window start
+  /// and is not stored here.
+  DenseMap<std::pair<EntryMemoId, BoundMemoId>, Stage0Conflict>
+      stage0ConflictMemo;
 
   /// First buffer storage entry corresponding to reused additional otherbuffer
   /// entries. When a single-buffer entry is expanded to use

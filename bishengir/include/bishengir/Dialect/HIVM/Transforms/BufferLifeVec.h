@@ -21,6 +21,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -347,6 +348,16 @@ private:
       next = std::next(it);
     }
   }
+};
+
+/// Stage-0 verdict for one (storage entry, memory bound) pair.
+/// The memo key does not include the candidate window start. A point overlap
+/// that inplace analysis accepts is `WaiveAtSameBase`; the caller treats that
+/// as a conflict unless the window starts at the placed entry's base.
+enum class Stage0Conflict : uint8_t {
+  Clear,
+  Conflict,
+  WaiveAtSameBase,
 };
 
 } // namespace hivm
