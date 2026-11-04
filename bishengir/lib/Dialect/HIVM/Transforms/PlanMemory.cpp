@@ -39,6 +39,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MathExtras.h"
@@ -284,40 +285,84 @@ inline bool isReusableExtraBuffer(Operation *op) {
 
 bool isStaticShapeSame(Operation *op, const Value &genBuffer,
                        const Value &killBuffer) {
-  Value genOperand = genBuffer;
-  Value killOperand = killBuffer;
-  for (auto operand : op->getOperands()) {
-    if (genBuffer == utils::tracebackMemRef(operand)) {
-      genOperand = operand;
+  auto shapesAgree = [](Value lhs, Value rhs) {
+    auto lhsShape = cast<ShapedType>(lhs.getType()).getShape();
+    auto rhsShape = cast<ShapedType>(rhs.getType()).getShape();
+    for (auto [lhsDim, rhsDim] : llvm::zip(lhsShape, rhsShape)) {
+      if (lhsDim != rhsDim)
+        return false;
     }
-    if (killBuffer == utils::tracebackMemRef(operand)) {
-      killOperand = operand;
+    return true;
+  };
+  Value genOperand;
+  Value killOperand;
+  bool seenGen = false;
+  bool seenKill = false;
+  for (Value operand : op->getOperands()) {
+    Value traced = utils::tracebackMemRef(operand);
+    if (genBuffer == traced) {
+      // One operand per buffer is the common case.
+      if (LLVM_LIKELY(!seenGen)) {
+        genOperand = operand;
+        seenGen = true;
+      } else if (!shapesAgree(genOperand, operand)) {
+        return false;
+      }
+    }
+    if (killBuffer == traced) {
+      if (LLVM_LIKELY(!seenKill)) {
+        killOperand = operand;
+        seenKill = true;
+      } else if (!shapesAgree(killOperand, operand)) {
+        return false;
+      }
     }
   }
-  auto genOperandShapes = cast<ShapedType>(genOperand.getType()).getShape();
-  auto killOperandShapes = cast<ShapedType>(killOperand.getType()).getShape();
-  for (auto [genShape, killShape] :
-       llvm::zip(genOperandShapes, killOperandShapes)) {
-    if (genShape != killShape)
-      return false;
-  }
-  return true;
+  // A gen/kill entry can be an alias root. The op may use a block argument
+  // that traceback does not connect back to that root.
+  if (!seenGen)
+    genOperand = genBuffer;
+  if (!seenKill)
+    killOperand = killBuffer;
+  return shapesAgree(genOperand, killOperand);
 }
 
 /// Inplace is not safe when the gen and kill operands use different strides
 /// or offsets. Compare the operands of `op`, not the alloc roots: a subview
-/// can change the layout while the alloc stays contiguous.
+/// can change the layout while the alloc stays contiguous. Every operand that
+/// traces to a buffer must share that layout. One operand per buffer is the
+/// common case.
 bool haveSameInplaceOperandLayout(Operation *op, Value genBuffer,
                                   Value killBuffer) {
-  Value genOperand = genBuffer;
-  Value killOperand = killBuffer;
+  Value genOperand;
+  Value killOperand;
+  bool seenGen = false;
+  bool seenKill = false;
   for (Value operand : op->getOperands()) {
     Value traced = utils::tracebackMemRef(operand);
-    if (genBuffer == traced)
-      genOperand = operand;
-    if (killBuffer == traced)
-      killOperand = operand;
+    if (genBuffer == traced) {
+      if (LLVM_LIKELY(!seenGen)) {
+        genOperand = operand;
+        seenGen = true;
+      } else if (!haveSameInplaceLayout(genOperand, operand)) {
+        return false;
+      }
+    }
+    if (killBuffer == traced) {
+      if (LLVM_LIKELY(!seenKill)) {
+        killOperand = operand;
+        seenKill = true;
+      } else if (!haveSameInplaceLayout(killOperand, operand)) {
+        return false;
+      }
+    }
   }
+  // A gen/kill entry can be an alias root. The op may use a block argument
+  // that traceback does not connect back to that root.
+  if (!seenGen)
+    genOperand = genBuffer;
+  if (!seenKill)
+    killOperand = killBuffer;
   return haveSameInplaceLayout(genOperand, killOperand);
 }
 
