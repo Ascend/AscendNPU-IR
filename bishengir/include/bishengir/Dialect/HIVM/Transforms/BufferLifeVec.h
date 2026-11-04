@@ -67,8 +67,11 @@ struct BufferLifeView {
 ///
 /// Example: `(1,2,A) (2,3,B) (3,4,C) (4,4,D)` becomes one node `[1,4]` with
 /// started `{A}` and ended `{C,D}`. B is dropped because it neither starts at
-/// 1 nor ends at 4. A later insert that moves the end past 4 drops C and D
-/// too. Times stored on the kept buffers stay the originals.
+/// 1 nor ends at 4. `buffersAt(2)` and `buffersAt(3)` are empty: those times
+/// sit inside the merged span, and a point life there can still meet B.
+/// `buffersAt(1)` is A and `buffersAt(4)` is C and D. A later insert that
+/// moves the end past 4 drops C and D too. Times stored on the kept buffers
+/// stay the originals.
 ///
 /// `llvm::IntervalMap` is also a tree of intervals, but it folds touching
 /// intervals into a single value and cannot store these two lists separately.
@@ -224,17 +227,23 @@ public:
     return overlaps;
   }
 
-  /// Buffers whose own alloc/free range contains `time`.
+  /// Buffers that can be an inplace gen or kill at `time`.
   ///
   /// `upper_bound(time)` returns a cursor to the first node whose start is
   /// strictly greater than `time`, or `end()` when every start is `<= time`.
   /// The only node that can cover `time` is the one just before that cursor.
-  /// `--it` steps back to it. If that node's end is still before `time`, no
-  /// stored interval covers `time`.
+  /// `--it` steps back to it.
   ///
-  /// A `[t, t]` node has start `t`, so this finds it: it is the last node
-  /// whose start is `<= t`. The other tree's interval may have started much
-  /// earlier; that does not matter, because each tree is searched on its own.
+  /// The result is empty unless `time` is that merged interval's start or
+  /// end. A kept buffer may still end or start in the interior: after
+  /// `(1,2,A) (2,3,B) (3,4,C)` merges to `[1,4]`, A dies at 2 and C starts
+  /// at 3, but B was dropped and still occupies both times. Reporting A at
+  /// 2 would let a `[2,2]` life look like a point reuse against A's kill.
+  /// Queries at 2 and 3 report nothing. A query at 1 reports A; a query at
+  /// 4 reports C.
+  ///
+  /// A `[t, t]` node has start `t` and end `t`, so the buffer is reported.
+  /// Each tree is searched on its own.
   SmallVector<BufferLifeView> buffersAt(int64_t time) const {
     SmallVector<BufferLifeView> lives;
     auto it = byStart.upper_bound(time);
@@ -242,18 +251,17 @@ public:
       return lives;
     --it;
     const Interval &interval = it->second;
-    if (interval.end < time)
+    // Interior of a merged span. A dropped buffer may still occupy `time`.
+    if (time != interval.start && time != interval.end)
       return lives;
-    for (const Endpoint &ep : interval.buffersTouchingStart) {
-      if (time <= ep.otherTime)
+    if (time == interval.start) {
+      for (const Endpoint &ep : interval.buffersTouchingStart)
         lives.push_back(
             BufferLifeView{ep.buffer, interval.start, ep.otherTime});
     }
-    for (const Endpoint &ep : interval.buffersTouchingEnd) {
-      // Already reported from `started` when the buffer fills the interval.
-      if (ep.otherTime == interval.start)
-        continue;
-      if (ep.otherTime <= time)
+    // A point interval already reported this buffer from `started`.
+    if (time == interval.end && interval.start != interval.end) {
+      for (const Endpoint &ep : interval.buffersTouchingEnd)
         lives.push_back(BufferLifeView{ep.buffer, ep.otherTime, interval.end});
     }
     return lives;
@@ -349,6 +357,32 @@ private:
     }
   }
 };
+
+/// Ask `fn(genBuffer, killBuffer)` whether the gen/kill readings of the two
+/// lives at `time` are accepted. Every reading that exists has to succeed.
+///
+/// Alloc time is the gen and free time is the kill. One life starting at
+/// `time` and the other ending there is a single reading; the other reading
+/// is not called and stays accepted. When both lives are `[time, time]`,
+/// each can be the gen, so `fn` runs twice, `(A, B)` and `(B, A)`, and both
+/// have to succeed.
+template <typename Fn>
+bool eitherGenKillAt(BufferLifeView lifeA, BufferLifeView lifeB, int64_t time,
+                     Fn &&fn) {
+  bool aIsGen = lifeA.allocTime == time;
+  bool aIsKill = lifeA.freeTime == time;
+  bool bIsGen = lifeB.allocTime == time;
+  bool bIsKill = lifeB.freeTime == time;
+  bool asGiven = true;
+  bool swapped = true;
+  if (aIsGen && bIsKill)
+    asGiven = fn(lifeA.buffer, lifeB.buffer);
+  // Also the only reading when B is the gen and A is the kill. When both
+  // lives are [time, time] this runs in addition to the call above.
+  if (bIsGen && aIsKill)
+    swapped = fn(lifeB.buffer, lifeA.buffer);
+  return asGiven && swapped;
+}
 
 /// Stage-0 verdict for one (storage entry, memory bound) pair.
 /// The memo key does not include the candidate window start. A point overlap

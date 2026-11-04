@@ -52,7 +52,8 @@ public:
 
   /// Returns the callee argument-index pairs {dstArgIdx, srcArgIdx} that are
   /// proven inplace reusable inside the vf callee function body.
-  SmallVector<std::pair<unsigned, unsigned>> getInplaceReusableArgPairs(func::FuncOp callee) const;
+  SmallVector<std::pair<unsigned, unsigned>>
+  getInplaceReusableArgPairs(func::FuncOp callee) const;
 
   /// Dumps the inplace-reuse information in a human readable format.
   void dump() const;
@@ -77,12 +78,20 @@ private:
 
 class VFCallInplaceReuseInfo {
 public:
-  using VFCallFuncMapT = DenseMap<func::CallOp, VFArgInfoMapT>;
+  /// One VF call. `aliasArgRisk` is computed once while the call is recorded:
+  /// two operands that trace to the same alloc make every pair on this call
+  /// not reusable.
+  struct CallsiteInplaceInfo {
+    VFArgInfoMapT buffers;
+    bool aliasArgRisk = false;
+  };
+  using VFCallFuncMapT = DenseMap<func::CallOp, CallsiteInplaceInfo>;
 
   explicit VFCallInplaceReuseInfo(func::FuncOp caller = nullptr)
       : callerFunc(caller) {}
 
   /// Returns true if the given gen and kill `buffer` pair is inplace reusable.
+  /// A call recorded with `aliasArgRisk` is never reusable.
   bool isInplaceReusable(Operation *op, Value genBuffer, Value killBuffer);
 
   /// Returns all possible inplace reusable `op` operands for given `operand`.
@@ -94,10 +103,6 @@ public:
   /// Dumps the vf call inplace-reuse information to the given stream.
   void print(raw_ostream &os) const;
 
-  /// Returns true if any two VF operands trace to the same alloc.
-  /// If so, skip inplace reuse for this call to avoid unsound optimizations.
-  static bool hasAliasArgRisk(Operation *op);
-
 private:
   // Map call site to inplace reuse buffers (i.e. alloc) for caller arguments.
   //
@@ -105,6 +110,9 @@ private:
   // arguments can be subview from buffer/alloc, while plan-memory handles only
   // buffers, not subviews
   VFCallFuncMapT callsite2bufferinfo;
+
+  /// True when any two operands of `op` trace to the same alloc.
+  static bool computeAliasArgRisk(Operation *op);
 
   // caller func of vf calls.
   func::FuncOp callerFunc;

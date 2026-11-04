@@ -1752,36 +1752,44 @@ bool MemPlan::HasUser(Value src,
   return VisitDstOpTypeReachable<DstOpType>(src, visited, inplaceList);
 }
 
-/// check if gen-kill inplace will break up the pipeline.
-/// eg. here vector op inplacement will break up the load-vector-store pipeline
-/// when gen and kill are optimized by multi-buffers.
-///      load outs(%gen)
-///      vector op ins(%gen) outs(%kill)
-///      store ins(%kill)
-bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
+/// True when eager inplace of `gen` onto `kill` would stall the mte2/mte3
+/// pipeline. `disable-vf-reachable-check` turns the check off.
+///
+/// Two cases share one address and then need extra synchronization:
+///   * both buffers are multi-buffered, `gen` is stored, and `kill` is loaded
+///   * `op` is a VF call inside a loop, `gen` reaches the store pipe, and
+///     `kill` reaches the load pipe
+///       load outs(%kill)
+///       vector op ins(%kill) outs(%gen)
+///       store ins(%gen)
+/// Stage 0 does not ask this and can still share the address.
+bool MemPlan::InplaceStallPipeline(Operation *op, Value gen, Value kill,
                                    const SmallVector<ValuePair> &inplaceList) {
-  // 1. trace alloc op for gen and kill
+  if (disableVFReachableCheck)
+    return false;
+
   auto genAlloc = utils::tracebackMemRefToAlloc(gen);
   auto killAlloc = utils::tracebackMemRefToAlloc(kill);
-  if (!genAlloc.has_value() || !killAlloc.has_value()) {
+  if (!genAlloc.has_value() || !killAlloc.has_value())
     return true;
-  }
 
-  // 2. check if inplace multi buffers
-  if (!IsInplaceMultiBuffer(genAlloc.value(), inplaceList) ||
-      !IsInplaceMultiBuffer(killAlloc.value(), inplaceList)) {
+  if (IsInplaceMultiBuffer(genAlloc.value(), inplaceList) &&
+      IsInplaceMultiBuffer(killAlloc.value(), inplaceList) &&
+      HasUser<hivm::StoreOp>(genAlloc.value(), inplaceList) &&
+      HasUser<hivm::LoadOp>(killAlloc.value(), inplaceList))
+    return true;
+
+  // The loop pipe check is the old VF reachable check. An HIVM op keeps the
+  // multi-buffer case above and does not take this one.
+  if (!op || !hivm::isVFCall(op))
     return false;
-  }
-
-  // 3. check if gen has load op and kill has store op
-  // When `gen` reaches `store` and `kill` reaches `load`, inplace-reuse for
-  // `gen` and `kill` can cause mte2/mte3 pipeline stalls, because we need extra
-  // synchronization on the same ub address between loop interations, which
-  // means multi-buffer will be not useful.
-  if (HasUser<hivm::StoreOp>(genAlloc.value(), inplaceList) &&
-      HasUser<hivm::LoadOp>(killAlloc.value(), inplaceList)) {
-    // Eager merge would stall the mte2/mte3 pipeline. Stage 0 asks
-    // IsReuseHIVMOp on its own and can still share this address.
+  Value genRoot = genAlloc.value().getResult();
+  Value killRoot = killAlloc.value().getResult();
+  bool genReachStore = IsInplaceReuseReachable<PIPE::PIPE_MTE3>(genRoot);
+  bool killReachLoad = IsInplaceReuseReachable<PIPE::PIPE_MTE2>(killRoot);
+  auto loopParent = genAlloc.value()->getParentOfType<LoopLikeOpInterface>();
+  if (genReachStore && killReachLoad && loopParent) {
+    LDBG("can't reuse " << genRoot << " and " << killRoot << "\n");
     return true;
   }
   return false;
@@ -1834,9 +1842,6 @@ bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
 }
 
 template <PIPE Pipe> bool MemPlan::IsInplaceReuseReachable(Value allocValue) {
-  if (disableVFReachableCheck) {
-    return false;
-  }
   if (auto computedReachable = reachableMap.get<Pipe>(allocValue)) {
     return computedReachable.value();
   }
@@ -1850,74 +1855,29 @@ template <PIPE Pipe> bool MemPlan::IsInplaceReuseReachable(Value allocValue) {
   return false;
 }
 
-bool MemPlan::IsReuseVFStallPipeline(Value gen, Value kill) {
-  // `gen` and `kill` are root allocs from genKillMap.
-  auto genReachStore = IsInplaceReuseReachable<PIPE::PIPE_MTE3>(gen);
-  auto killReachLoad = IsInplaceReuseReachable<PIPE::PIPE_MTE2>(kill);
-  auto loopParent = gen.getDefiningOp()->getParentOfType<LoopLikeOpInterface>();
-
-  // When `gen` reaches a store and `kill` reaches a load inside a loop, reuse
-  // needs extra mte2/mte3 synchronization on the same ub address between loop
-  // iterations, which stalls the pipeline.
-  if (genReachStore && killReachLoad && loopParent) {
-    LDBG("can't reuse " << gen << " and " << kill << "\n");
-    return true;
+bool MemPlan::IsInplaceReusableOp(Operation *op, Value gen, Value kill) const {
+  if (!op)
+    return false;
+  if (hivm::isVFCall(op)) {
+    if (!vfInplaceReuseInfo)
+      return false;
+    // aliasArgRisk was stored when the call was recorded.
+    return vfInplaceReuseInfo->isInplaceReusable(op, gen, kill);
   }
-  LDBG("can reuse " << gen << " and " << kill << "\n");
-  return false;
-}
-
-bool MemPlan::IsReuseVFCall(Operation *op, Value genBuffer, Value killBuffer) {
-  return vfInplaceReuseInfo && hivm::isVFCall(op) &&
-         !VFCallInplaceReuseInfo::hasAliasArgRisk(op) &&
-         vfInplaceReuseInfo->isInplaceReusable(op, genBuffer, killBuffer);
-}
-
-bool MemPlan::IsVFInplaceOnlyOverlap(Value bufferA, Value bufferB,
-                                     int64_t time) const {
-  if (!vfInplaceReuseInfo || time < 0)
-    return false;
-  auto timeIndex = static_cast<size_t>(time);
-  if (timeIndex >= linearOperation.size())
-    return false;
-  // Buffer lifetimes use the linear-op index as alloc/free time.
-  OpInfo *opInfo = linearOperation[timeIndex].get();
-  Operation *op = opInfo ? opInfo->operation : nullptr;
-  if (!op || !hivm::isVFCall(op) || VFCallInplaceReuseInfo::hasAliasArgRisk(op))
-    return false;
-  auto genKillIt = genKillMap.find(opInfo);
-  if (genKillIt == genKillMap.end())
-    return false;
-
-  auto entryOf = [this](Value buffer) -> const StorageEntry * {
-    auto it = buffer2storageEntry.find(buffer);
-    return it == buffer2storageEntry.end() ? nullptr : it->second;
-  };
-  const StorageEntry *entryA = entryOf(bufferA);
-  const StorageEntry *entryB = entryOf(bufferB);
-  if (!entryA || !entryB || entryA == entryB)
-    return false;
-
-  auto holds = [](const StorageEntry *entry, Value buffer) {
-    return llvm::is_contained(entry->inplaceBuffers, buffer);
-  };
-  // The touch is reusable only when this VF both kills one buffer and gens
-  // the other, and the analyzer proved that pair inplace-safe at this call.
-  for (Value genBuffer : genKillIt->second.gen) {
-    for (Value killBuffer : genKillIt->second.kill) {
-      if (!vfInplaceReuseInfo->isInplaceReusable(op, genBuffer, killBuffer))
-        continue;
-      bool forward = holds(entryA, genBuffer) && holds(entryB, killBuffer);
-      bool reverse = holds(entryA, killBuffer) && holds(entryB, genBuffer);
-      if (forward || reverse)
-        return true;
-    }
+  if (isa<hivm::HIVMStructuredOp>(op)) {
+    auto isIgnored = [this](Value buffer) {
+      auto *info = bufferInfos.find(buffer);
+      return info != bufferInfos.end() && info->second.ignoreInplace;
+    };
+    if (isIgnored(gen) || isIgnored(kill))
+      return false;
+    return IsReuseHIVMOp(op, gen, kill);
   }
   return false;
 }
 
-bool MemPlan::IsHIVMInplaceOnlyOverlap(Value bufferA, Value bufferB,
-                                       int64_t time) const {
+bool MemPlan::IsGenKillPointReuse(BufferLifeView lifeA, BufferLifeView lifeB,
+                                  int64_t time) const {
   if (time < 0)
     return false;
   auto timeIndex = static_cast<size_t>(time);
@@ -1925,44 +1885,11 @@ bool MemPlan::IsHIVMInplaceOnlyOverlap(Value bufferA, Value bufferB,
     return false;
   OpInfo *opInfo = linearOperation[timeIndex].get();
   Operation *op = opInfo ? opInfo->operation : nullptr;
-  if (!op || !isa<hivm::HIVMStructuredOp>(op))
+  if (!op)
     return false;
-  auto genKillIt = genKillMap.find(opInfo);
-  if (genKillIt == genKillMap.end())
-    return false;
-
-  auto entryOf = [this](Value buffer) -> const StorageEntry * {
-    auto it = buffer2storageEntry.find(buffer);
-    return it == buffer2storageEntry.end() ? nullptr : it->second;
-  };
-  const StorageEntry *entryA = entryOf(bufferA);
-  const StorageEntry *entryB = entryOf(bufferB);
-  if (!entryA || !entryB || entryA == entryB)
-    return false;
-
-  auto holds = [](const StorageEntry *entry, Value buffer) {
-    return llvm::is_contained(entry->inplaceBuffers, buffer);
-  };
-  auto isIgnored = [this](Value buffer) {
-    auto *info = bufferInfos.find(buffer);
-    return info != bufferInfos.end() && info->second.ignoreInplace;
-  };
-  // The touch is reusable only when this op both kills one buffer and gens
-  // the other, and IsReuseHIVMOp accepts that pair. ignoreInplace buffers
-  // have incomplete lifetimes and must stay conflicts.
-  for (Value genBuffer : genKillIt->second.gen) {
-    if (isIgnored(genBuffer))
-      continue;
-    for (Value killBuffer : genKillIt->second.kill) {
-      if (isIgnored(killBuffer) || !IsReuseHIVMOp(op, genBuffer, killBuffer))
-        continue;
-      bool forward = holds(entryA, genBuffer) && holds(entryB, killBuffer);
-      bool reverse = holds(entryA, killBuffer) && holds(entryB, genBuffer);
-      if (forward || reverse)
-        return true;
-    }
-  }
-  return false;
+  return eitherGenKillAt(lifeA, lifeB, time, [&](Value gen, Value kill) {
+    return IsInplaceReusableOp(op, gen, kill);
+  });
 }
 
 SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
@@ -2014,18 +1941,10 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
           continue;
         }
 
-        if (IsReuseVFCall(op, genBuffer, killBuffer) &&
-            !IsReuseVFStallPipeline(genBuffer, killBuffer)) {
-          reusedKill.insert(killBuffer);
-          reachableMap.unite(genBuffer, killBuffer);
-          inplaceList.emplace_back(genBuffer, killBuffer);
-          break;
-        }
-
-        // IsReuseHIVMOp is the analysis. The stall check is the eager-merge
-        // decision; stage 0 calls IsReuseHIVMOp on its own.
-        if (IsReuseHIVMOp(op, genBuffer, killBuffer) &&
-            !InplaceStallPipeline(genBuffer, killBuffer, inplaceList)) {
+        // IsInplaceReusableOp is the analyzer. InplaceStallPipeline is the
+        // eager-merge stall check for a VF call and an HIVM op.
+        if (IsInplaceReusableOp(op, genBuffer, killBuffer) &&
+            !InplaceStallPipeline(op, genBuffer, killBuffer, inplaceList)) {
           reusedKill.insert(killBuffer);
           reachableMap.unite(genBuffer, killBuffer);
           inplaceList.emplace_back(genBuffer, killBuffer);
@@ -2632,8 +2551,10 @@ bool MemPlan::IsPreloadBufferReuseable(PreloadBufferReuseableInfo &info,
   auto isInplaceReuseable = [this](Operation *op, Value gen, Value kill) {
     auto genType = cast<ShapedType>(gen.getType());
     auto killType = cast<ShapedType>(kill.getType());
-    return genType.getShape() == killType.getShape() &&
-           IsReuseVFCall(op, gen, kill);
+    // IsInplaceReusableOp consults vfInplaceReuseInfo, which rejects a call
+    // recorded with alias-arg risk.
+    return genType.getShape() == killType.getShape() && hivm::isVFCall(op) &&
+           IsInplaceReusableOp(op, gen, kill);
   };
   // A life sits in the window when it starts at or after the window start and
   // ends at or before the window end.
@@ -4148,9 +4069,9 @@ MemPlan::VerifyConflictStage0(StorageEntry *e,
       bufferInfoIt2->second.memoryUnique) {
     return Stage0Conflict::Conflict;
   }
-  // Wider than a point is a real overlap. A point touch, including a [t, t]
-  // interval sitting inside a longer one, is reusable only when every buffer
-  // alive at that time is an inplace-safe VF or HIVM gen/kill pair. The
+  // Wider than a point is a real overlap. A point is reusable only when both
+  // sides still have an endpoint there. An empty side means the time is
+  // inside a merged span, so a dropped buffer may still occupy it. The
   // caller still requires the window to start at the placed entry's base.
   bool sawWaivable = false;
   for (auto [lo, hi] : e->bufferLifeVec.timeOverlaps(last->bufferLifeVec)) {
@@ -4158,13 +4079,11 @@ MemPlan::VerifyConflictStage0(StorageEntry *e,
       return Stage0Conflict::Conflict;
     SmallVector<BufferLifeView> left = e->bufferLifeVec.buffersAt(lo);
     SmallVector<BufferLifeView> right = last->bufferLifeVec.buffersAt(lo);
-    // Empty -> the intersection point is not an endpoint of this interval.
     if (left.empty() || right.empty())
       return Stage0Conflict::Conflict;
     for (const BufferLifeView &life1 : left) {
       for (const BufferLifeView &life2 : right) {
-        if (IsVFInplaceOnlyOverlap(life1.buffer, life2.buffer, lo) ||
-            IsHIVMInplaceOnlyOverlap(life1.buffer, life2.buffer, lo))
+        if (IsGenKillPointReuse(life1, life2, lo))
           continue;
         return Stage0Conflict::Conflict;
       }
@@ -4538,8 +4457,9 @@ PlanMemoryPass::planMemoryForFuncOp(func::FuncOp &funcOp) {
   } else {
     retryStages.push_back({[](func::FuncOp &) {}, kDefaultAttemptsPerStage});
   }
-  // Disable the VF reachable check on reg-based arch AIV functions as the
-  // last resort, to allow more aggressive reuse of VF buffers.
+  // Skip the inplace pipeline-stall check on reg-based arch AIV functions
+  // as the last resort, so a later attempt can reuse buffers that the stall
+  // check refused.
   if (hacc::utils::isRegBasedArch(moduleOp) &&
       queryFuncCoreType(funcOp) == TFuncCoreType::AIV) {
     retryStages.push_back(

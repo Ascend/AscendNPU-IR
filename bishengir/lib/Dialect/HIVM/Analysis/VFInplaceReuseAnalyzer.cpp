@@ -379,19 +379,18 @@ bool VFCallInplaceReuseInfo::isInplaceReusable(Operation *op, Value genBuffer,
     return false;
   }
   auto callOp = cast<func::CallOp>(op);
-  if (!callsite2bufferinfo.contains(callOp)) {
+  auto it = callsite2bufferinfo.find(callOp);
+  if (it == callsite2bufferinfo.end() || it->second.aliasArgRisk)
     return false;
-  }
 
-  VFArgInfoMapT replaceInfo = callsite2bufferinfo[callOp];
-  if (!replaceInfo.contains(genBuffer)) {
+  const VFArgInfoMapT &replaceInfo = it->second.buffers;
+  auto genIt = replaceInfo.find(genBuffer);
+  if (genIt == replaceInfo.end())
     return false;
-  }
-  VFArgListT replaceList = replaceInfo[genBuffer];
-  return replaceList.contains(killBuffer);
+  return genIt->second.contains(killBuffer);
 }
 
-bool VFCallInplaceReuseInfo::hasAliasArgRisk(Operation *op) {
+bool VFCallInplaceReuseInfo::computeAliasArgRisk(Operation *op) {
   if (!hivm::isVFCall(op))
     return false;
   DenseSet<Operation *> seenAllocs;
@@ -453,7 +452,10 @@ void VFCallInplaceReuseInfo::update(func::CallOp callOp,
     }
     bufferInfo[argBuffer] = reuseBuffers;
   }
-  callsite2bufferinfo[callOp] = bufferInfo;
+  CallsiteInplaceInfo info;
+  info.buffers = std::move(bufferInfo);
+  info.aliasArgRisk = computeAliasArgRisk(callOp);
+  callsite2bufferinfo[callOp] = std::move(info);
 }
 
 /// Dumps the vf call inplace-reuse information in a human readable format.
@@ -466,7 +468,9 @@ void VFCallInplaceReuseInfo::print(raw_ostream &os) const {
   for (auto [call, info] : callsite2bufferinfo) {
     os << "- vf callsite to buffer info:\n";
     os << "- vf call: " << call << "\n";
-    for (auto [operand, reuseList] : info) {
+    if (info.aliasArgRisk)
+      os << "- alias arg risk: inplace reuse skipped\n";
+    for (auto [operand, reuseList] : info.buffers) {
       os << "-- inplace reusable values for operand: " << operand << "\n";
       for (Value reuseV : reuseList) {
         os << "--- " << reuseV << "\n";
