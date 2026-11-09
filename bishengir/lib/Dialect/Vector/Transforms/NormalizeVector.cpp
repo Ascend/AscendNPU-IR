@@ -24,7 +24,9 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include <limits>
+#include <utility>
 #define DEBUG_TYPE "normalize-vector"
 
 namespace mlir {
@@ -1045,11 +1047,11 @@ struct FixBitTypeBroadcastTransferReadPattern
   using OpRewritePattern<vector::TransferReadOp>::OpRewritePattern;
 
   // Rewrites:
-  //   %r = vector.transfer_read %src[...], %pad
+  //   %r = vector.transfer_read %src[...], %pad, %mask
   //       {permutation_map = <with broadcast>}
   //       : tensor<...xi1>, vector<...xi1>
   // into:
-  //   %read   = vector.transfer_read %src[...], %pad
+  //   %read   = vector.transfer_read %src[...], %pad, %mask
   //             {in_bounds = <preserved from source>}
   //             : tensor<...xi1>, vector<...xi1>  // broadcast dims -> 1
   //   %one    = arith.constant dense<1.0> : vector<...xf16>
@@ -1109,8 +1111,7 @@ struct FixBitTypeBroadcastTransferReadPattern
 
     auto read = rewriter.create<vector::TransferReadOp>(
         op.getLoc(), intermediateVecType, op.getSource(), op.getIndices(), map,
-        op.getPadding(),
-        /*mask=*/Value(), op.getInBoundsAttr());
+        op.getPadding(), op.getMask(), op.getInBoundsAttr());
 
     auto oneVec = rewriter.create<arith::ConstantOp>(
         op.getLoc(), intermediateVecTypeF16,
@@ -1135,6 +1136,187 @@ struct FixBitTypeBroadcastTransferReadPattern
 
     rewriter.replaceOp(op, cmp);
     return success();
+  }
+};
+
+// Lower the whole mask before normalizing its read: a vector.mask region may
+// contain only one operation, whereas gather lowering creates several.
+struct LowerMaskedTransferReadPattern
+    : public OpRewritePattern<vector::MaskOp> {
+  using OpRewritePattern<vector::MaskOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::MaskOp maskOp,
+                                PatternRewriter &rewriter) const override {
+    auto readOp =
+        dyn_cast_or_null<vector::TransferReadOp>(maskOp.getMaskableOp());
+    if (!readOp)
+      return failure();
+    // The transfer-to-gather pattern does not add a source-bounds predicate.
+    // Leave potentially out-of-bounds reads masked until that is supported.
+    if (readOp.hasOutOfBoundsDim())
+      return rewriter.notifyMatchFailure(maskOp,
+                                         "requires an in-bounds transfer_read");
+
+    Value outerMask = maskOp.getMask();
+    Value innerMask = readOp.getMask();
+    Value resultPadding = readOp.getPadding();
+    Value passthru = maskOp.getPassthru();
+    auto fallbackSelects = analyzeFallbackSelects(maskOp, readOp, rewriter);
+    if (failed(fallbackSelects))
+      return failure();
+    auto [needsPaddingSelect, needsResultSelect] = *fallbackSelects;
+
+    auto resultMask =
+        getOrCreateAccessMask(maskOp.getLoc(), outerMask, innerMask, rewriter);
+    if (failed(resultMask))
+      return failure();
+
+    if (passthru)
+      resultPadding = rewriter.create<arith::ConstantOp>(
+          maskOp.getLoc(), rewriter.getZeroAttr(resultPadding.getType()));
+
+    Value result = rewriter.create<vector::TransferReadOp>(
+        maskOp.getLoc(), readOp.getVectorType(), readOp.getSource(),
+        readOp.getIndices(), readOp.getPermutationMap(), resultPadding,
+        *resultMask, readOp.getInBounds());
+
+    // If no outer select is needed, no padding select is needed either.
+    // But padding select also requires the outer select to preserve passthru
+    // in outer-inactive lanes. Therefore, only needsResultSelect is checked
+    if (needsResultSelect)
+      selectReadFallbacks(maskOp, readOp, result, needsPaddingSelect, rewriter);
+    rewriter.replaceOp(maskOp, result);
+
+    return success();
+  }
+
+private:
+  static FailureOr<std::pair<bool, bool>>
+  analyzeFallbackSelects(vector::MaskOp maskOp, vector::TransferReadOp readOp,
+                         PatternRewriter &rewriter) {
+    Value outerMask = maskOp.getMask();
+    Value innerMask = readOp.getMask();
+    Value passthru = maskOp.getPassthru();
+    bool needsPaddingSelect = false;
+    if (passthru && innerMask &&
+        !isConstantZero(readOp.getPadding(), rewriter)) {
+      if (!outerMask.getDefiningOp<vector::ConstantMaskOp>() ||
+          !innerMask.getDefiningOp<vector::ConstantMaskOp>())
+        return failure();
+      needsPaddingSelect = hasInnerDisabledLanes(outerMask, innerMask);
+    }
+    bool needsResultSelect =
+        passthru && (!isConstantZero(passthru, rewriter) || needsPaddingSelect);
+    if (needsResultSelect &&
+        (!outerMask.getDefiningOp<vector::ConstantMaskOp>() ||
+         cast<VectorType>(outerMask.getType()).isScalable() ||
+         readOp.getVectorType().isScalable()))
+      return rewriter.notifyMatchFailure(
+          maskOp, "requires fixed-size constant masks for fallback selection");
+    return std::make_pair(needsPaddingSelect, needsResultSelect);
+  }
+
+  static FailureOr<Value> getOrCreateAccessMask(Location loc, Value outerMask,
+                                                Value innerMask,
+                                                PatternRewriter &rewriter) {
+    if (!innerMask)
+      return outerMask;
+    auto outer = outerMask.getDefiningOp<vector::ConstantMaskOp>();
+    auto inner = innerMask.getDefiningOp<vector::ConstantMaskOp>();
+    if (!outer || !inner || outerMask.getType() != innerMask.getType() ||
+        outer.getVectorType().isScalable())
+      return failure();
+
+    auto intersection = llvm::map_to_vector(
+        llvm::zip(outer.getMaskDimSizes(), inner.getMaskDimSizes()),
+        [](auto bounds) {
+          auto [outerBound, innerBound] = bounds;
+          return std::min(cast<IntegerAttr>(outerBound).getInt(),
+                          cast<IntegerAttr>(innerBound).getInt());
+        });
+    return rewriter
+        .create<vector::ConstantMaskOp>(loc,
+                                        cast<VectorType>(outerMask.getType()),
+                                        rewriter.getI64ArrayAttr(intersection))
+        .getResult();
+  }
+
+  // transfer_read masks describe source elements before permutation, whereas
+  // arith.select masks describe result elements. Reorder the mask bounds and
+  // expand them across broadcast dimensions, keeping empty masks empty. Then
+  // flatten the mask without changing which result elements are enabled.
+  static Value createResultMask(vector::TransferReadOp readOp, Value mask,
+                                PatternRewriter &rewriter) {
+    auto constantMask = mask.getDefiningOp<vector::ConstantMaskOp>();
+    auto bounds = llvm::map_to_vector(
+        constantMask.getMaskDimSizes(),
+        [](Attribute bound) { return cast<IntegerAttr>(bound).getInt(); });
+    auto map = compressUnusedDims(readOp.getPermutationMap());
+    auto resultBounds = map.compose(bounds);
+    auto resultType = readOp.getVectorType();
+    if (llvm::is_contained(bounds, 0)) {
+      resultBounds.assign(resultBounds.size(), 0);
+    } else {
+      // A zero expression denotes broadcast, not an empty mask dimension.
+      // Repeat the source mask across the full size of that result dimension.
+      for (auto [dim, expr] : llvm::enumerate(map.getResults()))
+        if (isa<AffineConstantExpr>(expr))
+          resultBounds[dim] = resultType.getDimSize(dim);
+    }
+    auto maskType = resultType.clone(rewriter.getI1Type());
+    Value resultMask = rewriter.create<vector::ConstantMaskOp>(
+        readOp.getLoc(), maskType, rewriter.getI64ArrayAttr(resultBounds));
+    auto flatType =
+        VectorType::get({resultType.getNumElements()}, rewriter.getI1Type());
+    return rewriter.create<vector::ShapeCastOp>(readOp.getLoc(), flatType,
+                                                resultMask);
+  }
+
+  // The access predicate is (outer && inner), but the fallback values are
+  // independent: inner-disabled active lanes get padding, outer-disabled
+  // lanes get the outer passthru. Restore them after the zero-filled read,
+  // retaining the zero fallback required by gather lowering.
+  static void selectReadFallbacks(vector::MaskOp maskOp,
+                                  vector::TransferReadOp readOp, Value &read,
+                                  bool needsPaddingSelect,
+                                  PatternRewriter &rewriter) {
+    auto loc = maskOp.getLoc();
+    auto resultType = readOp.getVectorType();
+    auto flatType = VectorType::get({resultType.getNumElements()},
+                                    resultType.getElementType());
+    Value flatRead = rewriter.create<vector::ShapeCastOp>(loc, flatType, read);
+    if (needsPaddingSelect) {
+      Value padding = rewriter.create<vector::BroadcastOp>(loc, flatType,
+                                                           readOp.getPadding());
+      Value innerMask = createResultMask(readOp, readOp.getMask(), rewriter);
+      flatRead =
+          rewriter.create<arith::SelectOp>(loc, innerMask, flatRead, padding);
+    }
+    Value outerMask = createResultMask(readOp, maskOp.getMask(), rewriter);
+    Value passthru = rewriter.create<vector::ShapeCastOp>(loc, flatType,
+                                                          maskOp.getPassthru());
+    Value result =
+        rewriter.create<arith::SelectOp>(loc, outerMask, flatRead, passthru);
+    read = rewriter.create<vector::ShapeCastOp>(loc, resultType, result);
+  }
+
+  // Padding is needed where outer is true and inner is false: the inner
+  // rectangle has a smaller bound in at least one dimension.
+  static bool hasInnerDisabledLanes(Value outer, Value inner) {
+    auto outerMask = outer.getDefiningOp<vector::ConstantMaskOp>();
+    auto innerMask = inner.getDefiningOp<vector::ConstantMaskOp>();
+    for (auto [outerBound, innerBound] :
+         llvm::zip(outerMask.getMaskDimSizes(), innerMask.getMaskDimSizes()))
+      if (cast<IntegerAttr>(outerBound).getInt() >
+          cast<IntegerAttr>(innerBound).getInt())
+        return true;
+    return false;
+  }
+
+  static bool isConstantZero(Value value, PatternRewriter &rewriter) {
+    Attribute constant;
+    return matchPattern(value, m_Constant(&constant)) &&
+           constant == rewriter.getZeroAttr(value.getType());
   }
 };
 
@@ -1631,6 +1813,11 @@ class TransferReadToGatheringLoadPattern
 
   LogicalResult matchAndRewrite(vector::TransferReadOp readop,
                                 PatternRewriter &rewriter) const override {
+    auto maskableOp = cast<vector::MaskableOpInterface>(readop.getOperation());
+    if (maskableOp.isMasked())
+      return rewriter.notifyMatchFailure(
+          readop, "requires lowering the enclosing vector.mask first");
+
     // Convert permuted or 1-D identity-strided reads using the existing
     // physical offset computation and gather lowering.
     auto permMap = readop.getPermutationMap();
@@ -2224,7 +2411,8 @@ void NormalizeVectorPass::runOnOperation() {
   // be applied after the dependent patterns finished.
   RewritePatternSet initPatterns(ctx);
   // `TagMultiReductionInit` happens before `OneDimAccMultiReductionToReduction`
-  initPatterns.add<TagMultiReductionInit>(ctx);
+  // Transfer reads must leave vector.mask regions before gather lowering.
+  initPatterns.add<TagMultiReductionInit, LowerMaskedTransferReadPattern>(ctx);
   if (failed(applyPatternsGreedily(funcOp, std::move(initPatterns)))) {
     signalPassFailure();
   }
