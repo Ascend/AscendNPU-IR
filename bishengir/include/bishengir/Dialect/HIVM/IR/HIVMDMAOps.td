@@ -402,6 +402,11 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
     #### `c0_pad_en`
     Enable hardware C0 padding for the destination fractal layout (used with int8 channel merge when an odd
     number of C0 blocks would otherwise leave an unmerged tail). Defaults to true (padding enabled).
+
+    #### `atomic_kind`
+    Atomic accumulation performed when the destination is written (add/max/min).
+    The fixpipe-to-library-call conversion turns it into the atomic control
+    register programming (`hivm.set_ctrl`) around the write.
   }];
   // Fixpipe source element type is permanently constrained to f32/i32
   // (target-independent IR semantics; the destination may still be f16,
@@ -426,7 +431,8 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
                        DefaultValuedOptionalAttr<BoolAttr, "true">:$c0_pad_en,
                        Optional<AnyFloat>:$quant_scale,
                        OptionalAttr<UnitFlagArrayAttr>:$unit_flag_mode,
-                       OptionalAttr<I64Attr>:$unit_flag_group_id
+                       OptionalAttr<I64Attr>:$unit_flag_group_id,
+                       OptionalAttr<HIVM_AtomicKindAttr>:$atomic_kind
   );
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let builders = [
@@ -438,7 +444,8 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
                     CArg<"FixpipePreReluModeAttr", "nullptr">:$pre_relu,
                     CArg<"BoolAttr", "nullptr">:$channel_split,
                     CArg<"BoolAttr", "nullptr">:$c0_pad_en,
-                    CArg<"Value", "nullptr">:$quant_scale)
+                    CArg<"Value", "nullptr">:$quant_scale,
+                    CArg<"AtomicKindAttr", "nullptr">:$atomic_kind)
     >,
     OpBuilder<(ins "Type":$result, "Value":$src, "Value":$dst,
                     CArg<"FixpipeDMAModeAttr", "nullptr">:$dma_mode,
@@ -448,7 +455,8 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
                     CArg<"FixpipePreReluModeAttr", "nullptr">:$pre_relu,
                     CArg<"BoolAttr", "nullptr">:$channel_split,
                     CArg<"BoolAttr", "nullptr">:$c0_pad_en,
-                    CArg<"Value", "nullptr">:$quant_scale)
+                    CArg<"Value", "nullptr">:$quant_scale,
+                    CArg<"AtomicKindAttr", "nullptr">:$atomic_kind)
     >
   ];
 

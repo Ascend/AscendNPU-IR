@@ -891,6 +891,10 @@ def StoreLikeOpInterface : OpInterface<"StoreLikeOpInterface", [DestinationStyle
     >
   ];
 
+  let verify = [{
+    return detail::verifyStoreLikeOpInterface($_op);
+  }];
+
 }
 
 def CustomLikeOpInterface : OpInterface<"CustomLikeOpInterface"> {

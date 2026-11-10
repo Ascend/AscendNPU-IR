@@ -1215,10 +1215,26 @@ public:
     libCallOperands.push_back(op.getDst());
     libCallOperands.append(additionalArgs);
 
-    replaceWithLibCall(rewriter, op,
-                       cast<OpWithLibraryFunction>(op.getOperation())
-                           .getOpLibraryCallName(/*isOpsAligned=*/std::nullopt),
-                       libCallOperands, /*resultTypes=*/{});
+    // The fixpipe carries the atomic kind as an attribute; program the control
+    // bits around the write here.
+    Location loc = op.getLoc();
+    std::optional<AtomicKind> atomicKind = op.getAtomicKind();
+    Type atomicType = getElementTypeOrSelf(op.getDst().getType());
+    if (atomicKind)
+      hivm::util::emitAtomicCtrlOps(rewriter, loc, *atomicKind, atomicType);
+
+    func::CallOp call =
+        createLibCall(rewriter, op, op->template getParentOfType<ModuleOp>(),
+                      cast<OpWithLibraryFunction>(op.getOperation())
+                          .getOpLibraryCallName(/*isOpsAligned=*/std::nullopt),
+                      libCallOperands, /*resultTypes=*/{});
+    rewriter.replaceOp(op, call);
+
+    if (atomicKind && *atomicKind != AtomicKind::NONE) {
+      rewriter.setInsertionPointAfter(call);
+      hivm::util::emitAtomicCtrlOps(rewriter, loc, AtomicKind::NONE,
+                                    atomicType);
+    }
     return success();
   }
 
@@ -2978,6 +2994,9 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
                          arith::ArithDialect, scf::SCFDialect,
                          LLVM::LLVMDialect>();
   target.addLegalOp<hivm::PointerCastOp>();
+  // Atomic control-register programming is emitted by the fixpipe conversion
+  // and lowered later, together with the other hivm.set_ctrl users.
+  target.addLegalOp<hivm::SetCtrlOp>();
   // Abstract Intrinsic Ops must be converted.
   // clang-format off
   target.addIllegalOp<hivm::L12L0Op,

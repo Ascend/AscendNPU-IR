@@ -179,7 +179,7 @@ private:
       //   3. store or layout
       if (failed(matchFixpipeStoreInlinable(rewriter, op, storeOp)))
         return failure();
-      if (inlineFixpipeWithStore(rewriter, loc, op, storeOp,
+      if (inlineFixpipeWithStore(rewriter, op, storeOp,
                                  op.getDpsInputOperand(0)->get()))
         matched = true;
     } else if (auto vMulOp = dyn_cast<hivm::VMulOp>(curOp);

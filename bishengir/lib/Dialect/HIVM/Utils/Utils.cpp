@@ -1967,6 +1967,72 @@ getContinuousReassociation(const SmallVectorImpl<MemRefType> &memrefTypes,
   assert(!continuousReassociations.empty());
   return continuousReassociations;
 }
+
+void mlir::hivm::util::emitAtomicCtrlOps(OpBuilder &builder, Location loc,
+                                         AtomicKind kind, Type type) {
+  std::map<int64_t, bool> ctrlIdxEnableMap;
+
+  const int64_t kAtomicTypeBit0 = 6;
+  const int64_t kAtomicTypeBit1 = 7;
+  const int64_t kAtomicTypeBit2 = 8;
+  const int64_t kAtomicKindBit0 = 9;
+  const int64_t kAtomicKindBit1 = 10;
+
+  switch (kind) {
+  case AtomicKind::NONE:
+    ctrlIdxEnableMap[kAtomicTypeBit0] = false;
+    ctrlIdxEnableMap[kAtomicTypeBit1] = false;
+    ctrlIdxEnableMap[kAtomicTypeBit2] = false;
+    break;
+  case AtomicKind::ADD:
+    ctrlIdxEnableMap[kAtomicKindBit0] = false;
+    ctrlIdxEnableMap[kAtomicKindBit1] = false;
+    break;
+  case AtomicKind::MAX:
+    ctrlIdxEnableMap[kAtomicKindBit0] = true;
+    ctrlIdxEnableMap[kAtomicKindBit1] = false;
+    break;
+  case AtomicKind::MIN:
+    ctrlIdxEnableMap[kAtomicKindBit0] = false;
+    ctrlIdxEnableMap[kAtomicKindBit1] = true;
+    break;
+  default:
+    llvm::report_fatal_error("unsupported atomic kind");
+  }
+
+  if (kind != AtomicKind::NONE) {
+    if (type.isF32()) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = false;
+    } else if (type.isF16()) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = false;
+    } else if (type.isInteger(8)) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = true;
+    } else if (type.isInteger(16)) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = false;
+    } else if (type.isInteger(32)) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = true;
+    } else if (type.isBF16()) {
+      ctrlIdxEnableMap[kAtomicTypeBit0] = false;
+      ctrlIdxEnableMap[kAtomicTypeBit1] = true;
+      ctrlIdxEnableMap[kAtomicTypeBit2] = true;
+    } else {
+      llvm::report_fatal_error("unsupported atomic type");
+    }
+  }
+
+  for (auto &[idx, enable] : ctrlIdxEnableMap)
+    builder.create<SetCtrlOp>(loc, enable, idx);
+}
 } // namespace util
 } // namespace hivm
 } // namespace mlir

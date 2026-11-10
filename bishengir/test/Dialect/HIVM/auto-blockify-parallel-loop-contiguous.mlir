@@ -171,13 +171,8 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
 // CHECK:         hivm.hir.store ins({{[^{]*}}) {autoblockify.dma}
 // CHECK:         hivm.hir.store ins({{[^{]*}}){{$}}
 // CHECK:         hivm.hir.store ins({{[^{]*}}) atomic = <add>
-// CHECK:         hivm.hir.set_atomic kind = <add>
-// CHECK-NEXT:    hivm.hir.store ins({{[^{]*}}){{$}}
-// CHECK-NEXT:    hivm.hir.set_atomic kind = <none>
 // CHECK:         hivm.hir.fixpipe {autoblockify.dma, {{.*}}}
-// CHECK:         hivm.hir.set_atomic kind = <add>
-// CHECK-NEXT:    hivm.hir.fixpipe {dma_mode
-// CHECK-NEXT:    hivm.hir.set_atomic kind = <none>
+// CHECK:         hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, dma_mode
 // CHECK:         hivm.hir.store ins({{[^{]*}}){{$}}
 // CHECK:         autoblockify.subloop
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 1572864 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 1048576 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>, hivm.module_core_type = #hivm.module_core_type<AIC>} {
@@ -200,19 +195,12 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
     // Atomic store.
     %atomic = memref.reinterpret_cast %arg2 to offset: [%3], sizes: [256], strides: [1] : memref<?xf32> to memref<256xf32, strided<[1], offset: ?>>
     hivm.hir.store ins(%src : tensor<256xf32>) outs(%atomic : memref<256xf32, strided<[1], offset: ?>>) atomic = <add>
-    // Plain store in atomic mode.
-    %mode = memref.reinterpret_cast %arg3 to offset: [%3], sizes: [256], strides: [1] : memref<?xf32> to memref<256xf32, strided<[1], offset: ?>>
-    hivm.hir.set_atomic kind = <add>[type = f32]
-    hivm.hir.store ins(%src : tensor<256xf32>) outs(%mode : memref<256xf32, strided<[1], offset: ?>>)
-    hivm.hir.set_atomic kind = <none>[type = f32]
     // Block-indexed fixpipe.
     %fix = memref.reinterpret_cast %arg4 to offset: [%3], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32, strided<[16, 1], offset: ?>>
     hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%acc : tensor<16x16xf32>) outs(%fix : memref<16x16xf32, strided<[16, 1], offset: ?>>)
-    // Fixpipe in atomic mode.
+    // Atomic fixpipe: the kind lives on the op.
     %fix_atomic = memref.reinterpret_cast %arg5 to offset: [%3], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32, strided<[16, 1], offset: ?>>
-    hivm.hir.set_atomic kind = <add>[type = f32]
-    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%acc : tensor<16x16xf32>) outs(%fix_atomic : memref<16x16xf32, strided<[16, 1], offset: ?>>)
-    hivm.hir.set_atomic kind = <none>[type = f32]
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%acc : tensor<16x16xf32>) outs(%fix_atomic : memref<16x16xf32, strided<[16, 1], offset: ?>>)
     // Block-indexed view of a buffer that is not a kernel argument.
     %alloc = memref.alloc() : memref<4096xf32>
     %local = memref.subview %alloc[%3] [256] [1] : memref<4096xf32> to memref<256xf32, strided<[1], offset: ?>>
