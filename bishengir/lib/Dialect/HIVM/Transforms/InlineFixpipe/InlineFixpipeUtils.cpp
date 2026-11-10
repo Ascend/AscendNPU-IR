@@ -234,4 +234,42 @@ bool isUserTransposeInlinable(hivm::FixpipeOp op, Operation *user) {
          bishengir::npu::NativeSupport::Native;
 }
 
+bool isUserCopyInlinable(hivm::FixpipeOp op, Operation *user) {
+  auto copyOp = dyn_cast<hivm::CopyOp>(user);
+  if (!copyOp)
+    return false;
+  Value fixpipeResult = op.getResultTensor();
+  if (!fixpipeResult || !copyOp.getResultTensor())
+    return false;
+  // Memref space lives on the type. tensor.empty carries it as an attribute.
+  Operation *copyOpDstOp = copyOp.getDst().getDefiningOp();
+  std::optional<AddressSpace> dstSpace =
+      getOptionalHIVMAddressSpace(copyOp.getDst().getType());
+  if (!dstSpace && copyOpDstOp)
+    dstSpace = getOptionalHIVMAddressSpace(copyOpDstOp);
+  if (!dstSpace)
+    return false;
+
+  // Keep the fixpipe's element types, dma mode, and quant. Ask only whether
+  // the copy's destination address space is a native fixpipe target.
+  using bishengir::npu::FixpipeCapabilityRequestBuilder;
+  std::optional<FixpipeCapabilityRequestBuilder> builder =
+      FixpipeCapabilityRequestBuilder::from(op);
+  if (!builder)
+    return false;
+  builder->srcAddressSpace(AddressSpace::L0C);
+  builder->dstAddressSpace(*dstSpace);
+  if (auto shaped = dyn_cast<ShapedType>(copyOp.getDst().getType()))
+    builder->dstElementType(shaped.getElementType());
+
+  std::optional<bishengir::npu::NPUArchitectureKind> architecture =
+      lookupModuleArchitecture(copyOp);
+  if (!architecture)
+    return false;
+  auto storage = builder->build();
+  return (
+      bishengir::npu::queryNativeSupport(*architecture, storage.getRequest()) ==
+      bishengir::npu::NativeSupport::Native);
+}
+
 } // namespace mlir::hivm

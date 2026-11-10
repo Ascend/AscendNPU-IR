@@ -2315,7 +2315,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: scf.yield %[[SUM]] : tensor<16x16xf32>
 // CHECK: } {fallback_not_exec}
 // CHECK: hivm.hir.store ins(%[[RESULT]] : tensor<16x16xf32>) outs(%{{.*}} : memref<16x16xf32>)
-module attributes {hacc.target = #hacc.target<"Ascend950">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @remain_l0c_for_and_normalized_l0c_if(
       %lhs: tensor<16x16xf16>, %rhs: tensor<16x16xf16>,
       %lhs2: tensor<16x16xf16>, %rhs2: tensor<16x16xf16>,
@@ -2365,6 +2365,145 @@ module attributes {hacc.target = #hacc.target<"Ascend950">, hivm.module_core_typ
       scf.yield %sum : tensor<16x16xf32>
     } {fallback_not_exec}
     hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%out : memref<16x16xf32>)
+    return
+  }
+}
+
+// -----
+
+// A zero vbrc is both a vector value and the destination of an insert_slice
+// whose source is a slice of the mmad result. Fixpipe the mmad to UB first so
+// both insert_slice operands stay in UB. The scf.if result is consumed by
+// vmul with no GM workspace round-trip.
+// CHECK-LABEL: func.func @zero_vbrc_if_insert_slice(
+// CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+// CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C}
+// CHECK: %[[UB:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"} : tensor<16x16xf32>
+// CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[MMAD]] : tensor<16x16xf32>) outs(%[[UB]] : tensor<16x16xf32>) -> tensor<16x16xf32>
+// CHECK: %[[MASKED:.*]] = scf.if {{.*}} -> (tensor<16x16xf32>) {
+// CHECK: scf.yield %[[VBRC]] : tensor<16x16xf32>
+// CHECK: } else {
+// CHECK: %[[SRC:.*]] = tensor.extract_slice %[[VBRC]]
+// CHECK: %[[INSERTED:.*]] = tensor.insert_slice %[[SRC]] into %[[FIX]]
+// CHECK: %[[SRC2:.*]] = tensor.extract_slice %[[INSERTED]]
+// CHECK: %[[INSERTED2:.*]] = tensor.insert_slice %[[SRC2]] into %[[VBRC]]
+// CHECK: scf.yield %[[INSERTED2]] : tensor<16x16xf32>
+// CHECK: }
+// CHECK-NOT: "hivm.inserted-store"
+// CHECK-NOT: #hivm.address_space<gm>
+// CHECK: hivm.hir.vmul ins(%[[MASKED]],
+// CHECK: hivm.hir.store
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @zero_vbrc_if_insert_slice(%cond: i1, %rows: index, %span: index, %lhs: tensor<16x16xf32>, %rhs: tensor<16x16xf32>, %out: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %cst = arith.constant 0.000000e+00 : f32
+    %fill_init = tensor.empty() : tensor<16x16xf32>
+    %fill = hivm.hir.vbrc ins(%cst : f32) outs(%fill_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %mmad_init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%lhs, %rhs, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%mmad_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %masked = scf.if %cond -> (tensor<16x16xf32>) {
+      scf.yield %fill : tensor<16x16xf32>
+    } else {
+      %extracted = tensor.extract_slice %fill[0, 0] [%rows, 16] [1, 1] : tensor<16x16xf32> to tensor<?x16xf32>
+      %inserted = tensor.insert_slice %extracted into %mmad[0, 0] [%rows, 16] [1, 1] : tensor<?x16xf32> into tensor<16x16xf32>
+      %extracted_0 = tensor.extract_slice %inserted[0, 0] [%span, 16] [1, 1] : tensor<16x16xf32> to tensor<?x16xf32>
+      %inserted_1 = tensor.insert_slice %extracted_0 into %fill[0, 0] [%span, 16] [1, 1] : tensor<?x16xf32> into tensor<16x16xf32>
+      scf.yield %inserted_1 : tensor<16x16xf32>
+    }
+    %vec_init = tensor.empty() : tensor<16x16xf32>
+    %vec = hivm.hir.vmul ins(%masked, %cst : tensor<16x16xf32>, f32) outs(%vec_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    hivm.hir.store ins(%vec : tensor<16x16xf32>) outs(%out : memref<16x16xf32>)
+    return
+  }
+}
+
+// -----
+
+// Indirect store of one row sliced from an L0C mmad. Fixpipe the whole tile
+// to UB before the slice. A fixpipe of the extracted row stays inside the
+// loop and addresses an L0C fragment.
+// CHECK-LABEL: func.func @mmad_extract_slice_indirect_store(
+// CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C}
+// CHECK: %[[UB:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"} : tensor<32x32xf32>
+// CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[MMAD]] : tensor<32x32xf32>) outs(%[[UB]] : tensor<32x32xf32>) -> tensor<32x32xf32>
+// CHECK: scf.for
+// CHECK: %[[ROW:.*]] = tensor.extract_slice %[[FIX]]
+// CHECK-NOT: hivm.hir.fixpipe
+// CHECK: hivm.hir.store ins(%[[ROW]]
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @mmad_extract_slice_indirect_store(
+      %lhs: tensor<32x32xf16>, %rhs: tensor<32x32xf16>,
+      %indices: tensor<32xi32>, %out: memref<?xf32>)
+      attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<MIX>,
+                  mix_mode = "mix"} {
+    %true = arith.constant true
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %empty = tensor.empty() : tensor<32x32xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C}
+        ins(%lhs, %rhs, %true, %c32, %c32, %c32
+            : tensor<32x32xf16>, tensor<32x32xf16>, i1, index, index, index)
+        outs(%empty : tensor<32x32xf32>) -> tensor<32x32xf32>
+    scf.for %i = %c0 to %c32 step %c1 {
+      %extracted = tensor.extract %indices[%i] {DiscreteMemAccess} : tensor<32xi32>
+      %offset = arith.index_cast %extracted : i32 to index
+      %row = tensor.extract_slice %mmad[%i, 0] [1, 32] [1, 1] {DiscreteMemAccess}
+          : tensor<32x32xf32> to tensor<1x32xf32>
+      %dst = memref.reinterpret_cast %out to offset: [%offset], sizes: [1, 32], strides: [32, 1]
+          : memref<?xf32> to memref<1x32xf32, strided<[32, 1], offset: ?>>
+      hivm.hir.store ins(%row : tensor<1x32xf32>)
+          outs(%dst : memref<1x32xf32, strided<[32, 1], offset: ?>>)
+    } {ExtractedLoadOrStore}
+    return
+  }
+}
+
+// -----
+// A tensor copy into a UB empty is not a cross-space move. Fold it and
+// retarget the extract_slice at the vexp result. The same copy into cbuf
+// stays, because that one feeds mmadL1.
+// CHECK-LABEL: func.func @fold_copy_ub_to_ub
+// CHECK: %[[EXP:.*]] = hivm.hir.vexp
+// CHECK-NOT: hivm.hir.copy
+// CHECK: %[[SLICE:.*]] = tensor.extract_slice %[[EXP]][0, 0] [2, 4] [1, 1]
+// CHECK: hivm.hir.store ins(%[[SLICE]]
+
+// CHECK-LABEL: func.func @keep_copy_ub_to_cbuf
+// CHECK: %[[EXP:.*]] = hivm.hir.vexp
+// CHECK: %[[CBUF:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"}
+// CHECK: %[[COPIED:.*]] = hivm.hir.copy ins(%[[EXP]] : tensor<32x64xf32>) outs(%[[CBUF]] : tensor<32x64xf32>) {"hivm.inserted-copy"}
+// CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPIED]], %[[COPIED]]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @fold_copy_ub_to_ub(%in: tensor<32x64xf32>, %out: memref<2x4xf32>)
+      attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<MIX>,
+                  mix_mode = "mix"} {
+    %buf = tensor.empty() : tensor<32x64xf32>
+    %exp = hivm.hir.vexp ins(%in : tensor<32x64xf32>) outs(%buf : tensor<32x64xf32>) -> tensor<32x64xf32>
+    %ub = tensor.empty() {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"} : tensor<32x64xf32>
+    %copied = hivm.hir.copy ins(%exp : tensor<32x64xf32>) outs(%ub : tensor<32x64xf32>) {"hivm.inserted-copy"} -> tensor<32x64xf32>
+    %slice = tensor.extract_slice %copied[0, 0] [2, 4] [1, 1] : tensor<32x64xf32> to tensor<2x4xf32>
+    hivm.hir.store ins(%slice : tensor<2x4xf32>) outs(%out : memref<2x4xf32>)
+    return
+  }
+
+  func.func @keep_copy_ub_to_cbuf(%in: tensor<32x64xf32>, %out: memref<32x64xf32>)
+      attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<MIX>,
+                  mix_mode = "mix"} {
+    %true = arith.constant true
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %buf = tensor.empty() : tensor<32x64xf32>
+    %exp = hivm.hir.vexp ins(%in : tensor<32x64xf32>) outs(%buf : tensor<32x64xf32>) -> tensor<32x64xf32>
+    %cbuf = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<32x64xf32>
+    %copied = hivm.hir.copy ins(%exp : tensor<32x64xf32>) outs(%cbuf : tensor<32x64xf32>) {"hivm.inserted-copy"} -> tensor<32x64xf32>
+    %acc = tensor.empty() : tensor<32x64xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%copied, %copied, %true, %c32, %c64, %c64 : tensor<32x64xf32>, tensor<32x64xf32>, i1, index, index, index) outs(%acc : tensor<32x64xf32>) -> tensor<32x64xf32>
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%mmad : tensor<32x64xf32>) outs(%out : memref<32x64xf32>)
     return
   }
 }

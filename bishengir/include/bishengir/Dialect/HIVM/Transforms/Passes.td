@@ -1314,6 +1314,13 @@ def InsertLoadStoreForMixCV
                  Option<"inferFixpipeDmaMode", "infer-fixpipe-dma-mode", "bool",
                         /*default=*/"false",
                         "Infer fixpipe dma_mode from source/destination shape "
+                        "compatibility.">,
+                 Option<"enableInsertConvertLayoutInsertion",
+                        "enable-convert-layout-insertion", "bool",
+                        /*default=*/"false",
+                        "Legacy code of convert layout insertion for ub to l1,"
+                        "remove this options when convert layout passes can"
+                        "handle all cases"
                         "compatibility.">];
 }
 

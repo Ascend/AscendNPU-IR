@@ -42,10 +42,13 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
@@ -93,6 +96,8 @@ private:
   /// Write core types from the propagator result. The AIV substitute stamps
   /// VECTOR itself and does not call this.
   LogicalResult setOperationsCoreType(OpBuilder builder, func::FuncOp funcOp);
+  void cleanupEmptyOpAttributes(func::FuncOp funcOp);
+  void foldCopyOpUBToUBOnTensorLevel(func::FuncOp funcOp);
 };
 
 bool InsertLoadStoreForMixCVPass::supportsRegBaseMixedCV() {
@@ -1171,6 +1176,145 @@ static FailureOr<uint64_t> getBlockElemsFor32BAlign(Type elemType) {
 /// %54 = tensor.empty() : tensor<16x16xf32>
 /// %55 = hivm.hir.mmadL1 ins(%copy, %52, %true, %c16, %c16, %c16 : ...
 
+/// Build the ND-to-NZ vector layout (`expand_shape`, `vtranspose`,
+/// `expand_shape`) for `ndTensor` and return the NZ value. `isA` selects the
+/// mmad operand role used for the fractal tile. Ops are inserted before
+/// `insertBefore`. The caller replaces the consumer operand.
+///
+/// A matrix is rank-2 and becomes rank-4 NZ. A batched matrix keeps its leading
+/// dimensions, so rank-3 becomes rank-5.
+template <typename MmadOpType>
+static FailureOr<Value> buildNdToNz(PatternRewriter &rewriter,
+                                    MmadOpType mmadOp, Value ndTensor, bool isA,
+                                    Operation *insertBefore) {
+  // TODO: enhance support for dynamic shape
+  auto tensorType = mlir::dyn_cast<RankedTensorType>(ndTensor.getType());
+  if (!tensorType)
+    return failure();
+
+  Location loc = insertBefore->getLoc();
+  rewriter.setInsertionPoint(insertBefore);
+
+  // TODO: Consider encapsulating it as an nd2dz function
+  int64_t rank = tensorType.getRank();
+  int64_t M = tensorType.getDimSize(rank - 2);
+  int64_t N = tensorType.getDimSize(rank - 1);
+  bool isTranspose = isA ? mmadOp.getATranspose().has_value()
+                         : mmadOp.getBTranspose().has_value();
+  auto blockSizes = mmadOp.getBlockSizesTile(ndTensor, isTranspose, isA);
+  int32_t alignM = static_cast<int32_t>(blockSizes[0]);
+  int32_t alignN = static_cast<int32_t>(blockSizes[1]);
+  auto elemType = tensorType.getElementType();
+  int64_t newN = static_cast<int64_t>(
+      AlignUp(static_cast<uint64_t>(N), static_cast<uint64_t>(alignN)));
+  if ((M != ShapedType::kDynamic && (M % alignM)) || (newN != N)) {
+    int64_t newM = static_cast<int64_t>(
+        AlignUp(static_cast<uint64_t>(M), static_cast<uint64_t>(alignM)));
+    SmallVector<int64_t> paddedShape(tensorType.getShape());
+    paddedShape[rank - 2] = newM;
+    paddedShape[rank - 1] = newN;
+    auto paddedType = RankedTensorType::get(paddedShape, elemType);
+    Value zeroConst = rewriter.create<arith::ConstantOp>(
+        loc, elemType, rewriter.getZeroAttr(elemType));
+
+    Value emptyForVbrc =
+        rewriter.create<tensor::EmptyOp>(loc, paddedType.getShape(), elemType);
+    auto vbrcOp =
+        rewriter.create<hivm::VBrcOp>(loc, paddedType, zeroConst, emptyForVbrc);
+    Value initializedMatrix = vbrcOp->getResult(0);
+    SmallVector<OpFoldResult> offsets(rank, rewriter.getIndexAttr(0));
+    SmallVector<OpFoldResult> sizes;
+    SmallVector<OpFoldResult> strides(rank, rewriter.getIndexAttr(1));
+    for (int64_t dim : tensorType.getShape())
+      sizes.push_back(rewriter.getIndexAttr(dim));
+    ndTensor = rewriter.create<tensor::InsertSliceOp>(
+        loc, ndTensor, initializedMatrix, offsets, sizes, strides);
+    tensorType = mlir::cast<RankedTensorType>(ndTensor.getType());
+    M = newM;
+    N = newN;
+  }
+
+  auto blkOr = getBlockElemsFor32BAlign(elemType);
+  if (failed(blkOr)) {
+    return insertBefore->emitOpError()
+           << "unsupported element type for 32B-aligned expand_shape: "
+           << elemType;
+  }
+  int64_t blk = (int64_t)*blkOr;
+
+  int64_t M1 = M / alignM;
+  // TODO: enhance UB alignment
+  int64_t N1 = N / blk;
+  SmallVector<int64_t> batchShape(tensorType.getShape().drop_back(2));
+  SmallVector<int64_t> expandedShape(batchShape);
+  expandedShape.append({M, N1, blk});
+  SmallVector<ReassociationIndices> reassociation;
+  for (int64_t i = 0; i < rank - 1; ++i)
+    reassociation.push_back({i});
+  reassociation.push_back({rank - 1, rank});
+  auto dstTy = RankedTensorType::get(expandedShape, elemType);
+  auto expandOp = rewriter.create<tensor::ExpandShapeOp>(loc, dstTy, ndTensor,
+                                                         reassociation);
+  SmallVector<int64_t> transposedShape(batchShape);
+  transposedShape.append({N1, M, blk});
+  auto emptyTensorType = RankedTensorType::get(transposedShape, elemType);
+  auto emptyTransposed = rewriter.create<tensor::EmptyOp>(
+      loc, emptyTensorType.getShape(), emptyTensorType.getElementType());
+  SmallVector<int64_t> premVec;
+  for (int64_t i = 0; i < rank - 2; ++i)
+    premVec.push_back(i);
+  premVec.append({rank - 1, rank - 2, rank});
+  auto transposed = rewriter.create<hivm::VTransposeOp>(
+      loc, emptyTransposed->getResultTypes(), expandOp.getResult(),
+      emptyTransposed.getResult(), rewriter.getDenseI64ArrayAttr(premVec));
+  SmallVector<int64_t> nzShape(batchShape);
+  nzShape.append({N1, M1, alignM, blk});
+  auto nzTy = RankedTensorType::get(nzShape, elemType);
+  SmallVector<ReassociationIndices> nzReassoc;
+  for (int64_t i = 0; i < rank - 1; ++i)
+    nzReassoc.push_back({i});
+  nzReassoc.push_back({rank - 1, rank});
+  nzReassoc.push_back({rank + 1});
+  auto nzOp = rewriter.create<tensor::ExpandShapeOp>(
+      loc, nzTy, transposed->getResult(0), nzReassoc);
+  return nzOp.getResult();
+}
+
+/// An inserted tensor copy into cbuf. Layout conversion belongs on its source
+/// so the copy stays the UB-to-L1 boundary.
+static CopyOp getInsertedCbufTensorCopy(Value value) {
+  auto copyOp = value.getDefiningOp<CopyOp>();
+  if (!copyOp || !copyOp.getResultTensor() ||
+      !copyOp->hasAttr(kInsertedCopyAttr::name))
+    return {};
+  auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
+  if (!emptyOp)
+    return {};
+  auto spaceAttr =
+      emptyOp->getAttrOfType<AddressSpaceAttr>(AddressSpaceAttr::name);
+  if (!spaceAttr || spaceAttr.getAddressSpace() != AddressSpace::L1)
+    return {};
+  if (!llvm::all_of(copyOp.getResultTensor().getUsers(), [](Operation *user) {
+        return isa<MmadL1Op, BatchMmadL1Op>(user);
+      }))
+    return {};
+  return copyOp;
+}
+
+/// Point `copyOp` at `nz`, after its destination type matches, so verification
+/// does not see an NZ source with an ND cbuf empty.
+static void retargetInsertedCopyToNz(PatternRewriter &rewriter, CopyOp copyOp,
+                                     Value nz) {
+  auto nzType = cast<RankedTensorType>(nz.getType());
+  auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
+  rewriter.modifyOpInPlace(emptyOp,
+                           [&] { emptyOp.getResult().setType(nzType); });
+  rewriter.modifyOpInPlace(copyOp, [&] {
+    copyOp.getResultTensor().setType(nzType);
+    copyOp.getSrcMutable().set(nz);
+  });
+}
+
 template <typename MmadOpType>
 LogicalResult
 insertConvertLayout(PatternRewriter &rewriter, MmadOpType mmadOp,
@@ -1182,99 +1326,17 @@ insertConvertLayout(PatternRewriter &rewriter, MmadOpType mmadOp,
   bool changed = false;
   for (OpOperand *consumerOperand : consumerOperands) {
     Value origTensor = consumerOperand->get();
-    // TODO: enhance support for dynamic shape
     auto tensorType = mlir::dyn_cast<RankedTensorType>(origTensor.getType());
     if (!tensorType)
       continue;
 
     Operation *consumerOp = consumerOperand->getOwner();
-    Location loc = consumerOp->getLoc();
-    rewriter.setInsertionPoint(consumerOp);
-
-    // TODO: Consider encapsulating it as an nd2dz function
-    int64_t rank = tensorType.getRank();
-    int64_t M = tensorType.getDimSize(rank - 2);
-    int64_t N = tensorType.getDimSize(rank - 1);
     bool isA = (origTensor == mmadOp.getA());
-    bool isTranspose = isA ? mmadOp.getATranspose().has_value()
-                           : mmadOp.getBTranspose().has_value();
-    auto blockSizes = mmadOp.getBlockSizesTile(origTensor, isTranspose, isA);
-    int32_t alignM = static_cast<int32_t>(blockSizes[0]);
-    int32_t alignN = static_cast<int32_t>(blockSizes[1]);
-    auto elemType = tensorType.getElementType();
-    int64_t newN = static_cast<int64_t>(
-        AlignUp(static_cast<uint64_t>(N), static_cast<uint64_t>(alignN)));
-    if ((M != ShapedType::kDynamic && (M % alignM)) || (newN != N)) {
-      int64_t newM = static_cast<int64_t>(
-          AlignUp(static_cast<uint64_t>(M), static_cast<uint64_t>(alignM)));
-      SmallVector<int64_t> paddedShape(tensorType.getShape());
-      paddedShape[rank - 2] = newM;
-      paddedShape[rank - 1] = newN;
-      auto paddedType = RankedTensorType::get(paddedShape, elemType);
-      Value zeroConst = rewriter.create<arith::ConstantOp>(
-          loc, elemType, rewriter.getZeroAttr(elemType));
-
-      Value emptyForVbrc = rewriter.create<tensor::EmptyOp>(
-          loc, paddedType.getShape(), elemType);
-      auto vbrcOp = rewriter.create<hivm::VBrcOp>(loc, paddedType, zeroConst,
-                                                  emptyForVbrc);
-      Value initializedMatrix = vbrcOp->getResult(0);
-      SmallVector<OpFoldResult> offsets(rank, rewriter.getIndexAttr(0));
-      SmallVector<OpFoldResult> sizes;
-      SmallVector<OpFoldResult> strides(rank, rewriter.getIndexAttr(1));
-      for (int64_t dim : tensorType.getShape())
-        sizes.push_back(rewriter.getIndexAttr(dim));
-      origTensor = rewriter.create<tensor::InsertSliceOp>(
-          loc, origTensor, initializedMatrix, offsets, sizes, strides);
-      tensorType = mlir::cast<RankedTensorType>(origTensor.getType());
-      M = newM;
-      N = newN;
-    }
-
-    auto blkOr = getBlockElemsFor32BAlign(elemType);
-    if (failed(blkOr)) {
-      return consumerOp->emitOpError()
-             << "unsupported element type for 32B-aligned expand_shape: "
-             << elemType;
-    }
-    int64_t blk = (int64_t)*blkOr;
-
-    int64_t M1 = M / alignM;
-    // TODO: enhance UB alignment
-    int64_t N1 = N / blk;
-    SmallVector<int64_t> batchShape(tensorType.getShape().drop_back(2));
-    SmallVector<int64_t> expandedShape(batchShape);
-    expandedShape.append({M, N1, blk});
-    SmallVector<ReassociationIndices> reassociation;
-    for (int64_t i = 0; i < rank - 1; ++i)
-      reassociation.push_back({i});
-    reassociation.push_back({rank - 1, rank});
-    auto dstTy = RankedTensorType::get(expandedShape, elemType);
-    auto expandOp = rewriter.create<tensor::ExpandShapeOp>(
-        loc, dstTy, origTensor, reassociation);
-    SmallVector<int64_t> transposedShape(batchShape);
-    transposedShape.append({N1, M, blk});
-    auto emptyTensorType = RankedTensorType::get(transposedShape, elemType);
-    auto emptyTransposed = rewriter.create<tensor::EmptyOp>(
-        loc, emptyTensorType.getShape(), emptyTensorType.getElementType());
-    SmallVector<int64_t> premVec;
-    for (int64_t i = 0; i < rank - 2; ++i)
-      premVec.push_back(i);
-    premVec.append({rank - 1, rank - 2, rank});
-    auto transposed = rewriter.create<hivm::VTransposeOp>(
-        loc, emptyTransposed->getResultTypes(), expandOp.getResult(),
-        emptyTransposed.getResult(), rewriter.getDenseI64ArrayAttr(premVec));
-    SmallVector<int64_t> nzShape(batchShape);
-    nzShape.append({N1, M1, alignM, blk});
-    auto nzTy = RankedTensorType::get(nzShape, elemType);
-    SmallVector<ReassociationIndices> nzReassoc;
-    for (int64_t i = 0; i < rank - 1; ++i)
-      nzReassoc.push_back({i});
-    nzReassoc.push_back({rank - 1, rank});
-    nzReassoc.push_back({rank + 1});
-    auto nzOp = rewriter.create<tensor::ExpandShapeOp>(
-        loc, nzTy, transposed->getResult(0), nzReassoc);
-    rewriter.modifyOpInPlace(consumerOp, [&]() { consumerOperand->set(nzOp); });
+    FailureOr<Value> nz =
+        buildNdToNz(rewriter, mmadOp, origTensor, isA, consumerOp);
+    if (failed(nz))
+      return failure();
+    rewriter.modifyOpInPlace(consumerOp, [&] { consumerOperand->set(*nz); });
     changed = true;
   }
   return changed ? success() : failure();
@@ -1308,7 +1370,11 @@ struct AddConvertLayoutUBToL1 : public OpRewritePattern<MmadOpType> {
       if (std::find(inserted.begin(), inserted.end(), operandIdx) !=
           inserted.end())
         continue;
-      auto producerOps = traceDefOps<OpType>(beforeValue);
+      // A copy already inserted in front of this mmad hides the vector
+      // producer. Trace the copy source, and keep the copy as the L1 operand.
+      CopyOp insertedCopy = getInsertedCbufTensorCopy(beforeValue);
+      Value traced = insertedCopy ? insertedCopy.getSrc() : beforeValue;
+      auto producerOps = traceDefOps<OpType>(traced);
       if (std::is_same_v<OpType, hivm::VBrcOp>)
         continue;
       if (producerOps.empty())
@@ -1321,7 +1387,7 @@ struct AddConvertLayoutUBToL1 : public OpRewritePattern<MmadOpType> {
           if (!scfForOp->hasAttr(ExtractLoadStoreAttr)) {
             continue;
           }
-          auto res = cast<OpResult>(beforeValue);
+          auto res = cast<OpResult>(traced);
           auto yieldOp = scfForOp.getBody()->getTerminator();
           auto yieldOpOperand = yieldOp->getOperand(res.getResultNumber());
           auto vectorOp = traceVector<
@@ -1387,6 +1453,18 @@ struct AddConvertLayoutUBToL1 : public OpRewritePattern<MmadOpType> {
       bool needTransposed = tensorType.getRank() == expectedNDRank;
       if (isBiasOperand || !needTransposed)
         continue;
+      if (insertedCopy) {
+        bool isA = (beforeValue == op.getA());
+        FailureOr<Value> nz =
+            buildNdToNz(rewriter, op, insertedCopy.getSrc(), isA, insertedCopy);
+        if (failed(nz))
+          continue;
+        retargetInsertedCopyToNz(rewriter, insertedCopy, *nz);
+        utils::insertIntegerAttrToArrayAttr(op, kConvertLayoutOperand,
+                                            operandIdx, rewriter);
+        changed = true;
+        continue;
+      }
       LogicalResult result =
           insertConvertLayout(rewriter, op, consumerOperands);
       if (failed(result))
@@ -1540,11 +1618,28 @@ InsertLoadStoreForMixCVPass::addConvertLayoutUBToL1(func::FuncOp funcOp) {
   return success();
 }
 
+static void setEmptyOpAttributes(OpBuilder builder, tensor::EmptyOp emptyOp) {
+  auto upProp = PropagatorUtil::getUpPropagator(emptyOp->getOpResult(0));
+  if (!upProp)
+    return;
+  auto addressSpaces = PropagatorUtil::getAddressSpace(upProp);
+  if (addressSpaces.empty())
+    return;
+  auto addressSpace = addressSpaces[0];
+  emptyOp->setAttr(
+      hivm::AddressSpaceAttr::name,
+      hivm::AddressSpaceAttr::get(emptyOp.getContext(), addressSpace));
+  emptyOp->setAttr(hivm::kInsertedTensorAttr::name, builder.getUnitAttr());
+}
+
 static LogicalResult setOperationsCoreTypeForA5(OpBuilder builder,
                                                 func::FuncOp funcOp) {
   /// Postprocess of adding core type attribute
   funcOp->walk([&builder](Operation *op) {
     TypeSwitch<Operation *>(op)
+        .Case([&](tensor::EmptyOp emptyOp) {
+          setEmptyOpAttributes(builder, emptyOp);
+        })
         .Case([&](hivm::DebugOp op) {
           auto upProp = PropagatorUtil::getUpPropagator(&op.getArgMutable());
           if (upProp) {
@@ -1778,6 +1873,58 @@ InsertLoadStoreForMixCVPass::setOperationsCoreType(OpBuilder builder,
   return setOperationsCoreTypeForA3(builder, funcOp);
 }
 
+void InsertLoadStoreForMixCVPass::cleanupEmptyOpAttributes(
+    func::FuncOp funcOp) {
+  // cleanup attribute of empty of if it's not used by
+  // copy op or fixpipe op
+  funcOp->walk([](tensor::EmptyOp emptyOp) {
+    if (any_of(emptyOp->getUsers(), [](Operation *op) {
+          return isa<hivm::CopyOp, hivm::FixpipeOp>(op);
+        }))
+      return;
+    emptyOp->removeAttr(hivm::kInsertedTensorAttr::name);
+    emptyOp->removeAttr(hivm::AddressSpaceAttr::name);
+  });
+}
+
+void InsertLoadStoreForMixCVPass::foldCopyOpUBToUBOnTensorLevel(
+    func::FuncOp funcOp) {
+  // A tensor copy into a UB empty does not cross memory spaces. Drop it and
+  // retarget users at the source so a later memref materialization is not a
+  // UB-to-UB copy.
+  SmallVector<CopyOp> copies;
+  funcOp.walk([&](CopyOp copyOp) {
+    if (!copyOp.getResultTensor())
+      return;
+    auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
+    if (!emptyOp)
+      return;
+    auto spaceAttr =
+        emptyOp->getAttrOfType<AddressSpaceAttr>(AddressSpaceAttr::name);
+    if (!spaceAttr || spaceAttr.getAddressSpace() != AddressSpace::UB)
+      return;
+    // trace if the source is on ub.
+    auto vectorOp = traceVector<
+#define GET_OP_LIST
+#include "bishengir/Dialect/HIVM/IR/HIVMVectorOps.cpp.inc"
+        >(copyOp.getSrc());
+    if (!vectorOp)
+      return;
+
+    copies.push_back(copyOp);
+  });
+
+  for (CopyOp copyOp : copies) {
+    Value src = copyOp.getSrc();
+    copyOp.getResultTensor().replaceAllUsesWith(src);
+    auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
+    copyOp.erase();
+    if (emptyOp && emptyOp.use_empty())
+      emptyOp.erase();
+  }
+  LDBG("After folding copy op ub to ub on tensor level: " << funcOp);
+}
+
 void InsertLoadStoreForMixCVPass::runOnOperation() {
   ModuleTargetAnalysis &targets = getAnalysis<ModuleTargetAnalysis>();
   ModuleTargetAnalysisScope targetScope(targets);
@@ -1795,7 +1942,8 @@ void InsertLoadStoreForMixCVPass::runOnOperation() {
   if (!supportsRegBaseMixedCV())
     pm.addPass(tensor::createReplicateOutEmptyTensorPass());
 
-  if (isEnabledTightCoupledBuffer() && failed(addConvertLayoutUBToL1(funcOp))) {
+  if (isEnabledTightCoupledBuffer() && enableInsertConvertLayoutInsertion &&
+      failed(addConvertLayoutUBToL1(funcOp))) {
     return signalPassFailure();
   }
 
@@ -1834,6 +1982,11 @@ void InsertLoadStoreForMixCVPass::runOnOperation() {
   if (failed(pm3.run(funcOp))) {
     return signalPassFailure();
   }
+
+  cleanupEmptyOpAttributes(funcOp);
+
+  // fold copy op ub to ub on tensor level.
+  foldCopyOpUBToUBOnTensorLevel(funcOp);
 }
 
 std::unique_ptr<Pass> mlir::hivm::createInsertLoadStoreForMixCVPass(

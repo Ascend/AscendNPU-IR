@@ -820,3 +820,50 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %mm : tensor<16x16xf32>
   }
 }
+
+// -----
+
+// NZ2NZ (default dma_mode) fixpipe to address_space<zero> must keep its
+// inserted-tensor empty. NZ2ND still materializes a tightly coupled UB buffer.
+// CHECK-LABEL: func.func @nz2nz_fixpipe_skip_tight_coupled_buffer(
+// CHECK: %[[SRC0:.*]]: tensor<2x1x16x8xf32>, %[[SRC1:.*]]: tensor<1x1x16x16xf32>
+// CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<2x1x16x8xf32, #hivm.address_space<ub>>
+// CHECK: %[[TENSOR:.*]] = bufferization.to_tensor %[[ALLOC]] restrict writable : memref<2x1x16x8xf32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.fixpipe ins(%[[MMAD]] : tensor<2x1x16x8xf32>) outs(%[[ALLOC]] : memref<2x1x16x8xf32, #hivm.address_space<ub>>)
+// CHECK: %[[MMAD1:.*]] = hivm.hir.mmadL1
+// CHECK: %[[UB_ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+// CHECK: %[[UB_TENSOR:.*]] = bufferization.to_tensor %[[UB_ALLOC]] restrict writable : memref<16x16xf32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%[[MMAD1]] : tensor<1x1x16x16xf32>) outs(%[[UB_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>>)
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @nz2nz_fixpipe_skip_tight_coupled_buffer(
+      %a0: tensor<2x1x16x8xf32>, %b0: tensor<2x1x16x8xf32>,
+      %a1: tensor<1x1x16x16xf32>, %b1: tensor<1x1x16x16xf32>)
+      -> (tensor<2x1x16x8xf32>, tensor<16x16xf32>) {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %mmad0_init = tensor.empty() : tensor<2x1x16x8xf32>
+    %mmad0 = hivm.hir.mmadL1
+        ins(%a0, %b0, %true, %c16, %c16, %c16
+            : tensor<2x1x16x8xf32>, tensor<2x1x16x8xf32>, i1, index, index, index)
+        outs(%mmad0_init : tensor<2x1x16x8xf32>) -> tensor<2x1x16x8xf32>
+    %dst0 = tensor.empty()
+        {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"}
+        : tensor<2x1x16x8xf32>
+    %fp0 = hivm.hir.fixpipe
+        ins(%mmad0 : tensor<2x1x16x8xf32>) outs(%dst0 : tensor<2x1x16x8xf32>)
+        -> tensor<2x1x16x8xf32>
+    %mmad1_init = tensor.empty() : tensor<1x1x16x16xf32>
+    %mmad1 = hivm.hir.mmadL1
+        ins(%a1, %b1, %true, %c16, %c16, %c16
+            : tensor<1x1x16x16xf32>, tensor<1x1x16x16xf32>, i1, index, index, index)
+        outs(%mmad1_init : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    %dst1 = tensor.empty()
+        {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"}
+        : tensor<16x16xf32>
+    %fp1 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%mmad1 : tensor<1x1x16x16xf32>) outs(%dst1 : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    return %fp0, %fp1 : tensor<2x1x16x8xf32>, tensor<16x16xf32>
+  }
+}

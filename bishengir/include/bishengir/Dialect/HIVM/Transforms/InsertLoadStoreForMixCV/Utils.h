@@ -37,6 +37,9 @@ namespace hivm {
 constexpr llvm::StringLiteral kPropagateUpAttr = "propagate_up";
 constexpr llvm::StringLiteral kPropagateDownAttr = "propagate_down";
 
+constexpr llvm::StringLiteral fixpipeDoNotMoveOutOfScfFor =
+    "do_not_move_out_of_scffor";
+
 bool isConstZero(Value v);
 bool isCubeAndVectorBroadcast(VBrcOp vbrcOp);
 
@@ -260,6 +263,9 @@ SmallVector<AddressSpace, 2> getAddressSpace(UnrealizedConversionCastOp op);
 
 /// Return the up-propagator attached to an operand, if present.
 UnrealizedConversionCastOp getUpPropagator(OpOperand *operand);
+
+/// Return the up-propagator attached to an operand, if present.
+UnrealizedConversionCastOp getUpPropagator(OpResult result);
 
 /// Return the down-propagator attached to a result, if present.
 UnrealizedConversionCastOp getDownPropagator(OpResult result);

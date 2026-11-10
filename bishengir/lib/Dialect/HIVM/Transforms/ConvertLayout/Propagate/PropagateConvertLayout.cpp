@@ -24,6 +24,7 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/IRMapping.h"
@@ -127,12 +128,15 @@ struct MoveExpandBeforeUBToCBufCopy
 ///
 /// After:
 ///   %newAlloc = memref.alloc {converted_shape<cbuf>}
-///   %newSpacecast = memref.memory_space_cast %newAlloc
 ///   %convertLayout = hivm.hir.convert_layout %source {converted_shape}
-///   hivm.hir.copy %convertLayout %newSpacecast
-///   %newToTensor = bufferization.to_tensor %newSpacecast
+///   hivm.hir.copy %convertLayout %newAlloc
+///   %newToTensor = bufferization.to_tensor %newAlloc
 ///
-/// Uses of %convertLayout replaced with %newToTensor
+/// `to_tensor` is created after the copy so it observes the written buffer.
+/// Every equivalent `convert_layout` of the original tensor is replaced by
+/// that `to_tensor`. The copy destination is updated only when it currently
+/// stores into this alloc and every reader of the tensor is such a convert;
+/// otherwise the original destination is left in place.
 ///
 struct MoveConvertLayoutToSourceOfUBToCBufCopy
     : public OpRewritePattern<ConvertLayoutOp> {
@@ -141,83 +145,97 @@ struct MoveConvertLayoutToSourceOfUBToCBufCopy
 
   LogicalResult matchAndRewrite(ConvertLayoutOp convertLayout,
                                 PatternRewriter &rewriter) const override {
-    Operation *mmad = nullptr;
-    for (auto *user : convertLayout->getUsers()) {
-      if (isa<hivm::LocalMatmulLikeOpInterface>(user)) {
-        mmad = user;
-        break;
-      }
-    }
-    if (!mmad) {
+    if (!isPropagatingUp(convertLayout))
       return failure();
-    }
 
-    auto toTensorDef = convertLayout.getSource().getDefiningOp();
-    if (!toTensorDef) {
+    bool feedsMmad =
+        llvm::any_of(convertLayout->getUsers(), [](Operation *user) {
+          return isa<hivm::LocalMatmulLikeOpInterface>(user);
+        });
+    if (!feedsMmad)
       return failure();
-    }
-    auto toTensor = dyn_cast<bufferization::ToTensorOp>(toTensorDef);
-    if (!toTensor) {
-      return failure();
-    }
 
-    auto allocDef = toTensor.getMemref().getDefiningOp();
-    if (!allocDef) {
+    auto toTensor =
+        convertLayout.getSource().getDefiningOp<bufferization::ToTensorOp>();
+    if (!toTensor)
       return failure();
-    }
-    auto alloc = dyn_cast<memref::AllocOp>(allocDef);
-    if (!alloc) {
+
+    auto alloc = toTensor.getMemref().getDefiningOp<memref::AllocOp>();
+    if (!alloc)
       return failure();
-    }
 
     auto maybeAllocSpace = hivm::getOptionalHIVMAddressSpace(alloc.getType());
-    if (!maybeAllocSpace.has_value() ||
-        (maybeAllocSpace.value() != hivm::AddressSpace::L1)) {
+    if (!maybeAllocSpace || *maybeAllocSpace != hivm::AddressSpace::L1)
       return failure();
-    }
 
-    Operation *copyOpt = nullptr;
-    for (auto *user : alloc->getUsers()) {
-      copyOpt = dyn_cast<hivm::CopyOp>(user);
-      if (copyOpt) {
-        break;
-      }
+    // Only the copy that stores into this alloc may have its destination
+    // retargeted. A copy that merely uses the alloc is not that store.
+    hivm::CopyOp copy;
+    for (Operation *user : alloc->getUsers()) {
+      if (user == toTensor)
+        continue;
+      auto candidate = dyn_cast<hivm::CopyOp>(user);
+      if (!candidate || candidate.getDst() != alloc.getResult() || copy)
+        return failure();
+      copy = candidate;
     }
-    if (!copyOpt) {
+    if (!copy || copy.getSource() == toTensor.getResult())
       return failure();
+
+    auto resultType = dyn_cast<RankedTensorType>(convertLayout.getType());
+    if (!resultType || !resultType.hasStaticShape())
+      return failure();
+
+    // Every reader of the tensor must be the same ND->Fractal conversion.
+    // Retargeting the only copy otherwise drops the write those readers need.
+    SmallVector<ConvertLayoutOp> converts;
+    for (Operation *user : toTensor.getResult().getUsers()) {
+      auto sibling = dyn_cast<ConvertLayoutOp>(user);
+      if (!sibling || !isPropagatingUp(sibling) ||
+          sibling.getType() != resultType ||
+          sibling.getSrcLayout() != convertLayout.getSrcLayout() ||
+          sibling.getDstLayout() != convertLayout.getDstLayout())
+        return failure();
+      converts.push_back(sibling);
     }
-    auto copy = dyn_cast<hivm::CopyOp>(copyOpt);
+    if (converts.empty())
+      return failure();
 
-    // Pattern matched, now code will be rewritten
-
-    auto loc = alloc.getLoc();
+    Location loc = alloc.getLoc();
     rewriter.setInsertionPointAfter(alloc);
-
-    auto shape = convertLayout.getStaticOutputShape();
-    auto type = alloc.getMemref().getType().getElementType();
-    auto layout = MemRefLayoutAttrInterface();
-    auto space = alloc.getMemref().getType().getMemorySpace();
-    auto memRefType = MemRefType::get(shape, type, layout, space);
-
+    auto memRefType = MemRefType::get(
+        resultType.getShape(), resultType.getElementType(),
+        MemRefLayoutAttrInterface(), alloc.getType().getMemorySpace());
     auto newAlloc = rewriter.create<memref::AllocOp>(loc, memRefType);
-    auto newToTensor = rewriter.create<bufferization::ToTensorOp>(
-        loc, newAlloc, toTensor.getRestrict(), toTensor.getWritable());
 
     rewriter.modifyOpInPlace(convertLayout, [&] {
       convertLayout.getSourceMutable().assign(copy.getSource());
     });
-
     rewriter.moveOpBefore(convertLayout, copy);
+    markAsNotPropagatingUp(rewriter, convertLayout);
+
     rewriter.modifyOpInPlace(copy, [&] {
-      copy.getSrcMutable().assign(convertLayout->getResult(0));
-      copy.getDstMutable().assign(newAlloc);
+      copy.getSrcMutable().assign(convertLayout.getResult());
+      copy.getDstMutable().assign(newAlloc.getResult());
     });
 
-    SmallPtrSet<Operation *, 4> except;
-    except.insert(copy);
-    rewriter.replaceAllUsesExcept(convertLayout, newToTensor, except);
+    // The tensor must be materialized after the copy writes the new buffer.
+    rewriter.setInsertionPointAfter(copy);
+    auto newToTensor = rewriter.create<bufferization::ToTensorOp>(
+        toTensor.getLoc(), newAlloc.getResult(), toTensor.getRestrict(),
+        toTensor.getWritable());
 
-    markAsNotPropagatingUp(rewriter, convertLayout);
+    for (ConvertLayoutOp sibling : converts) {
+      if (sibling == convertLayout)
+        continue;
+      rewriter.replaceOp(sibling, newToTensor.getResult());
+    }
+    rewriter.replaceAllUsesExcept(convertLayout, newToTensor.getResult(), copy);
+
+    if (toTensor.use_empty())
+      rewriter.eraseOp(toTensor);
+    if (alloc.use_empty())
+      rewriter.eraseOp(alloc);
     return success();
   }
 };
@@ -307,6 +325,138 @@ struct MoveConvertLayoutBeforeTensorCopy
 };
 
 //===----------------------------------------------------------------------===//
+// Pass an ND→Fractal convert through to_tensor of an NZ2NZ fixpipe buffer
+//===----------------------------------------------------------------------===//
+
+/// An NZ2NZ fixpipe already stores fractal data. InsertConvertLayout still
+/// sees the rank-2 `to_tensor` of that buffer as ND and inserts
+/// `convert_layout` after it. Push the conversion through `to_tensor` by
+/// retyping the buffer to the fractal result and replacing the convert with
+/// that `to_tensor`.
+///
+/// Before:
+///   %alloc = memref.alloc() : memref<MxNxf16, cbuf>
+///   %nd = bufferization.to_tensor %alloc
+///   %fractal = hivm.hir.convert_layout %nd {ND -> Fractal}
+///   hivm.hir.fixpipe {NZ2NZ} ins(%src) outs(%alloc)
+///
+/// After:
+///   %alloc = memref.alloc() : memref<fractalxf16, cbuf>
+///   %fractal = bufferization.to_tensor %alloc
+///   hivm.hir.fixpipe {NZ2NZ} ins(%src) outs(%alloc)
+struct PropagateConvertLayoutThroughToTensor
+    : public OpRewritePattern<ConvertLayoutOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ConvertLayoutOp convertLayout,
+                                PatternRewriter &rewriter) const override {
+    if (!isPropagatingUp(convertLayout))
+      return rewriter.notifyMatchFailure(convertLayout, "not propagating-up");
+    if (convertLayout.getSrcLayout().getDataLayout() != hivm::DataLayout::ND ||
+        convertLayout.getDstLayout().getDataLayout() !=
+            hivm::DataLayout::Fractal)
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "not an ND->Fractal conversion");
+
+    auto toTensor =
+        convertLayout.getSource().getDefiningOp<bufferization::ToTensorOp>();
+    if (!toTensor)
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "source is not a to_tensor");
+    if (!llvm::all_of(toTensor.getResult().getUsers(), [&](Operation *user) {
+          return user == convertLayout.getOperation();
+        }))
+      return rewriter.notifyMatchFailure(
+          convertLayout, "to_tensor result has users besides convert_layout");
+
+    Value buffer = toTensor.getMemref();
+    auto spaceCast = buffer.getDefiningOp<memref::MemorySpaceCastOp>();
+    Value allocVal = spaceCast ? spaceCast.getSource() : buffer;
+    auto alloc = allocVal.getDefiningOp<memref::AllocOp>();
+    if (!alloc)
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "buffer is not a memref.alloc");
+    if (spaceCast && !alloc->hasOneUse())
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "alloc has multiple uses");
+
+    FixpipeOp fixpipeOp;
+    for (Operation *user : buffer.getUsers()) {
+      if (user == toTensor)
+        continue;
+      auto candidate = dyn_cast<FixpipeOp>(user);
+      if (!candidate || fixpipeOp)
+        return rewriter.notifyMatchFailure(
+            user, "unexpected user of convert_layout buffer");
+      fixpipeOp = candidate;
+    }
+    if (!fixpipeOp || fixpipeOp.getDst() != buffer)
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "no fixpipe stores the buffer");
+    if (fixpipeOp.getDmaMode() != FixpipeDMAMode::NZ2NZ)
+      return rewriter.notifyMatchFailure(fixpipeOp, "fixpipe is not NZ2NZ");
+    if (fixpipeOp.getResultTensor())
+      return rewriter.notifyMatchFailure(
+          fixpipeOp, "fixpipe with tensor result is not supported");
+
+    auto resultTy = dyn_cast<RankedTensorType>(convertLayout.getType());
+    auto bufferTy = dyn_cast<MemRefType>(buffer.getType());
+    auto allocTy = alloc.getType();
+    auto srcTy = dyn_cast<RankedTensorType>(fixpipeOp.getSrc().getType());
+    if (!resultTy || !bufferTy || !srcTy || resultTy.getRank() != 4 ||
+        bufferTy.getRank() != 2 || srcTy.getRank() != 4 ||
+        !resultTy.hasStaticShape() || !bufferTy.hasStaticShape() ||
+        !srcTy.hasStaticShape())
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "expected static 4D->2D->4D");
+    if (!bufferTy.getLayout().isIdentity() || !allocTy.getLayout().isIdentity())
+      return rewriter.notifyMatchFailure(convertLayout,
+                                         "buffer has a non-default layout");
+    if (resultTy.getElementType() != bufferTy.getElementType())
+      return rewriter.notifyMatchFailure(
+          convertLayout, "convert element type differs from the buffer");
+    // A different destination fractal tile needs channel_split. Leave that to
+    // the nz2nd store fold.
+    if (srcTy.getShape()[2] != resultTy.getShape()[2] ||
+        srcTy.getShape()[3] != resultTy.getShape()[3])
+      return rewriter.notifyMatchFailure(
+          convertLayout, "fractal tile size differs from the fixpipe source");
+
+    rewriter.setInsertionPoint(alloc);
+    auto newAllocTy =
+        MemRefType::get(resultTy.getShape(), resultTy.getElementType(),
+                        MemRefLayoutAttrInterface(), allocTy.getMemorySpace());
+    auto newAlloc =
+        rewriter.create<memref::AllocOp>(alloc.getLoc(), newAllocTy);
+    newAlloc->setAttrs(alloc->getAttrs());
+
+    Value newBuffer = newAlloc.getResult();
+    if (spaceCast) {
+      auto castTy =
+          MemRefType::get(resultTy.getShape(), resultTy.getElementType());
+      auto newCast = rewriter.create<memref::MemorySpaceCastOp>(
+          spaceCast.getLoc(), castTy, newAlloc.getResult());
+      newBuffer = newCast.getResult();
+    }
+
+    rewriter.setInsertionPoint(toTensor);
+    auto newToTensor = rewriter.create<bufferization::ToTensorOp>(
+        toTensor.getLoc(), newBuffer, toTensor.getRestrict(),
+        toTensor.getWritable());
+    newToTensor->setAttrs(toTensor->getAttrs());
+
+    rewriter.modifyOpInPlace(
+        fixpipeOp, [&]() { fixpipeOp.getDstMutable().assign(newBuffer); });
+    rewriter.replaceOp(convertLayout, newToTensor.getResult());
+    rewriter.eraseOp(toTensor);
+    if (spaceCast)
+      rewriter.eraseOp(spaceCast);
+    rewriter.eraseOp(alloc);
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // Pass Implementation
 //===----------------------------------------------------------------------===//
 
@@ -323,6 +473,7 @@ struct PropagateConvertLayoutPass
     firstPatterns.add<MoveExpandBeforeUBToCBufCopy>(context);
     firstPatterns.add<MoveConvertLayoutToSourceOfUBToCBufCopy>(context);
     firstPatterns.add<MoveConvertLayoutBeforeTensorCopy>(context);
+    firstPatterns.add<PropagateConvertLayoutThroughToTensor>(context);
     if (failed(applyPatternsGreedily(module, std::move(firstPatterns))))
       signalPassFailure();
 

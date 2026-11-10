@@ -28,13 +28,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
-// Contrast: rank-2/ND fixpipe result still needs UB->L1 layout conversion.
+// Rank-2 fixpipe is retargeted to L1 without a layout conversion.
 // CHECK-LABEL: @fixpipe_nd_rhs_gets_convert_layout(
-// CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
-// CHECK: hivm.hir.vtranspose
-// CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<2x1x16x8xf32>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>) {"hivm.inserted-copy"}
-// CHECK: hivm.hir.mmadL1 {{.*}} ins(%{{.*}}, %[[COPY]]
+// CHECK-NOT: hivm.hir.vtranspose
+// CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf32>
+// CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%arg1 : tensor<16x16xf32>) outs(%[[TENSOR]] : tensor<16x16xf32>) -> tensor<16x16xf32>
+// CHECK: hivm.hir.mmadL1 {{.*}} ins(%{{.*}}, %[[FIX]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @fixpipe_nd_rhs_gets_convert_layout(
       %lhs: tensor<16x16xf32>, %rhs: tensor<16x16xf32>) -> tensor<16x16xf32>

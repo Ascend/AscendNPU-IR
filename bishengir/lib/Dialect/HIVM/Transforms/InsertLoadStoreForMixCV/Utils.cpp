@@ -609,6 +609,15 @@ UnrealizedConversionCastOp getUpPropagator(OpOperand *operand) {
   return nullptr;
 }
 
+UnrealizedConversionCastOp getUpPropagator(OpResult result) {
+  if (!result.hasOneUse())
+    return nullptr;
+  auto propagateOp = dyn_cast<UnrealizedConversionCastOp>(*result.user_begin());
+  if (propagateOp && propagateOp->hasAttr(kPropagateUpAttr))
+    return propagateOp;
+  return nullptr;
+}
+
 UnrealizedConversionCastOp getDownPropagator(OpResult result) {
   if (!result.hasOneUse())
     return nullptr;
@@ -746,6 +755,9 @@ hivm::FixpipeOp insertFixpipe(Value value, Location loc,
   auto dmaModeAttr = FixpipeDMAModeAttr::get(rewriter.getContext(), dmaMode);
   fixpipeOp.setDmaModeAttr(dmaModeAttr);
   fixpipeOp->setAttr(hivm::kInsertedFixpipeAttr::name, rewriter.getUnitAttr());
+  if (fixpipeOp->getParentOfType<scf::ForOp>()) {
+    fixpipeOp->setAttr(fixpipeDoNotMoveOutOfScfFor, rewriter.getBoolAttr(true));
+  }
   return fixpipeOp;
 }
 
