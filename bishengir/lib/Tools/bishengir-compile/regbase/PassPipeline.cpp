@@ -622,12 +622,11 @@ void buildBiShengHIRFinishPipeline(mlir::OpPassManager &pm,
 // Build the complete SIMD/SIMT mixed flow in one place. Pure-SIMT compilation
 // uses the TTIR flow and intentionally skips these mixed-boundary passes.
 static void buildSimdSimtMixPassPipeline(mlir::OpPassManager &pm) {
-  pm.addPass(hivm::createAutoScopePass());
   pm.addPass(hivm::createLegalizeBoolForSimtVFPass());
   pm.addPass(hivm::createInsertMemSemanticForSimtVFPass());
   pm.addPass(scope::createTransformOpForSIMTPass());
-  // Only AutoScope-marked scopes are outlined;
-  // cube/vector leftovers stay inline.
+  // The frontend marks SIMT scopes for outlining; ordinary cube/vector
+  // scopes remain in the main module.
   OutlineScopeOptions outlineScopeOptions;
   outlineScopeOptions.outlineMarkedScopesOnly = true;
   pm.addPass(scope::createOutlineScopePass(outlineScopeOptions));

@@ -1273,7 +1273,7 @@ def EnableSimdSimtMixCompile : HIVMOptimizationControlOptions<
   "false"
 > {
   let passGroup = [];
-  bit isSharedWithDownstreamToolchain = 1;
+  bit isSharedWithDownstreamToolchain = 0;
 }
 
 //===----------------------------------------------------------------------===//

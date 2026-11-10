@@ -26,6 +26,7 @@
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Pass/PassManager.h"
 #include "bishengir/Target/NPU/NPUArchitectureFeatures.h"
 #include "bishengir/Tools/Utils/AuxBitcodePaths.h"
@@ -74,9 +75,8 @@ using PipelineBuilder = std::function<void(mlir::PassManager &,
 
 enum class CompileFlow {
   Affinity,
-  Mixed,
   PureSimt,
-  Simd,
+  Default,
 };
 
 static bool isShapedElementwise(Operation *op) {
@@ -258,11 +258,9 @@ static bool isReduceOnlyModule(ModuleOp module) {
 CompileFlow getCompileFlow(const BiShengIRCompileMainConfig &config) {
   if (config.getEnableTlaMode())
     return CompileFlow::Affinity;
-  if (config.getEnableSimdSimtMixCompile())
-    return CompileFlow::Mixed;
   if (config.getPureSimt())
     return CompileFlow::PureSimt;
-  return CompileFlow::Simd;
+  return CompileFlow::Default;
 }
 
 /// Get the lib directory path (../lib relative to bishengir-compile
@@ -489,7 +487,6 @@ static LogicalResult runPipelineRegBase(ModuleOp mod,
   return bishengir::runPipeline(mod, boundPipeline, config, pipelineName);
 }
 
-//   Scope::ScopeOp SIMT detection logic needed.
 static MixedModules getMixedModules(ModuleOp topMod) {
   MixedModules res;
   res.first = nullptr;
@@ -528,21 +525,21 @@ static bool runModulePipelines(ArrayRef<ModuleOp> modules,
   return success;
 }
 
-static bool runMixedPipelines(ModuleOp mixedModule,
-                              BiShengIRCompileMainConfig &config) {
-  if (!runModulePipeline(mixedModule, regbase::buildBiShengHIRPipeline, config,
+static bool runHIRPipelines(ModuleOp module,
+                            BiShengIRCompileMainConfig &config) {
+  if (!runModulePipeline(module, regbase::buildBiShengHIRPipeline, config,
                          "BiShengHIR")) {
     return false;
   }
 
-  auto [mainMod, simtMods] = getMixedModules(mixedModule);
+  auto [mainMod, simtMods] = getMixedModules(module);
   if (!runModulePipelines(simtMods, regbase::buildBiShengTTIRPipeline, config,
                           "BiShengSIMT")) {
     return false;
   }
 
-  if (!runModulePipeline(mixedModule, regbase::buildBiShengHIRFinishPipeline,
-                         config, "BishengHIR")) {
+  if (!runModulePipeline(module, regbase::buildBiShengHIRFinishPipeline, config,
+                         "BishengHIR")) {
     return false;
   }
 
@@ -636,7 +633,6 @@ HIVMCMainConfig HIVMCFromBiShengIRConfig(BiShengIRCompileMainConfig &config,
   hivmcConfig.appendBishengOptions(config.getAppendBishengOptions());
   hivmcConfig.compileTriton(config.getEnableTritonKernelCompile());
   hivmcConfig.compileTritonDialect(config.getEnableTritonIRCompile());
-  hivmcConfig.enableSimdSimtMixCompile(config.getEnableSimdSimtMixCompile());
   hivmcConfig.enableSIMTOnly(config.getPureSimt());
   hivmcConfig.enableSanitizer(config.getEnableSanitizer());
   hivmcConfig.enableSIMTFastDiv(config.getEnableSIMTFastDiv());
@@ -855,21 +851,12 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
 
     if (compileFlow == CompileFlow::Affinity) {
       success = runAffinityPipelines(hirCompileMode, config);
-    } else if (compileFlow == CompileFlow::Mixed) {
-      success = runMixedPipelines(hirCompileMode, config);
     } else if (compileFlow == CompileFlow::PureSimt) {
       success =
           runModulePipeline(hirCompileMode, regbase::buildBiShengTTIRPipeline,
                             config, "BiShengSIMT");
     } else {
-      // Standard HIR compile path (no SIMD/SIMT split)
-      success =
-          runModulePipeline(hirCompileMode, regbase::buildBiShengHIRPipeline,
-                            config, "BiShengHIR");
-      // Stop final HIVM lowering after earlier pipeline fails.
-      success = success && runModulePipeline(hirCompileMode,
-                                             regbase::buildFinalHIVMPipelines,
-                                             config, "buildFinalHIVMPipelines");
+      success = runHIRPipelines(hirCompileMode, config);
     }
     if (!success) {
       if (hasVectorizationPipelineFailure &&
@@ -916,13 +903,6 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
       break;
     }
 
-    if (compileFlow == CompileFlow::Simd) {
-      // Stop SIMD lowering after earlier pipeline fails.
-      success = runModulePipeline(hirCompileMode,
-                                  regbase::buildBiShengHIRAVEToLLVMPipeline,
-                                  config, "BiShengSIMD");
-    }
-
     addBitcodeAttrsToModule(hirCompileMode, config.getExecutablePath(), config);
     // Cross-check the early-resolved paths against the Attr paths just
     // written by `addBitcodeAttrsToModule`.  Mismatch is warning-only
@@ -941,17 +921,14 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     // Only a VF stack overflow is worth retrying with the stack limit; the
     // error is otherwise unused since every stage reports its own failure on
     // stderr.
-    bool vfStackOverflow = false;
-    if (success) {
-      llvm::Error err = runHIVMCCompileA5(hirCompileMode, hivmcConfig);
-      if (!err) {
-        hirCompileSuccess = true;
-        mod = hirCompileMode.clone();
-        break;
-      }
-      vfStackOverflow = isVFStackOverflowError(err);
-      llvm::consumeError(std::move(err));
+    llvm::Error err = runHIVMCCompileA5(hirCompileMode, hivmcConfig);
+    if (!err) {
+      hirCompileSuccess = true;
+      mod = hirCompileMode.clone();
+      break;
     }
+    bool vfStackOverflow = isVFStackOverflowError(err);
+    llvm::consumeError(std::move(err));
 
     if (vfStackOverflow && tryVFStackRetry(i)) {
       continue;

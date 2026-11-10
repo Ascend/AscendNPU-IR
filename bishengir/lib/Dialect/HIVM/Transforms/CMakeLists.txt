@@ -63,7 +63,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   AllocToAlloca.cpp
   AnnotateVFAlias.cpp
   AutoBlockifyParallelLoop.cpp
-  AutoScope.cpp
   AutoInferBufferSize.cpp
   BindSyncBlockLockArg.cpp
   BindWorkSpaceArg.cpp

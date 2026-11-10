@@ -204,8 +204,21 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   pm.addPass(createConvertIndexToLLVMPass());
   pm.addPass(createArithToLLVMConversionPass());
   pm.addPass(createReconcileUnrealizedCastsPass());
-  if (config.shouldCompileTriton() &&
-      (!config.shouldEnableSimdSimtMixCompile())) {
+}
+
+void buildBiShengHIRAVEToLLVMPipeline(OpPassManager &pm,
+                                      const HIVMCMainConfig &config) {
+  if (config.shouldLowerToLLVM()) {
+    buildLowerToLLVMPipeline(pm, config);
+  }
+}
+
+void buildHIREpiloguePipeline(OpPassManager &pm,
+                              const HIVMCMainConfig &config) {
+
+  pm.addPass(hivm::createFlattenModulePass());
+
+  if (config.shouldCompileTriton()) {
     pm.addPass(createTritonGlobalKernelArgsToLLVMPass());
   }
   if (config.shouldEnableSanitizer()) {
@@ -234,23 +247,6 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
     DebugLLVMOptions debugLLVMOptions{config.getDebugLLVMActions(),
                                       config.getDebugLLVMCacheFilePath()};
     pm.addPass(createDebugLLVMPass(debugLLVMOptions));
-  }
-}
-
-void buildBiShengHIRAVEToLLVMPipeline(OpPassManager &pm,
-                                      const HIVMCMainConfig &config) {
-  if (config.shouldLowerToLLVM()) {
-    buildLowerToLLVMPipeline(pm, config);
-  }
-}
-
-void buildFinalMixVFCompilePipeline(OpPassManager &pm,
-                                    const HIVMCMainConfig &config) {
-
-  pm.addPass(hivm::createFlattenModulePass());
-
-  if (config.shouldCompileTriton()) {
-    pm.addPass(createTritonGlobalKernelArgsToLLVMPass());
   }
 }
 

@@ -232,12 +232,6 @@ struct HIVMCMainConfigCLOptions : public HIVMCMainConfig {
         cl::location(sharedDynamicSizeFlag), cl::init(122880),
         cl::cat(featCtrlCategory));
 
-    static cl::opt<bool, /*ExternalStorage=*/true> enableSimdSimtMixCompile(
-        "enable-simd-simt-mix-compile",
-        cl::desc("Enable simd-simt mix kernel compile"),
-        cl::location(enableSimdSimtMixCompileFlag), cl::init(false),
-        cl::cat(featCtrlCategory));
-
     // -------------------------------------------------------------------------//
     //                           DFX control options
     // -------------------------------------------------------------------------//

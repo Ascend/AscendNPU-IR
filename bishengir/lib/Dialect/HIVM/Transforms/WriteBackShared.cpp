@@ -84,6 +84,9 @@ void WriteBackSharedPass::runOnOperation() {
     }
   }
 
+  if (!mainMod)
+    return;
+
   // Traverse each alloc op in main module to complete shared value writeback.
   mainMod->walk([&](memref::AllocOp op) {
     if (!op->hasAttr(SharedMemoryAttr::name))
