@@ -28,6 +28,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/BuiltinAttributeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -1777,6 +1778,7 @@ struct HIVMStoreStrideOpLowering
     VectorType dtype = dyn_cast<VectorType>(data.getType());
     auto dElemType = dtype.getElementType();
     auto elemWidth = dElemType.getIntOrFloatBitWidth();
+    auto numElementsPerBlock = util::vectorBlockSizeBit / elemWidth;
     uint64_t vecSize = static_cast<uint64_t>(dtype.getNumElements());
     VectorType dcastType;
     if (vecSize * dElemType.getIntOrFloatBitWidth() != util::VL_BITS)
@@ -1789,17 +1791,33 @@ struct HIVMStoreStrideOpLowering
                  ->getResult(0);
     Value dataPtr = this->getStridedElementPtr(loc, memRefTy, adaptor.getBase(),
                                                adaptor.getIndices(), rewriter);
-    auto strideOperand = store.getOperand(3).getDefiningOp<arith::ConstantOp>();
-    auto strideValue = strideOperand.getValue();
-    auto elementsStride =
-        dyn_cast<IntegerAttr>(strideValue).getValue().getSExtValue();
-    auto numElementsPerBlock = util::vectorBlockSizeBit / elemWidth;
-    auto strideConfigValue =
-        (static_cast<unsigned>(elementsStride) / numElementsPerBlock)
-        << BLOCK_STRIDE_OFFSET;
-    Value strideConfig = rewriter.create<LLVM::ConstantOp>(
-        loc, rewriter.getI32Type(),
-        rewriter.getI32IntegerAttr(strideConfigValue));
+    Value strideConfig;
+    if (auto strideOperandDefOp =
+            store.getStride().getDefiningOp<arith::ConstantOp>()) {
+      auto strideValue = strideOperandDefOp.getValue();
+      auto elementsStride =
+          dyn_cast<IntegerAttr>(strideValue).getValue().getSExtValue();
+      auto strideConfigValue =
+          (static_cast<unsigned>(elementsStride) / numElementsPerBlock)
+          << BLOCK_STRIDE_OFFSET;
+      strideConfig = rewriter.create<LLVM::ConstantOp>(
+          loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(strideConfigValue));
+    } else {
+      auto elemsPerBlockConst = rewriter.create<LLVM::ConstantOp>(
+          loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(numElementsPerBlock));
+      auto strideOffsetConst = rewriter.create<LLVM::ConstantOp>(
+          loc, rewriter.getI32Type(),
+          rewriter.getI32IntegerAttr(BLOCK_STRIDE_OFFSET));
+      auto strideOperandI32 = rewriter.create<LLVM::TruncOp>(
+          loc, rewriter.getI32Type(), adaptor.getStride());
+      auto elemsPerStrideDiv = rewriter.create<LLVM::SDivOp>(
+          loc, rewriter.getI32Type(), strideOperandI32, elemsPerBlockConst);
+      strideConfig = rewriter.create<LLVM::ShlOp>(
+          loc, rewriter.getI32Type(), elemsPerStrideDiv, strideOffsetConst);
+    }
+    assert(strideConfig && "expected a valid stride config");
     Value mode = rewriter.create<LLVM::ConstantOp>(
         loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(0));
 
