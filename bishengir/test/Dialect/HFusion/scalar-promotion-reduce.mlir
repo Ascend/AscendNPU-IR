@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s --allow-unregistered-dialect --hfusion-optimize-scalar-transfers --symbol-dce --cse --split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --allow-unregistered-dialect --hfusion-scalar-promotion --symbol-dce --cse --split-input-file | FileCheck %s
 
 // Tests for lifting the singleton dimension of a zero-rank `linalg.reduce`
 // result into the reduce itself. When the lifted extract reads a zero-rank

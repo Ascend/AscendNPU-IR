@@ -19,7 +19,7 @@
 // -convert-vector-to-hivmave, which only accepts rank-1 masks and aborted
 // with "mask should be a 1-D vector.".
 //
-// Whether the bounds fold to constants depends on OptimizeScalarTransfers,
+// Whether the bounds fold to constants depends on ScalarPromotion,
 // which bails out on `scf` control flow -- so the loop nest and the
 // affine.apply/cmpi/select clamp chain below are both load-bearing here and
 // must not be simplified away.
@@ -77,7 +77,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // The same shape outside any loop: the clamp chain still produces dynamic
 // bounds, so this pins the fix independently of the control flow that makes
-// OptimizeScalarTransfers give up.
+// ScalarPromotion give up.
 
 #map2 = affine_map<()[s0] -> (-s0 + 7)>
 

@@ -1,4 +1,4 @@
-//===- OptimizeScalarTransfers.cpp - Optimize scalar transfers -*- C++ -*-===//
+//===- ScalarPromotion.cpp - Promote scalar transfers -*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -22,14 +22,16 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
-#define DEBUG_TYPE "hfusion-optimize-scalar-transfers"
+#define DEBUG_TYPE "hfusion-scalar-promotion"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
 #define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
 
 namespace mlir {
-#define GEN_PASS_DEF_OPTIMIZESCALARTRANSFERS
+#define GEN_PASS_DEF_SCALARPROMOTION
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h.inc"
 } // namespace mlir
 
@@ -133,8 +135,9 @@ static Value fillSingletonTensorWithScalar(Value scalar, OpBuilder &builder) {
   return fillOp.getResult(0);
 }
 
+/// Normalizes `linalg.reduce` producing an intermediate scalar value.
 /// Tensor produced by a `linalg.reduce` that reduces all of its input
-/// dimensions, the pass rewrites the reduce so that it produces
+/// dimensions, the pattern rewrites the reduce so that it produces
 /// `tensor<1xElemT>` directly instead of inserting a
 /// `tensor.expand_shape` on the reduce result:
 ///
@@ -153,99 +156,114 @@ static Value fillSingletonTensorWithScalar(Value scalar, OpBuilder &builder) {
 /// FIXME: After tree reduce for 1D reduction will be supported
 ///        this normalization step probably can be ommited after
 ///        performance regression testing
-static bool normalizeConsumedReduce(linalg::ReduceOp reduceOp,
-                                    IntermediateValuesAnalyzer &transfers,
-                                    IRRewriter &rewriter) {
-  OpBuilder::InsertionGuard g(rewriter);
+class NormalizeConsumedReducePattern
+    : public OpRewritePattern<linalg::ReduceOp> {
+public:
+  NormalizeConsumedReducePattern(MLIRContext *context,
+                                 IntermediateValuesAnalyzer &transfers)
+      : OpRewritePattern<linalg::ReduceOp>(context), transfers(transfers) {}
 
-  // Since reduction with index supported only for 1D tensors skip normalization
-  if ((reduceOp.getResults().size() != 1) || !reduceOp->hasOneUse() ||
-      reduceOp.hasIndexSemantics())
-    return false;
+  LogicalResult matchAndRewrite(linalg::ReduceOp reduceOp,
+                                PatternRewriter &rewriter) const override {
+    OpBuilder::InsertionGuard g(rewriter);
 
-  auto extractOp = dyn_cast<tensor::ExtractOp>(*reduceOp->getUsers().begin());
-  if (!extractOp || !transfers.isIntermediateTransfer(extractOp.getResult()))
-    return false;
+    // Since reduction with index supported only for 1D tensors skip
+    // normalization
+    if ((reduceOp.getResults().size() != 1) || !reduceOp->hasOneUse() ||
+        reduceOp.hasIndexSemantics())
+      return failure();
 
-  Value tensor = extractOp.getTensor();
-  if (!isZeroRankTensorType(tensor.getType()))
-    return false;
+    auto extractOp = dyn_cast<tensor::ExtractOp>(*reduceOp->getUsers().begin());
+    if (!extractOp || !transfers.isIntermediateTransfer(extractOp.getResult()))
+      return failure();
 
-  auto inputType =
-      dyn_cast<RankedTensorType>(reduceOp.getInputs()[0].getType());
-  auto initType = dyn_cast<RankedTensorType>(reduceOp.getInits()[0].getType());
-  if (!inputType || !initType || inputType.getEncoding() ||
-      initType.getEncoding())
-    return false;
+    Value tensor = extractOp.getTensor();
+    if (!isZeroRankTensorType(tensor.getType()))
+      return failure();
 
-  // Restrict the normalization to statically-shaped 1-D reductions over 1024
-  // or 2048 elements. Scalar optimization itself and the tree-reduce feature it
-  // enables both increase UB usage, so wider shapes are not profitable.
-  // Tree-reduce also changes the precision of floating-point operations, so it
-  // is limited to powers of two to keep the precision loss small. Finally,
-  // applying tree-reduce to very small shapes degrades performance, so those
-  // are filtered out as well.
-  unsigned rank = inputType.getRank();
-  if (rank != 1 || !isa<mlir::FloatType>(inputType.getElementType()))
-    return false;
+    auto inputType =
+        dyn_cast<RankedTensorType>(reduceOp.getInputs()[0].getType());
+    auto initType =
+        dyn_cast<RankedTensorType>(reduceOp.getInits()[0].getType());
+    if (!inputType || !initType || inputType.getEncoding() ||
+        initType.getEncoding())
+      return failure();
 
-  int64_t dimSize = inputType.getDimSize(0);
-  if (ShapedType::isDynamic(dimSize) || (dimSize != 1024 && dimSize != 2048))
-    return false;
+    // Restrict the normalization to statically-shaped 1-D reductions over
+    // 1024 or 2048 elements. Scalar optimization itself and the tree-reduce
+    // feature it enables both increase UB usage, so wider shapes are not
+    // profitable. Tree-reduce also changes the precision of floating-point
+    // operations, so it is limited to powers of two to keep the precision
+    // loss small. Finally, applying tree-reduce to very small shapes
+    // degrades performance, so those are filtered out as well.
+    unsigned rank = inputType.getRank();
+    if (rank != 1 || !isa<mlir::FloatType>(inputType.getElementType()))
+      return failure();
 
-  SmallVector<ReassociationIndices> reassociation;
-  for (unsigned dim = 0; dim < rank; ++dim) {
-    if (dim == 0)
-      reassociation.push_back(ReassociationIndices{0, 1});
-    else
-      reassociation.push_back(ReassociationIndices{dim + 1});
+    int64_t dimSize = inputType.getDimSize(0);
+    if (ShapedType::isDynamic(dimSize) || (dimSize != 1024 && dimSize != 2048))
+      return failure();
+
+    SmallVector<ReassociationIndices> reassociation;
+    for (unsigned dim = 0; dim < rank; ++dim) {
+      if (dim == 0)
+        reassociation.push_back(ReassociationIndices{0, 1});
+      else
+        reassociation.push_back(ReassociationIndices{dim + 1});
+    }
+
+    auto loc = reduceOp.getLoc();
+    rewriter.setInsertionPoint(reduceOp);
+
+    // Expand the input and the init with the leading singleton dimension.
+    SmallVector<int64_t> expandedShape{1};
+    expandedShape.append(inputType.getShape().begin(),
+                         inputType.getShape().end());
+    Value expandedInput =
+        rewriter
+            .create<tensor::ExpandShapeOp>(
+                loc,
+                RankedTensorType::get(expandedShape,
+                                      inputType.getElementType()),
+                reduceOp.getInputs()[0], reassociation)
+            .getResult();
+
+    // The rank-0 init is expanded with an empty reassociation.
+    SmallVector<ReassociationIndices> emptyReassociation;
+    Value expandedInit =
+        rewriter
+            .create<tensor::ExpandShapeOp>(
+                loc, RankedTensorType::get({1}, initType.getElementType()),
+                reduceOp.getInits()[0], emptyReassociation)
+            .getResult();
+
+    rewriter.modifyOpInPlace(reduceOp, [&] {
+      reduceOp.getInputsMutable().assign(ValueRange{expandedInput});
+      reduceOp.getInitsMutable().assign(ValueRange{expandedInit});
+      SmallVector<int64_t> newDims(reduceOp.getDimensions().begin(),
+                                   reduceOp.getDimensions().end());
+      for (int64_t &dim : newDims)
+        dim += 1;
+      reduceOp.setDimensions(newDims);
+      reduceOp.getResult(0).setType(
+          RankedTensorType::get({1}, initType.getElementType()));
+    });
+
+    // The extract now reads the singleton element of the reduced tensor.
+    rewriter.setInsertionPoint(extractOp);
+    Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
+    rewriter.modifyOpInPlace(extractOp, [&] {
+      extractOp.getIndicesMutable().assign(ValueRange{zero});
+    });
+
+    LDBG("Lifted the singleton dimension into the reduce: "
+         << *reduceOp.getOperation());
+    return success();
   }
 
-  auto loc = reduceOp.getLoc();
-  rewriter.setInsertionPoint(reduceOp);
-
-  // Expand the input and the init with the leading singleton dimension.
-  SmallVector<int64_t> expandedShape{1};
-  expandedShape.append(inputType.getShape().begin(),
-                       inputType.getShape().end());
-  Value expandedInput =
-      rewriter
-          .create<tensor::ExpandShapeOp>(
-              loc,
-              RankedTensorType::get(expandedShape, inputType.getElementType()),
-              reduceOp.getInputs()[0], reassociation)
-          .getResult();
-
-  // The rank-0 init is expanded with an empty reassociation.
-  SmallVector<ReassociationIndices> emptyReassociation;
-  Value expandedInit =
-      rewriter
-          .create<tensor::ExpandShapeOp>(
-              loc, RankedTensorType::get({1}, initType.getElementType()),
-              reduceOp.getInits()[0], emptyReassociation)
-          .getResult();
-
-  rewriter.modifyOpInPlace(reduceOp, [&] {
-    reduceOp.getInputsMutable().assign(ValueRange{expandedInput});
-    reduceOp.getInitsMutable().assign(ValueRange{expandedInit});
-    SmallVector<int64_t> newDims(reduceOp.getDimensions().begin(),
-                                 reduceOp.getDimensions().end());
-    for (int64_t &dim : newDims)
-      dim += 1;
-    reduceOp.setDimensions(newDims);
-    reduceOp.getResult(0).setType(
-        RankedTensorType::get({1}, initType.getElementType()));
-  });
-
-  // The extract now reads the singleton element of the reduced tensor.
-  rewriter.setInsertionPoint(extractOp);
-  Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
-  extractOp.getIndicesMutable().assign(ValueRange{zero});
-
-  LDBG("Lifted the singleton dimension into the reduce: "
-       << *reduceOp.getOperation());
-  return true;
-}
+private:
+  IntermediateValuesAnalyzer &transfers;
+};
 
 /// Converts `tensor.extract` operation with intermediate result.
 /// Conversion depends on the operand type:
@@ -586,8 +604,10 @@ static SmallVector<Value> liftIf(RewriterBase &rewriter, scf::IfOp ifOp,
       /*addThenBlock=*/false, /*addElseBlock=*/false);
   newIf->setDiscardableAttrs(ifOp->getDiscardableAttrDictionary().getValue());
 
-  newIf.getThenRegion().takeBody(ifOp.getThenRegion());
-  newIf.getElseRegion().takeBody(ifOp.getElseRegion());
+  rewriter.inlineRegionBefore(ifOp.getThenRegion(), newIf.getThenRegion(),
+                              newIf.getThenRegion().end());
+  rewriter.inlineRegionBefore(ifOp.getElseRegion(), newIf.getElseRegion(),
+                              newIf.getElseRegion().end());
 
   auto rewriteYield = [&](Region &region) {
     auto yieldOp = cast<scf::YieldOp>(region.front().getTerminator());
@@ -607,8 +627,10 @@ static SmallVector<Value> liftIf(RewriterBase &rewriter, scf::IfOp ifOp,
       newYieldOperands[resultIndex] = tensor;
     }
 
-    for (auto [index, replacement] : llvm::enumerate(newYieldOperands))
-      yieldOp->getOpOperand(index).assign(replacement);
+    rewriter.modifyOpInPlace(yieldOp, [&] {
+      for (auto [index, replacement] : llvm::enumerate(newYieldOperands))
+        yieldOp->getOpOperand(index).assign(replacement);
+    });
   };
 
   rewriteYield(newIf.getThenRegion());
@@ -626,71 +648,96 @@ static SmallVector<Value> liftIf(RewriterBase &rewriter, scf::IfOp ifOp,
 
 /// Selects intermediate results of `scf.if` operation
 /// and then lifts their types from `ElemT` to `tensor<1xElemT>`.
-static void normalizeIf(scf::IfOp ifOp, IntermediateValuesAnalyzer &transfers,
-                        IRRewriter &rewriter) {
-  SmallVector<unsigned> intermediateResults;
+class NormalizeIfResultPattern : public OpRewritePattern<scf::IfOp> {
+public:
+  NormalizeIfResultPattern(MLIRContext *context,
+                           IntermediateValuesAnalyzer &transfers)
+      : OpRewritePattern<scf::IfOp>(context), transfers(transfers) {}
 
-  for (auto [index, result] : llvm::enumerate(ifOp.getResults())) {
-    if (!transfers.isIntermediateTransfer(result))
-      continue;
+  LogicalResult matchAndRewrite(scf::IfOp ifOp,
+                                PatternRewriter &rewriter) const override {
+    SmallVector<unsigned> intermediateResults;
 
-    assert(result.getType().isIntOrFloat());
-    intermediateResults.push_back(index);
+    for (auto [index, result] : llvm::enumerate(ifOp.getResults())) {
+      if (!transfers.isIntermediateTransfer(result))
+        continue;
+
+      assert(result.getType().isIntOrFloat());
+      intermediateResults.push_back(index);
+    }
+
+    if (intermediateResults.empty())
+      return failure();
+
+    auto newResults = liftIf(rewriter, ifOp, intermediateResults, transfers);
+    rewriter.replaceOp(ifOp, newResults);
+
+    // Refine inserted transfers
+    for (unsigned idx : intermediateResults) {
+      // The result was marked as before transformation, so its value is
+      // consumed by vector context. So newly created extract is intermediate
+      // transfer
+      transfers.registerNewValue(newResults[idx]);
+    }
+
+    return success();
   }
 
-  if (intermediateResults.empty())
-    return;
-
-  auto newResults = liftIf(rewriter, ifOp, intermediateResults, transfers);
-  rewriter.replaceOp(ifOp, newResults);
-
-  // Refine inserted transfers
-  for (unsigned idx : intermediateResults) {
-    // The result was marked as before transformation, so its value is consumed
-    // by vector context. So newly created extract is intermediate transfer
-    transfers.registerNewValue(newResults[idx]);
-  }
-}
+private:
+  IntermediateValuesAnalyzer &transfers;
+};
 
 /// Selects intermediate results of `scf.for` operation
 /// and then lifts their types from `ElemT` to `tensor<1xElemT>`.
-static void normalizeLoop(scf::ForOp forOp,
-                          IntermediateValuesAnalyzer &transfers,
-                          IRRewriter &rewriter) {
+class NormalizeLoopCarriedValuePattern : public OpRewritePattern<scf::ForOp> {
+public:
+  NormalizeLoopCarriedValuePattern(MLIRContext *context,
+                                   IntermediateValuesAnalyzer &transfers)
+      : OpRewritePattern<scf::ForOp>(context), transfers(transfers) {}
 
-  SmallVector<OpOperand *> intermediateOperands;
-  SmallVector<unsigned> intermediateIdxs;
-  llvm::SmallSet<unsigned, 3> intermediateResults;
-  for (auto blockArg : forOp.getRegionIterArgs()) {
-    unsigned idx = blockArg.getArgNumber() - forOp.getNumInductionVars();
-    bool isConsumed = transfers.isIntermediateTransfer(forOp.getResult(idx));
-    if (transfers.isIntermediateTransfer(blockArg) || isConsumed) {
-      intermediateOperands.push_back(forOp.getTiedLoopInit(blockArg));
-      intermediateIdxs.push_back(idx);
-      if (isConsumed)
-        intermediateResults.insert(idx);
+  LogicalResult matchAndRewrite(scf::ForOp forOp,
+                                PatternRewriter &rewriter) const override {
+    SmallVector<OpOperand *> intermediateOperands;
+    SmallVector<unsigned> intermediateIdxs;
+    llvm::SmallSet<unsigned, 3> intermediateResults;
+    for (auto blockArg : forOp.getRegionIterArgs()) {
+      unsigned idx = blockArg.getArgNumber() - forOp.getNumInductionVars();
+      bool isConsumed = transfers.isIntermediateTransfer(forOp.getResult(idx));
+      if (transfers.isIntermediateTransfer(blockArg) || isConsumed) {
+        assert(blockArg.getType().isIntOrFloat());
+        assert(forOp.getResult(idx).getType().isIntOrFloat());
+        intermediateOperands.push_back(forOp.getTiedLoopInit(blockArg));
+        intermediateIdxs.push_back(idx);
+        if (isConsumed)
+          intermediateResults.insert(idx);
+      }
     }
-  }
 
-  if (intermediateIdxs.empty())
-    return;
+    if (intermediateIdxs.empty())
+      return failure();
 
-  SmallVector<Value> newInits;
-  for (auto *operand : intermediateOperands) {
-    auto insert = insertScalarValue(operand->get(), rewriter);
-    newInits.push_back(insert);
-  }
-
-  auto newResults = liftForOperands(rewriter, forOp, intermediateOperands,
-                                    newInits, transfers);
-  rewriter.replaceOp(forOp, newResults);
-
-  for (unsigned idx : intermediateIdxs) {
-    if (intermediateResults.contains(idx)) {
-      transfers.registerNewValue(newResults[idx]);
+    SmallVector<Value> newInits;
+    for (auto *operand : intermediateOperands) {
+      auto insert = insertScalarValue(operand->get(), rewriter);
+      newInits.push_back(insert);
     }
+
+    auto newResults = liftForOperands(rewriter, forOp, intermediateOperands,
+                                      newInits, transfers);
+    rewriter.replaceOp(forOp, newResults);
+
+    for (unsigned idx : intermediateIdxs) {
+      if (intermediateResults.contains(idx)) {
+        transfers.registerNewValue(newResults[idx]);
+      }
+    }
+
+    return success();
   }
-}
+
+private:
+  IntermediateValuesAnalyzer &transfers;
+};
 
 static void
 eliminateProducerConsumerTransfers(TopSort topSort, SetVector<Operation *> ops,
@@ -753,47 +800,34 @@ eliminateProducerConsumerTransfers(TopSort topSort, SetVector<Operation *> ops,
   }
 }
 
-// TODO: probably it will be more profitable to use greedy rewriter
-void normalize(func::FuncOp funcOp, IntermediateValuesAnalyzer &transfers,
-               IRRewriter &rewriter) {
-  // Preprocess scf.for operation
-  SmallVector<scf::ForOp> loops;
-  SmallVector<scf::IfOp> ifs;
-  SmallVector<linalg::ReduceOp> reduces;
-  funcOp.walk([&](Operation *op) {
-    if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      loops.push_back(forOp);
-    } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      ifs.push_back(ifOp);
-    } else if (auto reduceOp = dyn_cast<linalg::ReduceOp>(op)) {
-      reduces.push_back(reduceOp);
-    }
-  });
+/// Normalizes `scf.for`, `scf.if` and `linalg.reduce` operations
+/// (steps 2.1 and 2.2). Intermediate values crossing the boundaries
+/// of `scf.for` and `scf.if` are carried as `tensor<1x...>` values,
+/// and the `linalg.reduce` producing an intermediate scalar value is
+/// normalized to produce a singleton tensor directly.
+static LogicalResult
+normalizeControlFlow(func::FuncOp funcOp,
+                     IntermediateValuesAnalyzer &transfers) {
+  IntermediateValuesDataFlowListener listener(transfers);
 
-  for (auto loop : loops)
-    normalizeLoop(loop, transfers, rewriter);
+  GreedyRewriteConfig config;
+  config.listener = &listener;
 
-  for (auto ifOp : ifs)
-    normalizeIf(ifOp, transfers, rewriter);
+  RewritePatternSet patterns(funcOp->getContext());
+  patterns.add<NormalizeConsumedReducePattern, NormalizeIfResultPattern,
+               NormalizeLoopCarriedValuePattern>(funcOp->getContext(),
+                                                 transfers);
 
-  for (auto reduceOp : reduces)
-    normalizeConsumedReduce(reduceOp, transfers, rewriter);
+  return applyPatternsGreedily(funcOp, std::move(patterns), config);
 }
 
-/// The optimization of intermediate transfers consists
-/// of four main steps:
-///
-/// 1. Analysis of intermediate values
-/// 2.1 Normalization of `scf` operations
-/// 2.2 Normalization of `reduce` operations
-/// 3. Top-down walk to create lifted operations
-/// 4. Bottom-up walk to remove old scalar operations
-void optimizeScalarTransfers(func::FuncOp funcOp) {
+/// Lifts linear chains of intermediate scalar operations into
+/// `tensor<1x...>` chains (steps 3 and 4).
+static void liftIntermediateChains(func::FuncOp funcOp,
+                                   IntermediateValuesAnalyzer &transfers) {
   IRRewriter rewriter(funcOp->getContext());
-  IntermediateValuesAnalyzer transfers(funcOp.getOperation());
   IntermediateValuesDataFlowListener listener(transfers);
   rewriter.setListener(&listener);
-  normalize(funcOp, transfers, rewriter);
 
   llvm::SetVector<mlir::Operation *> operations;
   funcOp.walk([&](Operation *op) {
@@ -820,8 +854,16 @@ void optimizeScalarTransfers(func::FuncOp funcOp) {
   eliminateProducerConsumerTransfers(topSort, order, transfers, rewriter);
 }
 
-struct OptimizeScalarTransfersPass
-    : public impl::OptimizeScalarTransfersBase<OptimizeScalarTransfersPass> {
+struct ScalarPromotionPass
+    : public impl::ScalarPromotionBase<ScalarPromotionPass> {
+  /// The optimization of intermediate transfers consists
+  /// of four main steps:
+  ///
+  /// 1. Analysis of intermediate values
+  /// 2.1 Normalization of `scf` operations
+  /// 2.2 Normalization of `reduce` operations
+  /// 3. Top-down walk to create lifted operations
+  /// 4. Bottom-up walk to remove old scalar operations
   void runOnOperation() override {
     func::FuncOp funcOp = getOperation();
     if (!isAIV(funcOp)) {
@@ -834,7 +876,7 @@ struct OptimizeScalarTransfersPass
       StringRef dialect = op->getName().getDialectNamespace();
       if (dialect == "cf" ||
           (dialect == "scf" && !isa<scf::ForOp, scf::IfOp, scf::YieldOp>(op))) {
-        op->emitWarning("[hfusion-optimize-scalar-transfers]: unexpected "
+        op->emitWarning("[hfusion-scalar-promotion]: unexpected "
                         "control flow at the early hfusion pipeline");
         return WalkResult::interrupt();
       }
@@ -844,12 +886,17 @@ struct OptimizeScalarTransfersPass
       return;
 
     LDBG("started the transfers optimizations");
-    optimizeScalarTransfers(funcOp);
+    IntermediateValuesAnalyzer transfers(funcOp.getOperation());
+
+    if (failed(normalizeControlFlow(funcOp, transfers)))
+      return signalPassFailure();
+
+    liftIntermediateChains(funcOp, transfers);
   }
 };
 
 } // namespace
 
-std::unique_ptr<Pass> mlir::hfusion::createOptimizeScalarTransfersPass() {
-  return std::make_unique<OptimizeScalarTransfersPass>();
+std::unique_ptr<Pass> mlir::hfusion::createScalarPromotionPass() {
+  return std::make_unique<ScalarPromotionPass>();
 }

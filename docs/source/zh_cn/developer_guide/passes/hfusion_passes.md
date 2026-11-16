@@ -334,9 +334,9 @@ attributes {hacc.function_kind = #hacc.function_kind<HOST>} {
 
 - `-skip-aligned-slice`：针对对齐的Slice，跳过FoldInsertSliceToConcat优化模式。
 
-## -hfusion-optimize-scalar-transfers
+## -hfusion-scalar-promotion
 
-**功能**：优化Tensor操作之间的标量传输。
+**功能**：在有利可图的情况下将标量算子提升为向量算子。目标场景是标量算子位于两个向量算子"之间"，此类标量算子被称为"中间值"，提升它们可改善流水线并为VFFusion解锁新的优化机会。
 
 ## -hfusion-outline-single-op
 

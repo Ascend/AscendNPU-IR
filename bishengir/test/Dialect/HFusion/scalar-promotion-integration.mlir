@@ -1,7 +1,9 @@
 // RUN: split-file %s %t
-// RUN: bishengir-opt %t/inline-brc.mlir --hfusion-optimize-scalar-transfers --cse --symbol-dce --convert-arith-to-hfusion --hfusion-inline-brc | FileCheck %s --check-prefix=INLINE --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert
-// RUN: bishengir-opt %t/extract-fill.mlir --hfusion-optimize-scalar-transfers --cse --symbol-dce --convert-arith-to-hfusion --hfusion-pre-vectorization-fusion --mlir-print-local-scope | FileCheck %s --check-prefix=FILL --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert
-// RUN: bishengir-opt %t/combined.mlir --hfusion-optimize-scalar-transfers --cse --symbol-dce --convert-arith-to-hfusion --hfusion-inline-brc --hfusion-pre-vectorization-fusion --mlir-print-local-scope | FileCheck %s --check-prefix=CHAIN --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert --implicit-check-not=linalg.elemwise --implicit-check-not=linalg.generic
+// RUN: bishengir-opt %t/inline-brc.mlir --hfusion-scalar-promotion --cse --symbol-dce --convert-arith-to-hfusion --hfusion-inline-brc | FileCheck %s --check-prefix=INLINE --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert
+
+// RUN: bishengir-opt %t/extract-fill.mlir --hfusion-scalar-promotion --cse --symbol-dce --convert-arith-to-hfusion --hfusion-pre-vectorization-fusion --mlir-print-local-scope | FileCheck %s --check-prefix=FILL --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert
+
+// RUN: bishengir-opt %t/combined.mlir --hfusion-scalar-promotion --cse --symbol-dce --convert-arith-to-hfusion --hfusion-inline-brc --hfusion-pre-vectorization-fusion --mlir-print-local-scope | FileCheck %s --check-prefix=CHAIN --implicit-check-not=linalg.fill --implicit-check-not=tensor.extract --implicit-check-not=tensor.insert --implicit-check-not=linalg.elemwise --implicit-check-not=linalg.generic
 
 //--- inline-brc.mlir
 

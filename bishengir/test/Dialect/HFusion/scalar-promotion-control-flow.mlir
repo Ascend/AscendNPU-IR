@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s --hfusion-optimize-scalar-transfers -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-scalar-promotion -verify-diagnostics | FileCheck %s
 
 // Unsupported SCF operations make the pass skip the whole function.
 // CHECK-LABEL: func.func @unsupported_scf

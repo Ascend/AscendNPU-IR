@@ -51,7 +51,7 @@ bool isAllowedOp(Operation *op) {
   if (auto roundingOp =
           mlir::dyn_cast<mlir::arith::ArithRoundingModeInterface>(op)) {
     if (roundingOp.getRoundingModeAttr()) {
-      op->emitWarning("[hfusion-optimize-scalar-transfers]: cant change device "
+      op->emitWarning("[hfusion-scalar-promotion]: cant change device "
                       "for operation with explicit rounding mode");
       return false;
     }
