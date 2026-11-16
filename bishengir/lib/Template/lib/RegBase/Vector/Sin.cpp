@@ -21,13 +21,21 @@
 #include "Utils.h"
 
 #if BISHENG_TPL_REGBASE
-// Template-lib SIMT sin (A3: threshold + Payne-Hanek / Cody-Waite + minimax).
-// The body is a macro so the same algorithm can be emitted inside each entry
-// function with that function's calling convention (aicore vs simt_callee).
+// Template-lib SIMT sin. Inputs in [-1, 1] use a direct minimax polynomial;
+// other values use Payne-Hanek / Cody-Waite reduction and minimax. The body is
+// a macro so the same algorithm can be emitted inside each entry function with
+// that function's calling convention (aicore vs simt_callee).
 #define SIN_BODY(TBL)                                                          \
                                                                                \
   float x = src;                                                               \
   x = __fma(x, 0.0f, x);                                                       \
+  if (__fabsf(x) <= 1.0f) {                                                    \
+    float x2 = x * x;                                                          \
+    float poly = __fma(x2, ONE_OVER_9_FACT, NEG_ONE_OVER_7_FACT);              \
+    poly = __fma(x2, poly, ONE_OVER_5_FACT);                                   \
+    poly = __fma(x2, poly, NEG_ONE_OVER_3_FACT);                               \
+    return static_cast<TYPE>(__fma(x * x2, poly, x));                          \
+  }                                                                            \
   int quadrant = 0;                                                            \
   float reducedAngle = 0.0f;                                                   \
                                                                                \
