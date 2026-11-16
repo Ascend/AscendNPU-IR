@@ -72,9 +72,6 @@ bool isSatisfiedBrcForPerChannel(hivm::VBrcOp brcOp,
 
 namespace {
 
-/// Hint that we only need to pad the k-dimension for Dot.
-constexpr llvm::StringLiteral kDotPadOnlyK = "dot_pad_only_k";
-
 constexpr StringLiteral kAlreadySetRealMKN = "already_set_real_mkn";
 constexpr StringLiteral kNormalizedInitOrBias = "normalized_init_or_bias";
 constexpr StringLiteral kMayNotExec = "may_not_exec";
@@ -88,10 +85,6 @@ constexpr StringLiteral kDeferredTailFallback = "deferred_tail_fallback";
 // Tags the i1 that records whether the L0C block was left dirty by an earlier
 // CCF, so that a later CCF can reuse it instead of rebuilding the predicate.
 constexpr StringLiteral kCounterPrevious = "counter_previous";
-
-// Marker set by FoldFractalVtransposePattern to distinguish a real 2D transpose
-// from a fractal layout indicator (nZ vs zN) in extractRealMKN.
-constexpr StringLiteral kFractalVtransposeFolded = "fractal_vtranspose_folded";
 
 // Keep an existing unit attr: it already covers every result. Otherwise record
 // `resultIdx` in the same i32 array form as `normalized_in_L0C`.
@@ -423,9 +416,9 @@ extractRealMKN(LocalMatmulLikeOpInterface matmulOp, PatternRewriter &rewriter) {
   Value realM;
   // On a Fractal->ND convert_layout operand the transpose flag encodes the
   // fractal layout (nZ vs zN) rather than a 2D transpose, so it must not swap
-  // m and k. Once FoldFractalVtransposePattern has absorbed a real vtranspose
-  // into the flag it also marks the op, and the flag means a 2D transpose
-  // again.
+  // m and k. Once the FoldTransposeIntoMatmul pass has absorbed a real
+  // vtranspose into the flag it also marks the op, and the flag means a 2D
+  // transpose again.
   auto isFractalSpaceTranspose = [&](Value v) -> bool {
     auto convert = v.getDefiningOp<ConvertLayoutOp>();
     if (!convert)
@@ -2268,241 +2261,6 @@ struct DecomposeMatmulWithBiasPattern
   }
 };
 
-/// The a_transpose/b_transpose flags transpose the two innermost axes of the
-/// operand while loading it, so only a vtranspose with that exact permutation
-/// can be folded away. hivm.hir.vtranspose merely requires *some* two axes to
-/// be swapped, so permutations such as [2, 1, 0] on a rank-3 operand are legal
-/// but not representable by the flag.
-bool isInnermostAxisSwap(ArrayRef<int64_t> permutation) {
-  const int64_t rank = static_cast<int64_t>(permutation.size());
-  if (rank < 2)
-    return false;
-  for (int64_t dim = 0; dim < rank - 2; ++dim) {
-    if (permutation[dim] != dim)
-      return false;
-  }
-  return permutation[rank - 2] == rank - 1 && permutation[rank - 1] == rank - 2;
-}
-
-/// True if `src` has the shape `operand` would have before its two innermost
-/// axes were swapped. Folding walks through view-like ops to reach the
-/// vtranspose but then feeds its source straight to the mmad, so this rejects
-/// the cases where an intervening view was silently dropped.
-bool isSwappedInnermostShape(Value src, Value operand) {
-  auto srcType = dyn_cast<ShapedType>(src.getType());
-  auto operandType = dyn_cast<ShapedType>(operand.getType());
-  if (!srcType || !operandType || !srcType.hasRank() || !operandType.hasRank())
-    return false;
-  const int64_t rank = operandType.getRank();
-  if (srcType.getRank() != rank || rank < 2)
-    return false;
-  SmallVector<int64_t> expected(operandType.getShape());
-  std::swap(expected[rank - 2], expected[rank - 1]);
-  return succeeded(verifyCompatibleShape(srcType.getShape(), expected));
-}
-
-/// Look through ViewLike ops for a foldable VTransposeOp; stops at
-/// ConvertLayoutOp, which is handled by FoldFractalVtransposePattern.
-hivm::VTransposeOp lookThroughViewLikes(Value v) {
-  Value cur = v;
-  while (true) {
-    if (auto vtrans = cur.getDefiningOp<hivm::VTransposeOp>())
-      return isInnermostAxisSwap(vtrans.getPermutation())
-                 ? vtrans
-                 : hivm::VTransposeOp();
-    if (cur.getDefiningOp<ConvertLayoutOp>())
-      return hivm::VTransposeOp();
-    auto viewOp = cur.getDefiningOp<ViewLikeOpInterface>();
-    if (!viewOp)
-      return hivm::VTransposeOp();
-    cur = viewOp->getOperand(0);
-  }
-}
-
-/// `dot_pad_only_k` is a hint consumed only by this pass: it decides whether
-/// the L1 padding can be dropped and where the real M/N come from. Once the
-/// patterns have read it, drop the marks. A leftover mark keeps the value it
-/// annotates alive -- annotation.mark writes the marked value -- which is what
-/// used to leave the already-folded vtranspose behind.
-void removeDotPadOnlyKMarks(RewriterBase &rewriter, func::FuncOp funcOp) {
-  SmallVector<annotation::MarkOp> marks;
-  funcOp.walk([&](annotation::MarkOp markOp) {
-    if (markOp.isAnnotatedBy(kDotPadOnlyK))
-      marks.push_back(markOp);
-  });
-  for (annotation::MarkOp markOp : marks) {
-    LDBG("dropping consumed dot_pad_only_k mark");
-    rewriter.eraseOp(markOp);
-  }
-}
-
-/// The `dot_pad_only_k` hint describes an mmad operand, so when the vtranspose
-/// feeding that operand is folded into a_transpose/b_transpose the mark has to
-/// follow the transpose source: the patterns that consume the hint (pad
-/// optimization and real-M/N extraction) look it up on the mmad operand, which
-/// after the fold is the transpose source, not its result.
-void repointDotPadOnlyKMarks(PatternRewriter &rewriter, Value foldedValue,
-                             Value newOperand) {
-  SmallVector<annotation::MarkOp> marks;
-  for (Operation *user : foldedValue.getUsers()) {
-    auto markOp = dyn_cast<annotation::MarkOp>(user);
-    if (markOp && markOp.isAnnotatedBy(kDotPadOnlyK))
-      marks.push_back(markOp);
-  }
-  for (annotation::MarkOp markOp : marks) {
-    LDBG("repointing dot_pad_only_k mark to the new mmad operand");
-    rewriter.modifyOpInPlace(
-        markOp, [&]() { markOp->replaceUsesOfWith(foldedValue, newOperand); });
-  }
-}
-
-/// Absorb a vtranspose feeding A or B into the matching transpose flag, so the
-/// transpose happens while loading the operand instead of as a separate op.
-struct FoldVtransposePattern
-    : public OpInterfaceRewritePattern<LocalMatmulLikeOpInterface> {
-public:
-  using OpInterfaceRewritePattern<
-      LocalMatmulLikeOpInterface>::OpInterfaceRewritePattern;
-
-  LogicalResult matchAndRewriteInterface(LocalMatmulLikeOpInterface op,
-                                         PatternRewriter &rewriter) const {
-    auto aVtrans = lookThroughViewLikes(op.getMatmulA());
-    auto bVtrans = lookThroughViewLikes(op.getMatmulB());
-    if (aVtrans && !isSwappedInnermostShape(aVtrans.getSrc(), op.getMatmulA()))
-      aVtrans = hivm::VTransposeOp();
-    if (bVtrans && !isSwappedInnermostShape(bVtrans.getSrc(), op.getMatmulB()))
-      bVtrans = hivm::VTransposeOp();
-    if (!aVtrans && !bVtrans)
-      return rewriter.notifyMatchFailure(op, "no foldable vtranspose found");
-
-    auto newOp = rewriter.clone(*op.getOperation());
-    auto newMmad = cast<LocalMatmulLikeOpInterface>(newOp);
-    bool setVtransposeFolded = false;
-
-    auto foldSide = [&](hivm::VTransposeOp vtrans, bool isA) {
-      Value src = vtrans.getSrc();
-      if (auto convert = src.getDefiningOp<ConvertLayoutOp>())
-        if (convert.getSrcLayout().getDataLayout() ==
-                hivm::DataLayout::Fractal &&
-            convert.getDstLayout().isNDLayout())
-          setVtransposeFolded = true;
-      if (isA) {
-        newMmad.setMatmulA(src);
-        newMmad.setMatmulATranspose(rewriter.getUnitAttr());
-      } else {
-        newMmad.setMatmulB(src);
-        newMmad.setMatmulBTranspose(rewriter.getUnitAttr());
-      }
-      repointDotPadOnlyKMarks(rewriter, vtrans->getResult(0), src);
-    };
-
-    if (aVtrans)
-      foldSide(aVtrans, /*isA=*/true);
-    if (bVtrans)
-      foldSide(bVtrans, /*isA=*/false);
-    if (setVtransposeFolded)
-      newMmad->setAttr(kFractalVtransposeFolded, rewriter.getUnitAttr());
-
-    rewriter.replaceOp(op, newOp);
-    return success();
-  }
-
-  LogicalResult matchAndRewrite(LocalMatmulLikeOpInterface op,
-                                PatternRewriter &rewriter) const override {
-    return matchAndRewriteInterface(op, rewriter);
-  }
-};
-
-/// Return a ConvertLayoutOp with swapped innermost output_shape dims.
-Value createSwappedConvertLayout(PatternRewriter &rewriter,
-                                 ConvertLayoutOp oldConvert, Value newSource) {
-  auto mixedShape = oldConvert.getMixedOutputShape();
-  std::swap(mixedShape[mixedShape.size() - 2],
-            mixedShape[mixedShape.size() - 1]);
-
-  auto oldResultType = cast<RankedTensorType>(oldConvert.getResult().getType());
-  SmallVector<int64_t> newShape(oldResultType.getShape());
-  std::swap(newShape[newShape.size() - 2], newShape[newShape.size() - 1]);
-  auto newResultType =
-      RankedTensorType::get(newShape, oldResultType.getElementType());
-
-  rewriter.setInsertionPoint(oldConvert);
-  return rewriter
-      .create<ConvertLayoutOp>(oldConvert.getLoc(), newResultType, newSource,
-                               oldConvert.getSrcLayout(),
-                               oldConvert.getDstLayout(), mixedShape)
-      .getResult();
-}
-
-/// Absorb a vtranspose sitting behind a Fractal->ND convert_layout by swapping
-/// the innermost dims of the convert's output shape instead.
-std::optional<Value> absorbFractalVtranspose(PatternRewriter &rewriter,
-                                             ConvertLayoutOp oldConvert) {
-  if (oldConvert.getSrcLayout().getDataLayout() != hivm::DataLayout::Fractal ||
-      !oldConvert.getDstLayout().isNDLayout())
-    return std::nullopt;
-  if (!isa<RankedTensorType>(oldConvert.getResult().getType()))
-    return std::nullopt;
-
-  auto vtrans = oldConvert.getSource().getDefiningOp<hivm::VTransposeOp>();
-  if (!vtrans || !isInnermostAxisSwap(vtrans.getPermutation()))
-    return std::nullopt;
-  // A second transpose behind this one cancels it out; the single flag cannot
-  // express that, so leave such chains to the canonicalizer.
-  if (vtrans.getSrc().getDefiningOp<hivm::VTransposeOp>())
-    return std::nullopt;
-
-  return createSwappedConvertLayout(rewriter, oldConvert, vtrans.getSrc());
-}
-
-/// Absorb vtranspose ops behind a Fractal->ND convert_layout into the mmad
-/// transpose flags, and set kFractalVtransposeFolded so extractRealMKN treats
-/// those flags as real 2D transposes.
-struct FoldFractalVtransposePattern
-    : public OpInterfaceRewritePattern<LocalMatmulLikeOpInterface> {
-public:
-  using OpInterfaceRewritePattern<
-      LocalMatmulLikeOpInterface>::OpInterfaceRewritePattern;
-
-  LogicalResult matchAndRewriteInterface(LocalMatmulLikeOpInterface op,
-                                         PatternRewriter &rewriter) const {
-    std::optional<Value> newA, newB;
-    if (auto convert = op.getMatmulA().getDefiningOp<ConvertLayoutOp>())
-      newA = absorbFractalVtranspose(rewriter, convert);
-    if (auto convert = op.getMatmulB().getDefiningOp<ConvertLayoutOp>())
-      newB = absorbFractalVtranspose(rewriter, convert);
-    if (!newA && !newB)
-      return rewriter.notifyMatchFailure(
-          op, "no Fractal->ND convert_layout with vtranspose on A or B");
-
-    rewriter.modifyOpInPlace(op, [&]() {
-      if (newA) {
-        op.setMatmulA(*newA);
-        if (!op.isMatmulATransposed())
-          op.setMatmulATranspose(rewriter.getUnitAttr());
-      }
-      if (newB) {
-        op.setMatmulB(*newB);
-        if (!op.isMatmulBTransposed())
-          op.setMatmulBTranspose(rewriter.getUnitAttr());
-      }
-      op->setAttr(kFractalVtransposeFolded, rewriter.getUnitAttr());
-    });
-
-    return success();
-  }
-
-  LogicalResult matchAndRewrite(LocalMatmulLikeOpInterface op,
-                                PatternRewriter &rewriter) const override {
-    return matchAndRewriteInterface(op, rewriter);
-  }
-};
-
-void populateFoldVtransposePattern(RewritePatternSet &patterns) {
-  patterns.add<FoldVtransposePattern, FoldFractalVtransposePattern>(
-      patterns.getContext());
-}
-
 void populateSetRealMKNPattern(RewritePatternSet &patterns) {
   patterns.add<SetRealMKNPattern>(patterns.getContext());
 }
@@ -2664,17 +2422,35 @@ void propagateRemainInL0C(func::FuncOp funcOp) {
   }
 }
 
-LogicalResult runNormalizeMatmul(func::FuncOp funcOp, MLIRContext *context) {
-  // Must run before SetRealMKN: folding a vtranspose into a_transpose/
-  // b_transpose changes which operand dims m, k and n are read from.
-  {
-    RewritePatternSet patterns(context);
-    populateFoldVtransposePattern(patterns);
-    GreedyRewriteConfig config = GreedyRewriteConfig();
-    config.strictMode = GreedyRewriteStrictness::ExistingOps;
-    if (failed(applyPatternsGreedily(funcOp, std::move(patterns), config)))
-      return failure();
+/// `dot_pad_only_k` is a hint consumed only by this pass: it decides whether
+/// the L1 padding can be dropped and where the real M/N come from. Once the
+/// patterns have read it, drop the marks. A leftover mark keeps the value it
+/// annotates alive -- annotation.mark writes the marked value -- which is what
+/// used to leave the already-folded vtranspose behind.
+void removeDotPadOnlyKMarks(RewriterBase &rewriter, func::FuncOp funcOp) {
+  SmallVector<annotation::MarkOp> marks;
+  funcOp.walk([&](annotation::MarkOp markOp) {
+    if (markOp.isAnnotatedBy(kDotPadOnlyK))
+      marks.push_back(markOp);
+  });
+  for (annotation::MarkOp markOp : marks) {
+    LDBG("dropping consumed dot_pad_only_k mark");
+    rewriter.eraseOp(markOp);
   }
+}
+
+/// `fractal_vtranspose_folded` is likewise a hint consumed only by this pass:
+/// `extractRealMKN` reads it to decide whether a transpose flag on a
+/// Fractal->ND convert_layout operand means a real 2D transpose. Drop it once
+/// every pattern has run so it does not survive into the emitted IR.
+void removeFractalVtransposeFoldedAttrs(func::FuncOp funcOp) {
+  funcOp.walk([](Operation *op) {
+    if (op->hasAttr(kFractalVtransposeFolded))
+      op->removeAttr(kFractalVtransposeFolded);
+  });
+}
+
+LogicalResult runNormalizeMatmul(func::FuncOp funcOp, MLIRContext *context) {
   {
     RewritePatternSet patterns(context);
     populateSetRealMKNPattern(patterns);
@@ -2724,6 +2500,8 @@ LogicalResult runNormalizeMatmul(func::FuncOp funcOp, MLIRContext *context) {
   // a_transpose/b_transpose.
   IRRewriter rewriter(context);
   removeDotPadOnlyKMarks(rewriter, funcOp);
+  // extractRealMKN has also read `fractal_vtranspose_folded` by now.
+  removeFractalVtransposeFoldedAttrs(funcOp);
   // runRegionDCE reports whether anything was erased, not success/failure.
   (void)runRegionDCE(rewriter, funcOp->getRegions());
   // normalized_in_L0C names the carried results. Copy remain_in_l0c onto the

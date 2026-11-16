@@ -54,13 +54,19 @@ static hacc::TargetDevice resolveTarget(const V2PipelineOptions &options) {
   return device;
 }
 
+static void normalizeMatmulPipeline(OpPassManager &pm) {
+  pm.nest<func::FuncOp>().addPass(
+      mlir::hivm::createFoldTransposeIntoMatmulPass());
+  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+}
+
 static void buildPreVectorizationPhase(OpPassManager &pm,
                                        const V2PipelineOptions &options) {
   regbase::registerKernelKindPassesForRegbase();
   if (!options.enableAutoBlockifyLoop)
     addFuncPass(pm, createInitEntryKernelPass());
   canonicalizationHIVMPipeline(pm);
-  pm.addPass(createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
 
   // Reuse the existing CV movement pass; TCB insertion owns UB -> L1.
   addFuncPass(pm, createInsertCVTightCoupledBufferPass());
@@ -91,7 +97,7 @@ static void buildPreVectorizationPhase(OpPassManager &pm,
   addFuncPass(pm, createCVPipeliningPass(pipelineOptions));
 
   // Re-run normalize after CV pipelining clones matmul users.
-  pm.addPass(createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
 
   // CV 1:2 needs operand-parallel sub-block partitioning; 1:1 targets skip it.
   if (needsCV12(hacc::symbolizeTargetDeviceEnum(options.target)))

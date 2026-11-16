@@ -181,7 +181,7 @@ static void hivmPreBufferizationOptimizationPipeline(
       tensor::createPropagateReshapePass(propagateOption));
   pm.addPass(mlir::scf::createRemoveRedundantLoopInitPass());
   canonicalizationHIVMPipeline(pm);
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(mlir::hivm::createNormalizeConvOpsPass());
   pm.addPass(mlir::hivm::createNormalizeBitwiseSelectPass());
   // After Insert/Inline split, InlineFixpipe only folds into existing fixpipe.
@@ -206,7 +206,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   }
   pm.nest<func::FuncOp>().addPass(createTileBatchMMIntoLoopPass());
 
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(createInsertNZ2NDForDebugPass());
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
   pm.addPass(mlir::hivm::createInsertFixpipePass());

@@ -92,6 +92,9 @@ std::unique_ptr<Pass> createEnableHIVMCCompatiblePrintPass();
 /// Create a pass to normalize hivm ops.
 std::unique_ptr<Pass> createHIVMNormalizeOpsPass();
 
+/// Create a pass to fold vtranspose into matmul transpose flags.
+std::unique_ptr<Pass> createFoldTransposeIntoMatmulPass();
+
 /// Create a pass to normalize hivm matmul op.
 std::unique_ptr<Pass> createNormalizeMatmulPass();
 

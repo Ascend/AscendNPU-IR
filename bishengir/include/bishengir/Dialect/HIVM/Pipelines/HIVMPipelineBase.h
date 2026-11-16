@@ -41,6 +41,9 @@ struct HIVMPipelineOptions
 /// A canonicalization pipeline for HIVM pipeline.
 void canonicalizationHIVMPipeline(OpPassManager &pm);
 
+/// Fold transposes into matmul and normalize the resulting matmul ops.
+void normalizeMatmulPipeline(OpPassManager &pm);
+
 } // namespace hivm
 } // namespace mlir
 
