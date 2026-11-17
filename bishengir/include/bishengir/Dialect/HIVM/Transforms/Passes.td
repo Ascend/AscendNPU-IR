@@ -1723,8 +1723,7 @@ def MergeCVScopes
 def IntraStageScheduling
     : HIVMPass<"intra-stage-scheduling", "func::FuncOp",
                [MixKernel, PureAicKernel]> {
-  let summary = "Hoist the cube-facing dependencies of each vector scope into "
-                "a leading sub-scope";
+  let summary = "Schedule cross-core producers and consumers within CV scopes";
   let description = [{
     Runs after MergeCVScopes, scheduling inside a stage rather than across
     stages. For every vector scope followed by a cube scope in the same block,
@@ -1736,6 +1735,12 @@ def IntraStageScheduling
     unchanged when it returns no value,
     when no following cube scope reads its results, or when every one of its
     results feeds that cube scope.
+
+    In both vector and cube scopes, consumers of results from the other core
+    are then sunk into a trailing `vf-scope` group, allowing independent work
+    to run before waiting for the cross-core dependency. Transitive users,
+    including uses captured by nested regions, and memory-dependent operations
+    stay with the consumers. Scopes with no consumers to move are unchanged.
   }];
   let constructor = "mlir::hivm::createIntraStageSchedulingPass()";
   let dependentDialects = ["hivm::HIVMDialect", "mlir::scope::ScopeDialect",

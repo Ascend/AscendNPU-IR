@@ -30,7 +30,7 @@
 //     `findNextScopeOnCore` locates the neighbouring core scope,
 //     `addBackwardSlice` and `addCrossCoreCopyWriters` build a
 //     dependence-closed operation set, `canHoistGroup` checks that the set may
-//     move ahead of the rest of the body, and `createLeadingGroupScope`
+//     move ahead of the rest of the body, and `createGroupScope`
 //     performs the move and rewires the results.
 //
 // A rule sees each scope that existed when the walk started, once. Scopes a
@@ -51,6 +51,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -251,22 +252,20 @@ bool canHoistGroup(Block *body, const llvm::SetVector<Operation *> &slice) {
   return true;
 }
 
-/// Move `ops` into one new `scope.scope` at the beginning of `parent`'s body
-/// and return that scope.
+/// Move `ops` into one new `scope.scope` at `insertionPoint` in `parent`'s
+/// body and return that scope.
 ///
-/// `ops` must be closed under its operands within the body, which
-/// `addBackwardSlice` guarantees, so that every operand it does not define
-/// itself comes from outside the body and dominates the new position. Callers
-/// decide whether the move is legal with respect to memory; `canHoistGroup`
-/// answers that. The values the rest of the body still reads become the
-/// group's results and their uses are redirected, so the body keeps working on
-/// the same values.
+/// Callers must ensure that operands dominate the new position and that the
+/// move preserves data flow and memory ordering. The values the rest of the
+/// body still reads become the group's results and their uses are redirected,
+/// so the body keeps working on the same values.
 ///
 /// The group inherits `parent`'s core type and carries `vf-scope`, which marks
 /// it as a scheduling group rather than one of the scopes OutlineCVScopes and
 /// MergeCVScopes produce.
-ScopeOp createLeadingGroupScope(ScopeOp parent,
-                                const llvm::SetVector<Operation *> &ops) {
+ScopeOp createGroupScope(ScopeOp parent,
+                         const llvm::SetVector<Operation *> &ops,
+                         Block::iterator insertionPoint) {
   Block *body = &parent.getRegion().front();
 
   // Keep the original relative order inside the group.
@@ -292,7 +291,7 @@ ScopeOp createLeadingGroupScope(ScopeOp parent,
     }
   }
 
-  OpBuilder builder(body, body->begin());
+  OpBuilder builder(body, insertionPoint);
   auto group =
       builder.create<ScopeOp>(parent.getLoc(), TypeRange(ValueRange(returns)));
   if (Attribute coreType = parent->getAttr(kPipelinedLoopCoreTypeAttrName))
@@ -412,10 +411,114 @@ public:
       return false;
 
     if (getScopeCoreType(scope) == TCoreType::VECTOR) {
-      createLeadingGroupScope(scope, slice);
+      createGroupScope(scope, slice, scope.getRegion().front().begin());
       return true;
     }
     return hoistCubeOperations(scope, slice);
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// Rule: sink consumers of cross-core dependencies
+//===----------------------------------------------------------------------===//
+
+/// Delay the operations waiting for the other core until after independent
+/// work in the scope. Include their users and any following memory-dependent
+/// operations, preserving relative order within both parts of the body.
+class SinkConsumer : public SchedulingRule {
+public:
+  StringRef getName() const override { return "sink-consumer"; }
+
+  bool matches(ScopeOp scope) const override {
+    auto coreType = getScopeCoreType(scope);
+    return !scope->hasAttr(kVFScopeAttrName) &&
+           (coreType == TCoreType::VECTOR || coreType == TCoreType::CUBE);
+  }
+
+  bool apply(ScopeOp scope) const override {
+    Block *body = &scope.getRegion().front();
+    TCoreType otherCore = getScopeCoreType(scope) == TCoreType::VECTOR
+                              ? TCoreType::CUBE
+                              : TCoreType::VECTOR;
+    llvm::SetVector<Operation *> consumers;
+    bool movesLater = false;
+    for (Operation &op : body->without_terminator()) {
+      bool dependsOnConsumer = false;
+      op.walk([&](Operation *nested) {
+        for (Value operand : nested->getOperands()) {
+          if (consumers.contains(
+                  getAncestorInBlock(operand.getDefiningOp(), body))) {
+            dependsOnConsumer = true;
+            continue;
+          }
+          // Follow views of scope results as well as direct captures. Only
+          // sibling scopes belong to this stage; loop-carried dependencies
+          // and values from enclosing scopes are not scheduling seeds here.
+          Value source = traceValueDef(operand);
+          auto producer = dyn_cast_if_present<ScopeOp>(getAncestorInBlock(
+              source ? source.getDefiningOp() : nullptr, scope->getBlock()));
+          if (getScopeCoreType(producer) == otherCore)
+            dependsOnConsumer = true;
+        }
+      });
+      if (dependsOnConsumer ||
+          llvm::any_of(consumers, [&](Operation *consumer) {
+            return hasMemoryDependence(consumer, &op);
+          })) {
+        consumers.insert(&op);
+      } else if (!consumers.empty()) {
+        movesLater = true;
+      }
+    }
+    // An empty slice or a suffix already at the end needs no sinking.
+    if (!movesLater)
+      return false;
+
+    createGroupScope(scope, consumers, body->getTerminator()->getIterator());
+    return true;
+  }
+
+private:
+  /// Tensor views of buffers also read memory, even when the tensor operation
+  /// itself has no memory effects. Keep those reads ordered with buffer writes
+  /// such as cross-core copies and fixpipes.
+  static std::optional<SmallVector<MemoryEffects::EffectInstance>>
+  getMemoryEffects(Operation *op) {
+    auto effects = getEffectsRecursively(op);
+    if (!effects)
+      return std::nullopt;
+    op->walk([&](Operation *nested) {
+      for (OpOperand &operand : nested->getOpOperands())
+        if (isa<TensorType>(operand.get().getType()))
+          effects->emplace_back(MemoryEffects::Read::get(), &operand);
+    });
+    return effects;
+  }
+
+  /// Unknown effects and potentially aliasing writes retain their order.
+  /// Distinct allocations and pairs of reads may be reordered.
+  static bool hasMemoryDependence(Operation *first, Operation *second) {
+    auto firstEffects = getMemoryEffects(first);
+    auto secondEffects = getMemoryEffects(second);
+    if (!firstEffects || !secondEffects)
+      return true;
+    for (const auto &firstEffect : *firstEffects) {
+      for (const auto &secondEffect : *secondEffects) {
+        if (isa<MemoryEffects::Read>(firstEffect.getEffect()) &&
+            isa<MemoryEffects::Read>(secondEffect.getEffect()))
+          continue;
+        Value firstValue = firstEffect.getValue();
+        Value secondValue = secondEffect.getValue();
+        if (firstValue && secondValue) {
+          memref::AllocOp firstAlloc = traceAlloc(firstValue);
+          memref::AllocOp secondAlloc = traceAlloc(secondValue);
+          if (firstAlloc && secondAlloc && firstAlloc != secondAlloc)
+            continue;
+        }
+        return true;
+      }
+    }
+    return false;
   }
 };
 
@@ -426,6 +529,7 @@ public:
 /// Build the rules the pass runs, in the order they run.
 void populateSchedulingRules(SchedulingRuleList &rules) {
   rules.push_back(std::make_unique<HoistProducer>());
+  rules.push_back(std::make_unique<SinkConsumer>());
 }
 
 //===----------------------------------------------------------------------===//
