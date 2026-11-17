@@ -50,6 +50,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -150,6 +151,46 @@ void addCrossCoreCopyWriters(Block *body, llvm::SetVector<Operation *> &slice) {
       if (slice.contains(&op) || !isCrossCoreCopy(&op))
         continue;
       memref::AllocOp alloc = traceAlloc(cast<CopyOp>(&op).getDst());
+      if (!alloc || !slice.contains(alloc.getOperation()))
+        continue;
+      addBackwardSlice(&op, body, slice);
+      changed = true;
+    }
+  }
+}
+
+static bool isFixpipeToUB(Operation *op) {
+  auto fixpipe = dyn_cast<FixpipeOp>(op);
+  if (!fixpipe)
+    return false;
+  Value dst = fixpipe.getDst();
+  Operation *def = traceValueDef(dst).getDefiningOp();
+  if (!isa_and_nonnull<memref::AllocOp>(def))
+    return false;
+
+  auto memSpaceAttr = dyn_cast_or_null<AddressSpaceAttr>(
+      cast<MemRefType>(def->getResult(0).getType()).getMemorySpace());
+  if (!memSpaceAttr)
+    return false;
+
+  return memSpaceAttr.getAddressSpace() == AddressSpace::UB;
+}
+
+/// Add the fixpipes that fill UB already in `slice`,
+/// along with their own dependencies.
+///
+/// A vector scope reads the tensor view of UB, not the copy that
+/// writes it. That fixpipe is therefore not a data-flow predecessor of the
+/// value the vector consumes, yet the vector depends on it, so it has to be
+/// pulled in through the buffer it writes.
+void addFixpipeToUBWriters(Block *body, llvm::SetVector<Operation *> &slice) {
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (Operation &op : *body) {
+      if (slice.contains(&op) || !isFixpipeToUB(&op))
+        continue;
+      memref::AllocOp alloc = traceAlloc(cast<FixpipeOp>(&op).getDst());
       if (!alloc || !slice.contains(alloc.getOperation()))
         continue;
       addBackwardSlice(&op, body, slice);
@@ -268,6 +309,26 @@ ScopeOp createLeadingGroupScope(ScopeOp parent,
   return group;
 }
 
+bool hoistCubeOperations(ScopeOp producerScope,
+                         const llvm::SetVector<Operation *> &ops) {
+  Block *body = &producerScope.getRegion().front();
+  SmallVector<Operation *> hoisted;
+  Operation *firstRemaining = nullptr;
+  for (Operation &op : *body) {
+    if (!ops.contains(&op)) {
+      if (!firstRemaining)
+        firstRemaining = &op;
+    } else if (firstRemaining) {
+      hoisted.push_back(&op);
+    }
+  }
+  if (hoisted.empty())
+    return false;
+  for (Operation *op : hoisted)
+    op->moveBefore(firstRemaining);
+  return true;
+}
+
 //===----------------------------------------------------------------------===//
 // Scheduling rule interface
 //===----------------------------------------------------------------------===//
@@ -296,53 +357,65 @@ public:
 using SchedulingRuleList = SmallVector<std::unique_ptr<SchedulingRule>>;
 
 //===----------------------------------------------------------------------===//
-// Rule: hoist the dependencies of the next cube scope
+// Rule: hoist the dependencies of the next cross-core scope
 //===----------------------------------------------------------------------===//
 
-/// Group the operations a vector scope prepares for the next cube scope into a
-/// leading sub-scope, so the cube waits for that group instead of the whole
-/// vector scope.
-class HoistCubeDependency : public SchedulingRule {
+/// Hoist the operations a scope prepares for the next cross-core scope. Group
+/// vector operations in a leading sub-scope; move cube operations to the start
+/// of their existing scope.
+class HoistProducer : public SchedulingRule {
 public:
-  StringRef getName() const override { return "hoist-cube-dependency"; }
+  StringRef getName() const override { return "hoist-producer"; }
 
   bool matches(ScopeOp scope) const override {
-    return getScopeCoreType(scope) == TCoreType::VECTOR;
+    return getScopeCoreType(scope) == TCoreType::VECTOR ||
+           getScopeCoreType(scope) == TCoreType::CUBE;
   }
 
-  bool apply(ScopeOp vf) const override {
-    // A scope that returns nothing hands no dependency to a cube scope.
-    if (vf.getNumResults() == 0)
+  bool apply(ScopeOp scope) const override {
+    // A scope that returns nothing hands no dependencies from other scopes.
+    if (scope.getNumResults() == 0)
       return false;
 
-    ScopeOp cube = findNextScopeOnCore(vf, TCoreType::CUBE);
-    if (!cube)
+    ScopeOp dependentScope;
+    if (getScopeCoreType(scope) == TCoreType::VECTOR)
+      dependentScope = findNextScopeOnCore(scope, TCoreType::CUBE);
+    else
+      dependentScope = findNextScopeOnCore(scope, TCoreType::VECTOR);
+    if (!dependentScope)
       return false;
 
-    llvm::SmallVector<unsigned> readResults = getResultsReadBy(vf, cube);
+    llvm::SmallVector<unsigned> readResults =
+        getResultsReadBy(scope, dependentScope);
     if (readResults.empty())
       return false;
 
-    // The whole scope already serves the cube: there is nothing to run after
-    // the group, so hoisting it buys no overlap.
-    if (feedsOnly(vf, cube))
+    // The whole scope already serves the dependent scope: there is nothing to
+    // run after the group, so hoisting it buys no overlap.
+    if (feedsOnly(scope, dependentScope))
       return false;
 
-    Block *body = &vf.getRegion().front();
+    Block *body = &scope.getRegion().front();
     auto returnOp = cast<scope::ReturnOp>(body->getTerminator());
 
     llvm::SetVector<Operation *> slice;
     for (unsigned idx : readResults)
       addBackwardSlice(returnOp->getOperand(idx).getDefiningOp(), body, slice);
-    addCrossCoreCopyWriters(body, slice);
+    if (getScopeCoreType(scope) == TCoreType::VECTOR)
+      addCrossCoreCopyWriters(body, slice);
+    else
+      addFixpipeToUBWriters(body, slice);
     slice.remove(returnOp.getOperation());
     if (slice.empty() || slice.size() == body->getOperations().size() - 1)
       return false;
     if (!canHoistGroup(body, slice))
       return false;
 
-    createLeadingGroupScope(vf, slice);
-    return true;
+    if (getScopeCoreType(scope) == TCoreType::VECTOR) {
+      createLeadingGroupScope(scope, slice);
+      return true;
+    }
+    return hoistCubeOperations(scope, slice);
   }
 };
 
@@ -352,7 +425,7 @@ public:
 
 /// Build the rules the pass runs, in the order they run.
 void populateSchedulingRules(SchedulingRuleList &rules) {
-  rules.push_back(std::make_unique<HoistCubeDependency>());
+  rules.push_back(std::make_unique<HoistProducer>());
 }
 
 //===----------------------------------------------------------------------===//
@@ -377,7 +450,7 @@ struct IntraStageSchedulingPass
       SmallVector<ScopeOp> scopes;
       loop->walk([&](ScopeOp scope) { scopes.push_back(scope); });
 
-      for (ScopeOp scope : scopes) {
+      for (ScopeOp &scope : scopes) {
         for (const std::unique_ptr<SchedulingRule> &rule : rules) {
           if (!rule->matches(scope))
             continue;

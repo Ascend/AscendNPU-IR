@@ -260,3 +260,122 @@ func.func @no_following_cube_scope() attributes {hivm.func_core_type = #hivm.fun
 // CHECK-LABEL: func.func @no_following_cube_scope
 // CHECK:         scope.scope : () -> (tensor<128x128xf32>, tensor<8x8x16x16xbf16>) {
 // CHECK-NEXT:      tensor.empty() : tensor<128x128xf32>
+
+// -----
+
+// The fixpipe and its SSA producers move before the remaining cube work
+// within the original scope. The following vector scope consumes the UB tensor.
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @fixpipe_ssa_producers(%a: tensor<16x16xf32>, %b: tensor<16x16xf32>, %x: i32, %y: i32) -> i32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %result = scf.for %i = %c0 to %c1 step %c1 iter_args(%iter = %x) -> (i32) {
+      %stage = scope.scope : () -> i32 {
+        %cube:2 = scope.scope : () -> (tensor<16x16xf32>, i32) {
+          %other = arith.addi %iter, %y : i32
+          %ub = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+          %ub_tensor = bufferization.to_tensor %ub restrict writable : memref<16x16xf32, #hivm.address_space<ub>>
+          %empty = tensor.empty() : tensor<16x16xf32>
+          %value = hivm.hir.vadd ins(%a, %b : tensor<16x16xf32>, tensor<16x16xf32>) outs(%empty : tensor<16x16xf32>) -> tensor<16x16xf32>
+          hivm.hir.fixpipe ins(%value : tensor<16x16xf32>) outs(%ub : memref<16x16xf32, #hivm.address_space<ub>>)
+          scope.return %ub_tensor, %other : tensor<16x16xf32>, i32
+        } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+        scope.scope : () -> () {
+          %empty = tensor.empty() : tensor<16x16xf32>
+          %value = hivm.hir.vexp ins(%cube#0 : tensor<16x16xf32>) outs(%empty : tensor<16x16xf32>) -> tensor<16x16xf32>
+          scope.return
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        scope.return %cube#1 : i32
+      } {cv_merged_scope}
+      scf.yield %stage : i32
+    } {hivm.cv_pipelined_loop}
+    return %result : i32
+  }
+}
+
+// CHECK-LABEL: func.func @fixpipe_ssa_producers(
+// CHECK:         %[[CUBE:.*]]:2 = scope.scope : () -> (tensor<16x16xf32>, i32) {
+// CHECK-NEXT:      %[[UB:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+// CHECK-NEXT:      %[[UB_TENSOR:.*]] = bufferization.to_tensor %[[UB]]
+// CHECK-NEXT:      %[[EMPTY:.*]] = tensor.empty() : tensor<16x16xf32>
+// CHECK-NEXT:      %[[VALUE:.*]] = hivm.hir.vadd ins({{.*}}) outs(%[[EMPTY]] : tensor<16x16xf32>) -> tensor<16x16xf32>
+// CHECK-NEXT:      hivm.hir.fixpipe ins(%[[VALUE]] : tensor<16x16xf32>) outs(%[[UB]] : memref<16x16xf32, #hivm.address_space<ub>>)
+// CHECK-NEXT:      %[[OTHER:.*]] = arith.addi
+// CHECK-NEXT:      scope.return %[[UB_TENSOR]], %[[OTHER]] : tensor<16x16xf32>, i32
+// CHECK-NEXT:    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+// CHECK-NEXT:    scope.scope : () -> () {
+// CHECK:           hivm.hir.vexp ins(%[[CUBE]]#0 : tensor<16x16xf32>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+
+// -----
+
+// The if result and its condition move with the cross-core copy into a
+// leading vector scope. The cube consumes the copied tensor, then a vector
+// scope follows the cube.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @if_producer(%a: tensor<16xf16>, %b: tensor<16xf16>, %x: i32, %y: i32) -> i32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %result = scf.for %i = %c0 to %c1 step %c1 iter_args(%iter = %x) -> (i32) {
+      %stage = scope.scope : () -> i32 {
+        %vf:2 = scope.scope : () -> (tensor<16xf16>, i32) {
+          %other = arith.addi %iter, %y : i32
+          %cond = arith.cmpi slt, %iter, %y : i32
+          %base_empty = tensor.empty() : tensor<16xf16>
+          %base = hivm.hir.vmul ins(%a, %b : tensor<16xf16>, tensor<16xf16>) outs(%base_empty : tensor<16xf16>) -> tensor<16xf16>
+          %chosen = scf.if %cond -> (tensor<16xf16>) {
+            %empty = tensor.empty() : tensor<16xf16>
+            %value = hivm.hir.vadd ins(%base, %b : tensor<16xf16>, tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+            scf.yield %value : tensor<16xf16>
+          } else {
+            scf.yield %base : tensor<16xf16>
+          }
+          %dst = memref.alloc() : memref<16xf16, #hivm.address_space<cbuf>>
+          %dst_tensor = bufferization.to_tensor %dst restrict writable : memref<16xf16, #hivm.address_space<cbuf>>
+          hivm.hir.copy ins(%chosen : tensor<16xf16>) outs(%dst : memref<16xf16, #hivm.address_space<cbuf>>)
+          scope.return %dst_tensor, %other : tensor<16xf16>, i32
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        %cube = scope.scope : () -> tensor<16xf16> {
+          %empty = tensor.empty() : tensor<16xf16>
+          %value = hivm.hir.vexp ins(%vf#0 : tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+          scope.return %value : tensor<16xf16>
+        } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+        scope.scope : () -> () {
+          %empty = tensor.empty() : tensor<16xf16>
+          %value = hivm.hir.vexp ins(%cube : tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+          scope.return
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        scope.return %vf#1 : i32
+      } {cv_merged_scope}
+      scf.yield %stage : i32
+    } {hivm.cv_pipelined_loop}
+    return %result : i32
+  }
+}
+
+// CHECK-LABEL: func.func @if_producer(
+// CHECK:         %[[VF:.*]]:2 = scope.scope : () -> (tensor<16xf16>, i32) {
+// CHECK-NEXT:      %[[HOISTED:.*]] = scope.scope : () -> tensor<16xf16> {
+// CHECK:           %[[COND:.*]] = arith.cmpi
+// CHECK:           %[[BASE_EMPTY:.*]] = tensor.empty() : tensor<16xf16>
+// CHECK:           %[[BASE:.*]] = hivm.hir.vmul ins({{.*}}) outs(%[[BASE_EMPTY]] : tensor<16xf16>) -> tensor<16xf16>
+// CHECK:           %[[CHOSEN:.*]] = scf.if %[[COND]] -> (tensor<16xf16>) {
+// CHECK:             hivm.hir.vadd ins(%[[BASE]],
+// CHECK:           } else {
+// CHECK:             scf.yield %[[BASE]] : tensor<16xf16>
+// CHECK:           }
+// CHECK:           %[[DST:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<cbuf>>
+// CHECK:           %[[DST_TENSOR:.*]] = bufferization.to_tensor %[[DST]]
+// CHECK:           hivm.hir.copy ins(%[[CHOSEN]] : tensor<16xf16>) outs(%[[DST]] : memref<16xf16, #hivm.address_space<cbuf>>)
+// CHECK:           scope.return %[[DST_TENSOR]] : tensor<16xf16>
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT:      %[[OTHER:.*]] = arith.addi
+// CHECK-NEXT:      scope.return %[[HOISTED]], %[[OTHER]] : tensor<16xf16>, i32
+// CHECK-NEXT:    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+// CHECK-NEXT:    %[[CUBE:.*]] = scope.scope : () -> tensor<16xf16> {
+// CHECK:           hivm.hir.vexp ins(%[[VF]]#0 : tensor<16xf16>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+// CHECK-NEXT:    scope.scope : () -> () {
+// CHECK:           hivm.hir.vexp ins(%[[CUBE]] : tensor<16xf16>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
