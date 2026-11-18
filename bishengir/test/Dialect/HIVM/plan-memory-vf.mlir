@@ -771,3 +771,68 @@ func.func @plan_memory_vf_overlap_layout_mismatch(
   hivm.hir.store ins(%gen : memref<48x1024xf32, #hivm.address_space<ub>>) outs(%dst : memref<48x1024xf32, #hivm.address_space<gm>>)
   return
 }
+
+// -----
+
+// Four operands. The first two are the same alloc. The last two are one read
+// and one write, so the callee proves them inplace-safe. An alias on the
+// first pair must not reject the last pair.
+func.func @vf_alias_prefix_reuse_tail(
+    %arg0: memref<64xf32, #hivm.address_space<ub>>,
+    %arg1: memref<64xf32, #hivm.address_space<ub>>,
+    %arg2: memref<64xf32, #hivm.address_space<ub>>,
+    %arg3: memref<64xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %arg2[%c0], %cst {in_bounds = [true]} : memref<64xf32, #hivm.address_space<ub>>, vector<64xf32>
+  vector.transfer_write %0, %arg3[%c0] {in_bounds = [true]} : vector<64xf32>, memref<64xf32, #hivm.address_space<ub>>
+  return
+}
+
+// CHECK-LABEL: func.func @plan_memory_vf_alias_prefix_reuse_tail
+// The kill and the gen share one offset. The aliased prefix stays separate,
+// so a third distinct offset (512) is not used.
+// CHECK-DAG: %[[SAME:.*]] = arith.constant {{[0-9]+}} : i64
+// CHECK-DAG: hivm.hir.pointer_cast(%[[SAME]]) : memref<64xf32, #hivm.address_space<ub>>
+// CHECK-DAG: hivm.hir.pointer_cast(%[[SAME]]) : memref<64xf32, #hivm.address_space<ub>>
+func.func @plan_memory_vf_alias_prefix_reuse_tail() {
+  %alias = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  %kill = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  %gen = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  func.call @vf_alias_prefix_reuse_tail(%alias, %alias, %kill, %gen) {hivm.vector_function} : (memref<64xf32, #hivm.address_space<ub>>, memref<64xf32, #hivm.address_space<ub>>, memref<64xf32, #hivm.address_space<ub>>, memref<64xf32, #hivm.address_space<ub>>) -> ()
+  return
+}
+
+// -----
+
+// Same operand pattern, but the kill is smaller than the gen, so eager merge
+// skips the pair. The lives touch only at the call. Multi-spec must share the
+// address; the aliased prefix stays a separate buffer. Without the share the
+// two large buffers do not fit.
+func.func @vf_alias_prefix_overlap_tail(
+    %arg0: memref<64xf32, #hivm.address_space<ub>>,
+    %arg1: memref<64xf32, #hivm.address_space<ub>>,
+    %kill: memref<32768xf32, #hivm.address_space<ub>>,
+    %gen: memref<49152xf32, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %kill[%c0], %cst {in_bounds = [true]} : memref<32768xf32, #hivm.address_space<ub>>, vector<32768xf32>
+  vector.transfer_write %0, %gen[%c0] {in_bounds = [true]} : vector<32768xf32>, memref<49152xf32, #hivm.address_space<ub>>
+  return
+}
+
+// CHECK-LABEL: func.func @plan_memory_vf_alias_prefix_overlap_tail
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : i64
+// CHECK-DAG: hivm.hir.pointer_cast(%[[C0]]) : memref<32768xf32, #hivm.address_space<ub>>
+// CHECK-DAG: hivm.hir.pointer_cast(%[[C0]]) : memref<49152xf32, #hivm.address_space<ub>>
+func.func @plan_memory_vf_alias_prefix_overlap_tail(
+    %src: memref<32768xf32, #hivm.address_space<gm>>,
+    %dst: memref<49152xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
+  %alias = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  %kill = memref.alloc() : memref<32768xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%src : memref<32768xf32, #hivm.address_space<gm>>) outs(%kill : memref<32768xf32, #hivm.address_space<ub>>) eviction_policy = <EvictFirst>
+  %gen = memref.alloc() : memref<49152xf32, #hivm.address_space<ub>>
+  func.call @vf_alias_prefix_overlap_tail(%alias, %alias, %kill, %gen) {hivm.vector_function} : (memref<64xf32, #hivm.address_space<ub>>, memref<64xf32, #hivm.address_space<ub>>, memref<32768xf32, #hivm.address_space<ub>>, memref<49152xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%gen : memref<49152xf32, #hivm.address_space<ub>>) outs(%dst : memref<49152xf32, #hivm.address_space<gm>>)
+  return
+}

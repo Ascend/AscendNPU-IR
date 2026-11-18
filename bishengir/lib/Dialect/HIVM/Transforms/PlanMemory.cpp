@@ -1906,7 +1906,8 @@ bool MemPlan::IsInplaceReusableOp(Operation *op, Value gen, Value kill) const {
   if (hivm::isVFCall(op)) {
     if (!vfInplaceReuseInfo)
       return false;
-    // aliasArgRisk was stored when the call was recorded.
+    // The analyzer looks at these two buffers. Another operand pair may
+    // alias without blocking this one.
     return vfInplaceReuseInfo->isInplaceReusable(op, gen, kill);
   }
   if (isa<hivm::HIVMStructuredOp>(op)) {
@@ -2596,8 +2597,7 @@ bool MemPlan::IsPreloadBufferReuseable(PreloadBufferReuseableInfo &info,
   auto isInplaceReuseable = [this](Operation *op, Value gen, Value kill) {
     auto genType = cast<ShapedType>(gen.getType());
     auto killType = cast<ShapedType>(kill.getType());
-    // IsInplaceReusableOp consults vfInplaceReuseInfo, which rejects a call
-    // recorded with alias-arg risk.
+    // IsInplaceReusableOp rejects a buffer the call passes more than once.
     return genType.getShape() == killType.getShape() && hivm::isVFCall(op) &&
            IsInplaceReusableOp(op, gen, kill);
   };

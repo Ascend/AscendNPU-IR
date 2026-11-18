@@ -78,20 +78,15 @@ private:
 
 class VFCallInplaceReuseInfo {
 public:
-  /// One VF call. `aliasArgRisk` is computed once while the call is recorded:
-  /// two operands that trace to the same alloc make every pair on this call
-  /// not reusable.
-  struct CallsiteInplaceInfo {
-    VFArgInfoMapT buffers;
-    bool aliasArgRisk = false;
-  };
-  using VFCallFuncMapT = DenseMap<func::CallOp, CallsiteInplaceInfo>;
+  using VFCallFuncMapT = DenseMap<func::CallOp, VFArgInfoMapT>;
 
   explicit VFCallInplaceReuseInfo(func::FuncOp caller = nullptr)
       : callerFunc(caller) {}
 
-  /// Returns true if the given gen and kill `buffer` pair is inplace reusable.
-  /// A call recorded with `aliasArgRisk` is never reusable.
+  /// Returns true if `genBuffer` may reuse `killBuffer` at `op`.
+  /// The callee must have proved that pair. A buffer that is passed as more
+  /// than one operand is not reusable: placing it would also move the extra
+  /// operand. Other operands may alias each other without blocking this pair.
   bool isInplaceReusable(Operation *op, Value genBuffer, Value killBuffer);
 
   /// Returns all possible inplace reusable `op` operands for given `operand`.
@@ -110,9 +105,6 @@ private:
   // arguments can be subview from buffer/alloc, while plan-memory handles only
   // buffers, not subviews
   VFCallFuncMapT callsite2bufferinfo;
-
-  /// True when any two operands of `op` trace to the same alloc.
-  static bool computeAliasArgRisk(Operation *op);
 
   // caller func of vf calls.
   func::FuncOp callerFunc;
