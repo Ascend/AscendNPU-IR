@@ -8,7 +8,7 @@
 // CHECK: %[[COL:.*]] = tensor.expand_shape %[[EXP]]
 // CHECK: %[[TR:.*]] = hivm.hir.vtranspose ins(%[[COL]]
 // CHECK: %[[NZ:.*]] = tensor.expand_shape %[[TR]]
-// CHECK: %[[COPIED:.*]] = hivm.hir.copy ins(%[[NZ]] : tensor<2x1x16x8xf32>) outs(%[[CBUF]] : tensor<2x1x16x8xf32>) {"hivm.inserted-copy"}
+// CHECK: %[[COPIED:.*]] = hivm.hir.copy ins(%[[NZ]] : tensor<2x1x16x8xf32>) outs(%[[CBUF]] : tensor<2x1x16x8xf32>) {arg_attrs = [{hivm.address_space = #hivm.address_space<ub>}, {hivm.address_space = #hivm.address_space<cbuf>}], "hivm.inserted-copy"}
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPIED]],
 
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {

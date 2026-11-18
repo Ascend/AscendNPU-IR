@@ -401,7 +401,7 @@ func.func @insert_store_load_for_attr_parallel_loop(%arg0: memref<16x16xf16>, %a
 // CHECK-NOT: hivm.hir.load ins(%[[BASE]] : memref<?xf16>)
 // CHECK: %[[GATHER:.*]] = hivm.hir.gather_load ins(%[[BASE]] : memref<?xf16>, %{{.*}} : tensor<16x16xi64>, %{{.*}} : i32, %{{.*}} : tensor<16x16xi1>, %{{.*}} : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>) {"hivm.inserted-copy"}
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>) {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 ins(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : tensor<1x1x16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
   func.func @gather_load_base_should_stay_gm(%base: memref<?xf16>, %rhs: tensor<16x16xf16>, %indices: tensor<16x16xi64>) -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
@@ -1215,7 +1215,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND]]
 // CHECK: %[[NZ:.*]] = tensor.expand_shape %[[TRANSPOSE]]
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[NZ]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>) {"hivm.inserted-copy"} -> tensor<1x1x16x16xf16>
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[NZ]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>) {{.*}}"hivm.inserted-copy"} -> tensor<1x1x16x16xf16>
 // CHECK: hivm.hir.mmadL1 ins(%[[COPY]], %[[RHS_LOAD]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @insert_tight_coupled_buffer_between_stride_load_and_mmad(
@@ -1331,7 +1331,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // -----
 
 // CHECK-LABEL: @vbrc_mmad_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[VBRC]]
@@ -1419,7 +1419,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[FOR:.*]] = scf.for
 // CHECK-SAME: iter_args(%{{.*}} = %[[VBRC]]
 // CHECK: hivm.hir.vcast
-// CHECK: {"hivm.inserted-copy"}
+// CHECK: {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[FOR]]
 // CHECK-NOT: hivm.hir.copy ins(%[[VBRC]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
@@ -1457,7 +1457,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // -----
 
 // CHECK-LABEL: @vbrc_mmad_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[VBRC]]
@@ -1545,7 +1545,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[FOR:.*]] = scf.for
 // CHECK-SAME: iter_args(%{{.*}} = %[[VBRC]]
 // CHECK: hivm.hir.vcast
-// CHECK: {"hivm.inserted-copy"}
+// CHECK: {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[FOR]]
 // CHECK-NOT: hivm.hir.copy ins(%[[VBRC]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
@@ -1586,7 +1586,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: hivm.hir.load {{.*}} core_type = <CUBE>
 // CHECK-NOT: hivm.hir.load {{.*}} core_type = <VECTOR>
 // CHECK: hivm.hir.vtranspose
-// CHECK: {"hivm.inserted-copy"}
+// CHECK: {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @preserve_preset_cube_load_core_type_with_vtranspose_path(
@@ -1688,7 +1688,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 // CHECK-LABEL: @vbrc_mmad_fixpipe_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[VBRC]]
@@ -1711,7 +1711,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // -----
 
 // CHECK-LABEL: @vbrc_mmad_vector_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[VBRC]]
@@ -1740,7 +1740,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-SAME: broadcast_dims = [0]
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x32xbf16>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x32xbf16>) outs(%[[TENSOR]] : tensor<16x32xbf16>) {"hivm.inserted-copy"}
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x32xbf16>) outs(%[[TENSOR]] : tensor<16x32xbf16>) {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPY]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @vbrc_nonscalar_mmad_lhs(%row: tensor<1x32xbf16>, %rhs: tensor<32x32xbf16>)
@@ -1802,7 +1802,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: scf.for
 // CHECK: hivm.hir.load
 // CHECK: } {hivm.parallel_loop}
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @a5_parallel_loop_memref_load_with_mmad(
@@ -1970,7 +1970,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // Fractal fixpipe feeding mmadL1 must not rewrite through unused L0C->L1
 // (no cbuf alloc / void fixpipe to L1 memref); keep tensor fixpipe result.
 // CHECK-LABEL: @fixpipe_fractal_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK-NOT: memref.alloc(){{.*}}#hivm.address_space<cbuf>
 // CHECK: %[[LHS_LOAD:.*]] = hivm.hir.load ins(%arg0 : tensor<2x1x16x8xf32>) outs(%{{.*}} : tensor<2x1x16x8xf32>) {"hivm.inserted-load"} -> tensor<2x1x16x8xf32>
@@ -2002,7 +2002,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
 // CHECK: hivm.hir.vtranspose
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<2x1x16x8xf32>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>) {"hivm.inserted-copy"}
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>) {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%{{.*}}, %[[COPY]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @fixpipe_nd_rhs_gets_convert_layout(
@@ -2028,7 +2028,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // NZ2NZ (default/normal) fixpipe already writes NZ layout; skip UB->L1
 // convert_layout and unused L0C->L1 cbuf rewrite even when the result is rank-2.
 // CHECK-LABEL: @fixpipe_nz2nz_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK-NOT: memref.alloc(){{.*}}#hivm.address_space<cbuf>
 // CHECK: %[[LHS_LOAD:.*]] = hivm.hir.load ins(%arg0 : tensor<16x16xf32>) outs(%{{.*}} : tensor<16x16xf32>) {"hivm.inserted-load"} -> tensor<16x16xf32>
@@ -2060,7 +2060,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // insert convert_layout / transpose, and must not rewrite fixpipe through the
 // unused L0C->L1 path (cbuf alloc + void fixpipe to L1 memref).
 // CHECK-LABEL: @fixpipe_nz2nz_chain_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK-NOT: memref.alloc(){{.*}}#hivm.address_space<cbuf>
 // CHECK: %[[MMAD0:.*]] = hivm.hir.mmadL1
@@ -2095,7 +2095,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // channel_split fractal fixpipe between mmadL1s must keep a tensor result and
 // feed the next mmad directly — no unused L0C->L1 tight-coupled buffer rewrite.
 // CHECK-LABEL: @no_l0c_to_l1_for_channel_split_fixpipe_mmad_chain(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK-NOT: memref.alloc(){{.*}}#hivm.address_space<cbuf>
 // CHECK: %[[MMAD0:.*]] = hivm.hir.mmadL1
@@ -2178,7 +2178,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[IF]]#0
 // CHECK: tensor.expand_shape %[[IF]]#1
 // CHECK: hivm.hir.vtranspose
-// CHECK: %[[COPY:.*]] = hivm.hir.copy {{.*}}{"hivm.inserted-copy"}
+// CHECK: %[[COPY:.*]] = hivm.hir.copy {{.*}}{{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[COPY]]
 // CHECK: hivm.hir.vadd ins(%[[FIX]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
@@ -2474,7 +2474,7 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
 // CHECK-LABEL: func.func @keep_copy_ub_to_cbuf
 // CHECK: %[[EXP:.*]] = hivm.hir.vexp
 // CHECK: %[[CBUF:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"}
-// CHECK: %[[COPIED:.*]] = hivm.hir.copy ins(%[[EXP]] : tensor<32x64xf32>) outs(%[[CBUF]] : tensor<32x64xf32>) {"hivm.inserted-copy"}
+// CHECK: %[[COPIED:.*]] = hivm.hir.copy ins(%[[EXP]] : tensor<32x64xf32>) outs(%[[CBUF]] : tensor<32x64xf32>) {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPIED]], %[[COPIED]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @fold_copy_ub_to_ub(%in: tensor<32x64xf32>, %out: memref<2x4xf32>)

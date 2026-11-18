@@ -1,7 +1,7 @@
 // RUN: bishengir-opt -hivm-insert-load-store-for-mix-cv %s -split-input-file -verify-diagnostics --canonicalize | FileCheck %s
 
 // CHECK-LABEL: @fixpipe_fractal_rhs_no_convert_layout(
-// CHECK-NOT: {"hivm.inserted-copy"}
+// CHECK-NOT: "hivm.inserted-copy"
 // CHECK-NOT: hivm.hir.vtranspose
 // CHECK: %[[LHS_LOAD:.*]] = hivm.hir.load ins(%arg0 : tensor<2x1x16x8xf32>) outs(%{{.*}} : tensor<2x1x16x8xf32>) {"hivm.inserted-load"} -> tensor<2x1x16x8xf32>
 // CHECK: %[[TENSOR:.*]] = tensor.empty()

@@ -1324,6 +1324,17 @@ def InsertLoadStoreForMixCV
                         "compatibility.">];
 }
 
+def OptimizeTensorDMA : HIVMPass<"hivm-optimize-tensor-dma", "func::FuncOp"> {
+  let summary = "CSE tensor fixpipe and copy into tensor.empty";
+  let description = [{
+    Collapse hivm.hir.fixpipe and hivm.hir.copy ops that read the same source
+    and write equivalent tensor.empty destinations. Also fold a tensor copy of
+    a vector result into a UB empty.
+  }];
+  let constructor = "mlir::hivm::createOptimizeTensorDMAPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
+}
+
 def InsertCVTightCoupledBuffer
     : HIVMPass<"hivm-insert-cv-tight-coupled-buffer",
                "func::FuncOp", [MixKernel, PureAicKernel]> {

@@ -170,6 +170,7 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
   if (hivmPipelineOptions.enableTritonKernelCompile) {
     hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions,
                                        enableInsertConvertLayoutInsertion);
+    pm.nest<func::FuncOp>().addPass(createOptimizeTensorDMAPass());
   } else if (hacc::utils::isAscend950(hivmPipelineOptions.target)) {
     // New A5 convert layout pipeline
     // TODO: move the infer&set buffer size passes right before plan-memory
@@ -181,8 +182,7 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
   } else {
     hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions,
                                        enableInsertConvertLayoutInsertion);
-    pm.nest<func::FuncOp>().addPass(
-        mlir::hivm::createInsertLoadStoreForScalarPass());
+    pm.nest<func::FuncOp>().addPass(createOptimizeTensorDMAPass());
   }
 }
 

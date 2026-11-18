@@ -1632,6 +1632,33 @@ static void setEmptyOpAttributes(OpBuilder builder, tensor::EmptyOp emptyOp) {
   emptyOp->setAttr(hivm::kInsertedTensorAttr::name, builder.getUnitAttr());
 }
 
+/// One `arg_attrs` entry, using the same name as `tensor.empty`:
+/// `{hivm.address_space = #hivm.address_space<...>}`.
+static DictionaryAttr makeAddressSpaceArgAttr(OpBuilder &builder,
+                                              hivm::AddressSpace addressSpace) {
+  return builder.getDictionaryAttr({builder.getNamedAttr(
+      hivm::AddressSpaceAttr::name,
+      hivm::AddressSpaceAttr::get(builder.getContext(), addressSpace))});
+}
+
+/// Record the propagator address space of `ins` and `outs` on `copyOp`.
+/// Entry 0 is the source and entry 1 is the destination, for example
+/// `[{hivm.address_space = <ub>}, {hivm.address_space = <cbuf>}]`.
+static void setCopyOpArgAttrs(OpBuilder builder, hivm::CopyOp copyOp) {
+  auto srcProp = PropagatorUtil::getUpPropagator(&copyOp.getSrcMutable());
+  auto dstProp = PropagatorUtil::getUpPropagator(&copyOp.getDstMutable());
+  if (!srcProp || !dstProp)
+    return;
+  auto srcSpaces = PropagatorUtil::getAddressSpace(srcProp);
+  auto dstSpaces = PropagatorUtil::getAddressSpace(dstProp);
+  if (srcSpaces.empty() || dstSpaces.empty())
+    return;
+  copyOp->setAttr(
+      hivm::CustomLikeOpInterface::kArgAttrsName,
+      builder.getArrayAttr({makeAddressSpaceArgAttr(builder, srcSpaces[0]),
+                            makeAddressSpaceArgAttr(builder, dstSpaces[0])}));
+}
+
 static LogicalResult setOperationsCoreTypeForA5(OpBuilder builder,
                                                 func::FuncOp funcOp) {
   /// Postprocess of adding core type attribute
@@ -1640,6 +1667,7 @@ static LogicalResult setOperationsCoreTypeForA5(OpBuilder builder,
         .Case([&](tensor::EmptyOp emptyOp) {
           setEmptyOpAttributes(builder, emptyOp);
         })
+        .Case([&](hivm::CopyOp copyOp) { setCopyOpArgAttrs(builder, copyOp); })
         .Case([&](hivm::DebugOp op) {
           auto upProp = PropagatorUtil::getUpPropagator(&op.getArgMutable());
           if (upProp) {
@@ -1887,44 +1915,6 @@ void InsertLoadStoreForMixCVPass::cleanupEmptyOpAttributes(
   });
 }
 
-void InsertLoadStoreForMixCVPass::foldCopyOpUBToUBOnTensorLevel(
-    func::FuncOp funcOp) {
-  // A tensor copy into a UB empty does not cross memory spaces. Drop it and
-  // retarget users at the source so a later memref materialization is not a
-  // UB-to-UB copy.
-  SmallVector<CopyOp> copies;
-  funcOp.walk([&](CopyOp copyOp) {
-    if (!copyOp.getResultTensor())
-      return;
-    auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
-    if (!emptyOp)
-      return;
-    auto spaceAttr =
-        emptyOp->getAttrOfType<AddressSpaceAttr>(AddressSpaceAttr::name);
-    if (!spaceAttr || spaceAttr.getAddressSpace() != AddressSpace::UB)
-      return;
-    // trace if the source is on ub.
-    auto vectorOp = traceVector<
-#define GET_OP_LIST
-#include "bishengir/Dialect/HIVM/IR/HIVMVectorOps.cpp.inc"
-        >(copyOp.getSrc());
-    if (!vectorOp)
-      return;
-
-    copies.push_back(copyOp);
-  });
-
-  for (CopyOp copyOp : copies) {
-    Value src = copyOp.getSrc();
-    copyOp.getResultTensor().replaceAllUsesWith(src);
-    auto emptyOp = copyOp.getDst().getDefiningOp<tensor::EmptyOp>();
-    copyOp.erase();
-    if (emptyOp && emptyOp.use_empty())
-      emptyOp.erase();
-  }
-  LDBG("After folding copy op ub to ub on tensor level: " << funcOp);
-}
-
 void InsertLoadStoreForMixCVPass::runOnOperation() {
   ModuleTargetAnalysis &targets = getAnalysis<ModuleTargetAnalysis>();
   ModuleTargetAnalysisScope targetScope(targets);
@@ -1984,9 +1974,6 @@ void InsertLoadStoreForMixCVPass::runOnOperation() {
   }
 
   cleanupEmptyOpAttributes(funcOp);
-
-  // fold copy op ub to ub on tensor level.
-  foldCopyOpUBToUBOnTensorLevel(funcOp);
 }
 
 std::unique_ptr<Pass> mlir::hivm::createInsertLoadStoreForMixCVPass(
