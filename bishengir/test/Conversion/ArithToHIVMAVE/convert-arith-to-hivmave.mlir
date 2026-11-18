@@ -595,3 +595,47 @@ func.func @tail_padding_non_pattern_prefix(%arg0: memref<200x1xi8, strided<[16, 
   %0 = ave.hir.vgather %arg0[%c0, %c0] [%cst], %mask : memref<200x1xi8, strided<[16, 1]>, #hivm.address_space<ub>>, vector<128xi16>, vector<128xi1> into vector<128xi16>
   return %0 : vector<128xi16>
 }
+
+// -----
+
+// DTS2026110462202: arith.fptosi carries no round_mode and must truncate
+// toward zero (IEEE 754 / C semantics). The default lowering round mode is
+// TRUNC, not ROUND, so 1.75 lowers as 1 rather than 2.
+// CHECK-LABEL: @fptosi_f16_to_i32_no_round_mode_defaults_trunc
+// CHECK: ave.hir.vfptosi %{{.*}}, <trunc>, %{{.*}} : vector<64xf16>, vector<64xi1>, vector<64xi32>
+func.func @fptosi_f16_to_i32_no_round_mode_defaults_trunc(%arg0: memref<64xf16, #hivm.address_space<ub>>, %arg1: memref<64xi32, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %mask = ave.hir.pge <ALL> : vector<64xi1>
+  %0 = ave.hir.vload <NORM> %arg0[%c0] : memref<64xf16, #hivm.address_space<ub>> into vector<64xf16>
+  %1 = arith.fptosi %0 : vector<64xf16> to vector<64xi32>
+  ave.hir.masked_store <NORM_B32> %arg1[%c0], %mask, %1 : memref<64xi32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi32>
+  return
+}
+
+// -----
+
+// An explicit round_mode on the arith.fptosi is still honored (not overridden).
+// CHECK-LABEL: @fptosi_f16_to_i32_explicit_round_is_honored
+// CHECK: ave.hir.vfptosi %{{.*}}, <round>, %{{.*}} : vector<64xf16>, vector<64xi1>, vector<64xi32>
+func.func @fptosi_f16_to_i32_explicit_round_is_honored(%arg0: memref<64xf16, #hivm.address_space<ub>>, %arg1: memref<64xi32, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %mask = ave.hir.pge <ALL> : vector<64xi1>
+  %0 = ave.hir.vload <NORM> %arg0[%c0] : memref<64xf16, #hivm.address_space<ub>> into vector<64xf16>
+  %1 = arith.fptosi %0 {round_mode = #hfusion.round_mode<round>} : vector<64xf16> to vector<64xi32>
+  ave.hir.masked_store <NORM_B32> %arg1[%c0], %mask, %1 : memref<64xi32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi32>
+  return
+}
+
+// -----
+
+// arith.fptoui without round_mode must also default to TRUNC toward zero.
+// CHECK-LABEL: @fptoui_f16_to_i16_no_round_mode_defaults_trunc
+// CHECK: ave.hir.vfptoui %{{.*}}, <trunc>, false, <part_even>, %{{.*}} : vector<64xf16>, vector<64xi1>, vector<64xi16>
+func.func @fptoui_f16_to_i16_no_round_mode_defaults_trunc(%arg0: memref<64xf16, #hivm.address_space<ub>>, %arg1: memref<64xi16, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %mask = ave.hir.pge <ALL> : vector<64xi1>
+  %0 = ave.hir.vload <NORM> %arg0[%c0] : memref<64xf16, #hivm.address_space<ub>> into vector<64xf16>
+  %1 = arith.fptoui %0 : vector<64xf16> to vector<64xi16>
+  ave.hir.masked_store <NORM_B16> %arg1[%c0], %mask, %1 : memref<64xi16, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi16>
+  return
+}

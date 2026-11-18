@@ -635,21 +635,35 @@ struct VFTypeConvertionPattern : public OpConversionPattern<OpToBeConverted> {
       } else
         newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
                                               rnd, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
-      if (inElemType.isF16() && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, nullptr, part);
-      else if (inElemType.getIntOrFloatBitWidth() ==
-               outElemType.getIntOrFloatBitWidth())
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, rewriter.getBoolAttr(true),
-                                              nullptr);
-      else
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, sat, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
-      newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
-                                            rnd, sat, part);
+    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp> ||
+                         std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
+      // arith.fptosi / arith.fptoui truncate toward zero (IEEE 754 / C
+      // semantics), e.g. (int)1.75 == 1. These ops carry no round_mode, so
+      // the shared `rnd` above would default them to ROUND and compute 1.75
+      // as 2. Override the default to TRUNC for this conversion only; an
+      // explicit round_mode on the op is still honored.
+      hivm::RoundModeAttr fpToIntRnd = rnd;
+      if (!op->template getAttrOfType<hfusion::RoundModeAttr>("round_mode"))
+        fpToIntRnd = hivm::RoundModeAttr::get(
+            op->getContext(),
+            hfusion_conversion_utils::mapRoundModeHFusionToHiVM(
+                hfusion::RoundMode::TRUNC));
+      if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
+        if (inElemType.isF16() && outElemType.isSignlessInteger(32))
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, nullptr, part);
+        else if (inElemType.getIntOrFloatBitWidth() ==
+                 outElemType.getIntOrFloatBitWidth())
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd,
+              rewriter.getBoolAttr(true), nullptr);
+        else
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, sat, part);
+      } else {
+        newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
+                                              fpToIntRnd, sat, part);
+      }
     } else
       return failure();
 
