@@ -1,5 +1,6 @@
 add_bishengir_dialect_library(BiShengIRArithTransforms
   BufferizableOpInterfaceImpl.cpp
+  ConvertTensorSelectToIf.cpp
   NormalizeArith.cpp
   LiftArithIndexCast.cpp
   MoveUpArith.cpp
@@ -12,6 +13,8 @@ add_bishengir_dialect_library(BiShengIRArithTransforms
   MLIRArithTransformsIncGen
 
   LINK_LIBS PUBLIC
+  MLIRSCFDialect
+  MLIRFuncDialect
   MLIRArithDialect
   MLIRBufferizationDialect
   MLIRBufferizationTransforms
