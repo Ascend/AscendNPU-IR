@@ -304,16 +304,18 @@ struct RemoveRedundantVselPattern : public OpRewritePattern<scf::ForOp> {
     Value lowerBound = forOp.getLowerBound();
     Value upperBound = forOp.getUpperBound();
     Value step = forOp.getStep();
-    int64_t lbCst = getConstantIntValue(lowerBound).value();
-    int64_t ubCst = getConstantIntValue(upperBound).value();
-    int64_t stepCst = getConstantIntValue(step).value();
-    bool hasTail = (ubCst - lbCst) % stepCst != 0;
+    auto lbCst = getConstantIntValue(lowerBound);
+    auto ubCst = getConstantIntValue(upperBound);
+    auto stepCst = getConstantIntValue(step);
+    if (!lbCst || !ubCst || !stepCst)
+      return failure();
+    bool hasTail = (*ubCst - *lbCst) % *stepCst != 0;
     if (!(hasTail)) {
       return failure();
     }
     // set truncated loop upperbound
-    int64_t tripCount = (ubCst - lbCst) / stepCst;
-    int64_t newUpperBoundInt = lbCst + (tripCount * stepCst);
+    int64_t tripCount = (*ubCst - *lbCst) / *stepCst;
+    int64_t newUpperBoundInt = *lbCst + (tripCount * *stepCst);
     Value newUpperBound =
         rewriter.create<arith::ConstantIndexOp>(loc, newUpperBoundInt);
     forOp.setUpperBound(newUpperBound);
@@ -396,25 +398,94 @@ struct FoldAffineMinToStepPattern
   }
 };
 
-static void cloneForOpBody(scf::ForOp oldForOp, scf::ForOp newForOp,
-                           Value offset, unsigned argOffset,
-                           PatternRewriter &rewriter,
-                           SmallVectorImpl<Value> &yieldValues) {
-  ValueRange newRegionArgs = newForOp.getRegionIterArgs();
-  ValueRange oldRegionArgs = oldForOp.getRegionIterArgs();
+static LogicalResult
+collectReductionOps(scf::ForOp forOp, PatternRewriter &rewriter,
+                    SmallVectorImpl<Operation *> &reductionOps) {
+  auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+  for (Value yielded : yieldOp.getOperands()) {
+    Operation *reductionOp = yielded.getDefiningOp();
+    // It is not always the case that all operands in yieldOp are tagged.
+    // TODO: Instead of giving up on the opt, we can try split the tagged acc
+    // and keep others as single running value.
+    if (!reductionOp || reductionOp->getBlock() != forOp.getBody() ||
+        !reductionOp->hasAttr(REDUCTION_OP_ATTR))
+      return rewriter.notifyMatchFailure(
+          forOp, "expected a tagged reduction for every loop result");
+    reductionOps.push_back(reductionOp);
+  }
+  return success();
+}
+
+struct ReductionSplitBounds {
+  OpFoldResult mainUpperBound;
+  OpFoldResult halfSpan;
+  OpFoldResult remainderLowerBound;
+  bool isStatic;
+  bool hasRemainder;
+};
+
+/// Compute the bounds that split a reduction loop into two interleaved halves.
+/// The split loop runs over the first half, with the body cloned a second time
+/// at `iv + halfSpan`.
+///
+///   fullCount = (ub - lb) / step
+///   halfCount = fullCount / 2
+///   halfSpan  = halfCount * step
+///
+///   [lb,                lb + halfSpan)      <- first half
+///   [lb + halfSpan,     lb + 2 * halfSpan)  <- second half
+///   [lb + 2 * halfSpan, ub)                 <- remainder
+static ReductionSplitBounds
+computeSplitBounds(scf::ForOp forOp, PatternRewriter &rewriter,
+                   std::optional<int64_t> staticTripCount) {
+  if (staticTripCount) {
+    int64_t lowerBound = *getConstantIntValue(forOp.getLowerBound());
+    int64_t step = *getConstantIntValue(forOp.getStep());
+    int64_t halfCount = *staticTripCount / 2;
+    int64_t offset = halfCount * step;
+    bool hasRemainder = *staticTripCount % 2 != 0;
+    return {rewriter.getIndexAttr(lowerBound + offset),
+            rewriter.getIndexAttr(offset),
+            rewriter.getIndexAttr(lowerBound + 2 * offset),
+            /*isStatic=*/true, hasRemainder};
+  }
+
+  Location loc = forOp.getLoc();
+  Value lowerBound = forOp.getLowerBound();
+  Value upperBound = forOp.getUpperBound();
+  Value step = forOp.getStep();
+  Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
+  Value two = rewriter.create<arith::ConstantIndexOp>(loc, 2);
+  Value nonEmpty = rewriter.create<arith::CmpIOp>(
+      loc, arith::CmpIPredicate::sgt, upperBound, lowerBound);
+  Value distance = rewriter.create<arith::SubIOp>(loc, upperBound, lowerBound);
+  distance = rewriter.create<arith::SelectOp>(loc, nonEmpty, distance, zero);
+  Value fullCount = rewriter.create<arith::DivUIOp>(loc, distance, step);
+  Value halfCount = rewriter.create<arith::DivUIOp>(loc, fullCount, two);
+  Value offset = rewriter.create<arith::MulIOp>(loc, halfCount, step);
+  Value mainUpperBound =
+      rewriter.create<arith::AddIOp>(loc, lowerBound, offset);
+  Value remainderLowerBound =
+      rewriter.create<arith::AddIOp>(loc, mainUpperBound, offset);
+
+  return {mainUpperBound, offset, remainderLowerBound, /*isStatic=*/false,
+          /*hasRemainder=*/true};
+}
+
+static SmallVector<Value> cloneReductionBody(scf::ForOp forOp,
+                                             Value inductionVar,
+                                             ValueRange accumulators,
+                                             PatternRewriter &rewriter) {
   IRMapping mapper;
-  mapper.map(oldForOp.getInductionVar(), offset);
-  for (unsigned k = 0; k < oldRegionArgs.size(); ++k) {
-    mapper.map(oldRegionArgs[k], newRegionArgs[2 * k + argOffset]);
-  }
-  for (auto &op : oldForOp.getBody()->without_terminator()) {
+  mapper.map(forOp.getInductionVar(), inductionVar);
+  mapper.map(forOp.getRegionIterArgs(), accumulators);
+  for (Operation &op : forOp.getBody()->without_terminator())
     rewriter.clone(op, mapper);
-  }
-  for (unsigned k = 0; k < oldRegionArgs.size(); ++k) {
-    Value oldYieldOperand = oldForOp.getBody()->getTerminator()->getOperand(k);
-    Value newYieldOperand = mapper.lookup(oldYieldOperand);
-    yieldValues[2 * k + argOffset] = newYieldOperand;
-  }
+
+  SmallVector<Value> yieldValues;
+  for (Value operand : forOp.getBody()->getTerminator()->getOperands())
+    yieldValues.push_back(mapper.lookup(operand));
+  return yieldValues;
 }
 
 static void combineLoopResults(scf::ForOp oldForOp, scf::ForOp &newForOp,
@@ -451,32 +522,7 @@ static void combineLoopResults(scf::ForOp oldForOp, scf::ForOp &newForOp,
   }
 }
 
-static void cloneSingleLoop(scf::ForOp forOp, PatternRewriter &rewriter,
-                            Value index,
-                            SmallVectorImpl<Value> &finalCombinedValues) {
-  IRMapping lastMapper;
-  lastMapper.map(forOp.getInductionVar(), index);
-  ValueRange oldRegionArgs = forOp.getRegionIterArgs();
-  for (unsigned k = 0; k < oldRegionArgs.size(); ++k) {
-    lastMapper.map(oldRegionArgs[k], finalCombinedValues[k]);
-  }
-  for (auto &op : forOp.getBody()->without_terminator()) {
-    Operation *newOp = rewriter.clone(op, lastMapper);
-    for (auto pair : llvm::zip(op.getResults(), newOp->getResults()))
-      lastMapper.map(std::get<0>(pair), std::get<1>(pair));
-  }
-
-  SmallVector<Value, 4> actualFinalResults;
-  auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-  for (Value operand : yieldOp.getOperands()) {
-    actualFinalResults.push_back(lastMapper.lookup(operand));
-  }
-
-  finalCombinedValues.assign(actualFinalResults.begin(),
-                             actualFinalResults.end());
-}
-
-/// Split redcutionLoop
+/// Split reductionLoop
 /// clang-format off
 /// redcutionLoop Before transform:
 /// ```mlir
@@ -533,65 +579,72 @@ struct ReduceSplitPattern : public OpRewritePattern<scf::ForOp> {
                                          "potentially identical caller buffer "
                                          "addresses have memory conflicts");
 
-    // get reductionLoop & reductionOp info
     Location loc = forOp.getLoc();
     Value lowerBound = forOp.getLowerBound();
     Value upperBound = forOp.getUpperBound();
     Value step = forOp.getStep();
-    int64_t lbCst = getConstantIntValue(lowerBound).value();
-    int64_t ubCst = getConstantIntValue(upperBound).value();
-    int64_t stepCst = getConstantIntValue(step).value();
-    bool hasTail = (ubCst - lbCst) % stepCst != 0;
-    int64_t tripCount = hasTail ? (ubCst - lbCst) / stepCst
-                                : (ubCst - lbCst + stepCst - 1) / stepCst;
-    // no need to reduce if trip count < 4
-    if (tripCount < 4)
-      return failure();
-    ValueRange currentInits = forOp.getInitArgs();
+    auto lbCst = getConstantIntValue(lowerBound);
+    auto ubCst = getConstantIntValue(upperBound);
+    auto stepCst = getConstantIntValue(step);
+    bool allBoundsConstant = lbCst && ubCst && stepCst;
+    std::optional<int64_t> staticTripCount;
+    if (allBoundsConstant) {
+      staticTripCount = (*ubCst - *lbCst) / *stepCst;
+      // no need to reduce if trip count < 4
+      if (*staticTripCount < 4)
+        return failure();
+    } else if (!stepCst) {
+      return rewriter.notifyMatchFailure(forOp, "expected a constant step");
+    }
+
     // In reductionLoop with no inits case, exists ub vl/st ops. Thus, split
     // loops can not be executed in parallel, so no need to split.
-    if (currentInits.empty()) {
+    ValueRange currentInits = forOp.getInitArgs();
+    if (currentInits.empty())
       return failure();
-    }
+
     SmallVector<Operation *, 4> reductionOps;
-    auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-    for (Value yielded : yieldOp.getOperands()) {
-      Operation *reductionOp = yielded.getDefiningOp();
-      // It is not always the case that all operands in yieldOp are tagged.
-      // TODO: Instead of giving up on the opt, we can try split the tagged acc
-      // and keep others as single running value.
-      if (!reductionOp || reductionOp->getBlock() != forOp.getBody() ||
-          !reductionOp->hasAttr(REDUCTION_OP_ATTR))
-        return rewriter.notifyMatchFailure(
-            forOp, "expected a tagged reduction for every loop result");
-      reductionOps.push_back(reductionOp);
-    }
-    const bool isOdd = ((unsigned int)tripCount & 0x1);
-    int64_t halfCount = tripCount / 2;
-    int64_t newUpperBoundInt = lbCst + (halfCount * stepCst);
-    Value newUpperBound =
-        rewriter.create<arith::ConstantIndexOp>(loc, newUpperBoundInt);
+    if (failed(collectReductionOps(forOp, rewriter, reductionOps)))
+      return failure();
+
+    auto bounds = computeSplitBounds(forOp, rewriter, staticTripCount);
+
     // create new forOp
     SmallVector<Value, 4> newInits;
     for (Value init : currentInits) {
       newInits.push_back(init);
       newInits.push_back(init);
     }
-    auto newForOp = rewriter.create<scf::ForOp>(loc, lowerBound, newUpperBound,
+
+    Value mainUpperBound =
+        getValueOrCreateConstantIndexOp(rewriter, loc, bounds.mainUpperBound);
+    auto newForOp = rewriter.create<scf::ForOp>(loc, lowerBound, mainUpperBound,
                                                 step, newInits);
     newForOp->setAttr(SPLIT_DEPTH_ATTR,
                       rewriter.getI64IntegerAttr(currentDepth + 1));
     newForOp->setAttr(REDUCTION_LOOP_ATTR, rewriter.getUnitAttr());
     rewriter.setInsertionPointToStart(newForOp.getBody());
-    int64_t indexOffsetInt = halfCount * stepCst;
-    Value indexOffset =
-        rewriter.create<arith::ConstantIndexOp>(loc, indexOffsetInt);
-    Value i = newForOp.getInductionVar();
-    Value i_plus_half = rewriter.create<arith::AddIOp>(loc, i, indexOffset);
-    // unsigned numOldArgs = forOp.getRegionIterArgs().size();
-    SmallVector<Value, 4> yieldValues(newInits.size());
-    cloneForOpBody(forOp, newForOp, i, 0, rewriter, yieldValues);
-    cloneForOpBody(forOp, newForOp, i_plus_half, 1, rewriter, yieldValues);
+
+    Value offset =
+        getValueOrCreateConstantIndexOp(rewriter, loc, bounds.halfSpan);
+    Value iv = newForOp.getInductionVar();
+    Value secondIV = rewriter.create<arith::AddIOp>(loc, iv, offset);
+    SmallVector<Value> firstAccumulators;
+    SmallVector<Value> secondAccumulators;
+    ValueRange regionArgs = newForOp.getRegionIterArgs();
+    for (unsigned k = 0; k < forOp.getNumRegionIterArgs(); ++k) {
+      firstAccumulators.push_back(regionArgs[2 * k]);
+      secondAccumulators.push_back(regionArgs[2 * k + 1]);
+    }
+    SmallVector<Value> firstResults =
+        cloneReductionBody(forOp, iv, firstAccumulators, rewriter);
+    SmallVector<Value> secondResults =
+        cloneReductionBody(forOp, secondIV, secondAccumulators, rewriter);
+    SmallVector<Value, 4> yieldValues;
+    for (auto [first, second] : llvm::zip(firstResults, secondResults)) {
+      yieldValues.push_back(first);
+      yieldValues.push_back(second);
+    }
     rewriter.create<scf::YieldOp>(loc, yieldValues);
 
     // combine result
@@ -599,11 +652,30 @@ struct ReduceSplitPattern : public OpRewritePattern<scf::ForOp> {
     SmallVector<Value> finalCombinedValues;
     combineLoopResults(forOp, newForOp, rewriter, loc, reductionOps,
                        finalCombinedValues);
-    // handle last calculation if trip count is odd
-    if (isOdd) {
-      int64_t lastOffset = lbCst + (tripCount - 1) * stepCst;
-      Value lastIdx = rewriter.create<arith::ConstantIndexOp>(loc, lastOffset);
-      cloneSingleLoop(forOp, rewriter, lastIdx, finalCombinedValues);
+
+    if (bounds.hasRemainder) {
+      Value remainderLowerBound = getValueOrCreateConstantIndexOp(
+          rewriter, loc, bounds.remainderLowerBound);
+      if (bounds.isStatic) {
+        // Preserve the direct body clone for the static odd iteration.
+        finalCombinedValues = cloneReductionBody(forOp, remainderLowerBound,
+                                                 finalCombinedValues, rewriter);
+      } else {
+        // Dynamic bounds can leave an odd full block and a partial tail block.
+        // Keep the original body, including its masks, for both.
+        // The loop stays untagged because a reductionLoop tag with no
+        // splitDepth would reset the depth and split the remainder forever.
+        auto remainderLoop = rewriter.create<scf::ForOp>(
+            loc, remainderLowerBound, upperBound, step, finalCombinedValues);
+        rewriter.setInsertionPointToStart(remainderLoop.getBody());
+        SmallVector<Value> remainderResults =
+            cloneReductionBody(forOp, remainderLoop.getInductionVar(),
+                               remainderLoop.getRegionIterArgs(), rewriter);
+        rewriter.create<scf::YieldOp>(loc, remainderResults);
+        rewriter.setInsertionPointAfter(remainderLoop);
+        finalCombinedValues.assign(remainderLoop.getResults().begin(),
+                                   remainderLoop.getResults().end());
+      }
     }
     rewriter.replaceOp(forOp, finalCombinedValues);
     return success();
@@ -638,6 +710,13 @@ struct EliminateReductionLoopInitPattern : public OpRewritePattern<scf::ForOp> {
     if (!forOp->hasAttr(REDUCTION_LOOP_ATTR)) {
       return failure();
     }
+    // The current peeling helper executes the first iteration unconditionally.
+    // A loop with dynamic bounds may be empty.
+    auto lbCst = getConstantIntValue(forOp.getLowerBound());
+    auto ubCst = getConstantIntValue(forOp.getUpperBound());
+    auto stepCst = getConstantIntValue(forOp.getStep());
+    if (!lbCst || !ubCst || !stepCst)
+      return failure();
     scf::ForOp firstIteration;
     if (failed(
             scf::peelForLoopFirstIteration(rewriter, forOp, firstIteration))) {
