@@ -255,6 +255,23 @@ struct HIVMPipeBarrierOpLowering
   }
 };
 
+struct HIVMNopPipeOpLowering : public ConvertOpToLLVMPattern<NopPipeOp> {
+  explicit HIVMNopPipeOpLowering(LLVMTypeConverter &converter)
+      : ConvertOpToLLVMPattern<NopPipeOp>(converter) {}
+  LogicalResult
+  matchAndRewrite(NopPipeOp convertOp, NopPipeOp::Adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = convertOp.getLoc();
+    uint64_t pipe = static_cast<uint64_t>(convertOp.getPipe().getPipe());
+    // There is no dedicated NOP intrinsic in the HIVM intrinsic set, so lower
+    // the pipe NOP to a pipe barrier, which re-establishes the ordering on the
+    // pipe without introducing data dependencies.
+    auto result = rewriter.create<PipeBarrierInstrOp>(loc, pipe);
+    rewriter.replaceOp(convertOp, result);
+    return success();
+  }
+};
+
 inline Value GetBlockSyncInstrConfig(ConversionPatternRewriter &rewriter,
                                      Location loc,
                                      const hivm::SyncBlockInstrMode mode,
@@ -763,6 +780,7 @@ void mlir::populateHIVMLegalizeForLLVMExportPatterns(
                HIVMSetFlagOpLowering,
                HIVMWaitFlagOpLowering,
                HIVMPipeBarrierOpLowering,
+               HIVMNopPipeOpLowering,
                HIVMTryWaitOpLowering,
                HIVMBufferSyncOpLowering<GetBufOp, GetBufImmInstrOp,
                                         GetBufRegInstrOp>,

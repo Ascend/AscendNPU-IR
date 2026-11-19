@@ -61,6 +61,13 @@ namespace hivm {
 bool shouldEnableChannelSplit(Type dstType);
 bool shouldEnableChannelMerge(Type dstType);
 
+/// Whether a DMA op should use the hardware pre-allocation control bit.
+/// An explicit per-op `no_pre_alloc` overrides `pre_alloc`, matching the
+/// priority implemented by the hivm-mark-pre-allocation pass.
+inline bool isPreAllocationEnabled(Operation *op) {
+  return op->hasAttr("pre_alloc") && !op->hasAttr("no_pre_alloc");
+}
+
 /// Whether folding `op` (a convert_layout whose source is a fractal tensor)
 /// into `fixpipeOp` should request the inline f32 channel re-tiling
 /// (channel_split). The re-tiling is only correct when the source fractal is

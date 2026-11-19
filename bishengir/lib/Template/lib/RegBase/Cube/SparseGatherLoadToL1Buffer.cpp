@@ -32,7 +32,7 @@
 // read once and carried across the iteration boundary, the destination walks by
 // a running pointer, and the nz parameter word is written once per call.
 
-#if defined(__DAV_C310__)
+#if defined(__DAV_C310__) || defined(__DAV_920R1__)
 
 #include "DMA/ND2NZ.h"
 #include "DMA/SparseGatherNd2nz.h"
@@ -94,6 +94,17 @@ template <typename T>
 __aicore__ __attribute__((always_inline)) void
 copyGmToCbuf(const RunEmitter<T> &emitter, __gm__ T *src, __cbuf__ T *dst,
              int32_t rows) {
+#if defined(__DAV_920R1__)
+  INTRINSIC(copy_gm_to_cbuf_multi_nd2nz, dst, src,
+            /*uint8_t sid*/ 0,
+            /*uint64_t loop1_src_stride*/
+            emitter.strideToken * sizeof(T),
+            /*uint8_t l2_cache_ctrl_mode*/ emitter.l2Ctl,
+            static_cast<uint16_t>(rows), static_cast<uint16_t>(emitter.dimSize),
+            /*srcNdMatrixStride bytes*/ 0,
+            /*bool smallc0_en*/ false,
+            /*bool pre_allocation*/ false);
+#else
   INTRINSIC(copy_gm_to_cbuf_multi_nd2nz, dst, src,
             /*uint8_t sid*/ 0,
             /*uint64_t loop1_src_stride*/
@@ -102,6 +113,7 @@ copyGmToCbuf(const RunEmitter<T> &emitter, __gm__ T *src, __cbuf__ T *dst,
             static_cast<uint16_t>(rows), static_cast<uint16_t>(emitter.dimSize),
             /*srcNdMatrixStride bytes*/ 0,
             /*bool smallc0_en*/ false);
+#endif
 }
 
 template <typename T>

@@ -101,7 +101,7 @@
  * because adjacent bytes are paired into a single fp16.
  */
 
-template <typename T>
+template <typename T, bool PreAllocation = false>
 __aicore__ __attribute__((always_inline)) void
 copy_gm_to_cbuf_load_mx_scale_core(memref_t<__gm__ T, 2> *gm,
                                    memref_t<__cbuf__ T, 4> *l1) {
@@ -138,7 +138,7 @@ copy_gm_to_cbuf_load_mx_scale_core(memref_t<__gm__ T, 2> *gm,
       /*dValue*/ static_cast<uint16_t>(d_tile_actual),
       /* loop4 src stride */ 0,
       /*bool smallc0_en*/ false,
-      /*bool pre_allocation*/ false);
+      /*bool pre_allocation*/ PreAllocation);
 #else
   INTRINSIC(
       copy_gm_to_cbuf_multi_dn2nz, /*dst_ptr*/ (__cbuf__ half *)l1_ptr,
@@ -155,5 +155,6 @@ copy_gm_to_cbuf_load_mx_scale_core(memref_t<__gm__ T, 2> *gm,
 
 extern "C" {
 REGISTE_LOAD_MX_SCALE(gm, cbuf, 2, 4, int8_t);
+REGISTE_LOAD_MX_SCALE_PREALLOC(gm, cbuf, 2, 4, int8_t);
 }
 #endif

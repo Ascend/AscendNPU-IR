@@ -235,6 +235,11 @@ std::optional<TCoreType> PipeBarrierOp::inferCoreType() {
   return inferCoreTypeBasedOnPipes({pipe});
 }
 
+std::optional<TCoreType> NopPipeOp::inferCoreType() {
+  hivm::PIPE pipe = getPipeAttr().getPipe();
+  return inferCoreTypeBasedOnPipes({pipe});
+}
+
 std::optional<TCoreType> SyncBlockWaitOp::inferCoreType() {
   return getTcoreTypeAttr().getTcoretype();
 }

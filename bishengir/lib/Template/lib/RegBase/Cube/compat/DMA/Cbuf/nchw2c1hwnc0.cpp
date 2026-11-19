@@ -16,7 +16,7 @@
 
 #include "DMA/NCHW2C1HWNC0.h"
 
-#if defined(__DAV_C310__)
+#if defined(__DAV_C310__) || defined(__DAV_920R1__)
 
 template <typename T>
 __aicore__ __attribute__((always_inline)) void
@@ -69,7 +69,7 @@ check_nchw2c1hwnc0_inputs(memref_t<__gm__ T, 4> *src,
 /// C0 * sizeof(T) is 32 bytes. C is already the number of input channels per
 /// group. The unwritten output-channel padding in L1 is intentionally left
 /// unchanged because downstream convolution discards those channels.
-template <typename T>
+template <typename T, bool PreAllocation = false>
 __aicore__ __attribute__((always_inline)) void
 copy_gm_to_cbuf_nchw2c1hwnc0_core(memref_t<__gm__ T, 4> *src,
                                   memref_t<__cbuf__ T, 5> *dst,
@@ -112,6 +112,17 @@ copy_gm_to_cbuf_nchw2c1hwnc0_core(memref_t<__gm__ T, 4> *src,
     __cbuf__ T *dstGroupPtr =
         dstPtr + group * alignedOutputChannelsPerGroup * dst->strides[3];
 
+#if defined(__DAV_920R1__)
+    INTRINSIC(copy_gm_to_cbuf_multi_dn2nz, dstGroupPtr, srcGroupPtr,
+              /*sid=*/0,
+              /*loop1_src_stride=*/src->strides[1] * sizeof(T),
+              /*l2_cache_ctrl_mode=*/0,
+              /*nValue=*/static_cast<uint16_t>(spatialSize),
+              /*dValue=*/static_cast<uint32_t>(src->sizes[1]),
+              /*loop4_src_stride=*/src->strides[0] * sizeof(T),
+              /*smallc0_en=*/false,
+              /*pre_allocation=*/PreAllocation);
+#else
     INTRINSIC(copy_gm_to_cbuf_multi_dn2nz, dstGroupPtr, srcGroupPtr,
               /*sid=*/0,
               /*loop1_src_stride=*/src->strides[1] * sizeof(T),
@@ -120,7 +131,14 @@ copy_gm_to_cbuf_nchw2c1hwnc0_core(memref_t<__gm__ T, 4> *src,
               /*dValue=*/static_cast<uint32_t>(src->sizes[1]),
               /*loop4_src_stride=*/src->strides[0] * sizeof(T),
               /*smallc0_en=*/false);
+#endif
   }
 }
+
+#if defined(__DAV_920R1__)
+REGISTER_NCHW2C1HWNC0_PREALLOC(half);
+REGISTER_NCHW2C1HWNC0_PREALLOC(float);
+REGISTER_NCHW2C1HWNC0_PREALLOC(bfloat16_t);
+#endif
 
 #endif

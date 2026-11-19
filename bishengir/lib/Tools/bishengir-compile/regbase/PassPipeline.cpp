@@ -404,6 +404,11 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
     hivmToStdOptions.markLibCallNoInline = false;
   }
   pm.addPass(hivm::createMarkDisableLoadPass());
+  // Must run after sync insertion and before legalization: it inserts
+  // `hivm.nop_pipe` after MTE2 waits so that a following pre-allocation MTE2
+  // DMA is not blocked.
+  pm.nest<func::FuncOp>().addPass(
+      hivm::createMarkPreAllocationPass(config.getEnablePreAllocation()));
   // Affinity inputs provide lock storage, views and control flow explicitly.
   if (!config.getEnableTlaMode())
     mlir::hivm::regbase::addSyncBlockLockFinalizePasses(pm);
