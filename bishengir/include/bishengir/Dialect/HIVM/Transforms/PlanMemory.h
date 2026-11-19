@@ -1043,8 +1043,9 @@ private:
                                 const SpecInfo &si) const;
 
   /// spec_level == SPEC_LEVEL_0, life time reuse.
-  /// A `WaiveAtSameBase` result is a conflict unless the candidate window
-  /// starts at `last`'s placed entry. That check stays at the call site so
+  /// A `WaiveAtSameBase` result is a conflict unless, for every buffer at the
+  /// point, the first and other slots that intersect this bound share one
+  /// offset and the window starts there. That check stays at the call site so
   /// the memo key can remain the (entry, bound) pair.
   Stage0Conflict
   VerifyConflictStage0(StorageEntry *e,
@@ -1102,8 +1103,9 @@ private:
   SmallVector<ValuePair> GenerateInplaceList();
 
   /// True when `op` can inplace `gen` onto `kill`.
-  /// A VF call is decided by vfInplaceReuseInfo. An HIVM op is decided by
-  /// IsReuseHIVMOp. Any other op is not.
+  /// A buffer marked ignoreInplace has an incomplete lifetime and is never
+  /// reusable. A VF call is decided by vfInplaceReuseInfo. An HIVM op is
+  /// decided by IsReuseHIVMOp. Any other op is not.
   bool IsInplaceReusableOp(Operation *op, Value gen, Value kill) const;
 
   /// True when `lifeA` and `lifeB` meet at `time` as a gen and a kill, and

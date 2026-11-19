@@ -366,16 +366,62 @@ bool haveSameInplaceOperandLayout(Operation *op, Value genBuffer,
   return haveSameInplaceLayout(genOperand, killOperand);
 }
 
+/// Slots of `se` whose address range meets `placed` share one offset, and the
+/// window starts there. A sibling slot outside this bound does not count, so
+/// a later bound cannot borrow the first slot's base.
+bool touchingSlotsShareBase(StorageEntry *se, const MemoryBound &placed,
+                            uint64_t allocOffset) {
+  if (!se)
+    return false;
+  StorageEntry *primary =
+      se->firstBufferRelationEntry ? se->firstBufferRelationEntry : se;
+  SmallVector<StorageEntry *, 4> slots;
+  slots.push_back(primary);
+  slots.append(primary->otherBufferRelationEntries.begin(),
+               primary->otherBufferRelationEntries.end());
+
+  std::optional<uint64_t> common;
+  uint64_t boundEnd = placed.offset + placed.extent;
+  for (StorageEntry *slot : slots) {
+    if (!slot || slot->appliedSpecLevel < 0)
+      continue;
+    uint64_t slotEnd = slot->bitsOffset + slot->alignedConstBits;
+    if (slotEnd <= placed.offset || boundEnd <= slot->bitsOffset)
+      continue;
+    if (!common)
+      common = slot->bitsOffset;
+    else if (*common != slot->bitsOffset)
+      return false;
+  }
+  return common && *common == allocOffset;
+}
+
 /// True when a stage-0 life verdict conflicts for a window that starts at
-/// `allocOffset`. A waived point overlap is the same address analysis proved
-/// only when that start equals the already placed entry's base.
-bool stage0WindowConflicts(Stage0Conflict verdict, uint64_t allocOffset,
-                           const StorageEntry *placed) {
+/// `allocOffset`. For each buffer alive at the point, only the first and
+/// other slots that intersect this bound are considered. Their offsets must
+/// be equal, and the window must start at that offset.
+bool stage0WindowConflicts(
+    Stage0Conflict verdict, uint64_t allocOffset, const StorageEntry *incoming,
+    const MemoryBound &placed,
+    const DenseMap<Value, StorageEntry *> &buffer2entry) {
   if (verdict == Stage0Conflict::Conflict)
     return true;
   if (verdict != Stage0Conflict::WaiveAtSameBase)
     return false;
-  if (!placed || allocOffset != placed->bitsOffset)
+  bool sawPlaced = false;
+  for (auto [lo, hi] :
+       incoming->bufferLifeVec.timeOverlaps(placed.bufferLifeVec)) {
+    if (lo != hi)
+      return true;
+    for (const BufferLifeView &life : placed.bufferLifeVec.buffersAt(lo)) {
+      auto it = buffer2entry.find(life.buffer);
+      if (it == buffer2entry.end() ||
+          !touchingSlotsShareBase(it->second, placed, allocOffset))
+        return true;
+      sawPlaced = true;
+    }
+  }
+  if (!sawPlaced)
     return true;
   LDBG("multi-spec reuses inplace point overlap at the same base\n");
   return false;
@@ -1903,6 +1949,15 @@ template <PIPE Pipe> bool MemPlan::IsInplaceReuseReachable(Value allocValue) {
 bool MemPlan::IsInplaceReusableOp(Operation *op, Value gen, Value kill) const {
   if (!op)
     return false;
+  // ignoreInplace means the recorded lifetime is incomplete. Eager merge and
+  // stage 0 both come through here, so a VF touch is held to the same rule
+  // as an HIVM op.
+  auto isIgnored = [this](Value buffer) {
+    auto *info = bufferInfos.find(buffer);
+    return info != bufferInfos.end() && info->second.ignoreInplace;
+  };
+  if (isIgnored(gen) || isIgnored(kill))
+    return false;
   if (hivm::isVFCall(op)) {
     if (!vfInplaceReuseInfo)
       return false;
@@ -1910,15 +1965,8 @@ bool MemPlan::IsInplaceReusableOp(Operation *op, Value gen, Value kill) const {
     // alias without blocking this one.
     return vfInplaceReuseInfo->isInplaceReusable(op, gen, kill);
   }
-  if (isa<hivm::HIVMStructuredOp>(op)) {
-    auto isIgnored = [this](Value buffer) {
-      auto *info = bufferInfos.find(buffer);
-      return info != bufferInfos.end() && info->second.ignoreInplace;
-    };
-    if (isIgnored(gen) || isIgnored(kill))
-      return false;
+  if (isa<hivm::HIVMStructuredOp>(op))
     return IsReuseHIVMOp(op, gen, kill);
-  }
   return false;
 }
 
@@ -3452,7 +3500,8 @@ MemPlan::SpecAllocStep MemPlan::TrySpecAllocSection(
   const auto &bound = *end;
   // Stage-0 verdicts are stable per (entry, bound): both life vectors and the
   // buffer metadata they consult are immutable while planning. A waived point
-  // overlap is reusable only when the window starts at the placed entry's base.
+  // overlap is reusable only when the window starts at each touching buffer's
+  // own storage entry.
   auto key = std::make_pair(e->memoId, bound->memoId);
   auto [it, inserted] =
       stage0ConflictMemo.try_emplace(key, Stage0Conflict::Clear);
@@ -3462,7 +3511,7 @@ MemPlan::SpecAllocStep MemPlan::TrySpecAllocSection(
   const uint64_t offset = candidate.value_or((*start)->offset);
   // Do not repeat the same entry and address after rollback.
   if (IsSamePlanAsLastRollBack(offset, e->childIdx, si) ||
-      stage0WindowConflicts(it->second, offset, bound->lastStorageEntry))
+      stage0WindowConflicts(it->second, offset, e, *bound, buffer2storageEntry))
     return SpecAllocStep::SkipCoveredBounds;
   if (size < e->alignedConstBits)
     return SpecAllocStep::Continue;
@@ -4117,7 +4166,8 @@ MemPlan::VerifyConflictStage0(StorageEntry *e,
   // Wider than a point is a real overlap. A point is reusable only when both
   // sides still have an endpoint there. An empty side means the time is
   // inside a merged span, so a dropped buffer may still occupy it. The
-  // caller still requires the window to start at the placed entry's base.
+  // caller still requires the window to start at each touching buffer's own
+  // storage entry, not at lastStorageEntry.
   bool sawWaivable = false;
   for (auto [lo, hi] : e->bufferLifeVec.timeOverlaps(last->bufferLifeVec)) {
     if (lo != hi)
