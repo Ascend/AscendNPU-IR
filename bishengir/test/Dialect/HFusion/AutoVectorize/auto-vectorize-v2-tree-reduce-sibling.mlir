@@ -15,16 +15,22 @@
 // outlined separately even though their full iteration shapes match.
 // CHECK-COUNT-2: func.func @opposite_reduction_siblings_outlined_vf_
 
-// Multiple direct-tree candidates in one vector function stay on the compact
-// regular lowering so horizontal fusion is preserved.  Both reductions share
-// one outer loop and one parallel-tile loop with two iter_args/results.
+// Multiple direct-tree candidates in one node each materialize their own
+// tree on the tree-reduce route; the materialized single-trip column
+// loops are sibling-fused: one horizontal loop carries both tree
+// accumulators (:2 iter_args) and the two trees live as interleaved
+// nests inside the fused loop.  The fused single-trip loops are cleaned
+// up downstream by eliminate-single-iteration.
 // CHECK-LABEL: func.func @parallel_tree_reduction_siblings_outlined_vf_1
-// CHECK: %[[PAR_C1:[0-9A-Za-z_]+]] = arith.constant 1 : index
-// CHECK: %[[PAR_C16:[0-9A-Za-z_]+]] = arith.constant 16 : index
 // CHECK: %[[PAR_C64:[0-9A-Za-z_]+]] = arith.constant 64 : index
-// CHECK: %[[PAR_OUTER:[0-9A-Za-z_]+]]:2 = scf.for {{.*}} to %[[PAR_C16]] step %[[PAR_C1]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
-// CHECK: %{{[0-9A-Za-z_]+}}:2 = scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
-// CHECK: return %[[PAR_OUTER]]#0, %[[PAR_OUTER]]#1 : tensor<64xf32>, tensor<64xf32>
+// CHECK: scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
+// CHECK: scf.for {{.*}} to %{{[0-9A-Za-z_]+}} step %{{[0-9A-Za-z_]+}} iter_args({{.*}}) -> (tensor<16x64xf32>, tensor<16x64xf32>) {
+// CHECK: scf.yield {{.*}} : tensor<16x64xf32>, tensor<16x64xf32>
+// CHECK: scf.for {{.*}} to %{{[0-9A-Za-z_]+}} step %{{[0-9A-Za-z_]+}} iter_args({{.*}}) -> (tensor<16x64xf32>, tensor<16x64xf32>) {
+// CHECK-COUNT-4: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<16x64xf32>, tensor<16x64xf32>
+// CHECK: scf.yield {{.*}} : tensor<64xf32>, tensor<64xf32>
+// CHECK: return {{.*}} : tensor<64xf32>, tensor<64xf32>
 
 // The same invariant applies when a node acquires one tree through producer
 // fusion and then considers a second tree producer for the same consumer.

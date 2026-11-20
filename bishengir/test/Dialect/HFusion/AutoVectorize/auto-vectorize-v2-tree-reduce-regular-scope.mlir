@@ -39,13 +39,13 @@ module attributes {hfusion.regular_tree_reduction_scope} {
 // -----
 
 // Canonicalization may create a structurally eligible reduction after
-// VFFusion froze its scope decision. An unmarked late op must stay on the
-// regular path and, crucially, must not rescan concurrently rewritten sibling
-// functions to recompute the cost.
+// VFFusion froze its scope decision. The per-op selection left it unmarked, so
+// the direct register path is off, but the frozen marker alone is not a cost
+// decision: the materialized tree still takes the op after the sequence, so
+// the sequence must not tile this reduction.
 // CHECK-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.frozen_unmarked
-// CHECK: transform.structured.tile_using_for
-// CHECK-NOT: transform.structured.tile_reduction_using_for
-// CHECK-NOT: transform.structured.split_reduction
+// CHECK-NOT: transform.structured.tile_using_for %{{.*}} tile_sizes [1, 64]
+// CHECK: transform.structured.tile_using_for %{{.*}} tile_sizes [64]
 
 module attributes {hfusion.tree_reduction_selection_frozen} {
   func.func @frozen_unmarked(%arg0: tensor<32x32xf32>)

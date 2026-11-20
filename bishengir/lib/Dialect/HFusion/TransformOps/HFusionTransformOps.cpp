@@ -17,6 +17,7 @@
 #include "bishengir/Dialect/HFusion/TransformOps/HFusionTransformOps.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/TreeReduce.h"
 #include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "bishengir/Transforms/Passes.h"
@@ -24,6 +25,9 @@
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Affine/Utils.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/TransformOps/LinalgTransformOps.h"
 #include "mlir/Dialect/Linalg/TransformOps/Syntax.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -595,6 +599,32 @@ transform::EliminateSingleIterationScfForOp::applyToOne(
     ApplyToEachResultList &results, TransformState &state) {
   bishengir::eliminateSingleIterationScfFors(target, rewriter);
   return DiagnosedSilenceableFailure::success();
+}
+
+//===----------------------------------------------------------------------===//
+// TreeReduceRAOp
+//===----------------------------------------------------------------------===//
+
+DiagnosedSilenceableFailure
+transform::TreeReduceRAOp::apply(TransformRewriter &rewriter,
+                                 TransformResults &transformResults,
+                                 TransformState &state) {
+  for (Operation *target : state.getPayloadOps(getTarget())) {
+    auto reduceOp = dyn_cast<linalg::LinalgOp>(target);
+    if (!reduceOp || failed(hfusion::emitTreeReduceRA(rewriter, reduceOp,
+                                                      getVectorLength()))) {
+      return ::mlir::emitDefiniteFailure(
+          target, "tree_reduce_ra target is not an RA reduction with the "
+                  "expected tiled shape");
+    }
+  }
+  return DiagnosedSilenceableFailure::success();
+}
+
+void transform::TreeReduceRAOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  consumesHandle(getTargetMutable(), effects);
+  modifiesPayload(effects);
 }
 
 #include "bishengir/Dialect/HFusion/TransformOps/HFusionTransformOpsEnums.cpp.inc"

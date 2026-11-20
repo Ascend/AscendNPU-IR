@@ -334,4 +334,53 @@ def EliminateSingleIterationScfForOp :
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// TreeReduceRAOp
+//===----------------------------------------------------------------------===//
+
+def TreeReduceRAOp : Op<Transform_Dialect, "structured.tree_reduce_ra",
+  [FunctionalStyleTransformOpTrait,
+   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+   TransformOpInterface]> {
+  let summary = "Rewrite an RA reduction into the masked vector tree";
+
+  let description = [{
+    Rewrites the RA op (reduction on the first axis) given by the `target`
+    handle into the
+    masked vector tree over its reduction axis.  This is the RA-shape route of
+    the AV2 tree-reduce: the plan layer tiles the op first (outer parallel
+    loops around it and the innermost parallel dim split into vector-length
+    column chunks); this op is emitted after those tiles and consumes the
+    tiled reduce op, replacing it with the tree inside the enclosing loops.
+
+    `vector_length` is the column chunk width in input elements (64 =
+    the f32-equivalent vector length for every float candidate, so the
+    upcast f32 compute vector stays within the AVE width limit).  The fold
+    schedule keeps the f32 association order stable across candidates.
+
+    #### Return modes
+
+    This operation consumes the target handle and produces no results.  It
+    fails when the payload op is not an RA reduction with the expected tiled
+    shape.
+  }];
+
+  let arguments = (ins TransformHandleTypeInterface:$target,
+                       I64Attr:$vector_length);
+
+  let assemblyFormat = [{
+    $target
+    `vector_length` `=` $vector_length
+    attr-dict
+    `:` type($target)
+  }];
+
+  let extraClassDeclaration = [{
+    ::mlir::DiagnosedSilenceableFailure apply(
+        ::mlir::transform::TransformRewriter &rewriter,
+        ::mlir::transform::TransformResults &transformResults,
+        ::mlir::transform::TransformState &state);
+  }];
+}
+
 #endif // HFUSION_TRANSFORMOPS_HFUSIONTRANSFORMOPS
