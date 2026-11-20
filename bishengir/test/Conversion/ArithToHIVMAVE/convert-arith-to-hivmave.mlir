@@ -639,3 +639,21 @@ func.func @fptoui_f16_to_i16_no_round_mode_defaults_trunc(%arg0: memref<64xf16, 
   ave.hir.masked_store <NORM_B16> %arg1[%c0], %mask, %1 : memref<64xi16, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi16>
   return
 }
+
+// -----
+
+// Equal-bitwidth arith.fptosi (f32 -> i32) is the common (int)x path and the
+// direct DTS2026110462202 reproduction case. It lowers through the
+// equal-bitwidth branch (a distinct create<VFFpToSIntOp> site from the f16->i32
+// case above), so it must be covered separately: without round_mode it must
+// still default to TRUNC, not ROUND.
+// CHECK-LABEL: @fptosi_f32_to_i32_no_round_mode_defaults_trunc
+// CHECK: ave.hir.vfptosi %{{.*}}, <trunc>, %{{.*}} : vector<64xf32>, vector<64xi1>, vector<64xi32>
+func.func @fptosi_f32_to_i32_no_round_mode_defaults_trunc(%arg0: memref<64xf32, #hivm.address_space<ub>>, %arg1: memref<64xi32, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %mask = ave.hir.pge <ALL> : vector<64xi1>
+  %0 = ave.hir.vload <NORM> %arg0[%c0] : memref<64xf32, #hivm.address_space<ub>> into vector<64xf32>
+  %1 = arith.fptosi %0 : vector<64xf32> to vector<64xi32>
+  ave.hir.masked_store <NORM_B32> %arg1[%c0], %mask, %1 : memref<64xi32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi32>
+  return
+}
