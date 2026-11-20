@@ -71,6 +71,42 @@ std::unique_ptr<SyncSolverBase> mlir::hivm::syncsolver::createSolver(
   llvm_unreachable("unsupported SyncSolver version");
 }
 
+LogicalResult SyncSolverBase::preparePoolSlotSync() {
+  poolSlotSyncFailed = false;
+  poolSlotReservedEventIds.clear();
+  if (!options.enablePoolSlotSync || !funcOp)
+    return success();
+
+  // Avoid the user's pre-existing static MTE2/MTE1 events so slot events
+  // do not overwrite their sync points.
+  WalkResult walkResult = funcOp->walk([&](Operation *op) -> WalkResult {
+    if (!isa<hivm::SetFlagOp, hivm::WaitFlagOp>(op))
+      return WalkResult::advance();
+    auto srcAttr = op->getAttrOfType<hivm::PipeAttr>("set_pipe");
+    auto dstAttr = op->getAttrOfType<hivm::PipeAttr>("wait_pipe");
+    if (!srcAttr || !dstAttr)
+      return WalkResult::advance();
+    hivm::PIPE src = srcAttr.getPipe();
+    hivm::PIPE dst = dstAttr.getPipe();
+    if (!((src == hivm::PIPE::PIPE_MTE2 && dst == hivm::PIPE::PIPE_MTE1) ||
+          (src == hivm::PIPE::PIPE_MTE1 && dst == hivm::PIPE::PIPE_MTE2)))
+      return WalkResult::advance();
+
+    auto event = op->getAttrOfType<hivm::EventAttr>("static_event_id");
+    if (!event) {
+      op->emitError("pool-slot GSS cannot reserve a dynamic MTE2/MTE1 event");
+      poolSlotSyncFailed = true;
+      return WalkResult::interrupt();
+    }
+    auto &ids = poolSlotReservedEventIds[{src, dst}];
+    int64_t id = static_cast<int64_t>(event.getEvent());
+    if (!llvm::is_contained(ids, id))
+      ids.push_back(id);
+    return WalkResult::advance();
+  });
+  return failure(walkResult.wasInterrupted());
+}
+
 void SyncSolverBase::reset(bool resetEventIdRanOutOpts) {
   if (resetEventIdRanOutOpts) {
     reusePairs.clear();
@@ -99,6 +135,12 @@ void SyncSolverBase::reset(bool resetEventIdRanOutOpts) {
           hivm::PIPE pipeDst) -> std::unique_ptr<EventIdSolver> & {
         return getEventIdSolverRef(pipeSrc, pipeDst);
       });
+  poolSlotEventIdNodes.clear();
+  poolSlotSyncedPairs.clear();
+  for (const auto &[pipes, ids] : poolSlotReservedEventIds)
+    for (int64_t id : ids)
+      getEventIdSolverRef(std::get<0>(pipes), std::get<1>(pipes))
+          ->reserveEventId(id);
 }
 
 void SyncSolverBase::resetUnitFlag() {
@@ -897,6 +939,78 @@ SyncSolverBase::getMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2) {
   return it->second = collectedConflicts;
 }
 
+std::optional<std::pair<const MemInfo *, const MemInfo *>>
+SyncSolverBase::getPoolSlotMemInfoPair(RWOperation *rwOp1, RWOperation *rwOp2,
+                                       CorePipeInfo corePipeSrc,
+                                       CorePipeInfo corePipeDst) {
+  if (!options.enablePoolSlotSync) {
+    return {};
+  }
+  assert(rwOp1 != nullptr && rwOp2 != nullptr);
+
+  // Collect the specific MemInfo conflict endpoints behind this pipe edge,
+  // mirroring the pipe attribution of getMemoryConflicts.
+  llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>> conflicts;
+  auto collectConflicts = [&](const llvm::SmallVector<MemInfo, 0> &memInfos1,
+                              const llvm::SmallVector<MemInfo, 0> &memInfos2,
+                              PIPE pipe1, PIPE pipe2) {
+    for (auto [memInfo1, memInfo2] :
+         getMemInfoConflict(rwOp1, rwOp2, memInfos1, memInfos2)) {
+      auto pipeSrc = memInfo1->pipe.value_or(pipe1);
+      auto pipeDst = memInfo2->pipe.value_or(pipe2);
+      auto coreTypeSrc = memInfo1->coreType.value_or(rwOp1->coreType);
+      auto coreTypeDst = memInfo2->coreType.value_or(rwOp2->coreType);
+      if (CorePipeInfo(coreTypeSrc, pipeSrc) == corePipeSrc &&
+          CorePipeInfo(coreTypeDst, pipeDst) == corePipeDst) {
+        conflicts.push_back({memInfo1, memInfo2});
+      }
+    }
+  };
+  collectConflicts(rwOp1->readMemInfo, rwOp2->writeMemInfo, rwOp1->pipeRead,
+                   rwOp2->pipeWrite);
+  collectConflicts(rwOp1->writeMemInfo, rwOp2->readMemInfo, rwOp1->pipeWrite,
+                   rwOp2->pipeRead);
+  collectConflicts(rwOp1->writeMemInfo, rwOp2->writeMemInfo, rwOp1->pipeWrite,
+                   rwOp2->pipeWrite);
+  if (conflicts.empty()) {
+    return {};
+  }
+
+  // Conservative check as for preloading: every conflict on this edge must be
+  // attributable to the same pool and the same slot pair before the edge may
+  // enter pool-slot specialization. Mixed or unattributable conflicts keep the
+  // normal GSS handling.
+  const PoolSlotInfo *setSlotInfo = nullptr;
+  const PoolSlotInfo *waitSlotInfo = nullptr;
+  auto checkSamePool = [](const PoolSlotInfo &slotInfo1,
+                          const PoolSlotInfo &slotInfo2) -> bool {
+    if (slotInfo1.poolId.has_value() != slotInfo2.poolId.has_value()) {
+      return false;
+    }
+    if (slotInfo1.poolId) {
+      return slotInfo1.poolId == slotInfo2.poolId;
+    }
+    return slotInfo1.root == slotInfo2.root;
+  };
+  for (auto [memInfo1, memInfo2] : conflicts) {
+    if (!memInfo1->poolSlotInfo || !memInfo2->poolSlotInfo) {
+      return {};
+    }
+    const auto &slotInfo1 = *memInfo1->poolSlotInfo;
+    const auto &slotInfo2 = *memInfo2->poolSlotInfo;
+    if (!checkSamePool(slotInfo1, slotInfo2)) {
+      return {};
+    }
+    if (setSlotInfo == nullptr) {
+      setSlotInfo = &slotInfo1;
+      waitSlotInfo = &slotInfo2;
+    } else if (slotInfo1 != *setSlotInfo || slotInfo2 != *waitSlotInfo) {
+      return {};
+    }
+  }
+  return conflicts.front();
+}
+
 bool SyncSolverBase::checkCCUnitFlagConflict(RWOperation *rwOp,
                                              RWOperation *otherOp) {
   if (isa_and_present<hivm::MmadL1Op>(rwOp->op)) {
@@ -1342,17 +1456,28 @@ SyncSolverBase::checkCVPreloadingEventIdInfo(Occurrence *occ1, Occurrence *occ2,
 }
 
 std::tuple<EventIdInfo, SetWaitPairInfo>
-SyncSolverBase::getEventIdSetWaitPairInfo(Occurrence *occ1, Occurrence *occ2,
-                                          RWOperation *rwOp1,
-                                          RWOperation *rwOp2,
-                                          CorePipeInfo corePipeSrc,
-                                          CorePipeInfo corePipeDst) {
+SyncSolverBase::getEventIdSetWaitPairInfo(
+    Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1, RWOperation *rwOp2,
+    CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst, const MemInfo *memInfo1,
+    const MemInfo *memInfo2) {
   assert(occ1 != nullptr && occ2 != nullptr);
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
 
   EventIdInfo ret(1);
-  if (auto tryEventIdInfo =
-          checkCVPipeliningEventIdInfo(occ1, occ2, rwOp1, rwOp2)) {
+  if (options.enablePoolSlotSync && memInfo1 && memInfo2) {
+    if (auto poolSlotInfo =
+            getPoolSlotSyncInfo(occ1, occ2, rwOp1, rwOp2, corePipeSrc,
+                                corePipeDst, memInfo1, memInfo2)) {
+      ret.setEventIdNum(poolSlotInfo->slotCount);
+      ret.cannotRepeatFlagId = true;
+      ret.poolSlotSyncInfo = *poolSlotInfo;
+    }
+  }
+  if (ret.poolSlotSyncInfo) {
+    // On a pool-slot match, keep the generic multibuffer/preload rules from
+    // overriding the slot event count.
+  } else if (auto tryEventIdInfo =
+                 checkCVPipeliningEventIdInfo(occ1, occ2, rwOp1, rwOp2)) {
     ret = tryEventIdInfo.value();
   } else if (auto eventIdInfo =
                  checkCVPreloadingEventIdInfo(occ1, occ2, rwOp1, rwOp2)) {
@@ -1363,6 +1488,120 @@ SyncSolverBase::getEventIdSetWaitPairInfo(Occurrence *occ1, Occurrence *occ2,
   }
 
   auto setWaitPairInfo = getSetWaitOcc(occ1, occ2, ret);
+  if (ret.poolSlotSyncInfo) {
+    setWaitPairInfo.isOpForwardPair = ret.poolSlotSyncInfo->ready;
+    setWaitPairInfo.isSetWaitBackwardPair = !ret.poolSlotSyncInfo->ready;
+    // Anchor the handshake at the actual accesses: the Set follows the
+    // set-side access and the Wait precedes the wait-side access. The
+    // ordinary LCA placement can lift the endpoints out of the branches that
+    // guard the accesses, where the slot SSA does not dominate.
+    //
+    // Endpoint sinking (mirroring the legacy sinkIntoPoolScope): the
+    // boundary is the level of the slot definition block. When exactly one
+    // scf.if with an else region is nested between the access and that
+    // boundary, the endpoint stays at the access and is mirrored into the
+    // sibling branch so the handshake follows the executed branch; deeper
+    // nesting (e.g. the MMAD virtual loop) is lifted to the nearest
+    // loop/condition level.
+    // Match the resource for sibling branches and the binding for Free.
+    auto subtreeHasSlotAccess = [&](auto &&visit, Occurrence *node,
+                                    Operation *binding, bool write) -> bool {
+      if (auto *rw = dyn_cast_if_present<RWOperation>(node->op)) {
+        const auto &memInfos = write ? rw->writeMemInfo : rw->readMemInfo;
+        for (const MemInfo &info : memInfos)
+          if (info.poolSlotInfo &&
+              (binding ? info.poolSlotInfo->bindingOp == binding
+                       : info.poolSlotInfo->root == ret.poolSlotSyncInfo->root))
+            return true;
+      }
+      for (auto *child : node->childOccs)
+        if (visit(visit, child, binding, write))
+          return true;
+      return false;
+    };
+    auto sinkIntoPoolScope = [&](Occurrence *occ, Operation *binding,
+                                 bool isSetEnd, Occurrence *&mirrorIfOcc) {
+      mirrorIfOcc = nullptr;
+      // Same boundary as the legacy implementation: walk the access op up
+      // to the level of the pool_slot binding op's block and take its parent
+      // Scope. When the binding and the access share one branch, the
+      // boundary is that branch scope and the condition lies outside it, so
+      // no mirror is emitted (a skipped branch must not consume or issue
+      // handshakes, or the event accounting breaks); when the binding is
+      // outside the branch (e.g. in the loop body), the condition counts
+      // and is mirrored.
+      Block *bindingBlk = binding ? binding->getBlock() : nullptr;
+      Occurrence *top = occ;
+      for (; top; top = top->parentOcc)
+        if (top->op->op && bindingBlk && top->op->op->getBlock() == bindingBlk)
+          break;
+      Occurrence *scopeOcc = top ? top->parentOcc : nullptr;
+      if (!scopeOcc)
+        return occ;
+      Occurrence *nestingOcc = nullptr;
+      unsigned nestingNum = 0;
+      for (auto *cur = occ; cur->parentOcc != scopeOcc; cur = cur->parentOcc) {
+        if (isa<Loop, Condition>(cur->parentOcc->op)) {
+          nestingOcc = cur->parentOcc;
+          ++nestingNum;
+        }
+      }
+      if (!nestingOcc)
+        return occ;
+      auto *condition = dyn_cast<Condition>(nestingOcc->op);
+      auto ifOp =
+          dyn_cast_or_null<scf::IfOp>(condition ? condition->op : nullptr);
+      if (nestingNum == 1 && ifOp && !ifOp.getElseRegion().empty() &&
+          condition->hasFalseScope()) {
+        // Mirror into the sibling branch only when that branch performs the
+        // matching access of the same pool resource: a Set may only mirror
+        // behind a sibling that issues the event (a write for Ready, a read
+        // for Free) and a Wait may only mirror before a sibling that
+        // consumes it (a read for Ready, a write for Free). A branch without
+        // the access must not receive mirrored events, or the event
+        // accounting breaks.
+        Occurrence *branchOcc = occ;
+        while (branchOcc->parentOcc != nestingOcc)
+          branchOcc = branchOcc->parentOcc;
+        Occurrence *siblingOcc = nullptr;
+        for (auto *child : nestingOcc->childOccs)
+          if (child != branchOcc)
+            siblingOcc = child;
+        bool write = ret.poolSlotSyncInfo->ready == isSetEnd;
+        if (siblingOcc && subtreeHasSlotAccess(subtreeHasSlotAccess, siblingOcc,
+                                               /*binding=*/nullptr, write)) {
+          mirrorIfOcc = nestingOcc;
+          return occ;
+        }
+      }
+      return nestingOcc;
+    };
+    setWaitPairInfo.setOcc =
+        sinkIntoPoolScope(occ1, ret.poolSlotSyncInfo->setBinding,
+                          /*isSetEnd=*/true, setWaitPairInfo.setIfOcc);
+    setWaitPairInfo.waitOcc =
+        sinkIntoPoolScope(occ2, ret.poolSlotSyncInfo->waitBinding,
+                          /*isSetEnd=*/false, setWaitPairInfo.waitIfOcc);
+    // Wait for the slot before the first write of this submission, including
+    // padding in a preceding branch.
+    if (!ret.poolSlotSyncInfo->ready) {
+      Occurrence *parent = setWaitPairInfo.waitOcc->parentOcc;
+      Operation *binding = ret.poolSlotSyncInfo->waitBinding;
+      if (parent) {
+        for (auto *child : parent->childOccs) {
+          if (child == setWaitPairInfo.waitOcc)
+            break;
+          if (subtreeHasSlotAccess(subtreeHasSlotAccess, child, binding,
+                                   /*write=*/true)) {
+            setWaitPairInfo.waitOcc = child;
+            setWaitPairInfo.waitIfOcc = nullptr;
+            break;
+          }
+        }
+      }
+    }
+    setWaitPairInfo.setWaitInside = true;
+  }
 
   if (corePipeSrc != corePipeDst) {
     EventIdInfo singleEventId(1);
@@ -1381,9 +1620,99 @@ SyncSolverBase::getEventIdSetWaitPairInfo(Occurrence *occ1, Occurrence *occ2,
   return std::make_tuple(ret, setWaitPairInfo);
 }
 
+std::optional<PoolSlotSyncInfo> SyncSolverBase::getPoolSlotSyncInfo(
+    Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1, RWOperation *rwOp2,
+    CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst, const MemInfo *memInfo1,
+    const MemInfo *memInfo2) {
+  if (!options.enablePoolSlotSync || !memInfo1 || !memInfo2 ||
+      !memInfo1->poolSlotInfo || !memInfo2->poolSlotInfo)
+    return {};
+
+  bool ready = corePipeSrc.pipe == hivm::PIPE::PIPE_MTE2 &&
+               corePipeDst.pipe == hivm::PIPE::PIPE_MTE1;
+  bool free = corePipeSrc.pipe == hivm::PIPE::PIPE_MTE1 &&
+              corePipeDst.pipe == hivm::PIPE::PIPE_MTE2;
+  if (!ready && !free)
+    return {};
+
+  RWOperation *mte2Op = ready ? rwOp1 : rwOp2;
+  RWOperation *mte1Op = ready ? rwOp2 : rwOp1;
+  const MemInfo *mte2Info = ready ? memInfo1 : memInfo2;
+  const MemInfo *mte1Info = ready ? memInfo2 : memInfo1;
+  const PoolSlotInfo &mte2Slot = *mte2Info->poolSlotInfo;
+  const PoolSlotInfo &mte1Slot = *mte1Info->poolSlotInfo;
+
+  if (!isa<hivm::LoadOp, hivm::ND2NZOp>(mte2Op->op) ||
+      !isa<LoadL0AOp, LoadL0BOp>(mte1Op) ||
+      !llvm::is_contained(mte2Op->writeMemInfo, *mte2Info) ||
+      !llvm::is_contained(mte1Op->readMemInfo, *mte1Info))
+    return {};
+
+  bool hasGMSource = llvm::any_of(mte2Op->readMemInfo, [](const MemInfo &info) {
+    return info.value && hivm::getOptionalHIVMAddressSpace(
+                             info.value.getType()) == hivm::AddressSpace::GM;
+  });
+  if (!hasGMSource ||
+      hivm::getOptionalHIVMAddressSpace(mte2Slot.root.getType()) !=
+          hivm::AddressSpace::L1 ||
+      hivm::getOptionalHIVMAddressSpace(mte1Slot.root.getType()) !=
+          hivm::AddressSpace::L1 ||
+      mte2Slot.slotCount < 1 || mte2Slot.slotCount > 8 ||
+      mte2Slot.slotCount != mte1Slot.slotCount)
+    return {};
+
+  // One root represents one resource: both ends must bind the same address
+  // table to pair up. Multiple roots sharing a planned resource are merged
+  // into one event group by poolId, but dependencies between them keep the
+  // ordinary alias-conflict path to avoid duplicated handshakes for one
+  // slot across root combinations.
+  if (mte2Slot.root != mte1Slot.root) {
+    return {};
+  }
+  if (mte2Slot.poolId && mte1Slot.poolId && mte2Slot.poolId != mte1Slot.poolId)
+    return {};
+
+  // Use the nearest common loop of the two ends as the event-group scope,
+  // covering the Load and Compute sub-loops generated within one schedule
+  // loop.
+  llvm::DenseSet<Loop *> loops;
+  for (Occurrence *cur = occ1; cur; cur = cur->parentOcc)
+    if (auto *loop = dyn_cast_if_present<Loop>(cur->op))
+      loops.insert(loop);
+  Loop *commonLoop = nullptr;
+  for (Occurrence *cur = occ2; cur; cur = cur->parentOcc) {
+    auto *loop = dyn_cast_if_present<Loop>(cur->op);
+    if (loop && loops.contains(loop)) {
+      commonLoop = loop;
+      break;
+    }
+  }
+  if (!commonLoop)
+    return {};
+
+  PoolSlotSyncInfo info;
+  info.loop = commonLoop;
+  info.hasPoolId = mte2Slot.poolId.has_value();
+  info.poolId = mte2Slot.poolId.value_or(-1);
+  // Event groups are shared by poolId; pairing dedup is per root so each
+  // root keeps its own handshake.
+  info.resource = info.hasPoolId ? Value() : mte2Slot.root;
+  info.root = mte2Slot.root;
+  info.slotCount = mte2Slot.slotCount;
+  info.ready = ready;
+  info.setSlot = ready ? mte2Slot.slot : mte1Slot.slot;
+  info.waitSlot = ready ? mte1Slot.slot : mte2Slot.slot;
+  info.setBinding = ready ? mte2Slot.bindingOp : mte1Slot.bindingOp;
+  info.waitBinding = ready ? mte1Slot.bindingOp : mte2Slot.bindingOp;
+  return info;
+}
+
 EventIdNode *
 SyncSolverBase::getOldEventIdNodeIfExists(ConflictPair *conflictPair) {
   assert(conflictPair != nullptr);
+  if (const auto &pool = conflictPair->eventIdInfo.poolSlotSyncInfo) {
+    return getPoolSlotEventIdNode(*pool);
+  }
   auto oldConflictPairs = getMemorizedSyncedPairs(conflictPair);
   if (oldConflictPairs.empty()) {
     return {};
@@ -1391,6 +1720,32 @@ SyncSolverBase::getOldEventIdNodeIfExists(ConflictPair *conflictPair) {
   ConflictPair *oldConflictPair = *oldConflictPairs.begin();
   assert(oldConflictPair != nullptr && oldConflictPair->eventIdNode != nullptr);
   return oldConflictPair->eventIdNode;
+}
+
+EventIdNode *
+SyncSolverBase::getPoolSlotEventIdNode(const PoolSlotSyncInfo &pool) const {
+  auto key = std::make_tuple(pool.loop, pool.resource, pool.poolId,
+                             static_cast<int>(pool.hasPoolId),
+                             static_cast<int>(pool.ready));
+  return poolSlotEventIdNodes.lookup(key);
+}
+
+bool SyncSolverBase::hasPoolSlotPair(const PoolSlotSyncInfo &pool) const {
+  return poolSlotSyncedPairs.contains(
+      std::make_tuple(pool.loop, pool.root, static_cast<int>(pool.ready)));
+}
+
+void SyncSolverBase::memorizePoolSlotPair(const PoolSlotSyncInfo &pool) {
+  poolSlotSyncedPairs.insert(
+      std::make_tuple(pool.loop, pool.root, static_cast<int>(pool.ready)));
+}
+
+void SyncSolverBase::memorizePoolSlotPair(ConflictPair *conflictPair) {
+  // Useless candidates only occupy event numbers and emit no sync; they
+  // must not block later candidates that actually emit sync.
+  if (conflictPair->isUseless || !conflictPair->eventIdInfo.poolSlotSyncInfo)
+    return;
+  memorizePoolSlotPair(*conflictPair->eventIdInfo.poolSlotSyncInfo);
 }
 
 llvm::DenseSet<ConflictPair *>
@@ -1402,6 +1757,16 @@ SyncSolverBase::getMemorizedSyncedPairs(ConflictPair *conflictPair) {
 }
 
 void SyncSolverBase::memorizeSyncedPair(ConflictPair *conflictPair) {
+  if (const auto &pool = conflictPair->eventIdInfo.poolSlotSyncInfo) {
+    auto key = std::make_tuple(pool->loop, pool->resource, pool->poolId,
+                               static_cast<int>(pool->hasPoolId),
+                               static_cast<int>(pool->ready));
+    auto &node = poolSlotEventIdNodes[key];
+    assert(!node || node == conflictPair->eventIdNode);
+    node = conflictPair->eventIdNode;
+    memorizePoolSlotPair(conflictPair);
+    return;
+  }
   auto key = std::make_tuple(
       conflictPair->backwardSyncLoopOp, conflictPair->op1, conflictPair->op2,
       conflictPair->setCorePipeInfo, conflictPair->waitCorePipeInfo);
@@ -2073,6 +2438,8 @@ ConflictPair *SyncSolverBase::getReusableConflictPair(
 bool SyncSolverBase::reuseConflictPair(ConflictPair *conflictPair,
                                        Occurrence *scopeOcc1,
                                        Occurrence *scopeOcc2) {
+  if (conflictPair->eventIdInfo.poolSlotSyncInfo)
+    return false;
   if (!options.reuseSyncPairToSaveEventIds) {
     return false;
   }
@@ -2258,6 +2625,58 @@ bool SyncSolverBase::checkSkipCVPreloadingPair(Occurrence *occ1,
   return false;
 }
 
+bool SyncSolverBase::checkPoolSlotCoveredConflict(RWOperation *rwOp1,
+                                                  RWOperation *rwOp2,
+                                                  CorePipeInfo corePipeSrc,
+                                                  CorePipeInfo corePipeDst) {
+  if (!options.enablePoolSlotSync)
+    return false;
+  auto hasPoolSlotAccess = [](RWOperation *op) {
+    return llvm::any_of(op->readMemInfo,
+                        [](const MemInfo &info) {
+                          return info.poolSlotInfo.has_value();
+                        }) ||
+           llvm::any_of(op->writeMemInfo, [](const MemInfo &info) {
+             return info.poolSlotInfo.has_value();
+           });
+  };
+  if (!hasPoolSlotAccess(rwOp1) || !hasPoolSlotAccess(rwOp2))
+    return false;
+  auto getPipeInfo = [](RWOperation *op, const MemInfo *info) {
+    bool write = llvm::any_of(
+        op->writeMemInfo, [&](const MemInfo &entry) { return &entry == info; });
+    return CorePipeInfo(
+        info->coreType.value_or(op->coreType),
+        info->pipe.value_or(write ? op->pipeWrite : op->pipeRead));
+  };
+  auto samePool = [](const PoolSlotInfo &info1, const PoolSlotInfo &info2) {
+    if (info1.poolId.has_value() && info2.poolId.has_value())
+      return info1.poolId == info2.poolId;
+    return info1.root == info2.root;
+  };
+  return llvm::all_of(getMemInfoConflict(rwOp1, rwOp2), [&](auto conflict) {
+    auto pipes = getFixedCorePipeInfoPair(getPipeInfo(rwOp1, conflict.first),
+                                          getPipeInfo(rwOp2, conflict.second));
+    // Conflicts on other pipe edges are unaffected by the slot-protocol
+    // coverage check.
+    if (pipes != std::make_pair(corePipeSrc, corePipeDst))
+      return true;
+    if (!conflict.first->poolSlotInfo || !conflict.second->poolSlotInfo ||
+        !samePool(*conflict.first->poolSlotInfo,
+                  *conflict.second->poolSlotInfo))
+      return false;
+    // L1 padding writes keep ordinary GSS protection and are not covered by
+    // the slot protocol (only the consumer-read -> next-round padding
+    // rewrite direction keeps ordinary sync; the Ready following a padding
+    // write is covered by the DMA's Ready-set).
+    RWOperation *mte2Side =
+        pipes.first.pipe == hivm::PIPE::PIPE_MTE2 ? rwOp1 : rwOp2;
+    if (isa<hivm::VBrcOp>(mte2Side->op) && mte2Side == rwOp2)
+      return false;
+    return true;
+  });
+}
+
 // TODO: refactor handleSetWaitConflict and split it into 3 cases (intra-core,
 // cross-core, cv).
 ConflictPair *SyncSolverBase::handleSetWaitConflict(
@@ -2268,6 +2687,13 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   auto *rwOp1 = llvm::dyn_cast_if_present<RWOperation>(occ1->op);
   auto *rwOp2 = llvm::dyn_cast_if_present<RWOperation>(occ2->op);
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
+  // The slot protocol already covers dependencies between accesses of one
+  // pool group: such ordinary candidates no longer emit their own sync,
+  // avoiding ID contention with Ready/Free events (the legacy
+  // BufferPoolSync::covers equivalent).
+  if (!eventIdInfo.poolSlotSyncInfo &&
+      checkPoolSlotCoveredConflict(rwOp1, rwOp2, corePipeSrc, corePipeDst))
+    return nullptr;
   assert(corePipeSrc != corePipeDst);
   assert(tempInsertedConflictPairs.empty());
 
@@ -2318,6 +2744,10 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
       !setWaitPairInfo.isOpForwardPair && setWaitPairInfo.isSetWaitBackwardPair;
   conflictPair->isUseless = isUseless;
   conflictPair->eventIdInfo = eventIdInfo;
+  // Slot events cover only exact pool-slot conflicts; they must not be
+  // reused or used to prune other memory conflicts.
+  conflictPair->couldNotRun = eventIdInfo.poolSlotSyncInfo.has_value();
+  conflictPair->dontReuse = eventIdInfo.poolSlotSyncInfo.has_value();
   conflictPair->setWaitPairInfo = setWaitPairInfo;
   conflictPair->parOcc1 = parOcc1;
   conflictPair->parOcc2 = parOcc2;
@@ -2334,12 +2764,15 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   }
 
   // calc parent-loop occ (for backward pairs)
-  if (conflictPair->isOccBackwardPair) {
+  if (conflictPair->isOccBackwardPair || eventIdInfo.poolSlotSyncInfo) {
     auto [parOcc1, parOcc2] = Occurrence::getLCAPair(occ1, occ2);
     assert(parOcc1 != nullptr && parOcc2 != nullptr);
 
-    parentLCALoopOcc = parOcc1->getParentOfType<Loop>();
-    if (moveBackwardSyncPairsToOutmostLoop) {
+    parentLCALoopOcc =
+        eventIdInfo.poolSlotSyncInfo
+            ? occ1->getParentWithOp(eventIdInfo.poolSlotSyncInfo->loop)
+            : parOcc1->getParentOfType<Loop>();
+    if (moveBackwardSyncPairsToOutmostLoop && !eventIdInfo.poolSlotSyncInfo) {
       while (auto *grandParentLoopOcc =
                  parentLCALoopOcc->getParentOfType<Loop>()) {
         movedToOuterLoop = true;
@@ -2371,10 +2804,12 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
 
   bool keepMultiEventId =
       conflictPair->eventIdInfo.cvPipeliningInfo.has_value() ||
-      conflictPair->eventIdInfo.cvPreloadingInfo.has_value();
-  if (!conflictPair->isInnerBackwardPair ||
-      (!keepMultiEventId &&
-       disabledMultiEventIdPairs.contains({corePipeSrc, corePipeDst}))) {
+      conflictPair->eventIdInfo.cvPreloadingInfo.has_value() ||
+      conflictPair->eventIdInfo.poolSlotSyncInfo.has_value();
+  if (!conflictPair->eventIdInfo.poolSlotSyncInfo &&
+      (!conflictPair->isInnerBackwardPair ||
+       (!keepMultiEventId &&
+        disabledMultiEventIdPairs.contains({corePipeSrc, corePipeDst})))) {
     conflictPair->eventIdInfo = EventIdInfo(1);
   }
   if (checkRepeatMultiBufferFlagId(conflictPair.get())) {
@@ -2397,7 +2832,10 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
     curEventIdSolver->insertConflictPair(oldEventIdNode, conflictPair.get());
   } else {
     bool reversedPriority = false;
-    if (conflictPair->isInnerBackwardPair) {
+    // Pool nodes do not reverse ID selection, keeping the same low-to-high
+    // allocation as ordinary forward nodes.
+    if (conflictPair->isInnerBackwardPair &&
+        !conflictPair->eventIdInfo.poolSlotSyncInfo) {
       // Reverse the default ordering only when both occurrences are direct
       // children of the LCA loop occurrence; this identifies an intra-loop
       // backward relation at the same nesting level.
@@ -2415,6 +2853,15 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   auto checkColorable = [&]() -> bool {
     if (curEventIdSolver->isColorable()) {
       return true;
+    }
+    if (conflictPair->eventIdInfo.poolSlotSyncInfo) {
+      poolSlotSyncFailed = true;
+      conflictPair->eventIdInfo.poolSlotSyncInfo->loop->op->emitError(
+          "insufficient event IDs for buffer pool of size ")
+          << conflictPair->eventIdInfo.eventIdNum;
+      tempInsertedConflictPairs.clear();
+      curEventIdSolver->undoActions();
+      return false;
     }
     LLVM_DEBUG(llvm::dbgs() << "will-be-converted-to-barrier-all "
                             << conflictPair->str() << '\n';);
@@ -2457,7 +2904,8 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
     extraConflictPair->parOcc2 = waitParentScope;
     extraConflictPair->isUseless = true;
     extraConflictPair->dontReuse = true;
-    extraConflictPair->couldNotRun = couldNotRun;
+    extraConflictPair->couldNotRun =
+        couldNotRun || eventIdInfo.poolSlotSyncInfo.has_value();
     LLVM_DEBUG({
       llvm::dbgs() << "extra-conflict-pair: " << extraConflictPair->str()
                    << "\n";
@@ -2541,8 +2989,8 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
       }
     }
   }
-  if (conflictPair->isSetWaitBackwardPair) {
-    bool insertOuterBwdConflictPair = false;
+  if (conflictPair->isSetWaitBackwardPair || eventIdInfo.poolSlotSyncInfo) {
+    bool insertOuterBwdConflictPair = eventIdInfo.poolSlotSyncInfo.has_value();
     if (conflictPair->eventIdInfo.getEventIdNum() > 1) {
       insertOuterBwdConflictPair = true;
     } else if (options.isCrossCoreMode()) {
@@ -2557,8 +3005,8 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
       }
     }
     if (insertOuterBwdConflictPair) {
-      // insert useless conflictPair to cover the whole loop when having
-      // multi-eventid backward sync to reserve the eventIds.
+      // Reserve the entire scheduling loop for both pool banks. Ready can
+      // remain signaled across iterations when the consumer is delayed.
       if (!insertExtraConflictPair(parentLCALoopBeforePHOcc,
                                    parentLCALoopAfterPHOcc,
                                    parentLCALoopOcc->parentOcc,
@@ -2624,6 +3072,10 @@ ConflictPair *SyncSolverBase::handleBarrierConflict(
   auto *rwOp1 = llvm::dyn_cast_if_present<RWOperation>(occ1->op);
   auto *rwOp2 = llvm::dyn_cast_if_present<RWOperation>(occ2->op);
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
+  // Barriers between accesses of one pool group are likewise covered by
+  // the slot protocol.
+  if (checkPoolSlotCoveredConflict(rwOp1, rwOp2, corePipeSrc, corePipeDst))
+    return nullptr;
 
   assert(corePipeSrc == corePipeDst);
   if (corePipeSrc.pipe == hivm::PIPE::PIPE_S) {
@@ -2705,6 +3157,8 @@ ConflictPair *SyncSolverBase::handleUnitFlagConflict(
   auto *rwOp1 = llvm::dyn_cast_if_present<RWOperation>(occ1->op);
   auto *rwOp2 = llvm::dyn_cast_if_present<RWOperation>(occ2->op);
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
+  if (checkPoolSlotCoveredConflict(rwOp1, rwOp2, corePipeSrc, corePipeDst))
+    return nullptr;
   assert(corePipeSrc != corePipeDst);
 
   auto *setOcc = occ1;
@@ -2911,6 +3365,7 @@ bool SyncSolverBase::checkMergeable(Scope *scopeOp, CorePipeInfo corePipeSrc,
                                     bool shouldBeUsedAtleastOnce) {
   auto &index =
       getSetWaitOpsIndexRef(corePipeSrc.pipe, corePipeDst.pipe, eventId);
+
   if (shouldBeUsedAtleastOnce) {
     auto it = index.lower_bound({setWaitStartIndexInclusive[scopeOp], nullptr});
     bool usedAtleastOnce =
@@ -3107,6 +3562,14 @@ void SyncSolverBase::mergeBackwardSyncPairs(SyncMap &syncMapBefore,
 void SyncSolverBase::calcAllEventIds() {
   for (auto &[pipes, eventIdSolver] : eventIdSolver) {
     assert(eventIdSolver != nullptr);
+    // Pool-slot banks may have reserved static IDs. Keep their full range so
+    // shrinkEventIdMaxToEventIdNum cannot repack IDs over the reserved holes.
+    if (poolSlotReservedEventIds.contains(pipes)) {
+      eventIdSolver->calcEventIds();
+      eventIdSolver->clearActionStack();
+      assert(eventIdSolver->isColorable());
+      continue;
+    }
     [[maybe_unused]] auto result =
         eventIdSolver->shrinkEventIdMaxToEventIdNum();
     assert(llvm::succeeded(result));
@@ -3461,15 +3924,20 @@ void SyncSolverBase::solve() {
     solveBlockAllMode();
     return;
   }
-  if (llvm::succeeded(runSolver())) {
+  // A pool-slot failure (insufficient event IDs) already emitted its
+  // diagnostic; the retries below cannot change the slot count, so return
+  // to the pass's graceful failure path instead of aborting.
+  if (llvm::succeeded(runSolver()) || poolSlotSyncFailed) {
     return;
   }
   if (!options.isTestMode()) {
-    if (llvm::succeeded(runSolver(/*enableOpts1=*/false))) {
+    if (llvm::succeeded(runSolver(/*enableOpts1=*/false)) ||
+        poolSlotSyncFailed) {
       return;
     }
-    if (llvm::succeeded(
-            runSolver(/*enableOpts1=*/false, /*enableOpts2=*/false))) {
+    if (llvm::succeeded(runSolver(/*enableOpts1=*/false,
+                                  /*enableOpts2=*/false)) ||
+        poolSlotSyncFailed) {
       return;
     }
   }

@@ -169,6 +169,24 @@ struct PoolInfo {
   bool operator!=(const PoolInfo &other) const { return !(*this == other); }
 };
 
+// Records the pool, slot index and slot count of a PoolSlot binding so GSS
+// can identify in-pool accesses precisely.
+struct PoolSlotInfo {
+  Value root;
+  Value slot;
+  Operation *bindingOp{nullptr};
+  int64_t slotCount{0};
+  std::optional<int64_t> poolId;
+
+  bool operator==(const PoolSlotInfo &other) const {
+    return std::tie(root, slot, slotCount, poolId) ==
+           std::tie(other.root, other.slot, other.slotCount, other.poolId);
+  }
+  bool operator!=(const PoolSlotInfo &other) const { return !(*this == other); }
+
+  static std::optional<PoolSlotInfo> tryGet(Value value);
+};
+
 struct MemInfo {
   Value value{nullptr};
   std::optional<FuncArgInfo> funcArgInfo;
@@ -176,6 +194,7 @@ struct MemInfo {
   std::optional<AllocLikeInfo> allocLikeInfo;
   std::optional<SubviewInfo> subviewInfo;
   std::optional<PoolInfo> poolInfo;
+  std::optional<PoolSlotInfo> poolSlotInfo;
   std::optional<PIPE> pipe;
   std::optional<hivm::TCoreType> coreType;
 
@@ -206,14 +225,14 @@ struct MemInfo {
   bool operator==(const MemInfo &other) const {
     // V2 groups equal MemInfos into one memory-tree node. Do not merge
     // different dynamic allocations merely because they share a pool base.
-    if (poolInfo != other.poolInfo)
+    if (poolInfo != other.poolInfo || poolSlotInfo != other.poolSlotInfo)
       return false;
     return (value != nullptr && value == other.value) ||
            (std::tie(funcArgInfo, pointerLikeInfo, allocLikeInfo, subviewInfo,
-                     pipe, coreType) ==
+                     poolSlotInfo, pipe, coreType) ==
             std::tie(other.funcArgInfo, other.pointerLikeInfo,
-                     other.allocLikeInfo, other.subviewInfo, other.pipe,
-                     other.coreType));
+                     other.allocLikeInfo, other.subviewInfo, other.poolSlotInfo,
+                     other.pipe, other.coreType));
   }
   bool operator!=(const MemInfo &other) const { return !(*this == other); }
 

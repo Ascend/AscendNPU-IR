@@ -164,7 +164,7 @@ Location CodeGenerator::getProperLoc(OperationBase *opBase) {
       assert(placeHolderOp->afterOp->op != nullptr);
       return placeHolderOp->afterOp->op->getLoc();
     } else if (placeHolderOp->scopeBegin != nullptr ||
-              placeHolderOp->scopeEnd != nullptr) {
+               placeHolderOp->scopeEnd != nullptr) {
       // Empty-falseScope placeholder (no block, no before/after links):
       // fall back to the enclosing Condition's scf.if location.
       if (opBase->parentOp != nullptr) {
@@ -283,7 +283,9 @@ void CodeGenerator::insertSetFlagOp(IRRewriter &rewriter, OperationBase *opBase,
   auto setPipe = PipeAttr::get(ctx, setFlagOp->pipeSrc);
   auto waitPipe = PipeAttr::get(ctx, setFlagOp->pipeDst);
   if (!setFlagOp->allAtOnce && setFlagOp->eventIds.size() > 1) {
-    auto selectedBuffer = getMultiBufferSelectOp(rewriter, setFlagOp);
+    auto selectedBuffer = setFlagOp->eventIdInfo.poolSlotSyncInfo
+                              ? getPoolSlotSelectOp(rewriter, setFlagOp, loc)
+                              : getMultiBufferSelectOp(rewriter, setFlagOp);
     rewriter.create<hivm::SetFlagOp>(loc, setPipe, waitPipe, EventAttr{},
                                      selectedBuffer);
   } else {
@@ -334,7 +336,9 @@ void CodeGenerator::insertWaitFlagOp(IRRewriter &rewriter,
   auto setPipe = PipeAttr::get(ctx, waitFlagOp->pipeSrc);
   auto waitPipe = PipeAttr::get(ctx, waitFlagOp->pipeDst);
   if (!waitFlagOp->allAtOnce && waitFlagOp->eventIds.size() > 1) {
-    auto selectedBuffer = getMultiBufferSelectOp(rewriter, waitFlagOp);
+    auto selectedBuffer = waitFlagOp->eventIdInfo.poolSlotSyncInfo
+                              ? getPoolSlotSelectOp(rewriter, waitFlagOp, loc)
+                              : getMultiBufferSelectOp(rewriter, waitFlagOp);
     rewriter.create<hivm::WaitFlagOp>(loc, setPipe, waitPipe, EventAttr{},
                                       selectedBuffer);
   } else {
@@ -702,6 +706,60 @@ Value CodeGenerator::getMultiBufferSelectOp(IRRewriter &rewriter,
   return it->second = bufferSelected;
 }
 
+Value CodeGenerator::getPoolSlotSelectOp(IRRewriter &rewriter,
+                                         SetWaitOp *syncOp, Location loc) {
+  assert(syncOp && syncOp->eventIdInfo.poolSlotSyncInfo);
+  assert(syncOp->eventIds.size() ==
+         static_cast<size_t>(syncOp->eventIdInfo.poolSlotSyncInfo->slotCount));
+  Value slot = isa<SetFlagOp>(syncOp)
+                   ? syncOp->eventIdInfo.poolSlotSyncInfo->setSlot
+                   : syncOp->eventIdInfo.poolSlotSyncInfo->waitSlot;
+  assert(slot && slot.getType().isIndex());
+  Value &cached = explicitBufferSelectedMem[slot][syncOp->eventIds];
+  if (cached)
+    return cached;
+
+  // Materialize the selection at the slot index definition: sync points of
+  // one slot reuse the same selection result, which stays available at any
+  // insertion point.
+  PatternRewriter::InsertionGuard guard(rewriter);
+  if (Operation *def = slot.getDefiningOp())
+    rewriter.setInsertionPointAfter(def);
+  else
+    rewriter.setInsertionPointToStart(cast<BlockArgument>(slot).getOwner());
+
+  // Event IDs come from EventIdSolver and are neither assumed consecutive
+  // nor equal to slot numbers. Consecutive IDs select via base + slot;
+  // otherwise select eventIds[k] when slot == k.
+  bool consecutive = true;
+  for (size_t i = 1; i < syncOp->eventIds.size(); ++i)
+    consecutive &= syncOp->eventIds[i - 1] + 1 == syncOp->eventIds[i];
+  if (consecutive) {
+    Value eventId = slot;
+    if (int64_t base = syncOp->eventIds.front())
+      eventId = rewriter.create<arith::AddIOp>(
+          loc, slot, rewriter.create<arith::ConstantIndexOp>(loc, base));
+    return cached = rewriter.createOrFold<arith::IndexCastOp>(
+               loc, rewriter.getI64Type(), eventId);
+  }
+
+  Value selected;
+  for (auto [index, eventId] : llvm::enumerate(syncOp->eventIds)) {
+    Value value = rewriter.create<arith::ConstantOp>(
+        loc, rewriter.getI64IntegerAttr(eventId));
+    if (!selected) {
+      selected = value;
+      continue;
+    }
+    Value slotIndex = rewriter.create<arith::ConstantIndexOp>(loc, index);
+    Value matches = rewriter.create<arith::CmpIOp>(
+        loc, arith::CmpIPredicate::eq, slot, slotIndex);
+    selected = rewriter.create<arith::SelectOp>(loc, rewriter.getI64Type(),
+                                                matches, value, selected);
+  }
+  return cached = selected;
+}
+
 Value CodeGenerator::getCVPipeliningSelectOpConsecutive(IRRewriter &rewriter,
                                                         SetWaitOp *syncOp) {
   assert(syncOp != nullptr);
@@ -800,6 +858,8 @@ Value CodeGenerator::getEventIdValue(IRRewriter &rewriter, SetWaitOp *setWaitOp,
   assert(setWaitOp != nullptr);
   assert(!setWaitOp->eventIds.empty());
   if (setWaitOp->eventIds.size() > 1) {
+    if (setWaitOp->eventIdInfo.poolSlotSyncInfo)
+      return getPoolSlotSelectOp(rewriter, setWaitOp, loc);
     return getMultiBufferSelectOp(rewriter, setWaitOp);
   }
   rewriter.setInsertionPointToStart(&funcOp.getBody().front());
@@ -810,6 +870,38 @@ Value CodeGenerator::getEventIdValue(IRRewriter &rewriter, SetWaitOp *setWaitOp,
   return rewriter.create<arith::ConstantIntOp>(loc, rewriter.getI64Type(),
                                                setWaitOp->eventIds[0]);
 #endif
+}
+
+static void emitMmadReleaseAfterOp(IRRewriter &rewriter, Operation *mmad,
+                                   const SetFlagOp &release, Value event) {
+  IRRewriter::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPointAfter(mmad);
+  MLIRContext *ctx = rewriter.getContext();
+  rewriter.create<hivm::SetFlagOp>(
+      mmad->getLoc(), hivm::PipeAttr::get(ctx, release.pipeSrc),
+      hivm::PipeAttr::get(ctx, release.pipeDst), hivm::EventAttr{}, event);
+}
+
+bool CodeGenerator::emitExtraMmadRelease(IRRewriter &rewriter,
+                                         OperationBase *load, Operation *mmad,
+                                         SetFlagOp *release) {
+  if (!options.enablePoolSlotSync || release->eventIdInfo.poolSlotSyncInfo)
+    return false;
+  auto it = syncMapAfter.find(load);
+  if (it == syncMapAfter.end() ||
+      !llvm::any_of(it->second, [](const auto &sync) {
+        auto *set = dyn_cast<SetFlagOp>(sync.get());
+        return set && set->eventIdInfo.poolSlotSyncInfo.has_value();
+      }))
+    return false;
+
+  // The virtual load has one release operand. Use it for the slot's Free
+  // event and emit the ordinary release after all reads issued by the macro.
+  IRRewriter::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPoint(mmad);
+  Value event = getEventIdValue(rewriter, release, mmad->getLoc());
+  emitMmadReleaseAfterOp(rewriter, mmad, *release, event);
+  return true;
 }
 
 // Attempt to attach sync args to MmadL1 ops by recognizing special load L0 / L1
@@ -830,10 +922,19 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
   }
   assert(isa<LoadL0AOp>(opBase) || isa<LoadL0BOp>(opBase));
   assert(isa<SetFlagOp>(syncOp) || isa<WaitFlagOp>(syncOp));
+  auto getEventId = [&](SetWaitOp *setWaitOp) {
+    PatternRewriter::InsertionGuard guard(rewriter);
+    // Pool-slot events are selected by the slot SSA of this macro's L1 input.
+    // Materialize the selection right before the macro so the slot dominates.
+    if (setWaitOp->eventIdInfo.poolSlotSyncInfo)
+      rewriter.setInsertionPoint(mmadl1Op);
+    return getEventIdValue(rewriter, setWaitOp, mmadl1Op->getLoc());
+  };
   if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp)) {
+    if (emitExtraMmadRelease(rewriter, opBase, mmadl1Op, setFlagOp))
+      return success();
     auto recordSetEvent = [&](Value &eventSlot) {
-      Value newEvent =
-          getEventIdValue(rewriter, setFlagOp, mmadl1Op->getLoc());
+      Value newEvent = getEventId(setFlagOp);
       if (eventSlot && isa<hivm::BatchMmadL1Op>(mmadl1Op)) {
         // BatchMmadL1 has only one MTE1->MTE2 event operand for each of A
         // and B. Buffer reuse can nevertheless create multiple release
@@ -843,13 +944,7 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
         // after the macro on PIPE_MTE1, where all of this macro's L1 reads
         // have been issued. Keep the newest edge in the macro operand so
         // the existing intra-task placement is unchanged.
-        PatternRewriter::InsertionGuard guard(rewriter);
-        rewriter.setInsertionPointAfter(mmadl1Op);
-        auto *ctx = funcOp->getContext();
-        auto setPipe = PipeAttr::get(ctx, setFlagOp->pipeSrc);
-        auto waitPipe = PipeAttr::get(ctx, setFlagOp->pipeDst);
-        rewriter.create<hivm::SetFlagOp>(mmadl1Op->getLoc(), setPipe,
-                                         waitPipe, EventAttr{}, eventSlot);
+        emitMmadReleaseAfterOp(rewriter, mmadl1Op, *setFlagOp, eventSlot);
       }
       eventSlot = newEvent;
     };
@@ -860,11 +955,9 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
     }
   } else if (auto *waitFlagOp = dyn_cast<WaitFlagOp>(syncOp)) {
     if (isa<LoadL0AOp>(opBase)) {
-      mmadl1SyncArgsMap[mmadl1Op].l0WaitL1AEvent =
-          getEventIdValue(rewriter, waitFlagOp, mmadl1Op->getLoc());
+      mmadl1SyncArgsMap[mmadl1Op].l0WaitL1AEvent = getEventId(waitFlagOp);
     } else if (isa<LoadL0BOp>(opBase)) {
-      mmadl1SyncArgsMap[mmadl1Op].l0WaitL1BEvent =
-          getEventIdValue(rewriter, waitFlagOp, mmadl1Op->getLoc());
+      mmadl1SyncArgsMap[mmadl1Op].l0WaitL1BEvent = getEventId(waitFlagOp);
     }
   }
   return llvm::success();
@@ -891,6 +984,8 @@ llvm::LogicalResult CodeGenerator::handleMmadMxL1SyncOps(IRRewriter &rewriter,
          isa<LoadL0AMxOp>(opBase) || isa<LoadL0BMxOp>(opBase));
   assert(isa<SetFlagOp>(syncOp) || isa<WaitFlagOp>(syncOp));
   if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp)) {
+    if (emitExtraMmadRelease(rewriter, opBase, mmadMxL1Op, setFlagOp))
+      return success();
     if (isa<LoadL0AOp>(opBase))
       mmadMxL1SyncArgsMap[mmadMxL1Op].l1AWaitL0Event =
           getEventIdValue(rewriter, setFlagOp, mmadMxL1Op->getLoc());
@@ -1003,9 +1098,8 @@ void CodeGenerator::insertMmadL1SyncArgs(IRRewriter &rewriter) {
     if (auto mmol = dyn_cast<hivm::MmadL1Op>(mmadL1Op)) {
       mmol.getSyncRelatedArgsMutable().assign(newArgs);
     } else {
-      cast<hivm::BatchMmadL1Op>(mmadL1Op)
-          .getSyncRelatedArgsMutable()
-          .assign(newArgs);
+      cast<hivm::BatchMmadL1Op>(mmadL1Op).getSyncRelatedArgsMutable().assign(
+          newArgs);
     }
   }
 }
@@ -1094,6 +1188,19 @@ void CodeGenerator::insertBarrierAllBeforeReturn(IRRewriter &rewriter) {
   rewriter.create<hivm::PipeBarrierOp>(loc, pipe);
 }
 
+void CodeGenerator::erasePoolSlotBoundaries() {
+  if (!options.enablePoolSlotSync)
+    return;
+  // Legacy ready/release marks are consumed by the slot protocol; erase
+  // them before address lowering, otherwise EnableMultiBuffer::
+  // lowerPoolSlots errors out (see design doc 4.4).
+  funcOp->walk([&](Operation *op) {
+    if (op->hasAttr(hivm::ExperimentalPoolReadyAttr::name) ||
+        op->hasAttr(hivm::ExperimentalPoolReleaseAttr::name))
+      op->erase();
+  });
+}
+
 // Generate MLIR ops from computed sync maps (inserting via rewriter).
 void CodeGenerator::generateResultOps() {
   IRRewriter rewriter(funcOp->getContext());
@@ -1140,6 +1247,7 @@ void CodeGenerator::generateResultOps() {
     insertMmadMxL1SyncArgs(rewriter);
     insertPingPongSignal(rewriter);
     customMacroCodegen.populateSyncRelatedArgs(funcOp, rewriter);
+    erasePoolSlotBoundaries();
     insertPipeMPipeMte1OuterBwdPairs(rewriter);
     handleUnitFlagEnabledOps(rewriter);
     insertBarrierAllBeforeReturn(rewriter);

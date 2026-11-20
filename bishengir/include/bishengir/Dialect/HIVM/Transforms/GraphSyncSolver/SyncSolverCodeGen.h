@@ -98,6 +98,10 @@ private:
       std::map<std::pair<Block *, llvm::SmallVector<int64_t>>, Value>>
       bufferSelectedMem;
 
+  // Cache mapping a pool-slot SSA + event id list to the created select Value.
+  llvm::DenseMap<Value, std::map<llvm::SmallVector<int64_t>, Value>>
+      explicitBufferSelectedMem;
+
   // Per-MMAD L1 op arguments collected during sync codegen insertion.
   llvm::MapVector<Operation *, MmadL1SyncArgs> mmadl1SyncArgsMap;
 
@@ -162,6 +166,17 @@ private:
 
   Value getEventIdValue(IRRewriter &rewriter, SetWaitOp *setWaitOp,
                         Location loc);
+
+  // Map a PoolSlot SSA index to the actually allocated event IDs;
+  // non-contiguous IDs are supported.
+  Value getPoolSlotSelectOp(IRRewriter &rewriter, SetWaitOp *syncOp,
+                            Location loc);
+
+  // Erase legacy ready/release marks already consumed by the slot protocol.
+  void erasePoolSlotBoundaries();
+
+  bool emitExtraMmadRelease(IRRewriter &rewriter, OperationBase *load,
+                            Operation *mmad, SetFlagOp *release);
 
   llvm::LogicalResult handleMmadL1SyncOps(IRRewriter &rewriter,
                                           OperationBase *opBase,

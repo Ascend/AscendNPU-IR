@@ -89,6 +89,14 @@ void GraphSyncSolverPass::runOnOperation() {
   options.enableNonRecursiveLoopUnrolling =
       this->enableNonRecursiveLoopUnrolling;
   options.solverVersion = parseSyncSolverVersion(this->solverVersion);
+  if (isRegBasedArch) {
+    // Unused slots need no event reservations.
+    WalkResult usedPoolSlot = funcOp.walk([](hivm::PoolSlotOp slot) {
+      return slot.getResult().use_empty() ? WalkResult::advance()
+                                          : WalkResult::interrupt();
+    });
+    options.enablePoolSlotSync = usedPoolSlot.wasInterrupted();
+  }
 
   auto irTranslator = std::make_unique<IRTranslator>(funcOp, options);
 
@@ -109,6 +117,9 @@ void GraphSyncSolverPass::runOnOperation() {
     return signalPassFailure();
   }
 
+  if (failed(solver->preparePoolSlotSync()))
+    return signalPassFailure();
+
   solver->solve();
   DEBUG_WITH_TYPE("hivm-gss-profile", { solver->perfInfo.print(); });
 
@@ -116,6 +127,8 @@ void GraphSyncSolverPass::runOnOperation() {
     funcOp.emitError() << solver->getCustomMacroEventIdConflictMsg();
     return signalPassFailure();
   }
+  if (solver->hasPoolSlotSyncFailure())
+    return signalPassFailure();
 
   auto codeGen = std::make_unique<CodeGenerator>(std::move(solver));
   codeGen->generateResultOps();
