@@ -27,6 +27,7 @@
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "bishengir/Pass/PassManager.h"
 #include "bishengir/Target/NPU/NPUArchitectureFeatures.h"
 #include "bishengir/Tools/Utils/AuxBitcodePaths.h"
@@ -561,9 +562,18 @@ static bool runAffinityPipelines(ModuleOp affinityModule,
     return false;
 
   auto [mainMod, simtMods] = getMixedModules(affinityModule);
-  if (!runModulePipelines(simtMods, regbase::buildBiShengTTIRPipeline, config,
-                          "AffinitySIMT"))
-    return false;
+  for (auto simtMod : simtMods) {
+    // Split VFs carry their own launch dimensions. Copy the
+    // kernel configuration so one VF cannot change another VF's defaults.
+    auto vfConfig = config;
+    auto warps = simtMod->getAttrOfType<IntegerAttr>("ttg.num-warps");
+    vfConfig.setNumWarps(warps ? warps.getInt() : config.getNumWarps());
+    auto factor = simtMod->getAttrOfType<IntegerAttr>("ttg.super-block-factor");
+    vfConfig.setSuperBlockFactor(factor ? factor.getUInt() : 1);
+    if (!runModulePipeline(simtMod, regbase::buildBiShengTTIRPipeline, vfConfig,
+                           "AffinitySIMT"))
+      return false;
+  }
 
   return runModulePipeline(mainMod, regbase::buildAffinityPipeline, config,
                            "AffinityHIR");

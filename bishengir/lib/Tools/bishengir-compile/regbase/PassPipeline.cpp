@@ -573,7 +573,6 @@ void setupLowerTritonPipelineOptions(
   if (config.getEnableTlaMode()) {
     // Affinity programs already specify their program loops and tile sizes.
     options.enableSIMTAutoBlockify = false;
-    options.superBlockFactor = 1;
     options.superBlockBarrier = false;
     options.requireZeroSharedMemory = true;
   }
