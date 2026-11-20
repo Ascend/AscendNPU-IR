@@ -494,12 +494,31 @@ struct CVPreloadingInfo {
         preloadOffset2(preloadOffset2) {};
 };
 
+// GSS shares one set of event IDs across the slot accesses of one pool and
+// loop.
+struct PoolSlotSyncInfo {
+  Loop *loop{nullptr};
+  Value resource;
+  Value root;
+  Value setSlot;
+  Value waitSlot;
+  // The pool_slot binding op of each end; the sinking boundary is derived
+  // from its block.
+  Operation *setBinding{nullptr};
+  Operation *waitBinding{nullptr};
+  int64_t poolId{-1};
+  int64_t slotCount{0};
+  bool hasPoolId{false};
+  bool ready{false};
+};
+
 struct EventIdInfo {
   int64_t eventIdNum{0};
   int64_t eventIdRepeatNum{1};
   std::optional<MultiBufferInfo> multiBufferInfo;
   std::optional<CVPreloadingInfo> cvPreloadingInfo;
   std::optional<CVPipeliningInfo> cvPipeliningInfo;
+  std::optional<PoolSlotSyncInfo> poolSlotSyncInfo;
   bool cannotRepeatFlagId{false};
 
   EventIdInfo() {};

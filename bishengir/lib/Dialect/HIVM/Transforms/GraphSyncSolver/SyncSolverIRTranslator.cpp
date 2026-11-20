@@ -206,8 +206,11 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
     assert(defOp != nullptr);
 
     if (options.isIntraCoreMode()) {
-      if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp,
-              tensor::EmptyOp, memref::AllocOp>(defOp)) {
+      if (isa<hivm::PointerCastOp, hivm::PoolSlotOp,
+              bishengir::memref_ext::AllocWorkspaceOp, tensor::EmptyOp,
+              memref::AllocOp>(defOp)) {
+        // PoolSlot is an alias-binding leaf; tracing further would lose the
+        // slot index of the current access.
         collectedValsSet.insert(resultVal);
         continue;
       }
