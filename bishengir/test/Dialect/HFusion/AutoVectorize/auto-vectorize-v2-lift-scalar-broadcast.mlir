@@ -134,7 +134,7 @@ func.func @fptosi_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) att
 }
 // CHECK-LABEL: func.func @fptosi_no_round(
 // CHECK: %[[SUM:.*]] = arith.addf %{{.*}}, %{{.*}} : vector<8xf32>
-// CHECK: %[[I:.*]] = arith.fptosi %[[SUM]] : vector<8xf32> to vector<8xi32>
+// CHECK: %[[I:.*]] = arith.fptosi %[[SUM]] {{.*}}round_mode = #hfusion.round_mode<trunc>{{.*}} : vector<8xf32> to vector<8xi32>
 // CHECK: vector.transfer_write %[[I]], %{{.*}} {in_bounds = [true]} : vector<8xi32>, memref<8xi32>
 // CHECK: return
 
@@ -173,6 +173,6 @@ func.func @fptoui_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) att
 }
 // CHECK-LABEL: func.func @fptoui_no_round(
 // CHECK: %[[SUM:.*]] = arith.addf %{{.*}}, %{{.*}} : vector<8xf32>
-// CHECK: %[[I:.*]] = arith.fptoui %[[SUM]] : vector<8xf32> to vector<8xi32>
+// CHECK: %[[I:.*]] = arith.fptoui %[[SUM]] {{.*}}round_mode = #hfusion.round_mode<trunc>{{.*}} : vector<8xf32> to vector<8xi32>
 // CHECK: vector.transfer_write %[[I]], %{{.*}} {in_bounds = [true]} : vector<8xi32>, memref<8xi32>
 // CHECK: return
