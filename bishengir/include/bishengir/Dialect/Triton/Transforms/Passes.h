@@ -55,6 +55,9 @@ createAdaptTritonIRKernelPass(const AdaptTritonIRKernelOptions &options = {});
 /// Create a pass to batch logical Triton programs onto a limited number of
 /// physical SIMT cores.
 std::unique_ptr<mlir::Pass> createSIMTAutoBlockifyPass(unsigned factor = 1);
+std::unique_ptr<mlir::Pass>
+createSIMTAutoBlockifyPass(unsigned factor,
+                           llvm::StringRef gridRemainderHelper);
 
 std::unique_ptr<mlir::Pass> createEnableAscendDPXMMAPass();
 
@@ -93,6 +96,7 @@ std::unique_ptr<mlir::Pass> createOptimizeLayoutsPass();
 
 /// Create a pass to optimize loads
 std::unique_ptr<mlir::Pass> createOptimizeLoadsPass();
+std::unique_ptr<mlir::Pass> createOptimizeLoadsPass(bool foldTileBounds);
 
 /// Create a pass to split loops up and tailor arange ranges
 std::unique_ptr<mlir::Pass> createLoopRestructureArangeOptimizationPass();

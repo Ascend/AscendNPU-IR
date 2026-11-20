@@ -10,6 +10,11 @@
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
 #include "bishengir/Config/bishengir-config.h"
+
+#if BISHENGIR_ENABLE_TRITON_COMPILE
+#include "SamplerSelection.h"
+#endif
+
 #include "bishengir/Conversion/FixCallUnknownLoc/FixCallUnknownLoc.h"
 #include "bishengir/Conversion/HIVMAVEToAVEIntrin/HIVMAVEToAVEIntrin.h"
 #include "bishengir/Conversion/HIVMAVEToStandard/HIVMAVEToStandard.h"
@@ -523,8 +528,8 @@ void setupLowerTritonPipelineOptions(
 #endif
 }
 
-void buildBiShengTTIRPipeline(OpPassManager &pm,
-                              const BiShengIRCompileMainConfig &config) {
+void buildRequestLayoutInputPipeline(OpPassManager &pm,
+                                     const BiShengIRCompileMainConfig &config) {
   if (!config.getUseDPX())
     llvm::report_fatal_error(
         "The legacy Triton remap lowering has been removed; enable DPX for "
@@ -551,9 +556,21 @@ void buildBiShengTTIRPipeline(OpPassManager &pm,
             config.getCustomAIVNumber(), config.getHIVMCVersion()}));
   }
   pm.addPass(createCanonicalizeModulePass());
-  triton::LowerTritonPipelineOptions lowerTritonPipelineOptions;
-  setupLowerTritonPipelineOptions(lowerTritonPipelineOptions, config);
-  bishengir::triton::buildLowerTritonPipeline(pm, lowerTritonPipelineOptions);
+}
+
+void buildBiShengTTIRPipeline(OpPassManager &pm,
+                              const BiShengIRCompileMainConfig &config) {
+  triton::LowerTritonPipelineOptions options;
+  setupLowerTritonPipelineOptions(options, config);
+  if (hacc::utils::isAscend950(config.getTarget()) && config.getPureSimt() &&
+      !config.getEnableSimdSimtMixCompile() && options.numWarps == 2 &&
+      options.threadsPerWarp == 32 && options.superBlockFactor == 8 &&
+      options.enableSIMTAutoBlockify && !options.superBlockBarrier) {
+    pm.addPass(createRequestWarpLayoutPass(config));
+  } else {
+    buildRequestLayoutInputPipeline(pm, config);
+    bishengir::triton::buildLowerTritonPipeline(pm, options);
+  }
 
   // SIMT modules now always continue through the backend lowering tail
   // immediately after TTIR lowering, so keep the full SIMT path in one

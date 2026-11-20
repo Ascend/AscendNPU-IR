@@ -60,8 +60,7 @@ struct LowerTritonPipelineOptions
       llvm::cl::init(false)};
   PassOptions::Option<bool> enableOptimizeMath{
       *this, "enable-optimize-math",
-      llvm::cl::desc("enable optimize math pass"),
-      llvm::cl::init(false)};
+      llvm::cl::desc("enable optimize math pass"), llvm::cl::init(false)};
   PassOptions::Option<bool> enableOptimizeAtomicReduction{
       *this, "enable-optimize-atomic-reduction",
       llvm::cl::desc("enable the pass that skips no-op atomic reductions, e.g. "
@@ -72,8 +71,8 @@ struct LowerTritonPipelineOptions
       llvm::cl::desc("custom tile size for k tiling (must perfectly divide K)"),
       llvm::cl::init(0)};
   PassOptions::Option<bool> enableGlobalScratchAllocation{
- 	  *this, "enable-global-scratch-allocation",
- 	  llvm::cl::desc("enable the use of global scratch memory"),
+      *this, "enable-global-scratch-allocation",
+      llvm::cl::desc("enable the use of global scratch memory"),
       llvm::cl::init(false)};
   PassOptions::Option<bool> enableSIMTFastDiv{
       *this, "enable-simt-fast-div",
@@ -112,6 +111,15 @@ struct LowerTritonPipelineOptions
 /// Adds the pipeline to lower Triton dialect to LLVM Dialect.
 void buildLowerTritonPipeline(mlir::OpPassManager &pm,
                               const LowerTritonPipelineOptions &options);
+/// Use an outlined X remainder only in a pipeline which installed the helper.
+void buildLowerTritonPipeline(mlir::OpPassManager &pm,
+                              const LowerTritonPipelineOptions &options,
+                              llvm::StringRef gridRemainderHelper);
+
+/// Build the exact prefix used by the full lowering through layout assignment.
+void buildTritonLayoutPipeline(mlir::OpPassManager &pm,
+                               const LowerTritonPipelineOptions &options,
+                               llvm::StringRef gridRemainderHelper);
 
 /// Register a pipeline to lower Triton dialect.
 void registerLowerTritonPipeline();
