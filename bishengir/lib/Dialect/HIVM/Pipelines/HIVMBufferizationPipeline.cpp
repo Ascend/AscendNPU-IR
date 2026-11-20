@@ -77,6 +77,11 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   oneShotOptions.analysisHeuristic =
       OneShotBufferizationOptions::AnalysisHeuristic::TopDown;
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
+  // Analyze only after normalization and copy decomposition have exposed
+  // memref-level writes as tensor operations. Reuse destination subsets with
+  // the same analysis options as the following tensor copy insertion.
+  pm.addPass(bishengir::bufferization::createEmptyTensorEliminationPass(
+      oneShotOptions));
   // Copy loop inits once, before the first tensor-copy-insertion. The
   // snapshot does not alias its source, so that analysis ties a yield to the
   // copy. tensor-copy-insertion still runs twice: decompose turns the first
