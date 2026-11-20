@@ -307,7 +307,8 @@ std::tuple<AllocationResult, bufferization::ToTensorOp>
 insertTightCoupledBufferToUB(Value value, Location loc,
                              PatternRewriter &rewriter);
 
-/// Insert a fixpipe that rematerializes `value` with matching element type.
+/// Insert a fixpipe that rematerializes `value`. L1 destinations are tagged
+/// NZ2NZ; the fractal rewrite runs after mix-CV propagation resolves.
 hivm::FixpipeOp insertFixpipe(Value value, Location loc,
                               PatternRewriter &rewriter,
                               hivm::AddressSpace addressSpace,

@@ -44,7 +44,9 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/PassManager.h"
@@ -1915,6 +1917,29 @@ void InsertLoadStoreForMixCVPass::cleanupEmptyOpAttributes(
   });
 }
 
+/// NZ2NZ fixpipes are still rank-2 here. Apply the fractal rewrite now that
+/// propagation has resolved.
+static void convertNz2NzFixpipes(func::FuncOp funcOp) {
+  SmallVector<FixpipeOp> candidates;
+  funcOp.walk([&](FixpipeOp op) {
+    auto resultTensor = op.getResultTensor();
+    if (!resultTensor)
+      return;
+    auto resultType = dyn_cast<RankedTensorType>(resultTensor.getType());
+    if (!resultType)
+      return;
+    if (resultType.getRank() != 2)
+      return;
+    if (op.getDmaMode() != FixpipeDMAMode::NZ2NZ)
+      return;
+    candidates.push_back(op);
+  });
+  PatternRewriter rewriter(funcOp.getContext());
+  for (FixpipeOp op : candidates) {
+    (void)convertNz2NdFixpipeToNz2Nz(rewriter, op);
+  }
+}
+
 void InsertLoadStoreForMixCVPass::runOnOperation() {
   ModuleTargetAnalysis &targets = getAnalysis<ModuleTargetAnalysis>();
   ModuleTargetAnalysisScope targetScope(targets);
@@ -1966,6 +1991,9 @@ void InsertLoadStoreForMixCVPass::runOnOperation() {
   if (failed(pm2.run(funcOp))) {
     return signalPassFailure();
   }
+
+  convertNz2NzFixpipes(funcOp);
+  LDBG("After converting NZ2NZ fixpipes: " << funcOp);
 
   PassManager pm3(ctx);
   pm3.addPass(createInsertLoadStoreForScalarPass());

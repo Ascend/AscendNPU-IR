@@ -430,14 +430,22 @@ LogicalResult TightCoupledBufferInsertionPattern::matchAndRewrite(
     return failure();
 
   return TypeSwitch<Operation *, LogicalResult>(op)
-      .Case<hivm::FixpipeOp>([&](auto op) {
-        auto *dstOp = &op.getDstMutable();
-        if (op->use_empty())
+      .Case<hivm::FixpipeOp>([&](auto fixpipeOp) {
+        auto *dstOp = &fixpipeOp.getDstMutable();
+        if (fixpipeOp->use_empty())
           return failure();
+        if (fixpipeOp.getDmaMode() == FixpipeDMAMode::NZ2NZ) {
+          PropagatorUtil::createPropagatorUp(dstOp, TCoreType::CUBE,
+                                             AddressSpace::L1, rewriter);
+          PropagatorUtil::createPropagatorsDown(fixpipeOp,
+                                                TCoreType::CUBE_AND_VECTOR,
+                                                AddressSpace::L1, rewriter);
+          return success();
+        }
         PropagatorUtil::createPropagatorUp(dstOp, TCoreType::CUBE_AND_VECTOR,
                                            rewriter);
-        PropagatorUtil::createPropagatorsDown(op, TCoreType::CUBE_AND_VECTOR,
-                                              rewriter);
+        PropagatorUtil::createPropagatorsDown(
+            fixpipeOp, TCoreType::CUBE_AND_VECTOR, rewriter);
         return success();
       })
       .Default([&](auto *op) { return failure(); });

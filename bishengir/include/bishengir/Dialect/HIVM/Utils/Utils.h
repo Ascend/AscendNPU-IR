@@ -61,6 +61,8 @@ namespace hivm {
 bool shouldEnableChannelSplit(Type dstType);
 bool shouldEnableChannelMerge(Type dstType);
 
+FixpipeOp convertNz2NdFixpipeToNz2Nz(PatternRewriter &rewriter, FixpipeOp op);
+
 /// Whether folding `op` (a convert_layout whose source is a fractal tensor)
 /// into `fixpipeOp` should request the inline f32 channel re-tiling
 /// (channel_split). The re-tiling is only correct when the source fractal is
