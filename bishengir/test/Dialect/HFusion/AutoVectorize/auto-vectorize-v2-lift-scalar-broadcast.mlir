@@ -118,9 +118,9 @@ func.func @fptosi_trunc(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) attrib
 // CHECK: vector.transfer_write %[[I]],
 // CHECK: return
 
-// fptosi without a round mode must stay scalar: lifting it would let the
-// ArithToHIVMAVE lowering attach its default (non-truncating) round mode and
-// change the value (e.g. 1.75 -> 2 instead of 1).
+// fptosi without a round mode is value preserving once lowered: the
+// ArithToHIVMAVE default for a missing round mode is TRUNC, matching the
+// scalar truncating semantics, so it is vectorized together with its producer.
 func.func @fptosi_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -133,10 +133,9 @@ func.func @fptosi_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) att
   return
 }
 // CHECK-LABEL: func.func @fptosi_no_round(
-// CHECK: %[[S:.*]] = arith.fptosi %{{.*}} : f32 to i32
-// CHECK: %[[BC:.*]] = vector.broadcast %[[S]] : i32 to vector<8xi32>
-// CHECK: vector.transfer_write %[[BC]],
-// CHECK-NOT: arith.fptosi {{.*}} : vector<8xf32> to vector<8xi32>
+// CHECK: %[[SUM:.*]] = arith.addf %{{.*}}, %{{.*}} : vector<8xf32>
+// CHECK: %[[I:.*]] = arith.fptosi %[[SUM]] : vector<8xf32> to vector<8xi32>
+// CHECK: vector.transfer_write %[[I]], %{{.*}} {in_bounds = [true]} : vector<8xi32>, memref<8xi32>
 // CHECK: return
 
 // fptosi with a non-truncating round mode must stay scalar: the scalar path
@@ -159,7 +158,8 @@ func.func @fptosi_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) attrib
 // CHECK-NOT: arith.fptosi {{.*}} : vector<8xf32> to vector<8xi32>
 // CHECK: return
 
-// fptoui without a round mode must stay scalar for the same reason as fptosi.
+// fptoui without a round mode is value preserving for the same reason as
+// fptosi, so it is vectorized together with its producer.
 func.func @fptoui_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -172,8 +172,7 @@ func.func @fptoui_no_round(%a: f32, %b: f32, %n: index, %dst: memref<8xi32>) att
   return
 }
 // CHECK-LABEL: func.func @fptoui_no_round(
-// CHECK: %[[S:.*]] = arith.fptoui %{{.*}} : f32 to i32
-// CHECK: %[[BC:.*]] = vector.broadcast %[[S]] : i32 to vector<8xi32>
-// CHECK: vector.transfer_write %[[BC]],
-// CHECK-NOT: arith.fptoui {{.*}} : vector<8xf32> to vector<8xi32>
+// CHECK: %[[SUM:.*]] = arith.addf %{{.*}}, %{{.*}} : vector<8xf32>
+// CHECK: %[[I:.*]] = arith.fptoui %[[SUM]] : vector<8xf32> to vector<8xi32>
+// CHECK: vector.transfer_write %[[I]], %{{.*}} {in_bounds = [true]} : vector<8xi32>, memref<8xi32>
 // CHECK: return

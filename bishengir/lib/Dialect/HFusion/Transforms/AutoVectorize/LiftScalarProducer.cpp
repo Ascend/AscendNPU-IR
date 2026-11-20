@@ -24,15 +24,16 @@ namespace {
 using LiftedScalarMap = DenseMap<std::pair<Value, Type>, Value>;
 
 /// fptosi/fptoui cast toward zero (IEEE-754 truncation). After lifting, the
-/// vector cast is lowered by ArithToHIVMAVE, which currently defaults a missing
-/// `round_mode` to ROUND; that would change the value (e.g. 1.75 -> 2 instead
-/// of 1). Only treat an op as safe to lift when it carries an explicit
-/// truncating round mode. A missing attribute is conservatively unsafe here
-/// because fixing the lowering default lives in a separate change.
+/// vector cast is lowered by ArithToHIVMAVE. A missing `round_mode` now lowers
+/// to TRUNC there (the lowering default was fixed to match the scalar
+/// truncating semantics), so a no-attribute fptosi/fptoui is value preserving
+/// and safe to lift. An op carrying an explicit non-truncating round mode
+/// (e.g. ROUND) is still unsafe, because lifting it would apply that rounding
+/// element-wise and change the value (e.g. 1.75 -> 2 instead of 1).
 static bool hasTruncatingRounding(Operation *op) {
   Attribute roundAttr = op->getAttr("round_mode");
   if (!roundAttr)
-    return false;
+    return true;
   return llvm::TypeSwitch<Attribute, bool>(roundAttr)
       .Case<hfusion::RoundModeAttr>([](hfusion::RoundModeAttr attr) {
         return attr.getValue() == hfusion::RoundMode::TRUNC ||
@@ -68,10 +69,10 @@ struct LiftBroadcastScalarProducer final
     if (isa<arith::DivFOp, arith::RemFOp>(scalar))
       return failure();
 
-    // fptosi/fptoui truncate toward zero. Lifting them to a vector cast whose
-    // lowering applies a non-truncating round mode would change the value
-    // (e.g. 1.75 -> 2 instead of 1), so only lift when the op carries an
-    // explicit truncating round mode.
+    // fptosi/fptoui truncate toward zero. A no-attribute op is now safe to
+    // lift (ArithToHIVMAVE defaults a missing round mode to TRUNC), but an
+    // explicit non-truncating round mode (e.g. ROUND) would change the value
+    // when lowered (e.g. 1.75 -> 2 instead of 1), so keep those scalar.
     if (isa<arith::FPToSIOp, arith::FPToUIOp>(scalar) &&
         !hasTruncatingRounding(scalar))
       return failure();
