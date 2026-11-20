@@ -38,8 +38,11 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassRegistry.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
+
+#include <limits>
 
 #define DEBUG_TYPE "tile-cube-vector-loop"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
@@ -934,6 +937,17 @@ private:
   bool canFitBranchInBuffer(ArrayRef<CubeBranch> branches,
                             int64_t targetTripCount, bool hasTileCubeAttr);
 
+  /// Compute the minimum feasible trip count directly from the L0C/L1
+  /// budgets instead of probing trip counts one by one. Returns std::nullopt
+  /// when usage cannot be judged statically (dynamic shapes or missing spec
+  /// entries). A return value of INT64_MAX means no trip count fits.
+  std::optional<int64_t>
+  computeMinTripCount(hivm::detail::DimensionAnalyzer &analyzer,
+                      ArrayRef<CubeBranch> branches);
+  std::optional<int64_t>
+  computeVectorMinTripCount(hivm::detail::DimensionAnalyzer &analyzer,
+                            Operation *loop);
+
   /// Check if L0C-resident accumulation requires skipping tiling.
   bool hasL0CAccumulation(ArrayRef<CubeBranch> allBranches,
                           int64_t targetTripCount, bool hasTileCubeAttr);
@@ -947,6 +961,51 @@ private:
   /// Device spec
   hacc::HACCTargetDeviceSpecInterface spec{};
 };
+
+/// Result of adaptive trip selection, shared by cube and vector loops.
+struct AdaptiveTripSelection {
+  bool skip = false;
+  bool failed = false;
+  int64_t tripCount = 1;
+};
+
+/// Apply the shared adaptive-selection semantics. `computeRequired` returns the
+/// minimum feasible trip count (nullopt when usage cannot be judged statically,
+/// INT64_MAX when no trip count fits). No per-candidate search is performed.
+template <typename LoopType, typename ComputeFn>
+AdaptiveTripSelection selectAdaptiveTrip(LoopType loop, int64_t requested,
+                                         int64_t maxTripCount,
+                                         ComputeFn computeRequired) {
+  AdaptiveTripSelection result;
+  auto required = computeRequired();
+  if (!required.has_value()) {
+    // Cannot judge statically: keep the requested trip count (legacy behavior)
+    // instead of turning this into a hard error.
+    LDBG("Adaptive tiling: usage cannot be judged, keeping the requested "
+         "trip count");
+    result.tripCount = requested;
+    result.skip = (requested == 1);
+    return result;
+  }
+  if (required.value() > maxTripCount) {
+    loop.emitError() << "adaptive tiling failed: required trip count "
+                     << required.value() << " exceeds the configured limit "
+                     << maxTripCount;
+    result.failed = true;
+    return result;
+  }
+  if (required.value() == 1) {
+    LDBG("Adaptive tiling: no tiling needed at trip count 1");
+    result.skip = true;
+    result.tripCount = 1;
+    return result;
+  }
+  if (required.value() != requested)
+    loop.emitRemark() << "adaptive tiling selected trip count "
+                      << required.value() << " (requested " << requested << ")";
+  result.tripCount = required.value();
+  return result;
+}
 
 /// Generate tiling params for vector ops based on shape, dimension, and the
 /// target trip count.
@@ -1211,8 +1270,27 @@ LogicalResult TileCubeVectorLoopPass::collectVectorLoopInfo(OpType vectorLoop) {
     return success();
   }
 
-  if (targetTripCount == 1)
+  if (targetTripCount == 1 && !this->adaptiveTileMixLoop)
     return success();
+
+  hivm::detail::DimensionAnalyzer analyzer(vectorLoop);
+  if (failed(analyzer.initialize()))
+    return vectorLoop->emitOpError("Failed to analyze vector loop");
+
+  // Compute vector ops' tiling first
+  analyzer.computeTilingDim();
+
+  if (this->adaptiveTileMixLoop) {
+    auto selection = selectAdaptiveTrip(
+        vectorLoop, targetTripCount, this->tileMixMaxLoop, [&]() {
+          return computeVectorMinTripCount(analyzer, vectorLoop.getOperation());
+        });
+    if (selection.failed)
+      return failure();
+    if (selection.skip)
+      return success();
+    targetTripCount = selection.tripCount;
+  }
 
   // Validate only when the trip count is actually consumed, so that loops
   // skipped above are not rejected because of an unused option.
@@ -1221,13 +1299,6 @@ LogicalResult TileCubeVectorLoopPass::collectVectorLoopInfo(OpType vectorLoop) {
     return failure();
 
   VectorLoopInfo info(loopsToTile.size(), targetTripCount);
-
-  hivm::detail::DimensionAnalyzer analyzer(vectorLoop);
-  if (failed(analyzer.initialize()))
-    return vectorLoop->emitOpError("Failed to analyze vector loop");
-
-  // Compute vector ops' tiling first
-  analyzer.computeTilingDim();
   auto ubAlignSize = hacc::utils::getIntegerSpecValue(
       this->spec.getSpecForIdentifierEnum(hacc::DeviceSpec::UB_ALIGN_SIZE));
 
@@ -1427,6 +1498,21 @@ std::optional<TilingParams> TileCubeVectorLoopPass::calculateGroupTiling(
   return params;
 }
 
+// Query a device spec entry in bits. Returns std::nullopt when the entry is
+// absent so that callers stay compatible with partial target specs (e.g.
+// older lit tests that only declare L0C_SIZE).
+static std::optional<int64_t>
+querySpecSizeBits(hacc::HACCTargetDeviceSpecInterface spec,
+                  hacc::DeviceSpec id) {
+  mlir::DataLayoutEntryInterface entry = spec.getSpecForIdentifierEnum(id);
+  if (!entry)
+    return std::nullopt;
+  auto attr = dyn_cast<IntegerAttr>(entry.getValue());
+  if (!attr || !attr.getType().isInteger(32))
+    return std::nullopt;
+  return attr.getInt();
+}
+
 // Check whether the fixpipe destination data for all branches can fit
 // entirely within the L0C buffer.  For a single branch the individual size
 // is compared; for multiple branches the total size is summed.
@@ -1469,6 +1555,183 @@ bool TileCubeVectorLoopPass::canFitBranchInBuffer(ArrayRef<CubeBranch> branches,
     return true;
   }
   return false;
+}
+
+// Compute the minimum feasible trip count directly from the L0C/L1 budgets.
+// The buffer usage of every branch is split into a part that scales with the
+// group's tiling axis and a fixed part (e.g. weight loads outside the axis).
+// required = ceil(scalable / (capacity - fixed)) for each class, so no
+// per-candidate probing is needed. Returns std::nullopt when usage cannot be
+// judged statically (dynamic shapes or a missing L0C_SIZE entry); INT64_MAX
+// when no trip count fits.
+std::optional<int64_t> TileCubeVectorLoopPass::computeMinTripCount(
+    hivm::detail::DimensionAnalyzer &analyzer, ArrayRef<CubeBranch> branches) {
+  if (branches.empty())
+    return int64_t{1};
+  auto l0cCap = querySpecSizeBits(this->spec, hacc::DeviceSpec::L0C_SIZE);
+  if (!l0cCap.has_value())
+    return std::nullopt;
+  auto l1Cap = querySpecSizeBits(this->spec, hacc::DeviceSpec::L1_SIZE);
+
+  const int64_t groupAxis =
+      analyzer.getGlobalTilingAxisId(branches.front().getFixpipe().getSrc());
+
+  struct Usage {
+    int64_t scalable = 0;
+    int64_t fixed = 0;
+  };
+  Usage l0c, l1;
+  SmallPtrSet<Operation *, 8> countedLoads;
+
+  auto addValue = [&](Type type, Value axisValue, Usage &usage,
+                      int64_t factor) -> bool {
+    auto shapedType = dyn_cast<ShapedType>(type);
+    if (!shapedType || !shapedType.hasStaticShape())
+      return false;
+    auto bits = mlir::utils::getStaticTotalSizeInBits(
+        shapedType.getShape(), shapedType.getElementType());
+    if (!bits.has_value())
+      return false;
+    const bool scalable =
+        axisValue && groupAxis != -1 &&
+        analyzer.getGlobalTilingAxisId(axisValue) == groupAxis;
+    if (scalable)
+      usage.scalable += bits.value() * factor;
+    else
+      usage.fixed += bits.value() * factor;
+    return true;
+  };
+
+  for (const CubeBranch &branch : branches) {
+    auto dstType = branch.getFixpipe().getDstOperandType();
+    // fixpipe dst is always on the group tiling axis by construction.
+    if (!addValue(dstType, branch.getFixpipe().getSrc(), l0c, 1))
+      return std::nullopt;
+    if (hivm::getOptionalHIVMAddressSpace(dstType) == AddressSpace::L1) {
+      if (!addValue(dstType, branch.getFixpipe().getSrc(), l1, 1))
+        return std::nullopt;
+    }
+    auto countLoad = [&](Operation *op) -> bool {
+      auto loadOp = dyn_cast<hivm::LoadOp>(op);
+      if (!loadOp || !countedLoads.insert(op).second)
+        return true;
+      Value dst = loadOp.getResult(0);
+      int64_t factor = 1;
+      if (auto mb =
+              loadOp->getAttrOfType<IntegerAttr>(hivm::MultiBufferAttr::name))
+        factor = std::max<int64_t>(1, mb.getInt());
+      return addValue(dst.getType(), dst, l1, factor);
+    };
+    for (Operation *op : branch.getProducers()) {
+      if (!countLoad(op))
+        return std::nullopt;
+    }
+    if (auto mmad = branch.getMmad()) {
+      for (Value operand : {mmad.getA(), mmad.getB()}) {
+        if (Operation *defOp = operand.getDefiningOp()) {
+          if (!countLoad(defOp))
+            return std::nullopt;
+        }
+      }
+    }
+  }
+
+  auto requiredFor = [](const Usage &usage,
+                        std::optional<int64_t> cap) -> int64_t {
+    if (!cap)
+      return 1; // no capacity information for this class: unconstrained
+    if (usage.fixed > cap.value())
+      return std::numeric_limits<int64_t>::max();
+    const int64_t available = cap.value() - usage.fixed;
+    if (usage.scalable == 0)
+      return 1;
+    if (available <= 0)
+      return std::numeric_limits<int64_t>::max();
+    return std::max<int64_t>(1,
+                             llvm::divideCeilSigned(usage.scalable, available));
+  };
+
+  const int64_t l0cRequired = requiredFor(l0c, l0cCap);
+  const int64_t l1Required = requiredFor(l1, l1Cap);
+  return std::max(l0cRequired, l1Required);
+}
+
+// Compute the minimum trip count needed for the vector loop to fit UB.
+// Counts allocation sites (tensor.empty / memref.alloc), DPS in-place
+// initializers, load destinations and store sources, once per SSA value.
+// Returns std::nullopt when usage cannot be judged statically (dynamic shapes
+// or a missing UB_SIZE entry); INT64_MAX when no trip count fits.
+std::optional<int64_t> TileCubeVectorLoopPass::computeVectorMinTripCount(
+    hivm::detail::DimensionAnalyzer &analyzer, Operation *loop) {
+  if (!loop)
+    return std::nullopt;
+  auto ubCap = querySpecSizeBits(this->spec, hacc::DeviceSpec::UB_SIZE);
+  if (!ubCap.has_value())
+    return std::nullopt;
+
+  int64_t groupAxis = -1;
+  loop->walk([&](hivm::StoreOp storeOp) {
+    if (groupAxis == -1)
+      groupAxis = analyzer.getGlobalTilingAxisId(storeOp.getSrc());
+  });
+
+  int64_t scalableBits = 0;
+  int64_t fixedBits = 0;
+  DenseSet<Value> seen;
+  bool indeterminate = false;
+  auto addValue = [&](Value value) {
+    if (!seen.insert(value).second)
+      return;
+    auto shapedType = dyn_cast<ShapedType>(value.getType());
+    if (!shapedType || !shapedType.hasStaticShape()) {
+      indeterminate = true;
+      return;
+    }
+    auto bits = mlir::utils::getStaticTotalSizeInBits(
+        shapedType.getShape(), shapedType.getElementType());
+    if (!bits.has_value()) {
+      indeterminate = true;
+      return;
+    }
+    if (groupAxis != -1 && analyzer.getGlobalTilingAxisId(value) == groupAxis)
+      scalableBits += bits.value();
+    else
+      fixedBits += bits.value();
+  };
+
+  loop->walk([&](Operation *op) {
+    if (isa<arith::ConstantOp>(op))
+      return;
+    // Views and constants do not allocate UB storage.
+    if (isa<tensor::EmptyOp, memref::AllocOp>(op)) {
+      for (Value result : op->getResults())
+        addValue(result);
+      return;
+    }
+    if (auto loadOp = dyn_cast<hivm::LoadOp>(op)) {
+      addValue(loadOp.getResult(0));
+      return;
+    }
+    if (auto storeOp = dyn_cast<hivm::StoreOp>(op)) {
+      addValue(storeOp.getSrc());
+      return;
+    }
+    if (auto dpsOp = dyn_cast<DestinationStyleOpInterface>(op)) {
+      for (Value init : dpsOp.getDpsInits())
+        addValue(init);
+    }
+  });
+
+  if (indeterminate)
+    return std::nullopt;
+  if (fixedBits > ubCap.value())
+    return std::numeric_limits<int64_t>::max();
+  const int64_t available = ubCap.value() - fixedBits;
+  if (scalableBits == 0)
+    return int64_t{1};
+  if (available <= 0)
+    return std::numeric_limits<int64_t>::max();
+  return std::max<int64_t>(1, llvm::divideCeilSigned(scalableBits, available));
 }
 
 // Check whether the cube loop has L0C-resident MmadL1 accumulation, which
@@ -1584,7 +1847,7 @@ LogicalResult TileCubeVectorLoopPass::collectCubeLoopInfo(OpType cubeLoop) {
     return success();
   }
 
-  if (targetTripCount == 1)
+  if (targetTripCount == 1 && (!this->adaptiveTileMixLoop || hasTileCubeAttr))
     return success();
 
   hivm::detail::DimensionAnalyzer analyzer(cubeLoop.getOperation());
@@ -1606,7 +1869,19 @@ LogicalResult TileCubeVectorLoopPass::collectCubeLoopInfo(OpType cubeLoop) {
     return success();
   }
 
-  if (canFitBranchInBuffer(allBranches, targetTripCount, hasTileCubeAttr)) {
+  if (this->adaptiveTileMixLoop && !hasTileCubeAttr) {
+    // Compute the minimum feasible trip count directly (largest tile that
+    // fits), instead of probing candidate trip counts one by one.
+    auto selection = selectAdaptiveTrip(
+        cubeLoop, targetTripCount, this->tileMixMaxLoop,
+        [&]() { return computeMinTripCount(analyzer, allBranches); });
+    if (selection.failed)
+      return failure();
+    if (selection.skip)
+      return success();
+    targetTripCount = selection.tripCount;
+  } else if (canFitBranchInBuffer(allBranches, targetTripCount,
+                                  hasTileCubeAttr)) {
     LDBG("No need to tile because sum of branches can fit on L0C");
     return success();
   }
@@ -1724,15 +1999,10 @@ TileCubeVectorLoopPass::applyTransformation(ModuleOp topLevelModule,
 
 void TileCubeVectorLoopPass::runOnOperation() {
   ModuleOp topLevelModule = getOperation();
-  std::optional<hacc::HACCTargetDeviceSpecInterface> maybeSpecInterface =
-      hacc::utils::getNPUTargetSpec(topLevelModule);
-  if (!maybeSpecInterface.has_value()) {
-    signalPassFailure();
-    return;
-  }
-  this->spec = maybeSpecInterface.value();
 
-  // Return early if cv-pipelining is not enabled.
+  // Return early when no loop is marked for CV subtiling. This gate depends
+  // only on hivm.loop_core_type, so it is checked before fetching the target
+  // spec or lifting loads.
   bool hasPipelinedLoops = false;
   topLevelModule->walk([&hasPipelinedLoops](Operation *op) {
     if (isa<scf::ForOp, scope::ScopeOp>(op) &&
@@ -1744,6 +2014,14 @@ void TileCubeVectorLoopPass::runOnOperation() {
   });
   if (!hasPipelinedLoops)
     return;
+
+  std::optional<hacc::HACCTargetDeviceSpecInterface> maybeSpecInterface =
+      hacc::utils::getNPUTargetSpec(topLevelModule);
+  if (!maybeSpecInterface.has_value()) {
+    signalPassFailure();
+    return;
+  }
+  this->spec = maybeSpecInterface.value();
 
   // Preprocessing step: lift copy from memref dialect to tensor dialect
   // because tiling is so much easier in tensor-land.

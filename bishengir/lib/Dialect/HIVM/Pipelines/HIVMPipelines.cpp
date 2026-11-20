@@ -286,10 +286,13 @@ static void hivmPreBufferizationOptimizationPipeline(
   }
 
   if (hivmPipelineOptions.tileMixCubeLoop != 1 ||
-      hivmPipelineOptions.tileMixVectorLoop != 1) {
+      hivmPipelineOptions.tileMixVectorLoop != 1 ||
+      hivmPipelineOptions.adaptiveTileMixLoop) {
     pm.addPass(createTileCubeVectorLoopPass(
         TileCubeVectorLoopOptions{hivmPipelineOptions.tileMixVectorLoop,
-                                  hivmPipelineOptions.tileMixCubeLoop}));
+                                  hivmPipelineOptions.tileMixCubeLoop,
+                                  hivmPipelineOptions.adaptiveTileMixLoop,
+                                  hivmPipelineOptions.tileMixMaxLoop}));
   }
 
   if (!hivmPipelineOptions.disableAutoCVWorkSpaceManage) {

@@ -141,6 +141,7 @@ public:
         &enableHIVMAutoStorageAlign,
         &enableBinRelocation,
         &enableCodeMotion,
+        &adaptiveTileMixLoop,
 #if (!BISHENGIR_PUBLISH)
         &enableCpuTraceIntrinsic,
         &enableLIRCompile,
@@ -168,6 +169,7 @@ public:
         &setWorkspaceMultibuffer,
         &tileMixVectorLoop,
         &tileMixCubeLoop,
+        &tileMixMaxLoop,
     };
 
     SmallVector<Pass::Option<int> *> sharedWithHIVMCompileInt = {
