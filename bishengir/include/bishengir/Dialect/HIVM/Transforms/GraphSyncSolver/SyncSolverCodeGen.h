@@ -98,9 +98,6 @@ private:
       std::map<std::pair<Block *, llvm::SmallVector<int64_t>>, Value>>
       bufferSelectedMem;
 
-  llvm::DenseMap<Value, std::map<llvm::SmallVector<int64_t>, Value>>
-      explicitBufferSelectedMem;
-
   // Per-MMAD L1 op arguments collected during sync codegen insertion.
   llvm::MapVector<Operation *, MmadL1SyncArgs> mmadl1SyncArgsMap;
 
@@ -111,7 +108,6 @@ private:
   llvm::DenseMap<LoopLikeOpInterface, Value> loopDBCondMap;
 
   CustomMacroSyncCodegenState customMacroCodegen;
-  BufferPoolSync bufferPoolSync;
 
 public:
   CodeGenerator(const SyncSolverOptions &options) : options(options) {}
@@ -125,8 +121,6 @@ public:
     auto [syncBefore, syncAfter] = solver->getBeforeAfterSyncMaps();
     syncMapBefore = std::move(syncBefore);
     syncMapAfter = std::move(syncAfter);
-    bufferPoolSync = std::move(solver->bufferPoolSync);
-    bufferPoolSync.clearEventIdNodes();
     funcOp = solver->funcOp;
     funcIr = std::move(solver->funcIr);
     syncIr = std::move(solver->syncIr);
@@ -194,8 +188,6 @@ private:
   /// null when the set keeps the loop counter.
   Block *getMultiBufferIdAnchor(LoopLikeOpInterface loop, Block *candidate,
                                 llvm::ArrayRef<int64_t> ids);
-
-  Value getPoolSlotEventId(IRRewriter &rewriter, SetWaitOp *syncOp);
 
   Value getMultiBufferSelectOp(IRRewriter &rewriter, SetWaitOp *syncOp);
 
