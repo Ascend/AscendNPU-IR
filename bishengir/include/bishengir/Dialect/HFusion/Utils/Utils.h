@@ -336,6 +336,17 @@ bool isSupportedTreeReductionCandidate(Operation *op);
 /// This is intentionally stricter than the reshape-based tree-reduction
 /// predicate: the register lowering consumes one canonical rank-2 RA input.
 bool isRegisterTreeReductionCandidate(Operation *op);
+/// Trace the RA tree-reduce's DPS input through the view ops whose results
+/// alias their source's buffer (extract_slice/cast/expand_shape/collapse_shape)
+/// down to the value that owns the memory the tree would write in place.
+Value getTreeReduceInputRoot(linalg::LinalgOp reduceOp);
+/// True when every user visible in the current function of the reduce's input
+/// root belongs to the reduce's own consumption chain (view ops feeding the
+/// reduce, or the reduce itself).  Completeness depends on the caller: with
+/// the kernel still unoutlined the view is the whole world, after outlining
+/// the caller's uses are invisible and the check must be combined with the
+/// VFFusion attestation (kTreeInputReusableAttr).
+bool isTreeReduceInputChainExclusive(linalg::LinalgOp reduceOp);
 /// Select the direct register-tree strategy using a scope-level code-size
 /// budget.  The budget prevents large groups of reductions from being
 /// unrolled independently when the regular fused reduction is cheaper.
@@ -361,6 +372,12 @@ inline constexpr llvm::StringLiteral kRegularTreeReductionScopeAttr =
     "hfusion.regular_tree_reduction_scope";
 inline constexpr llvm::StringLiteral kLegacyTreeReductionScopeAttr =
     "hfusion.legacy_tree_reduction_scope";
+/// Attested by VFFusion before it outlines the kernel: no consumer outside the
+/// reduce's own view chain observes the reduce's input memory.  AutoVectorizeV2
+/// honors this attestation for function-argument inputs, whose caller-side
+/// users are invisible from inside the outlined function.
+inline constexpr llvm::StringLiteral kTreeInputReusableAttr =
+    "hfusion.tree_input_reusable";
 
 bool isSimtOps(Operation *op);
 

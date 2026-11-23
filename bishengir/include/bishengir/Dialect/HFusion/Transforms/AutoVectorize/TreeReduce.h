@@ -96,8 +96,8 @@ scf::ForOp emitCarryLoop(RewriterBase &rewriter, Location loc, Value lb,
 /// tree is emitted in place of the reduce op, inside the enclosing loops.
 /// Fails when the payload shape does not match what the plan layer emits.
 LogicalResult emitTreeReduceRA(RewriterBase &rewriter,
-                               linalg::LinalgOp reduceOp,
-                               unsigned vectorLength);
+                               linalg::LinalgOp reduceOp, unsigned vectorLength,
+                               bool inPlace);
 
 } // namespace hfusion
 } // namespace mlir

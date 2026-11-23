@@ -366,7 +366,8 @@ def TreeReduceRAOp : Op<Transform_Dialect, "structured.tree_reduce_ra",
   }];
 
   let arguments = (ins TransformHandleTypeInterface:$target,
-                       I64Attr:$vector_length);
+                       I64Attr:$vector_length,
+                       DefaultValuedAttr<BoolAttr, "false">:$in_place);
 
   let assemblyFormat = [{
     $target

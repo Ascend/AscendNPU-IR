@@ -63,7 +63,7 @@ module {
 // OUTLINE: hivm.vector_function
 // OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x256xf32>, tensor<16x256xf32>) {
 // OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<1x256xf32>, tensor<1x256xf32>) {
-// OUTLINE: vector.transfer_read {{.*}} tensor<128x64xf32>, vector<64xf32>
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x128x64xf32>, vector<64xf32>
 // OUTLINE: arith.addf {{.*}} vector<64xf32>
 module {
   func.func @two_ra_trees_one_vf(%arg0: tensor<16x128x256xf32>,
@@ -360,5 +360,147 @@ module attributes {hfusion.regular_tree_reduction_scope} {
         linalg.yield %s : f32
       } -> tensor<32xf32>
     return %reduced : tensor<32xf32>
+  }
+}
+
+// -----
+
+// In-place attestation (A): the input root is an argument of a private,
+// non-entry function.  Inside the function the caller's uses are invisible,
+// but VFFusion attested — before outlining, when every consumer of the
+// input's memory was visible — that none exists; the attestation travels on
+// the reduce op (hfusion.tree_input_reusable) and the plan emits the
+// in-place tree.
+// TRANSFORM-LABEL: func.func private @attested_arg_input_fused_0
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64 {in_place = true}
+// CHECK-LABEL: func.func private @attested_arg_input_fused_0
+// CHECK-NOT: linalg.reduce
+// CHECK-NOT: tensor.empty
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hfusion.regular_tree_reduction_scope, hfusion.tree_reduction_selection_frozen, ssbuffer.insertionOptimization} {
+  func.func private @attested_arg_input_fused_0(%arg0: tensor<128x128xf32>, %arg1: tensor<128xf32>) -> tensor<128xf32> attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
+    %cst = arith.constant 0.000000e+00 : f32
+    %0 = linalg.fill ins(%cst : f32) outs(%arg1 : tensor<128xf32>) -> tensor<128xf32>
+    %reduced = linalg.reduce ins(%arg0 : tensor<128x128xf32>) outs(%0 : tensor<128xf32>) dimensions = [0]  {hfusion.regular_tree_reduction_selected, hfusion.tree_input_reusable}
+      (%in: f32, %init: f32) {
+        %1 = arith.addf %in, %init : f32
+        linalg.yield %1 : f32
+      }
+    return %reduced : tensor<128xf32>
+  }
+}
+
+// -----
+
+// Unattested argument root (B): same shape as (A) without the attestation.
+// The caller's uses are invisible from inside the outlined function, so
+// without VFFusion's word the tree keeps the buffered route: the flag stays
+// at its default and the working tensor is materialized.
+// TRANSFORM-LABEL: func.func private @unattested_arg_input_fused_0
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM-NOT: {{in_place}}
+// CHECK-LABEL: func.func private @unattested_arg_input_fused_0
+// CHECK-NOT: linalg.reduce
+// CHECK: tensor.empty
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hfusion.regular_tree_reduction_scope, hfusion.tree_reduction_selection_frozen, ssbuffer.insertionOptimization} {
+  func.func private @unattested_arg_input_fused_0(%arg0: tensor<128x128xf32>, %arg1: tensor<128xf32>) -> tensor<128xf32> attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
+    %cst = arith.constant 0.000000e+00 : f32
+    %0 = linalg.fill ins(%cst : f32) outs(%arg1 : tensor<128xf32>) -> tensor<128xf32>
+    %reduced = linalg.reduce ins(%arg0 : tensor<128x128xf32>) outs(%0 : tensor<128xf32>) dimensions = [0]  {hfusion.regular_tree_reduction_selected}
+      (%in: f32, %init: f32) {
+        %1 = arith.addf %in, %init : f32
+        linalg.yield %1 : f32
+      }
+    return %reduced : tensor<128xf32>
+  }
+}
+
+// -----
+
+// Entry-kernel argument root (C): host-visible input, never reusable — the
+// attestation is rejected even when present, because VFFusion never issues
+// one for argument roots and a hand-written one must not open the door.
+// TRANSFORM-LABEL: func.func @entry_arg_input
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM-NOT: {{in_place}}
+// CHECK-LABEL: func.func @entry_arg_input
+// CHECK-NOT: linalg.reduce
+// CHECK: tensor.empty
+module {
+  func.func @entry_arg_input(%arg0: tensor<128x128xf32>) -> tensor<128xf32>
+      attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %zero = arith.constant 0.0 : f32
+    %empty = tensor.empty() : tensor<128xf32>
+    %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<128xf32>)
+        -> tensor<128xf32>
+    %reduced = linalg.reduce ins(%arg0 : tensor<128x128xf32>)
+        outs(%init : tensor<128xf32>) dimensions = [0]  {hfusion.regular_tree_reduction_selected, hfusion.tree_input_reusable}
+      (%in: f32, %acc: f32) {
+        %sum = arith.addf %in, %acc : f32
+        linalg.yield %sum : f32
+      }
+    return %reduced : tensor<128xf32>
+  }
+}
+
+// -----
+
+// Shared op-produced input (D): two reduces consume the same elementwise
+// result inside one function — the user walk sees the sibling reduce outside
+// its own chain and keeps both trees buffered, attestation or not.
+// TRANSFORM-LABEL: func.func private @shared_input_two_reduces_fused_0
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM-NOT: {{in_place}}
+// CHECK-LABEL: func.func private @shared_input_two_reduces_fused_0
+// CHECK-NOT: linalg.reduce
+// CHECK: tensor.empty
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hfusion.regular_tree_reduction_scope, hfusion.tree_reduction_selection_frozen, ssbuffer.insertionOptimization} {
+  func.func private @shared_input_two_reduces_fused_0(%arg0: tensor<128x128xf32>, %arg1: tensor<128x128xf32>, %arg2: tensor<128xf32>, %arg3: tensor<128xf32>) -> (tensor<128xf32>, tensor<128xf32>) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
+    %cst = arith.constant 0.000000e+00 : f32
+    %t = linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%arg0, %arg0 : tensor<128x128xf32>, tensor<128x128xf32>) outs(%arg1 : tensor<128x128xf32>) -> tensor<128x128xf32>
+    %f0 = linalg.fill ins(%cst : f32) outs(%arg2 : tensor<128xf32>) -> tensor<128xf32>
+    %f1 = linalg.fill ins(%cst : f32) outs(%arg3 : tensor<128xf32>) -> tensor<128xf32>
+    %reduced = linalg.reduce ins(%t : tensor<128x128xf32>) outs(%f0 : tensor<128xf32>) dimensions = [0]  {hfusion.regular_tree_reduction_selected, hfusion.tree_input_reusable}
+      (%in: f32, %init: f32) {
+        %0 = arith.addf %in, %init : f32
+        linalg.yield %0 : f32
+      }
+    %reduced_0 = linalg.reduce ins(%t : tensor<128x128xf32>) outs(%f1 : tensor<128xf32>) dimensions = [0]  {hfusion.regular_tree_reduction_selected, hfusion.tree_input_reusable}
+      (%in: f32, %init: f32) {
+        %0 = arith.addf %in, %init : f32
+        linalg.yield %0 : f32
+      }
+    return %reduced, %reduced_0 : tensor<128xf32>, tensor<128xf32>
+  }
+}
+
+// -----
+
+// Narrow (f16) attested argument root (E): the in-place decision alone would
+// accept this candidate (exclusive chain + VFFusion attestation), but the
+// in-place route folds f32 partials back into the input rows, which a narrow
+// row cannot hold -- so a narrow candidate keeps the buffered route (a
+// private f32 working tensor).  The accumulator side still reads f16, merges
+// in f32 and truncates on write.
+// TRANSFORM-LABEL: func.func private @attested_f16_arg_input_fused_0
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM-NOT: {{in_place}}
+// CHECK-LABEL: func.func private @attested_f16_arg_input_fused_0
+// CHECK-NOT: linalg.reduce
+// CHECK: tensor.empty
+module {
+  func.func private @attested_f16_arg_input_fused_0(%arg0: tensor<32x64xf16>, %arg1: tensor<64xf16>) -> tensor<64xf16> attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
+    %cst = arith.constant 0.000000e+00 : f16
+    %0 = linalg.fill ins(%cst : f16) outs(%arg1 : tensor<64xf16>) -> tensor<64xf16>
+    %reduced = linalg.reduce ins(%arg0 : tensor<32x64xf16>) outs(%0 : tensor<64xf16>) dimensions = [0]  {hfusion.regular_tree_reduction_selected, hfusion.tree_input_reusable}
+      (%in: f16, %init: f16) {
+        %1 = arith.addf %in, %init : f16
+        linalg.yield %1 : f16
+      }
+    return %reduced : tensor<64xf16>
   }
 }

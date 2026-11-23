@@ -1947,6 +1947,51 @@ bool hfusion::isRegisterTreeReductionCandidate(Operation *op) {
   return inputMap.isIdentity();
 }
 
+Value hfusion::getTreeReduceInputRoot(linalg::LinalgOp reduceOp) {
+  Value root = reduceOp.getDpsInputOperand(0)->get();
+  // Mirror the whitelist used by the user walk in
+  // isTreeReduceInputChainExclusive: results of these view ops alias their
+  // source's buffer, so the trace must strip them all.  Anything else
+  // (elementwise, select, ...) materializes a fresh tensor and ends the chain.
+  while (Operation *def = root.getDefiningOp()) {
+    if (auto slice = dyn_cast<tensor::ExtractSliceOp>(def)) {
+      root = slice.getSource();
+    } else if (auto cast = dyn_cast<tensor::CastOp>(def)) {
+      root = cast.getSource();
+    } else if (auto expand = dyn_cast<tensor::ExpandShapeOp>(def)) {
+      root = expand.getSrc();
+    } else if (auto collapse = dyn_cast<tensor::CollapseShapeOp>(def)) {
+      root = collapse.getSrc();
+    } else {
+      break;
+    }
+  }
+  return root;
+}
+
+bool hfusion::isTreeReduceInputChainExclusive(linalg::LinalgOp reduceOp) {
+  Value root = getTreeReduceInputRoot(reduceOp);
+  SmallVector<Value> worklist{root};
+  DenseSet<Operation *> visited;
+  while (!worklist.empty()) {
+    Value val = worklist.pop_back_val();
+    for (Operation *user : val.getUsers()) {
+      if (user == reduceOp.getOperation() || !visited.insert(user).second)
+        continue;
+      if (isa<tensor::ExtractSliceOp, tensor::CastOp, tensor::ExpandShapeOp,
+              tensor::CollapseShapeOp>(user)) {
+        for (Value res : user->getResults())
+          worklist.push_back(res);
+        continue;
+      }
+      // A user outside this reduction's own view chain would either observe
+      // the in-place writes or be corrupted by them: keep the buffered form.
+      return false;
+    }
+  }
+  return true;
+}
+
 static int64_t getRegisterTreeReductionCost(Operation *op,
                                             unsigned &candidateCount,
                                             unsigned &totalReductionCount,

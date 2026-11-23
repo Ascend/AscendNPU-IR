@@ -18,10 +18,12 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/TreeReduce.h"
 
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/STLExtras.h"
@@ -133,7 +135,7 @@ scf::ForOp hfusion::emitCarryLoop(RewriterBase &rewriter, Location loc,
 // tree.
 LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
                                         linalg::LinalgOp reduceOp,
-                                        unsigned vectorLength) {
+                                        unsigned vectorLength, bool inPlace) {
   Location loc = reduceOp.getLoc();
   Value input = reduceOp.getDpsInputs()[0];
   Value acc = reduceOp.getDpsInits()[0];
@@ -186,7 +188,133 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
   // vectorLength arrives in input elements (the plan's column chunk width);
   // no element-size division here.
   const int64_t VL = vectorLength;
+  // The in-place route folds f32 partials back into the input rows, so it
+  // needs those rows to hold f32 values.  The plan already restricts the
+  // flag to f32 inputs; ignore a request made against a narrow (f16/bf16)
+  // input instead of emitting f32 transfers on a narrow tensor, and keep the
+  // buffered route (same sums, separate working tensor).
+  if (inPlace && inElemTy != computeTy)
+    inPlace = false;
   RAFoldPlan fold = computeRAFoldPlan(R);
+
+  bool stagesMaterialized = false;
+  auto inputSlice = input.getDefiningOp<tensor::ExtractSliceOp>();
+  auto columnLoop = dyn_cast<scf::ForOp>(reduceOp->getParentOp());
+  if (inPlace && fold.needsWorkingTensor && inputSlice && columnLoop &&
+      inputSlice->getParentOp() == columnLoop && inElemTy == computeTy) {
+    SmallVector<OpFoldResult> offsets = inputSlice.getMixedOffsets();
+    bool canSeparate =
+        offsets.back().dyn_cast<Value>() == columnLoop.getInductionVar();
+    auto isDefinedOutsideColumns = [&](Value value) {
+      Operation *parent = value.getParentBlock()->getParentOp();
+      return parent != columnLoop && !columnLoop->isAncestor(parent);
+    };
+    for (unsigned d = 0; d + 1 < rank; ++d) {
+      if (auto offset = offsets[d].dyn_cast<Value>())
+        canSeparate &= isDefinedOutsideColumns(offset);
+    }
+    Value source = inputSlice.getSource();
+    canSeparate &= isDefinedOutsideColumns(source);
+    if (canSeparate) {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPoint(columnLoop);
+      Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
+      Value one = rewriter.create<arith::ConstantIndexOp>(loc, 1);
+      auto wrapper = emitCarryLoop(rewriter, loc, zero, one, one,
+                                   columnLoop.getInitArgs());
+      wrapper->setAttr("hfusion.ra_stage_wrapper", rewriter.getUnitAttr());
+      for (auto [oldResult, newResult] :
+           llvm::zip(columnLoop.getResults(), wrapper.getResults()))
+        oldResult.replaceAllUsesWith(newResult);
+      columnLoop.getInitArgsMutable().assign(wrapper.getRegionIterArgs());
+      SmallVector<StringAttr> labels;
+      for (NamedAttribute attr : columnLoop->getAttrs()) {
+        if (attr.getName().getValue().starts_with("outlined-loop-target")) {
+          wrapper->setAttr(attr.getName(), attr.getValue());
+          labels.push_back(attr.getName());
+        }
+      }
+      for (StringAttr label : labels)
+        columnLoop->removeAttr(label);
+      columnLoop->moveBefore(wrapper.getBody()->getTerminator());
+      setYield(rewriter, wrapper, columnLoop.getResults());
+      rewriter.setInsertionPoint(columnLoop);
+      Value pad = rewriter.create<arith::ConstantOp>(
+          loc, rewriter.getZeroAttr(computeTy));
+      auto vectorTy = VectorType::get({VL}, computeTy);
+      auto predicateTy = VectorType::get({VL}, rewriter.getI1Type());
+      SmallVector<Value> baseOffsets;
+      for (OpFoldResult offset : ArrayRef<OpFoldResult>(offsets).drop_back())
+        baseOffsets.push_back(
+            getValueOrCreateConstantIndexOp(rewriter, loc, offset));
+      Value working = source;
+      auto emitStage = [&](int64_t rows, int64_t stride, bool tail) {
+        auto columns = emitCarryLoop(rewriter, loc, columnLoop.getLowerBound(),
+                                     columnLoop.getUpperBound(),
+                                     columnLoop.getStep(), ValueRange{working});
+        {
+          OpBuilder::InsertionGuard columnGuard(rewriter);
+          rewriter.setInsertionPointToStart(columns.getBody());
+          Value col = columns.getInductionVar();
+          AffineExpr column = rewriter.getAffineDimExpr(0);
+          AffineExpr upper = rewriter.getAffineSymbolExpr(0);
+          auto extentMap = AffineMap::get(
+              1, 1, {rewriter.getAffineConstantExpr(VL), upper - column},
+              rewriter.getContext());
+          Value valid = rewriter.create<affine::AffineMinOp>(
+              loc, extentMap, ValueRange{col, columnLoop.getUpperBound()});
+          Value mask =
+              rewriter.create<vector::CreateMaskOp>(loc, predicateTy, valid);
+          Value limit = rewriter.create<arith::ConstantIndexOp>(loc, rows);
+          auto rowLoop =
+              emitCarryLoop(rewriter, loc, zero, limit, one,
+                            ValueRange{columns.getRegionIterArgs()[0]});
+          {
+            OpBuilder::InsertionGuard rowGuard(rewriter);
+            rewriter.setInsertionPointToStart(rowLoop.getBody());
+            Value row = rowLoop.getInductionVar();
+            Value buffer = rowLoop.getRegionIterArgs()[0];
+            auto rowOffsets = [&](Value index) {
+              SmallVector<Value> result = baseOffsets;
+              result[reductionDim] = rewriter.create<arith::AddIOp>(
+                  loc, result[reductionDim], index);
+              result.push_back(col);
+              return result;
+            };
+            SmallVector<Value> leaves;
+            for (int64_t k = 0; k < (tail ? 2 : 16); ++k) {
+              Value index = row;
+              if (k) {
+                Value delta =
+                    rewriter.create<arith::ConstantIndexOp>(loc, k * stride);
+                index = rewriter.create<arith::AddIOp>(loc, row, delta);
+              }
+              Value leaf =
+                  emitMaskedRead(rewriter, loc, buffer, rowOffsets(index),
+                                 vectorTy, pad, mask);
+              leaves.push_back(leaf);
+            }
+            Value sum = buildStridedPairAddTree(rewriter, loc, leaves);
+            Value next = emitMaskedWrite(rewriter, loc, sum, buffer,
+                                         rowOffsets(row), mask);
+            setYield(rewriter, rowLoop, next);
+          }
+          setYield(rewriter, columns, rowLoop.getResult(0));
+        }
+        working = columns.getResult(0);
+      };
+      if (fold.tailR)
+        emitStage(fold.tailR, fold.mainR, true);
+      int64_t current = fold.mainR;
+      for (int64_t stage = 0; stage < fold.mainTimes; ++stage) {
+        current /= 16;
+        emitStage(current, current, false);
+      }
+      rewriter.modifyOpInPlace(
+          inputSlice, [&] { inputSlice.getSourceMutable().assign(working); });
+      stagesMaterialized = true;
+    }
+  }
 
   rewriter.setInsertionPoint(reduceOp);
 
@@ -242,18 +370,37 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
                           vecTy, computeZero, mask);
   };
 
-  // Folding into the sliced operands is never legal (they are views of the
-  // loop-carried tensors), so the tree always stages into a private tensor.
-  Value working;
-  if (fold.needsWorkingTensor)
+  Value working = inPlace ? input : Value{};
+  if (!inPlace && fold.needsWorkingTensor) {
+    int64_t workingRows = fold.tailR > 0 ? fold.mainR : fold.mainR / 16;
     working = rewriter.create<tensor::EmptyOp>(
-        loc, ArrayRef<int64_t>{fold.mainR, VL}, computeTy);
+        loc, ArrayRef<int64_t>{workingRows, VL}, computeTy);
+  }
 
-  // Stage 0a: fold the tail rows [mainR, R) into the head one row at a
-  // time.  Every target row is below tailR < mainR and every source row is
-  // at least mainR, so nothing live is overwritten.  The private working
-  // tensor starts out empty and reads the untouched input instead.
-  if (fold.tailR > 0) {
+  // Row reads of the reused input buffer (the in-place route only, whose
+  // rows are f32 like the tree's vectors by construction).
+  auto readReusableRow = [&](Value tensor, Value row) -> Value {
+    return emitMaskedRead(rewriter, loc, tensor, inputOffsets(row), vecTy,
+                          computeZero, mask);
+  };
+  auto readFirstStageRow = [&](Value row) -> Value {
+    if (fold.tailR == 0)
+      return readInputRow(row);
+    Value isFolded = rewriter.create<arith::CmpIOp>(
+        loc, arith::CmpIPredicate::slt, row, constIdx(fold.tailR));
+    auto select =
+        rewriter.create<scf::IfOp>(loc, TypeRange{vecTy}, isFolded, true);
+    {
+      OpBuilder::InsertionGuard g(rewriter);
+      rewriter.setInsertionPointToStart(&select.getThenRegion().front());
+      rewriter.create<scf::YieldOp>(loc, readWorkingRow(working, row));
+      rewriter.setInsertionPointToStart(&select.getElseRegion().front());
+      rewriter.create<scf::YieldOp>(loc, readInputRow(row));
+    }
+    return select.getResult(0);
+  };
+
+  if (fold.tailR > 0 && !stagesMaterialized) {
     scf::ForOp tailLoop = emitCarryLoop(rewriter, loc, c0, constIdx(fold.tailR),
                                         c1, ValueRange{working});
     {
@@ -265,33 +412,19 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
       Value tail = readInputRow(
           rewriter.create<arith::AddIOp>(loc, row, constIdx(fold.mainR)));
       Value sum = rewriter.create<arith::AddFOp>(loc, head, tail);
-      setYield(rewriter, tailLoop, writeWorkingRow(buf, row, sum));
+      if (inPlace)
+        setYield(
+            rewriter, tailLoop,
+            emitMaskedWrite(rewriter, loc, sum, buf, inputOffsets(row), mask));
+      else
+        setYield(rewriter, tailLoop, writeWorkingRow(buf, row, sum));
     }
     working = tailLoop.getResult(0);
   }
 
-  // Stage 0b: the tree reads every row in [0, mainR), but only [0, tailR)
-  // was folded into the private tensor.  Forward the rest from the input.
-  if (fold.mainTimes > 0 && fold.tailR < fold.mainR) {
-    scf::ForOp forwardLoop =
-        emitCarryLoop(rewriter, loc, constIdx(fold.tailR), constIdx(fold.mainR),
-                      c1, ValueRange{working});
-    {
-      OpBuilder::InsertionGuard g(rewriter);
-      rewriter.setInsertionPointToStart(forwardLoop.getBody());
-      Value buf = forwardLoop.getRegionIterArgs()[0];
-      Value row = forwardLoop.getInductionVar();
-      setYield(rewriter, forwardLoop,
-               writeWorkingRow(buf, row, readInputRow(row)));
-    }
-    working = forwardLoop.getResult(0);
-  }
-
-  // The radix-16 stages: each one folds 16 strided rows into one.  Both
-  // the row stride (r + k * nextR) and the pairing inside the tree are
-  // part of the association order.
   int64_t currentR = fold.mainR;
-  for (int64_t stage = 0; stage < fold.mainTimes; ++stage) {
+  for (int64_t stage = 0; !stagesMaterialized && stage < fold.mainTimes;
+       ++stage) {
     int64_t nextR = currentR / 16;
     scf::ForOp foldLoop = emitCarryLoop(rewriter, loc, c0, constIdx(nextR), c1,
                                         ValueRange{working});
@@ -306,20 +439,29 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
             k == 0
                 ? row
                 : rewriter.create<arith::AddIOp>(loc, row, constIdx(k * nextR));
-        leaves.push_back(readWorkingRow(buf, src));
+        leaves.push_back(inPlace      ? readReusableRow(buf, src)
+                         : stage == 0 ? readFirstStageRow(src)
+                                      : readWorkingRow(buf, src));
       }
       Value tree = buildStridedPairAddTree(rewriter, loc, leaves);
-      setYield(rewriter, foldLoop, writeWorkingRow(buf, row, tree));
+      if (inPlace)
+        setYield(
+            rewriter, foldLoop,
+            emitMaskedWrite(rewriter, loc, tree, buf, inputOffsets(row), mask));
+      else
+        setYield(rewriter, foldLoop, writeWorkingRow(buf, row, tree));
     }
     working = foldLoop.getResult(0);
     currentR = nextR;
   }
 
-  // The surviving rows all live in registers for the last tree.
   SmallVector<Value> leaves;
   for (int64_t leaf = 0; leaf < fold.numLeaves; ++leaf) {
     Value leafRow = constIdx(leaf);
-    if (fold.needsWorkingTensor && (fold.mainTimes > 0 || leaf < fold.tailR))
+    if (inPlace)
+      leaves.push_back(readReusableRow(working, leafRow));
+    else if (fold.needsWorkingTensor &&
+             (fold.mainTimes > 0 || leaf < fold.tailR))
       leaves.push_back(readWorkingRow(working, leafRow));
     else
       leaves.push_back(readInputRow(leafRow));

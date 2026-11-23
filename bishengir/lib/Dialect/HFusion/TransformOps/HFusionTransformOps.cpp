@@ -611,11 +611,23 @@ transform::TreeReduceRAOp::apply(TransformRewriter &rewriter,
                                  TransformState &state) {
   for (Operation *target : state.getPayloadOps(getTarget())) {
     auto reduceOp = dyn_cast<linalg::LinalgOp>(target);
-    if (!reduceOp || failed(hfusion::emitTreeReduceRA(rewriter, reduceOp,
-                                                      getVectorLength()))) {
+    // The staged in-place path wraps the reduce's parent (column) loop and
+    // marks the new loop so the handle can be redirected below.  The parent
+    // must be captured before emitTreeReduceRA, which replaces (erases) the
+    // target; a hand-written sequence may present a target without that
+    // structure, so the wrapper step is null-guarded instead of dereferencing.
+    Operation *columnLoop = target->getParentOp();
+    if (!reduceOp || failed(hfusion::emitTreeReduceRA(
+                         rewriter, reduceOp, getVectorLength(), getInPlace())))
       return ::mlir::emitDefiniteFailure(
           target, "tree_reduce_ra target is not an RA reduction with the "
                   "expected tiled shape");
+    Operation *wrapper = columnLoop ? columnLoop->getParentOp() : nullptr;
+    if (wrapper && wrapper->hasAttr("hfusion.ra_stage_wrapper")) {
+      wrapper->removeAttr("hfusion.ra_stage_wrapper");
+      if (failed(rewriter.notifyPayloadOperationReplaced(columnLoop, wrapper)))
+        return ::mlir::emitDefiniteFailure(
+            wrapper, "failed to update RA column loop handle");
     }
   }
   return DiagnosedSilenceableFailure::success();

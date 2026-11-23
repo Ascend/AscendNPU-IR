@@ -24,11 +24,10 @@
 // CHECK-LABEL: func.func @parallel_tree_reduction_siblings_outlined_vf_1
 // CHECK: %[[PAR_C64:[0-9A-Za-z_]+]] = arith.constant 64 : index
 // CHECK: scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
-// CHECK: scf.for {{.*}} to %{{[0-9A-Za-z_]+}} step %{{[0-9A-Za-z_]+}} iter_args({{.*}}) -> (tensor<16x64xf32>, tensor<16x64xf32>) {
-// CHECK: scf.yield {{.*}} : tensor<16x64xf32>, tensor<16x64xf32>
-// CHECK: scf.for {{.*}} to %{{[0-9A-Za-z_]+}} step %{{[0-9A-Za-z_]+}} iter_args({{.*}}) -> (tensor<16x64xf32>, tensor<16x64xf32>) {
-// CHECK-COUNT-4: arith.addf {{.*}} : vector<64xf32>
-// CHECK: scf.yield {{.*}} : tensor<16x64xf32>, tensor<16x64xf32>
+// CHECK: scf.for {{.*}} to %{{[0-9A-Za-z_]+}} step %{{[0-9A-Za-z_]+}} iter_args({{.*}}) -> (tensor<1x64xf32>, tensor<1x64xf32>) {
+// CHECK-COUNT-30: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<1x64xf32>, tensor<1x64xf32>
+// CHECK-COUNT-2: arith.addf {{.*}} : vector<64xf32>
 // CHECK: scf.yield {{.*}} : tensor<64xf32>, tensor<64xf32>
 // CHECK: return {{.*}} : tensor<64xf32>, tensor<64xf32>
 
