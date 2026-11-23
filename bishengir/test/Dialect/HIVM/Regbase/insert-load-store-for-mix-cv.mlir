@@ -2507,3 +2507,64 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_c
     return
   }
 }
+
+// -----
+
+// An L0C result whose rank changes before a vector consumer must leave L0C
+// first. Propagating the L0C marker through tensor.expand_shape would hand a
+// reshaped accumulator to data-layout inference.
+// CHECK-LABEL: func.func @fixpipe_before_expand_shape_of_l0c(
+// CHECK: %[[MMAD:.*]] = hivm.hir.batchMmadL1
+// CHECK: %[[UB:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"} : tensor<4x32x32xf32>
+// CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[MMAD]] : tensor<4x32x32xf32>) outs(%[[UB]] : tensor<4x32x32xf32>) -> tensor<4x32x32xf32>
+// CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[FIX]] {{\[}}[0, 1], [2], [3]] output_shape [2, 2, 32, 32] : tensor<4x32x32xf32> into tensor<2x2x32x32xf32>
+// CHECK: hivm.hir.vadd ins(%[[EXPANDED]], %[[EXPANDED]]
+// CHECK-NOT: hivm.hir.fixpipe {{.*}} tensor<2x2x32x32xf32>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @fixpipe_before_expand_shape_of_l0c(
+    %a: tensor<4x32x32xbf16>, %b: tensor<4x32x32xbf16>)
+    -> tensor<2x2x32x32xf32>
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  %true = arith.constant true
+  %c32 = arith.constant 32 : index
+  %out = tensor.empty() : tensor<4x32x32xf32>
+  %mm = hivm.hir.batchMmadL1
+    ins(%a, %b, %true, %c32, %c32, %c32
+        : tensor<4x32x32xbf16>, tensor<4x32x32xbf16>, i1, index, index, index)
+    outs(%out : tensor<4x32x32xf32>) -> tensor<4x32x32xf32>
+  %expanded = tensor.expand_shape %mm [[0, 1], [2], [3]] output_shape [2, 2, 32, 32]
+    : tensor<4x32x32xf32> into tensor<2x2x32x32xf32>
+  %buf = tensor.empty() : tensor<2x2x32x32xf32>
+  %added = hivm.hir.vadd
+    ins(%expanded, %expanded : tensor<2x2x32x32xf32>, tensor<2x2x32x32xf32>)
+    outs(%buf : tensor<2x2x32x32xf32>) -> tensor<2x2x32x32xf32>
+  return %added : tensor<2x2x32x32xf32>
+}
+}
+
+// -----
+
+// A UB value still propagates through tensor.expand_shape, so two vector ops
+// on either side of the reshape stay in UB.
+// CHECK-LABEL: func.func @propagate_ub_through_expand_shape(
+// CHECK: %[[EXP:.*]] = hivm.hir.vexp
+// CHECK-NOT: {"hivm.inserted-store"}
+// CHECK-NOT: {"hivm.inserted-fixpipe"}
+// CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[EXP]]
+// CHECK: hivm.hir.vadd ins(%[[EXPANDED]], %[[EXPANDED]]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @propagate_ub_through_expand_shape(
+    %in: tensor<4x32x32xf32>) -> tensor<2x2x32x32xf32>
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  %buf = tensor.empty() : tensor<4x32x32xf32>
+  %exp = hivm.hir.vexp ins(%in : tensor<4x32x32xf32>)
+      outs(%buf : tensor<4x32x32xf32>) -> tensor<4x32x32xf32>
+  %expanded = tensor.expand_shape %exp [[0, 1], [2], [3]] output_shape [2, 2, 32, 32]
+    : tensor<4x32x32xf32> into tensor<2x2x32x32xf32>
+  %buf2 = tensor.empty() : tensor<2x2x32x32xf32>
+  %added = hivm.hir.vadd
+    ins(%expanded, %expanded : tensor<2x2x32x32xf32>, tensor<2x2x32x32xf32>)
+    outs(%buf2 : tensor<2x2x32x32xf32>) -> tensor<2x2x32x32xf32>
+  return %added : tensor<2x2x32x32xf32>
+}
+}

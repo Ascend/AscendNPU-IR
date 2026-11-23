@@ -297,6 +297,17 @@ PropagateDownPattern::matchAndRewrite(UnrealizedConversionCastOp propagateOp,
                                                         rewriter);
                   return success();
                 })
+            .Case<tensor::ExpandShapeOp>(
+                [&](tensor::ExpandShapeOp expandShapeOp) {
+                  // dimension changes will affect data layout inferrence
+                  if (step == PropagationStep::L0C)
+                    return failure();
+                  PropagatorUtil::createPropagatorsUp(expandShapeOp,
+                                                      propagateOp, rewriter);
+                  PropagatorUtil::createPropagatorsDown(expandShapeOp,
+                                                        propagateOp, rewriter);
+                  return success();
+                })
             .Default([&](Operation *op) {
               PropagatorUtil::createPropagatorsUp(op, propagateOp, rewriter);
               PropagatorUtil::createPropagatorsDown(op, propagateOp, rewriter);
