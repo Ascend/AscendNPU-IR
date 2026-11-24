@@ -48,6 +48,7 @@
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
 #include "bishengir/Conversion/TritonAscendGPUToLLVM/TritonAscendGPUToLLVM.h"
 #include "bishengir/Conversion/VectorToHIVMAVE/VectorToHIVMAVE.h"
+#include "bishengir/Conversion/WaitPrevTaskToHIVM/WaitPrevTaskToHIVM.h"
 #include "mlir/Pass/Pass.h"
 
 #if BISHENGIR_ENABLE_TORCH_CONVERSIONS

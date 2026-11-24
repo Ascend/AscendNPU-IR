@@ -67,6 +67,17 @@ bool AddressSpaceAttr::isLinearMapping() const {
   llvm::report_fatal_error("AddressSpaceAttr does not support linear mapping");
 }
 
+//===----------------------------------------------------------------------===//
+// WaitPrevTaskOp
+//===----------------------------------------------------------------------===//
+
+PIPE WaitPrevTaskOp::getPipe() {
+  auto cst = getPipeId().getDefiningOp<arith::ConstantOp>();
+  if (!cst)
+    return PIPE::PIPE_UNASSIGNED;
+  return static_cast<PIPE>(cast<IntegerAttr>(cst.getValue()).getInt());
+}
+
 int64_t AddressSpaceAttr::getRelativeIndex() const {
   llvm::report_fatal_error("AddressSpaceAttr does not support relative index");
 }

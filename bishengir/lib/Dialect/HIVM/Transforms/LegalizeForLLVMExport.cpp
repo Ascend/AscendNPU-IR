@@ -52,6 +52,18 @@ using GetCoreIdLowering =
 
 using SetCondLowering = OneToOneConvertToLLVMPattern<SetCondOp, SetCondInstrOp>;
 
+using GetNextTaskLowering =
+    OneToOneConvertToLLVMPattern<GetNextTaskOp, GetNextTaskInstrOp>;
+
+using WaitPrevTaskLowering =
+    OneToOneConvertToLLVMPattern<WaitPrevTaskOp, WaitPrevTaskInstrOp>;
+
+using GetCondTaskIdLowering =
+    OneToOneConvertToLLVMPattern<GetCondTaskIdOp, GetCondTaskIdInstrOp>;
+
+using SetCondTaskIdLowering =
+    OneToOneConvertToLLVMPattern<SetCondTaskIdOp, SetCondTaskIdInstrOp>;
+
 template <typename Op> LogicalResult convertToImmInstrOp(Op convertOp) {
   if (convertOp.getStaticEventId().has_value()) {
     return success();
@@ -691,6 +703,8 @@ void mlir::populateHIVMLegalizeForLLVMExportPatterns(
   patterns.add<GetBlockIdxLowering, GetBlockNumLowering,
                GetSubBlockIdxLowering, GetSubBlockNumLowering,
                GetCoreIdLowering, SetCondLowering,
+               GetNextTaskLowering, WaitPrevTaskLowering,
+               GetCondTaskIdLowering, SetCondTaskIdLowering,
                HIVMSetFlagOpLowering,
                HIVMWaitFlagOpLowering,
                HIVMPipeBarrierOpLowering,
@@ -726,6 +740,10 @@ void mlir::configureHIVMLegalizeForExportTarget(LLVMConversionTarget &target) {
   target.addLegalOp<GetSubBlockNumInstrOp>();
   target.addLegalOp<GetCoreIdInstrOp>();
   target.addLegalOp<SetCondInstrOp>();
+  target.addLegalOp<GetNextTaskInstrOp>();
+  target.addLegalOp<WaitPrevTaskInstrOp>();
+  target.addLegalOp<GetCondTaskIdInstrOp>();
+  target.addLegalOp<SetCondTaskIdInstrOp>();
   target.addLegalOp<SetFlagImmInstrOp>();
   target.addLegalOp<WaitFlagImmInstrOp>();
   target.addLegalOp<SetFlagRegInstrOp>();
