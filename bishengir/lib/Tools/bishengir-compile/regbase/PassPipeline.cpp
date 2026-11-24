@@ -207,6 +207,9 @@ void buildAffinityPipeline(OpPassManager &pm,
   // spaces for all memref values.
   pm.addPass(hivm::createInferHIVMMemScopePass());
 
+  // Plan the physical L1/L0 allocations after scope inlining and GM inference.
+  pm.nest<func::FuncOp>().addPass(hivm::createMaterializeL12L0LayoutPass());
+
   pm.nest<func::FuncOp>().addPass(hivm::createMarkTightlyCoupledBufferPass());
 
   PlanMemoryOptions planMemoryOptions;
