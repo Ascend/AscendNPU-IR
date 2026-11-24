@@ -66,6 +66,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   BindWorkSpaceArg.cpp
   BufferizableOpInterfaceImpl.cpp
   CloneTensorEmpty.cpp
+  CloneZeroVbrc.cpp
   ComposeCollapseExpand.cpp
   ComposeMemRefViews.cpp
   ConstantizeBufferSize.cpp

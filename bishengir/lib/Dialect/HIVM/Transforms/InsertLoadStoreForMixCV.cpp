@@ -2014,6 +2014,12 @@ LogicalResult mlir::hivm::substituteInsertLoadStoreForMixCV(Operation *op,
   auto func = dyn_cast<func::FuncOp>(op);
   if (!func)
     return success();
+  // Pure AIV skips the mix boundary copies. Still split shared zero vbrcs,
+  // then stamp VECTOR the way the mix pass would have.
+  PassManager pm(func.getContext(), func.getOperationName());
+  pm.addPass(createCloneZeroVbrcPass());
+  if (failed(pm.run(func)))
+    return failure();
   setForcedOperationsCoreType(func, TCoreType::VECTOR);
   return success();
 }

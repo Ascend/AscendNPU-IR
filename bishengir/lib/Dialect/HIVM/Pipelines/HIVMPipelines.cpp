@@ -144,6 +144,7 @@ static void hivmAutoInsertLdStForMixCVPipeline(
   if (!hivmPipelineOptions.enableTritonKernelCompile)
     options.enableLegacy = true;
   pm.nest<func::FuncOp>().addPass(createMarkMatmulRowCollapsesPass());
+  pm.nest<func::FuncOp>().addPass(createCloneZeroVbrcPass());
   if (options.enableLegacy) {
     pm.nest<func::FuncOp>().addPass(
         mlir::hivm::createInsertLoadStoreForMixCVPass(options));

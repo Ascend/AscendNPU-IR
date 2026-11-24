@@ -155,6 +155,7 @@ static void hivmAutoInsertLdStForMixCVPipeline(
       hivmPipelineOptions.disableTightCoupledBuffer;
   options.enableInsertConvertLayoutInsertion =
       enableInsertConvertLayoutInsertion;
+  pm.nest<func::FuncOp>().addPass(createCloneZeroVbrcPass());
   pm.nest<func::FuncOp>().addPass(
       mlir::hivm::createInsertLoadStoreForMixCVPass(options));
 }

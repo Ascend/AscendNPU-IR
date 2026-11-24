@@ -298,6 +298,17 @@ def CloneTensorEmpty : HIVMPass<"hivm-clone-tensor-empty", "func::FuncOp"> {
   let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
 }
 
+def CloneZeroVbrc : HIVMPass<"hivm-clone-zero-vbrc", "func::FuncOp"> {
+  let summary = "Give each use of a scalar-zero vbrc its own vbrc";
+  let description = [{
+    A scalar-zero hivm.hir.vbrc is pure. Cloning it per use keeps each user's
+    address space off the other users. One shared result would otherwise be
+    marked for every consumer.
+  }];
+  let constructor = "mlir::hivm::createCloneZeroVbrcPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
+}
+
 def InferHIVMDataLayout : HIVMPass<"hivm-infer-data-layout", "func::FuncOp"> {
   let summary = "Infer data layout for HIVM Ops";
   let constructor = "mlir::hivm::createInferHIVMDataLayoutPass()";

@@ -327,6 +327,9 @@ createTileBatchMMIntoLoopPass(const TileBatchMMIntoLoopOptions &options = {});
 // Create a pass to lift zero rank
 std::unique_ptr<Pass> createLiftZeroRankPass();
 
+// Give each use of a scalar-zero vbrc its own vbrc.
+std::unique_ptr<Pass> createCloneZeroVbrcPass();
+
 // Create a pass to insert load/store op for mix cv function.
 std::unique_ptr<Pass> createInsertLoadStoreForMixCVPass(
     const InsertLoadStoreForMixCVOptions &options = {});
