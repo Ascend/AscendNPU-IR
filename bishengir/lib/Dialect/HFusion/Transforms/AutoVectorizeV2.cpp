@@ -162,95 +162,6 @@ static bool inputExclusiveForTreeReduce(linalg::LinalgOp reduceOp) {
   return reduceOp->hasAttr(hfusion::kTreeInputReusableAttr);
 }
 
-static bool isTreeReduceRACandidate(Operation *op) {
-  auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
-  if (!linalgOp) {
-    return false;
-  }
-  if (!hfusion::isSupportedTreeReductionCandidate(op)) {
-    return false;
-  }
-  if (linalgOp.getNumDpsInputs() != 1 || linalgOp.getNumDpsInits() != 1) {
-    return false;
-  }
-
-  auto inputTy = dyn_cast<RankedTensorType>(
-      linalgOp.getDpsInputOperand(0)->get().getType());
-  auto initTy = dyn_cast<RankedTensorType>(
-      linalgOp.getDpsInitOperand(0)->get().getType());
-  if (!inputTy || !initTy || !inputTy.hasStaticShape() ||
-      !initTy.hasStaticShape()) {
-    return false;
-  }
-  if (inputTy.getRank() < 2 || initTy.getRank() + 1 != inputTy.getRank()) {
-    return false;
-  }
-
-  // f16/bf16 join f32 as RA candidate element types.  Input and
-  // accumulator may differ (the high-precision flow runs narrow inputs into
-  // an f32 accumulator); the tree upcasts narrow rows to f32
-  // compute and writes the accumulator's own element type back.  fp8 stays
-  // rejected pending a semantics decision.
-  auto isUpcastableFloat = [](Type t) {
-    return t.isF32() || isa<Float16Type>(t) || isa<BFloat16Type>(t);
-  };
-  if (!isUpcastableFloat(inputTy.getElementType()) ||
-      !isUpcastableFloat(initTy.getElementType())) {
-    return false;
-  }
-
-  SmallVector<unsigned> reductionDims;
-  linalgOp.getReductionDims(reductionDims);
-  if (reductionDims.size() != 1) {
-    return false;
-  }
-  unsigned reductionDim = reductionDims.front();
-
-  // Only a true RA shape: the reduction axis is not innermost and at least
-  // one axis after it is non-degenerate.  A trailing run of unit dims makes
-  // the reduction effectively innermost and belongs to the AR path.
-  // getStaticLoopRanges returns by value, so this has to own the storage.
-  SmallVector<int64_t> ranges = linalgOp.getStaticLoopRanges();
-  if (reductionDim + 1 >= ranges.size()) {
-    return false;
-  }
-  int64_t inner = 1;
-  for (size_t d = reductionDim + 1; d < ranges.size(); ++d)
-    inner *= ranges[d];
-  if (inner <= 1) {
-    return false;
-  }
-
-  // A computed payload (an extf chain, a fused multiply) would have to be
-  // replayed per leaf; only the plain reduction is handled here.
-  SmallVector<Operation *, 1> combinerOps;
-  Value reducedValue =
-      matchReduction(linalgOp.getRegionOutputArgs(), /*redPos=*/0, combinerOps);
-  if (!reducedValue || combinerOps.size() != 1 ||
-      linalgOp.getRegionInputArgs().size() != 1) {
-    return false;
-  }
-
-  // The payload must be the plain region input, or a single extf of
-  // it: the high-precision accumulation upcasts inside the reduce body
-  // (extf(narrow in) + f32 acc), which the tree reproduces by reading the
-  // input rows and upcasting with identical semantics.  Anything else is a
-  // computed payload the tree cannot replay.
-  Value inputValue = linalgOp.getRegionInputArgs().front();
-  if (reducedValue != inputValue) {
-    auto extf = dyn_cast_or_null<arith::ExtFOp>(reducedValue.getDefiningOp());
-    if (!extf || extf.getIn() != inputValue) {
-      return false;
-    }
-  }
-
-  if (!linalgOp.getMatchingIndexingMap(linalgOp.getDpsInputOperand(0))
-           .isIdentity()) {
-    return false;
-  }
-  return true;
-}
-
 /// Tree reduction first tiles only its parallel dimensions and returns that
 /// loop nest for sibling fusion.  A regular elementwise sibling normally tiles
 /// in iteration-space order instead.  Keep such siblings in one fused node
@@ -1269,7 +1180,7 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
   SmallVector<unsigned> reductionDims;
   linalgOp.getReductionDims(reductionDims);
   unsigned reductionDim = reductionDims.front();
-  unsigned numLoops = linalgOp.getNumLoops();
+  int64_t numLoops = info.numLoops;
   auto inputTy =
       cast<RankedTensorType>(linalgOp.getDpsInputOperand(0)->get().getType());
   // The column chunk is sized in f32-equivalent elements (64 lanes =
@@ -1288,8 +1199,8 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
   // multi-trip loop; narrower ones stay inside the op.
   SmallVector<int64_t> outerSizes(numLoops, 0);
   bool hasOuterLoop = false;
-  for (unsigned d = 0; d + 1 < numLoops; ++d) {
-    if (d == reductionDim || inputTy.getDimSize(d) <= info.tileSize[d])
+  for (int64_t d = 0; d + 1 < numLoops; ++d) {
+    if (d == reductionDim || info.shape[d] <= info.tileSize[d])
       continue;
     // The tree reads every tiled batch dimension at offset 0, so a tiled
     // dimension must keep exactly one row in the slice; a multi-row tile
@@ -1344,8 +1255,9 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
     llvm::interleaveComma(outerSizes, osO);
     llvm::interleaveComma(innerSizes, osI);
     llvm::dbgs() << "[tree-reduce-ra] plan outerTile=[" << osO.str()
-                 << "] colTile=[" << osI.str() << "] colLoopTrips="
-                 << (inputTy.getDimSize(numLoops - 1) + VL - 1) / VL << "\n";
+                 << "] colTile=[" << osI.str()
+                 << "] colLoopTrips=" << (info.shape.back() + VL - 1) / VL
+                 << "\n";
   });
 
   // In-place vs buffered: the tree may write its fold results back into the
@@ -1389,23 +1301,19 @@ void AutoVectorizeV2::tileAndFuseSiblingForLeafNodes(
       FusableOpInfo &leafNodeInfo = ctx.getInfo(leafNode);
       Value leafNodeHandle =
           getOpTransformHandle(leafNodeInfo.label, builder, seqOp);
-      if (hfusion::shouldUseTileReductionUsingForV2(leafNode)) {
+      if (leafNodeInfo.tilingRoute == TilingRoute::ParallelReduction) {
         tiledLoopHandles.push_back(tileReductionOp(
             builder, seqOp, leafNode, leafNodeHandle, leafNodeInfo.tileSize,
             leafNodeInfo.label, otherVectorizableOps));
-      } else if (treeReduce &&
-                 hfusion::shouldUseRegisterTreeReduction(leafNode)) {
+      } else if (leafNodeInfo.tilingRoute == TilingRoute::RegisterTree) {
         tiledLoopHandles.push_back(tileReductionOpRegisterTree(
             builder, seqOp, leafNodeHandle, leafNodeInfo.tileSize,
             leafNodeInfo.tileInterchange));
-      } else if (treeReduce && hfusion::shouldUseTreeReduction(leafNode)) {
+      } else if (leafNodeInfo.tilingRoute == TilingRoute::SplitTree) {
         tiledLoopHandles.push_back(tileReductionOpTreeReduce(
             builder, seqOp, leafNode, leafNodeHandle, leafNodeInfo.tileSize,
             leafNodeInfo.label, otherVectorizableOps));
-      } else if (treeReduce && isTreeReduceRACandidate(leafNode)) {
-        // Gated by the same tree-reduce switch as the legacy lanes above, so
-        // mode=off / --enable-tree-reduce=false disables this route too; the
-        // legacy lanes claim their shapes first, this lane takes the rest.
+      } else if (leafNodeInfo.tilingRoute == TilingRoute::RA) {
         tiledLoopHandles.push_back(emitTreeReduceRAPlan(
             builder, seqOp, leafNode, leafNodeHandle, leafNodeInfo, ctx));
       } else {
@@ -1481,19 +1389,18 @@ void AutoVectorizeV2::fuseProducersIntoConsumers(
               containingLoopHandle);
       Value fusedOp = fuseIntoOp.getFusedOp();
       Value newContainingLoopHandle = fuseIntoOp.getNewContainingOp();
-      if (hfusion::shouldUseTileReductionUsingForV2(producer)) {
+      if (producerInfo.tilingRoute == TilingRoute::ParallelReduction) {
         tileReductionOp(builder, seqOp, producer, fusedOp,
                         producerInfo.tileSize, producerInfo.label,
                         otherVectorizableOps);
-      } else if (treeReduce &&
-                 hfusion::shouldUseRegisterTreeReduction(producer)) {
+      } else if (producerInfo.tilingRoute == TilingRoute::RegisterTree) {
         tileReductionOpRegisterTree(builder, seqOp, fusedOp,
                                     producerInfo.tileSize);
-      } else if (treeReduce && hfusion::shouldUseTreeReduction(producer)) {
+      } else if (producerInfo.tilingRoute == TilingRoute::SplitTree) {
         tileReductionOpTreeReduce(builder, seqOp, producer, fusedOp,
                                   producerInfo.tileSize, producerInfo.label,
                                   otherVectorizableOps);
-      } else if (treeReduce && isTreeReduceRACandidate(producer)) {
+      } else if (producerInfo.tilingRoute == TilingRoute::RA) {
         // Every RA candidate (leaf or producer) takes the materialization
         // route of the AV2 tree-reduce.  The producer is already fused into
         // the containing loop, so its tree-reduce loops nest inside the
@@ -1650,7 +1557,7 @@ void AutoVectorizeV2::applyCleanUp(OpBuilder &builder,
 transform::SequenceOp AutoVectorizeV2::buildTransformSequence(
     func::FuncOp func, RetriedOptions &retryCtx, OpBuilder &builder) {
   analysis::VFStackInfoBuilder vfStack{retryCtx.enableVFStackLimit};
-  PlanContext ctx(retryCtx, vfStack, enableScopeWrapping);
+  PlanContext ctx(retryCtx, vfStack, treeReduce, enableScopeWrapping);
   ctx.initFusableOpInfoFrom(func);
   SmallVector<std::pair<std::string, SmallVector<int64_t>>>
       otherVectorizableOps;
