@@ -23,6 +23,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/BubbleUpExtractSlice/BufferizationBubbleUp.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
+#include "bishengir/Dialect/HIVM/Utils/HIVMAliasAnalysis.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
@@ -580,6 +581,7 @@ LogicalResult pruneTightlyCoupledBufferToTilingDimAfterAivBubbleUp(
 bool areLoadAndStoreSameAddress(ArrayRef<func::FuncOp> aivFunctions,
                                 bool checkRegbaseHazards) {
   return llvm::any_of(aivFunctions, [&](func::FuncOp aivFunc) {
+    utils::HIVMAliasAnalysis aliasAnalysis(aivFunc);
     llvm::SmallDenseMap<BlockArgument, SmallVector<memref::ReinterpretCastOp>,
                         16>
         loads;
@@ -607,17 +609,12 @@ bool areLoadAndStoreSameAddress(ArrayRef<func::FuncOp> aivFunctions,
               return WalkResult::interrupt();
 
             if (llvm::any_of(it->second, [&](memref::ReinterpretCastOp src) {
-                  // Equal starting addresses with different view geometry
-                  // can select incompatible producer/consumer partitions.
-                  // Identical views retain the existing regbase behavior.
-                  return isEqualConstantIntOrValueArray(
-                             src.getMixedOffsets(), dst.getMixedOffsets()) &&
-                         (!isEqualConstantIntOrValueArray(
-                              src.getMixedSizes(), dst.getMixedSizes()) ||
-                          !isEqualConstantIntOrValueArray(
-                              src.getMixedStrides(), dst.getMixedStrides()));
+                  // A shifted view may overlap the peer sub-block's partition.
+                  return !src.isSameAs(dst, isEqualConstantIntOrValue) &&
+                         !aliasAnalysis.alias(src, dst).isNo();
                 }))
-              return WalkResult::interrupt();
+              op->setAttr(kSyncAfterTiledGMStore,
+                          UnitAttr::get(op.getContext()));
           }
           return WalkResult::advance();
         })

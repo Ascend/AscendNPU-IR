@@ -87,9 +87,11 @@ bool hasBatchMatmulLoopInAicFuncs(ArrayRef<func::FuncOp> aicFunctions);
 bool hasImplicitTransposeWithLastAxisInAiv(
     ArrayRef<func::FuncOp> aivFunctions);
 
-// On regbase, only guard load/store pairs whose reinterpret casts have
-// the same source and offset but different sizes or strides. Otherwise retain
-// the conservative shared-source check used on membase.
+inline constexpr llvm::StringLiteral kSyncAfterTiledGMStore =
+    "hivm.sync_after_tiled_gm_store";
+
+// Guard load/store pairs sharing a reinterpret-cast source. Regbase permits
+// identical views and views proven disjoint.
 bool areLoadAndStoreSameAddress(ArrayRef<func::FuncOp> aivFunctions,
                                 bool checkRegbaseHazards = false);
 
