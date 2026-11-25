@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
-#include "NddmaTranspose.h"
+#include "SinkTranspose.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
 #include "bishengir/Config/bishengir-config.h"
@@ -633,7 +633,7 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
   if (config.getEnableTritonKernelCompile() &&
       config.getEnableHfusionCompile() &&
       hacc::utils::isAscend950(config.getTarget()))
-    addNddmaTransposePass(pm);
+    addSinkTransposePass(pm);
   if (config.getUsePipelineVersion() == 2) {
     buildV2HIRPipeline(pm, config);
     return;
@@ -757,6 +757,6 @@ protected:
 } // namespace bishengir
 
 void bishengir::regbase::registerBiShengIRCompilePass() {
-  registerNddmaTransposePass();
+  registerSinkTransposePass();
   PassRegistration<bishengir::regbase::BiShengIRCompilePass>();
 }

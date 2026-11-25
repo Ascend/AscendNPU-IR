@@ -1,4 +1,7 @@
-// RUN: bishengir-opt %s --pass-pipeline='builtin.module(func.func(sink-nddma-transpose))' | FileCheck %s
+// RUN: bishengir-compile --force-explicit-load-transpose=true --help | FileCheck %s --check-prefix=CLI
+// RUN: bishengir-opt %s --pass-pipeline='builtin.module(func.func(sink-transpose))' | FileCheck %s
+
+// CLI: --force-explicit-load-transpose
 
 // A non-self-inverse permutation; the inserted axes of %v are reordered.
 // CHECK-LABEL: func.func @rank_four
@@ -12,8 +15,8 @@
 // CHECK: return %[[T]]
 func.func @rank_four(%a: tensor<2x3x5x7xi32>, %b: tensor<2x3x5x7xi32>, %v: tensor<2x7xi32>, %w: tensor<2x3xi32>) -> tensor<5x2x7x3xi32> {
   %e = tensor.empty() : tensor<5x2x7x3xi32>
-  %ta = linalg.transpose ins(%a : tensor<2x3x5x7xi32>) outs(%e : tensor<5x2x7x3xi32>) permutation = [2, 0, 3, 1] {hfusion.nddma_transpose}
-  %tb = linalg.transpose ins(%b : tensor<2x3x5x7xi32>) outs(%e : tensor<5x2x7x3xi32>) permutation = [2, 0, 3, 1] {hfusion.nddma_transpose}
+  %ta = linalg.transpose ins(%a : tensor<2x3x5x7xi32>) outs(%e : tensor<5x2x7x3xi32>) permutation = [2, 0, 3, 1] {implicit_load_permute}
+  %tb = linalg.transpose ins(%b : tensor<2x3x5x7xi32>) outs(%e : tensor<5x2x7x3xi32>) permutation = [2, 0, 3, 1] {implicit_load_permute}
   %sum = arith.addi %ta, %tb : tensor<5x2x7x3xi32>
   %broadcast = linalg.broadcast ins(%v : tensor<2x7xi32>) outs(%e : tensor<5x2x7x3xi32>) dimensions = [0, 3]
   %product = arith.muli %sum, %broadcast : tensor<5x2x7x3xi32>
@@ -33,7 +36,7 @@ func.func @rank_four(%a: tensor<2x3x5x7xi32>, %b: tensor<2x3x5x7xi32>, %v: tenso
 // CHECK: linalg.transpose ins(%[[A]] : tensor<?x7xf32>) {{.*}}tensor<7x?xf32>) permutation = [1, 0]
 func.func @dynamic(%a: tensor<?x7xf16>, %v: tensor<7xf16>, %n: index) -> tensor<7x?xf32> {
   %e = tensor.empty(%n) : tensor<7x?xf16>
-  %t = linalg.transpose ins(%a : tensor<?x7xf16>) outs(%e : tensor<7x?xf16>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %t = linalg.transpose ins(%a : tensor<?x7xf16>) outs(%e : tensor<7x?xf16>) permutation = [1, 0] {implicit_load_permute}
   %d = arith.addf %t, %t : tensor<7x?xf16>
   %b = linalg.broadcast ins(%v : tensor<7xf16>) outs(%e : tensor<7x?xf16>) dimensions = [1]
   %p = arith.mulf %d, %b : tensor<7x?xf16>
@@ -45,34 +48,34 @@ func.func @dynamic(%a: tensor<?x7xf16>, %v: tensor<7xf16>, %n: index) -> tensor<
 // An unmarked input, incompatible permutations and an external use each
 // form a layout boundary, even when static sizes happen to all be equal.
 // CHECK-LABEL: func.func @boundaries
-// CHECK: %[[T1:.*]] = linalg.transpose {{.*}} permutation = [2, 0, 1] {{.*}}hfusion.nddma_transpose
-// CHECK: %[[T2:.*]] = linalg.transpose {{.*}} permutation = [1, 2, 0] {{.*}}hfusion.nddma_transpose
+// CHECK: %[[T1:.*]] = linalg.transpose {{.*}} permutation = [2, 0, 1] {{.*}}implicit_load_permute
+// CHECK: %[[T2:.*]] = linalg.transpose {{.*}} permutation = [1, 2, 0] {{.*}}implicit_load_permute
 // CHECK: %[[M:.*]] = arith.addf %[[T1]], %[[T2]]
 // CHECK: %[[U:.*]] = linalg.transpose {{.*}} permutation = [2, 0, 1]
 // CHECK: %[[N:.*]] = arith.negf %[[U]]
-// CHECK: %[[S:.*]] = linalg.transpose {{.*}}hfusion.nddma_transpose
+// CHECK: %[[S:.*]] = linalg.transpose {{.*}}implicit_load_permute
 // CHECK: %[[F:.*]] = arith.negf %[[S]]
 // CHECK: return %[[M]], %[[N]], %[[S]], %[[F]]
 func.func @boundaries(%a: tensor<3x3x3xf32>) -> (tensor<3x3x3xf32>, tensor<3x3x3xf32>, tensor<3x3x3xf32>, tensor<3x3x3xf32>) {
   %e = tensor.empty() : tensor<3x3x3xf32>
-  %t1 = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [2, 0, 1] {hfusion.nddma_transpose}
-  %t2 = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [1, 2, 0] {hfusion.nddma_transpose}
+  %t1 = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [2, 0, 1] {implicit_load_permute}
+  %t2 = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [1, 2, 0] {implicit_load_permute}
   %m = arith.addf %t1, %t2 : tensor<3x3x3xf32>
   %u = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [2, 0, 1]
   %n = arith.negf %u : tensor<3x3x3xf32>
-  %shared = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [2, 0, 1] {hfusion.nddma_transpose}
+  %shared = linalg.transpose ins(%a : tensor<3x3x3xf32>) outs(%e : tensor<3x3x3xf32>) permutation = [2, 0, 1] {implicit_load_permute}
   %f = arith.negf %shared : tensor<3x3x3xf32>
   return %m, %n, %shared, %f : tensor<3x3x3xf32>, tensor<3x3x3xf32>, tensor<3x3x3xf32>, tensor<3x3x3xf32>
 }
 
 // Remapping the inserted axis alone would silently transpose the bias.
 // CHECK-LABEL: func.func @reordered_bias
-// CHECK: %[[T:.*]] = linalg.transpose {{.*}}hfusion.nddma_transpose
+// CHECK: %[[T:.*]] = linalg.transpose {{.*}}implicit_load_permute
 // CHECK: %[[B:.*]] = linalg.broadcast {{.*}} dimensions = [2]
 // CHECK: arith.addf %[[T]], %[[B]] : tensor<5x7x2xf32>
 func.func @reordered_bias(%a: tensor<7x2x5xf32>, %bias: tensor<5x7xf32>) -> tensor<5x7x2xf32> {
   %e = tensor.empty() : tensor<5x7x2xf32>
-  %t = linalg.transpose ins(%a : tensor<7x2x5xf32>) outs(%e : tensor<5x7x2xf32>) permutation = [2, 0, 1] {hfusion.nddma_transpose}
+  %t = linalg.transpose ins(%a : tensor<7x2x5xf32>) outs(%e : tensor<5x7x2xf32>) permutation = [2, 0, 1] {implicit_load_permute}
   %b = linalg.broadcast ins(%bias : tensor<5x7xf32>) outs(%e : tensor<5x7x2xf32>) dimensions = [2]
   %z = arith.addf %t, %b : tensor<5x7x2xf32>
   return %z : tensor<5x7x2xf32>
@@ -91,7 +94,7 @@ func.func @reordered_bias(%a: tensor<7x2x5xf32>, %bias: tensor<5x7xf32>) -> tens
 // CHECK: return %[[RESTORED]], %[[RESTORED]]
 func.func @diamond(%x: tensor<2x7xf32>, %bias: tensor<7xf32>) -> (tensor<7x2xf32>, tensor<7x2xf32>) {
   %empty = tensor.empty() : tensor<7x2xf32>
-  %t = linalg.transpose ins(%x : tensor<2x7xf32>) outs(%empty : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %t = linalg.transpose ins(%x : tensor<2x7xf32>) outs(%empty : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %sq = arith.mulf %t, %t : tensor<7x2xf32>
   %b = linalg.broadcast ins(%bias : tensor<7xf32>) outs(%empty : tensor<7x2xf32>) dimensions = [1]
   %l = arith.subf %sq, %b : tensor<7x2xf32>
@@ -103,14 +106,14 @@ func.func @diamond(%x: tensor<2x7xf32>, %bias: tensor<7xf32>) -> (tensor<7x2xf32
 // A late raw tensor input vetoes the *entire* component, including its
 // otherwise eligible prefix and the sibling that depends only on its root.
 // CHECK-LABEL: func.func @bad_leaf
-// CHECK: %[[T:.*]] = linalg.transpose {{.*}}hfusion.nddma_transpose
+// CHECK: %[[T:.*]] = linalg.transpose {{.*}}implicit_load_permute
 // CHECK: %[[P:.*]] = arith.negf %[[T]] : tensor<7x2xf32>
 // CHECK: %[[L:.*]] = math.absf %[[P]] : tensor<7x2xf32>
 // CHECK: %[[R:.*]] = arith.addf %[[P]], %arg1 : tensor<7x2xf32>
 // CHECK: arith.subf %[[L]], %[[R]] : tensor<7x2xf32>
 func.func @bad_leaf(%x: tensor<2x7xf32>, %raw: tensor<7x2xf32>) -> tensor<7x2xf32> {
   %empty = tensor.empty() : tensor<7x2xf32>
-  %t = linalg.transpose ins(%x : tensor<2x7xf32>) outs(%empty : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %t = linalg.transpose ins(%x : tensor<2x7xf32>) outs(%empty : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %p = arith.negf %t : tensor<7x2xf32>
   %l = math.absf %p : tensor<7x2xf32>
   %r = arith.addf %p, %raw : tensor<7x2xf32>
@@ -130,12 +133,12 @@ func.func @bad_leaf(%x: tensor<2x7xf32>, %raw: tensor<7x2xf32>) -> tensor<7x2xf3
 // CHECK: return %[[TL]], %[[TR]]
 func.func @two_exits(%a: tensor<2x7xf32>, %b: tensor<2x7xf32>, %c: tensor<2x7xf32>, %d: tensor<2x7xf32>) -> (tensor<7x2xf32>,tensor<7x2xf32>) {
   %e = tensor.empty() : tensor<7x2xf32>
-  %ta = linalg.transpose ins(%a : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
-  %tb = linalg.transpose ins(%b : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %ta = linalg.transpose ins(%a : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
+  %tb = linalg.transpose ins(%b : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %p = arith.addf %ta, %tb : tensor<7x2xf32>
-  %tc = linalg.transpose ins(%c : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %tc = linalg.transpose ins(%c : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %l = arith.subf %p, %tc : tensor<7x2xf32>
-  %td = linalg.transpose ins(%d : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %td = linalg.transpose ins(%d : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %r = arith.mulf %p, %td : tensor<7x2xf32>
   return %l, %r : tensor<7x2xf32>, tensor<7x2xf32>
 }
@@ -151,8 +154,8 @@ func.func @two_exits(%a: tensor<2x7xf32>, %b: tensor<2x7xf32>, %c: tensor<2x7xf3
 // CHECK: return %[[L]], %[[R]]
 func.func @shared_exit(%a: tensor<2x7xf32>, %b: tensor<2x7xf32>) -> (tensor<7x2xf32>,tensor<7x2xf32>) {
   %e = tensor.empty() : tensor<7x2xf32>
-  %ta = linalg.transpose ins(%a : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
-  %tb = linalg.transpose ins(%b : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {hfusion.nddma_transpose}
+  %ta = linalg.transpose ins(%a : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
+  %tb = linalg.transpose ins(%b : tensor<2x7xf32>) outs(%e : tensor<7x2xf32>) permutation = [1, 0] {implicit_load_permute}
   %p = arith.addf %ta, %tb : tensor<7x2xf32>
   %l = arith.negf %p : tensor<7x2xf32>
   %r = math.absf %p : tensor<7x2xf32>

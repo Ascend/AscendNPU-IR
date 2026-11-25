@@ -1,4 +1,4 @@
-//===- NddmaTranspose.cpp - Sink TA-marked tensor transposes --------------===//
+//===- SinkTranspose.cpp - Sink TA-marked load transposes -----------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "NddmaTranspose.h"
+#include "SinkTranspose.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -23,11 +23,12 @@
 using namespace mlir;
 
 namespace {
-static llvm::cl::opt<bool> enableSink(
-    "enable-nddma-transpose-sink",
-    llvm::cl::desc("Sink TA-marked transposes through tensor elementwise ops"),
+static llvm::cl::opt<bool> forceExplicitLoadTranspose(
+    "force-explicit-load-transpose",
+    llvm::cl::desc(
+        "Sink TA-marked load transposes through tensor elementwise ops"),
     llvm::cl::init(false));
-constexpr StringLiteral marker = "hfusion.nddma_transpose";
+constexpr StringLiteral implicitLoadPermuteAttr = "implicit_load_permute";
 
 bool isPointwise(Operation *op) {
   StringRef dialect = op->getName().getDialectNamespace();
@@ -143,7 +144,7 @@ struct ElementwiseGraph {
         return false;
       if (auto t = dyn_cast<linalg::TransposeOp>(def)) {
         if (!t.hasPureTensorSemantics() ||
-            !t->getAttrOfType<UnitAttr>(marker) ||
+            !t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr) ||
             cast<RankedTensorType>(t.getInput().getType()).getEncoding() ||
             (!transposes.empty() && t.getPermutation() != ArrayRef(perm)))
           return false;
@@ -267,17 +268,17 @@ struct ElementwiseGraph {
   }
 };
 
-struct SinkNddmaTransposePass
-    : PassWrapper<SinkNddmaTransposePass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SinkNddmaTransposePass)
-  StringRef getArgument() const final { return "sink-nddma-transpose"; }
+struct SinkTransposePass
+    : PassWrapper<SinkTransposePass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SinkTransposePass)
+  StringRef getArgument() const final { return "sink-transpose"; }
   StringRef getDescription() const final {
     return "Sink TA-marked transposes across elementwise DAGs";
   }
   void runOnOperation() override {
     SmallVector<Operation *> seeds;
     getOperation().walk([&](linalg::TransposeOp t) {
-      if (t->getAttrOfType<UnitAttr>(marker))
+      if (t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr))
         for (Operation *user : t->getUsers())
           if (user->getBlock() == t->getBlock() && isPointwise(user))
             seeds.push_back(user);
@@ -296,11 +297,11 @@ struct SinkNddmaTransposePass
 };
 } // namespace
 
-void bishengir::regbase::registerNddmaTransposePass() {
-  PassRegistration<SinkNddmaTransposePass>();
+void bishengir::regbase::registerSinkTransposePass() {
+  PassRegistration<SinkTransposePass>();
 }
 
-void bishengir::regbase::addNddmaTransposePass(OpPassManager &pm) {
-  if (enableSink)
-    pm.addNestedPass<func::FuncOp>(std::make_unique<SinkNddmaTransposePass>());
+void bishengir::regbase::addSinkTransposePass(OpPassManager &pm) {
+  if (forceExplicitLoadTranspose)
+    pm.addNestedPass<func::FuncOp>(std::make_unique<SinkTransposePass>());
 }
