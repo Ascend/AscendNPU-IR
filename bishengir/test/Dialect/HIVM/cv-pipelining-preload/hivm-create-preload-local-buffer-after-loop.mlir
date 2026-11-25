@@ -1,16 +1,17 @@
 // RUN: bishengir-opt %s -create-preload | FileCheck %s
 
 // A CV loop yields a preload-local UB pointer_cast that is stored after the
-// loop. The guarded loop result retains the final active slot; post-loop users
-// must not reconstruct a ring whose selection belongs to the outer loop.
+// loop. CreatePreload rematerializes that buffer in the body; post-loop users
+// must see a clone after the loop, not the in-loop definition.
 // CHECK-LABEL: func.func @yield_preload_local_used_after
 // CHECK-DAG: %[[ADDR0:.*]] = arith.constant 16384 : i64
 // CHECK-DAG: %[[ADDR1:.*]] = arith.constant 65536 : i64
 // CHECK-DAG: %[[OUT_ADDR:.*]] = arith.constant 49152 : i64
-// CHECK: %[[LOOP:.*]] = scf.for {{.*}} iter_args(
+// CHECK: scf.for
 // CHECK: } {hivm.max_preload_num = 2 : i32}
 // CHECK-DAG: %[[OUT_CLONE:.*]] = hivm.hir.pointer_cast(%[[OUT_ADDR]])
-// CHECK: %[[FLAT:.*]] = memref.collapse_shape %[[LOOP]]
+// CHECK-DAG: %[[CLONE:.*]] = hivm.hir.pointer_cast(%[[ADDR0]], %[[ADDR1]])
+// CHECK: %[[FLAT:.*]] = memref.collapse_shape %[[CLONE]]
 // CHECK: hivm.hir.store ins(%[[FLAT]]
 // CHECK: %[[OUT_FLAT:.*]] = memref.collapse_shape %[[OUT_CLONE]]
 // CHECK: hivm.hir.store ins(%[[OUT_FLAT]]
@@ -51,8 +52,6 @@ func.func @yield_preload_local_used_after(
                           hivm.preload_local_buffer}
         : memref<64x64xf32, #hivm.address_space<ub>>
     scope.scope : () -> () {
-      hivm.hir.copy ins(%acc_tcb : memref<64x64xf32, #hivm.address_space<ub>>)
-                    outs(%tcb : memref<64x64xf32, #hivm.address_space<ub>>)
       annotation.mark %tcb {effects = ["write", "read"],
           hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
           : memref<64x64xf32, #hivm.address_space<ub>>

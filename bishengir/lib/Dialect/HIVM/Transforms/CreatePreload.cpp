@@ -76,8 +76,6 @@ struct PreloadInfo {
   DenseMap<Value, size_t> preloadLocalBuffers;
   // IRMapping for rewriting
   SmallVector<IRMapping> mappings;
-  DenseSet<Value> carriedResults;
-  IRMapping carriedYields;
 };
 
 struct CreatePreloadPass : public impl::CreatePreloadBase<CreatePreloadPass> {
@@ -233,12 +231,10 @@ static Value
 preprocessLoopArgs(scf::ForOp forOp, SmallVector<Value> &newInitArgs,
                    DenseMap<Value, hivm::PointerCastOp> &valueToAdapt,
                    const PreloadInfo &info, OpBuilder &b) {
-  for (auto [initArg, iterArg, yielded] :
-       llvm::zip_equal(forOp.getInitArgs(), forOp.getRegionIterArgs(),
-                       forOp.getYieldedValues())) {
+  for (auto [initArg, iterArg] :
+       llvm::zip_equal(forOp.getInitArgs(), forOp.getRegionIterArgs())) {
     if (auto pointerCastOp = initArg.getDefiningOp<hivm::PointerCastOp>();
-        pointerCastOp && getPreloadLocalBufferNum(pointerCastOp, info) &&
-        !info.carriedResults.contains(yielded) && yielded != iterArg) {
+        pointerCastOp && getPreloadLocalBufferNum(pointerCastOp, info)) {
       valueToAdapt[iterArg] = pointerCastOp;
     } else {
       newInitArgs.push_back(initArg);
@@ -288,19 +284,12 @@ static bool isRematerializableAliasOp(Operation *op) {
          isa<arith::ArithDialect>(op->getDialect());
 }
 
-static bool keepScopeResult(Value result, Value returned,
-                            const PreloadInfo &info) {
-  return !getLocalBuffer(returned) || info.carriedResults.contains(result);
-}
-
-static void rewriteScopeReturnOp(scope::ScopeOp scopeOp,
-                                 ValueRange returnResults,
+static void rewriteScopeReturnOp(ValueRange returnResults,
                                  const PreloadInfo &info, Location loc,
                                  OpBuilder &b) {
   SmallVector<Value> newReturns;
-  for (auto [result, res] :
-       llvm::zip_equal(scopeOp->getResults(), returnResults)) {
-    if (keepScopeResult(result, res, info)) {
+  for (auto res : returnResults) {
+    if (!getLocalBuffer(res)) {
       res = info.mappings[info.preloadNum].lookupOrDefault(res);
       newReturns.push_back(res);
     }
@@ -410,8 +399,8 @@ rematerializeViewLikeResult(Value value, scope::ScopeOp scopeOp,
 }
 
 static scf::IfOp rewriteScopeOp(Value cond, scope::ScopeOp scopeOp,
-                                PreloadInfo &info, Location loc,
-                                OpBuilder &builder) {
+                                PreloadInfo &info, ValueRange loopArgs,
+                                Location loc, OpBuilder &builder) {
   auto &scopeBody = scopeOp.getRegion().front();
   auto returnResults =
       cast<scope::ReturnOp>(scopeBody.getTerminator()).getResults();
@@ -419,9 +408,8 @@ static scf::IfOp rewriteScopeOp(Value cond, scope::ScopeOp scopeOp,
       loc, cond,
       [&](OpBuilder &b, Location loc) {
         SmallVector<Type> newScopeResultTypes;
-        for (auto [result, res] :
-             llvm::zip_equal(scopeOp->getResults(), returnResults)) {
-          if (keepScopeResult(result, res, info))
+        for (auto res : returnResults) {
+          if (!getLocalBuffer(res))
             newScopeResultTypes.push_back(res.getType());
         }
         auto newOp =
@@ -434,7 +422,7 @@ static scf::IfOp rewriteScopeOp(Value cond, scope::ScopeOp scopeOp,
 
         b.setInsertionPointToEnd(bodyBlock);
         rewriteBody(&scopeBody, info, b);
-        rewriteScopeReturnOp(scopeOp, returnResults, info, loc, b);
+        rewriteScopeReturnOp(returnResults, info, loc, b);
         b.setInsertionPointAfter(newOp);
         b.create<scf::YieldOp>(loc, newOp->getResults());
       },
@@ -443,15 +431,13 @@ static scf::IfOp rewriteScopeOp(Value cond, scope::ScopeOp scopeOp,
         IRMapping viewMapping;
         for (auto [res, retRes] :
              llvm::zip_equal(scopeOp->getResults(), returnResults)) {
-          if (keepScopeResult(res, retRes, info)) {
+          if (!getLocalBuffer(retRes)) {
             auto yieldUse = llvm::find_if(res.getUses(), [](OpOperand &use) {
               return isa<scf::YieldOp>(use.getOwner());
             });
             if (yieldUse != res.use_end()) {
               auto oprNum = yieldUse->getOperandNumber();
-              auto loop = cast<scf::ForOp>(scopeOp->getParentOp());
-              newYields.push_back(info.mappings[info.preloadNum].lookup(
-                  loop.getRegionIterArgs()[oprNum]));
+              newYields.push_back(loopArgs[oprNum]);
             } else if (auto pointerCastOp =
                            retRes.getDefiningOp<hivm::PointerCastOp>()) {
               auto newRes = b.clone(*pointerCastOp)->getResult(0);
@@ -514,10 +500,6 @@ static void rewritePreloadLoop(scf::ForOp forOp,
       info.ub.getLoc(),
       rewriter.getIntegerAttr(info.ub.getType(), info.maxPreloadNum));
   info.mappings.resize(maxPreloadNum);
-  for (Value yielded : forOp.getYieldedValues())
-    if (auto scopeOp = yielded.getDefiningOp<scope::ScopeOp>();
-        scopeOp && isa<MemRefType>(yielded.getType()))
-      info.carriedResults.insert(yielded);
   collectPreloadLocalBuffers(forOp->getParentOfType<func::FuncOp>(), info);
 
   SmallVector<Value> newInitArgs;
@@ -582,24 +564,25 @@ static void rewritePreloadLoop(scf::ForOp forOp,
           auto loc = scopeOp.getLoc();
           Value cond = getPreloadCondition(info, loc, b);
 
-          auto newOp = rewriteScopeOp(cond, scopeOp, info, loc, b);
+          auto newOp = rewriteScopeOp(cond, scopeOp, info, args, loc, b);
           auto returnResults =
               cast<scope::ReturnOp>(scopeOp.getRegion().front().getTerminator())
                   .getResults();
-          auto newResIter = newOp.result_begin();
+          auto scopeResIter = scopeOp.result_begin();
           SmallVector<IRMapping> viewMappings(info.mappings.size());
-          for (auto [scopeRes, returnResult] :
-               llvm::zip_equal(scopeOp->getResults(), returnResults)) {
-            if (auto localBuffer = getLocalBuffer(scopeRes)) {
+          for (auto newRes : newOp->getResults()) {
+            auto maybeLocalBuffer = getLocalBuffer(*scopeResIter);
+            while (maybeLocalBuffer.has_value()) {
               for (auto &mapping : info.mappings)
-                mapping.map(scopeRes, mapping.lookup(localBuffer->getResult()));
-              if (info.carriedResults.contains(scopeRes))
-                info.carriedYields.map(scopeRes, *newResIter++);
-              continue;
+                mapping.map(*scopeResIter,
+                            mapping.lookup(maybeLocalBuffer->getResult()));
+              ++scopeResIter;
+              maybeLocalBuffer = getLocalBuffer(*scopeResIter);
             }
-            Value newRes = *newResIter++;
-            if (info.carriedResults.contains(scopeRes))
-              info.carriedYields.map(scopeRes, newRes);
+
+            Value scopeRes = *scopeResIter;
+            auto resultNumber = cast<OpResult>(scopeRes).getResultNumber();
+            Value returnResult = returnResults[resultNumber];
             Value source = lookThroughScopeResult(returnResult);
             if (!isa_and_nonnull<ViewLikeOpInterface>(source.getDefiningOp())) {
               for (auto &mapping : info.mappings)
@@ -614,27 +597,38 @@ static void rewritePreloadLoop(scf::ForOp forOp,
                 mapping.map(scopeRes, *rematerialized);
               }
             }
+            ++scopeResIter;
+          }
+          for (; scopeResIter != scopeOp.result_end(); ++scopeResIter) {
+            auto maybeLocalBuffer = getLocalBuffer(*scopeResIter);
+            for (auto &mapping : info.mappings)
+              mapping.map(*scopeResIter,
+                          mapping.lookup(maybeLocalBuffer->getResult()));
           }
         }
 
         SmallVector<Value> newYields;
-        for (auto [arg, yielded] : llvm::zip_equal(forOp.getRegionIterArgs(),
-                                                   forOp.getYieldedValues())) {
-          if (valueToAdapt.contains(arg))
-            continue;
-          newYields.push_back(
-              info.carriedYields.contains(yielded)
-                  ? info.carriedYields.lookup(yielded)
-                  : info.mappings[maxPreloadNum - 1].lookupOrDefault(yielded));
+        if (!newInitArgs.empty()) {
+          newYields =
+              llvm::map_to_vector(forOp.getYieldedValues(), [&](Value yield) {
+                return info.mappings[maxPreloadNum - 1].lookupOrDefault(yield);
+              });
         }
         b.create<scf::YieldOp>(loc, newYields);
       });
 
   LDBG("New for loop:\n" << newForOp);
 
-  // Preserve the original result order, including aliases elided from the loop.
-  // Keep actual loop results for carried or unchanged state so post-loop uses
-  // retain the final buffer selection; rematerialize only other local aliases.
+  // `preprocessLoopArgs` drops every iteration argument that carries a
+  // preload-local buffer, because the new body re-materializes the rotation
+  // belonging to each preload stage instead of threading one buffer through the
+  // loop. The original loop still has one result per iteration argument, so
+  // walk the original arguments rather than the new results and supply a
+  // replacement for the dropped ones too.
+  //
+  // When a kept yield is itself a preload-local buffer, clone that buffer after
+  // the loop instead of rewiring users to the in-loop definition (which would
+  // not dominate post-loop uses once the unused yield is DCE'd).
   SmallVector<Value> newRes;
   newRes.reserve(forOp.getNumResults());
   auto newResIt = newForOp->result_begin();
@@ -645,10 +639,8 @@ static void rewritePreloadLoop(scf::ForOp forOp,
       newRes.push_back(initArg);
       continue;
     }
-    Value oldYield = forOp.getYieldedValues()[iterArg.getArgNumber() - 1];
     if (auto maybeLocalBuffer = getLocalBuffer(*newYieldIt);
-        maybeLocalBuffer.has_value() && oldYield != iterArg &&
-        !info.carriedResults.contains(oldYield)) {
+        maybeLocalBuffer.has_value()) {
       IRRewriter::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointAfter(newForOp);
       hivm::PointerCastOp src = *maybeLocalBuffer;
@@ -934,123 +926,7 @@ static void pruneUnusedScopeResultsInLoop(scf::ForOp forOp) {
   }
 }
 
-static bool isMemRefAliasOp(Operation *op) {
-  return isa_and_nonnull<ViewLikeOpInterface, memref::TransposeOp,
-                         memref::CollapseShapeOp, memref::ExpandShapeOp,
-                         hivm::BitcastOp, hivm::ConvertLayoutOp,
-                         UnrealizedConversionCastOp>(op);
-}
-
-static bool doesCallWriteToOperand(func::CallOp callOp, unsigned operandIdx,
-                                   DenseSet<Value> &visited);
-
-static bool doesOpWriteToValue(Operation *user, Value val, unsigned operandIdx,
-                               DenseSet<Value> &visited) {
-  if (isa<annotation::MarkOp>(user))
-    return false;
-  if (auto effects = dyn_cast<MemoryEffectOpInterface>(user))
-    return effects.getEffectOnValue<MemoryEffects::Write>(val).has_value();
-  if (auto callOp = dyn_cast<func::CallOp>(user))
-    return doesCallWriteToOperand(callOp, operandIdx, visited);
-  return false;
-}
-
-static bool doesValueHaveWriteEffect(Value rootVal, DenseSet<Value> &visited) {
-  SmallVector<Value> worklist = {rootVal};
-  while (!worklist.empty()) {
-    Value curr = worklist.pop_back_val();
-    if (!visited.insert(curr).second)
-      continue;
-    for (OpOperand &use : curr.getUses()) {
-      Operation *user = use.getOwner();
-      if (isMemRefAliasOp(user)) {
-        llvm::append_range(worklist, user->getResults());
-        continue;
-      }
-      if (auto forOp = dyn_cast<scf::ForOp>(user)) {
-        unsigned opNum = use.getOperandNumber();
-        unsigned numCtrl = forOp.getNumControlOperands();
-        if (opNum >= numCtrl)
-          worklist.push_back(forOp.getRegionIterArgs()[opNum - numCtrl]);
-        continue;
-      }
-      if (doesOpWriteToValue(user, curr, use.getOperandNumber(), visited))
-        return true;
-    }
-  }
-  return false;
-}
-
-static bool doesCallWriteToOperand(func::CallOp callOp, unsigned operandIdx,
-                                   DenseSet<Value> &visited) {
-  auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-      callOp, callOp.getCalleeAttr());
-  if (!callee || operandIdx >= callee.getNumArguments())
-    return false;
-  if (auto memEffectAttr = callee.getArgAttrOfType<hivm::MemoryEffectAttr>(
-          operandIdx, hivm::MemoryEffectAttr::name)) {
-    hivm::MemoryEffect effect = memEffectAttr.getEffect();
-    return effect == hivm::MemoryEffect::WRITE ||
-           effect == hivm::MemoryEffect::READ_WRITE;
-  }
-  if (callee.isExternal())
-    return false;
-  return doesValueHaveWriteEffect(callee.getArgument(operandIdx), visited);
-}
-
-static LogicalResult exportCarriedLocalBuffers(scf::ForOp forOp) {
-  for (OpOperand &yield : forOp.getBody()->getTerminator()->getOpOperands()) {
-    unsigned index = yield.getOperandNumber();
-    if (yield.get() == forOp.getRegionIterArgs()[index] ||
-        (forOp.getRegionIterArgs()[index].use_empty() &&
-         forOp.getResult(index).use_empty()))
-      continue;
-    auto local = getLocalBuffer(yield.get());
-    if (!local || (*local).getAddrs().size() < 2 ||
-        yield.get().getDefiningOp<scope::ScopeOp>())
-      continue;
-    scope::ScopeOp writer;
-    SmallVector<Value> worklist = {(*local).getResult()};
-    DenseSet<Value> visited;
-    while (!worklist.empty()) {
-      Value curr = worklist.pop_back_val();
-      if (!visited.insert(curr).second)
-        continue;
-      for (OpOperand &use : curr.getUses()) {
-        Operation *user = use.getOwner();
-        if (isMemRefAliasOp(user)) {
-          llvm::append_range(worklist, user->getResults());
-          continue;
-        }
-        if (!doesOpWriteToValue(user, curr, use.getOperandNumber(), visited))
-          continue;
-        auto scope = user->getParentOfType<scope::ScopeOp>();
-        if (!scope || scope->getParentOp() != forOp ||
-            (writer && writer != scope))
-          return forOp.emitError(
-              "expected one scope writing a carried preload buffer");
-        writer = scope;
-      }
-    }
-    if (!writer)
-      return forOp.emitError("missing writer of a carried preload buffer");
-    auto returned =
-        cast<scope::ReturnOp>(writer.getRegion().front().getTerminator());
-    OpBuilder builder(writer);
-    SmallVector<Type> types(writer.getResultTypes());
-    types.push_back(yield.get().getType());
-    auto replacement = builder.create<scope::ScopeOp>(writer.getLoc(), types);
-    replacement->setAttrs(writer->getAttrs());
-    replacement.getRegion().takeBody(writer.getRegion());
-    returned->insertOperands(returned.getNumOperands(), yield.get());
-    writer.replaceAllUsesWith(replacement->getResults().drop_back());
-    writer.erase();
-    yield.set(replacement->getResults().back());
-  }
-  return success();
-}
-
-static scf::ForOp preprocessPreloadLoop(scf::ForOp forOp) {
+static void preprocessPreloadLoop(scf::ForOp forOp) {
   auto isPointerCast = [](Value value) {
     return static_cast<bool>(value.getDefiningOp<hivm::PointerCastOp>());
   };
@@ -1130,11 +1006,15 @@ static scf::ForOp preprocessPreloadLoop(scf::ForOp forOp) {
     }
 
     PointerCastTraceResult traceResult;
-    if (failed(collectRootPointerCasts({yieldVal, initArg}, traceResult)) ||
-        traceResult.pointerCasts.front().getAddrs().size() > 1)
+    if (failed(collectRootPointerCasts({yieldVal, initArg}, traceResult)))
       continue;
 
     hivm::PointerCastOp firstPC = traceResult.pointerCasts.front();
+    // A fresh multi-buffer cast selects the current iteration's slot. The
+    // iter_arg carries the slot selected by the previous iteration.
+    if (firstPC.getAddrs().size() > 1)
+      continue;
+
     hivm::PointerCastOp markedLocalPC =
         findMarkedLocalBuffer(traceResult.pointerCasts);
     keepIterArg.reset(idx);
@@ -1277,7 +1157,6 @@ static scf::ForOp preprocessPreloadLoop(scf::ForOp forOp) {
   }
 
   pruneUnusedScopeResultsInLoop(activeForOp);
-  return activeForOp;
 }
 
 static void getUserScopes(Value source,
@@ -1574,11 +1453,7 @@ void CreatePreloadPass::runOnOperation() {
     // Legacy-pipelined loops must skip the V2 preprocessing below
     if (hasLegacyCVPipelinedLoop(forOp->getParentOfType<func::FuncOp>()))
       continue;
-    forOp = preprocessPreloadLoop(forOp);
-    if (failed(exportCarriedLocalBuffers(forOp))) {
-      signalPassFailure();
-      return;
-    }
+    preprocessPreloadLoop(forOp);
   }
 
   DenseMap<scf::ForOp, DenseMap<Operation *, size_t>> loopToScopes;
