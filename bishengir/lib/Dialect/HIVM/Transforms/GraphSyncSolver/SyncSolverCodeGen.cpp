@@ -877,17 +877,34 @@ void CodeGenerator::insertPipeMPipeMte1OuterBwdPairs(IRRewriter &rewriter) {
 
 // Create and propagate sync args into MmadL1 op arguments.
 void CodeGenerator::insertMmadL1SyncArgs(IRRewriter &rewriter) {
-  for (auto &[mmadL1Op, syncArgs] : mmadl1SyncArgsMap) {
+  SmallVector<Operation *> mmadOps;
+  funcOp.walk([&](Operation *op) {
+    if (isa<hivm::MmadL1Op, hivm::BatchMmadL1Op>(op))
+      mmadOps.push_back(op);
+  });
+  if (mmadOps.empty())
+    return;
+
+  // Shared -1 default for every arg the solver did not record.
+  rewriter.setInsertionPointToStart(&funcOp.getBody().front());
+  auto defaultValue = rewriter.create<arith::ConstantIntOp>(
+      funcOp->getLoc(), rewriter.getI64Type(), -1);
+
+  for (Operation *mmadL1Op : mmadOps) {
+    // Rewrite all seven args on every MmadL1/BatchMmadL1: recorded ids where
+    // available, -1 otherwise, plus the M->MTE1 ids below. Keeping a stale -1
+    // would make the template set those events a second time.
+    auto recorded = mmadl1SyncArgsMap.find(mmadL1Op);
+    MmadL1SyncArgs syncArgs;
+    if (recorded != mmadl1SyncArgsMap.end())
+      syncArgs = recorded->second;
+
     rewriter.setInsertionPoint(mmadL1Op);
-#ifndef BSPUB_DAVINCI_BISHENGIR_A5
-    auto defaultValue = rewriter.create<arith::ConstantIntOp>(
-        mmadL1Op->getLoc(), -1, rewriter.getI64Type());
-#else
-    auto defaultValue = rewriter.create<arith::ConstantIntOp>(
-        mmadL1Op->getLoc(), rewriter.getI64Type(), -1);
-#endif
     if (options.isMemBasedArch) {
-      syncArgs.kLoopDBCond = getLoopDBCond(rewriter, mmadL1Op);
+      // Only ops with recorded edges read kLoopDBCond; computing it otherwise
+      // just creates an unused loop counter.
+      if (recorded != mmadl1SyncArgsMap.end())
+        syncArgs.kLoopDBCond = getLoopDBCond(rewriter, mmadL1Op);
       syncArgs.bwdPipeMPipeMTE1Event0 = rewriter.create<arith::ConstantIntOp>(
           mmadL1Op->getLoc(), static_cast<int64_t>(EVENT::EVENT_ID0),
           static_cast<unsigned>(64));
