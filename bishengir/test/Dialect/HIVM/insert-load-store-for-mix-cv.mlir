@@ -1488,3 +1488,155 @@ module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
     return
   }
 }
+
+// -----
+
+// The three cases below cover AddConvertLayoutUBToL1<scf::ForOp>, which must
+// decide whether an `ExtractedLoadOrStore` loop found by traceDefOps yields a
+// vector-produced value. It answers that by indexing the loop's scf.yield, so
+// it needs the yield operand that corresponds to the value the trace started
+// from. That value is only a result of the loop itself in the simplest shape;
+// traceDefOps also looks through scf.if, scf.for and scope.scope results and
+// through loop iter_arg block arguments, and in those shapes the result number
+// of the traced value does not index this loop's yield. Each case below is one
+// such shape, and each aborts on `Index < this->size()` or on
+// `cast<Ty>() argument of incompatible type!` without the accompanying fix.
+//
+// The B operand and the accumulator come from `bufferization.to_tensor` of
+// real memref arguments rather than from `tensor.empty()`, so the operands
+// have genuine producers for this pass's propagation to walk; the A operand
+// is the subject of each case.
+
+// A preload CUBE scope exports the loop's tensor as scope result #1 while the
+// loop has a single result, so result number 1 would index a 1-operand yield.
+// Checks that the exported UB tensor still gets converted to the NZ fractal
+// layout before the cube reads it, and that the dead i32 scope result is
+// dropped.
+// CHECK-LABEL: @convert_layout_scope_result_index_mismatch
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+func.func @convert_layout_scope_result_index_mismatch(
+    %arg0: memref<?xf16>, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %i0 = arith.constant 0 : i32
+  %false = arith.constant 0 : i1
+  %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
+  // Only the live tensor result survives; the unused i32 is eliminated.
+  // CHECK: scope.scope : () -> tensor<16x16xf32>
+  // CHECK: hivm.hir.vadd
+  // CHECK: {ExtractedLoadOrStore}
+  // CHECK: scope.return
+  %scope:2 = scope.scope : () -> (i32, tensor<16x16xf32>) {
+    %outer = scf.for %i = %c0 to %c16 step %c1 iter_args(%it = %init) -> (tensor<16x16xf32>) {
+    %sl = tensor.extract_slice %it[0, 0] [1, 16] [1, 1] : tensor<16x16xf32> to tensor<1x16xf32>
+    %e = tensor.empty() : tensor<1x16xf32>
+    %v = hivm.hir.vadd ins(%sl, %sl : tensor<1x16xf32>, tensor<1x16xf32>) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+    %ins = tensor.insert_slice %v into %it[0, 0] [1, 16] [1, 1] : tensor<1x16xf32> into tensor<16x16xf32>
+    scf.yield %ins : tensor<16x16xf32>
+    } {ExtractedLoadOrStore}
+    scope.return %i0, %outer : i32, tensor<16x16xf32>
+  } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+  // The scope result is converted to NZ and mmadL1 reads the converted value.
+  // CHECK: hivm.hir.vtranspose
+  // CHECK: %[[NZ:.*]] = hivm.hir.copy
+  // CHECK-SAME: "hivm.inserted-copy"
+  // CHECK-SAME: -> tensor<2x1x16x8xf32>
+  // CHECK: hivm.hir.mmadL1 ins(%[[NZ]],
+  %mmad = hivm.hir.mmadL1 ins(%scope#1, %rhs, %false, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
+  // CHECK: hivm.hir.fixpipe
+  %dst = memref.reinterpret_cast %arg0 to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf16> to memref<16x16xf16, strided<[16, 1], offset: 0>>
+  hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, pre_relu = #hivm.fixpipe_pre_relu_mode<NO_RELU>} ins(%mmad : tensor<16x16xf32>) outs(%dst : memref<16x16xf16, strided<[16, 1], offset: 0>>)
+  return
+}
+}
+
+// -----
+
+// Same mismatch through an scf.if result, a boundary the tracer has always
+// crossed, so this case also covers the crash as it exists before the scope
+// support is added. Here the operand keeps its ND shape and only the staging
+// copy into cbuf is inserted.
+// CHECK-LABEL: @convert_layout_if_result_index_mismatch
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+func.func @convert_layout_if_result_index_mismatch(
+    %arg0: memref<?xf16>, %pred: i1, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %i0 = arith.constant 0 : i32
+  %false = arith.constant 0 : i1
+  %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
+  // CHECK: scf.if
+  // CHECK: hivm.hir.vadd
+  // CHECK: {ExtractedLoadOrStore}
+  // CHECK: hivm.hir.copy
+  // CHECK-SAME: "hivm.inserted-copy"
+  %if:2 = scf.if %pred -> (i32, tensor<16x16xf32>) {
+    %outer = scf.for %i = %c0 to %c16 step %c1 iter_args(%it = %init) -> (tensor<16x16xf32>) {
+    %sl = tensor.extract_slice %it[0, 0] [1, 16] [1, 1] : tensor<16x16xf32> to tensor<1x16xf32>
+    %e = tensor.empty() : tensor<1x16xf32>
+    %v = hivm.hir.vadd ins(%sl, %sl : tensor<1x16xf32>, tensor<1x16xf32>) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+    %ins = tensor.insert_slice %v into %it[0, 0] [1, 16] [1, 1] : tensor<1x16xf32> into tensor<16x16xf32>
+    scf.yield %ins : tensor<16x16xf32>
+    } {ExtractedLoadOrStore}
+    scf.yield %i0, %outer : i32, tensor<16x16xf32>
+  } else {
+    scf.yield %i0, %init : i32, tensor<16x16xf32>
+  }
+  // CHECK: hivm.hir.mmadL1
+  %mmad = hivm.hir.mmadL1 ins(%if#1, %rhs, %false, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
+  // CHECK: hivm.hir.fixpipe
+  %dst = memref.reinterpret_cast %arg0 to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf16> to memref<16x16xf16, strided<[16, 1], offset: 0>>
+  hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, pre_relu = #hivm.fixpipe_pre_relu_mode<NO_RELU>} ins(%mmad : tensor<16x16xf32>) outs(%dst : memref<16x16xf16, strided<[16, 1], offset: 0>>)
+  return
+}
+}
+
+// -----
+
+// mmadL1's A operand is a loop iter_arg, so the traced value is a
+// BlockArgument and not an OpResult at all, while traceDefOps still reaches
+// the `ExtractedLoadOrStore` loop through the iter init. Casting it to
+// OpResult aborts outright. Checks that the conversion is still inserted
+// inside the consuming loop.
+// CHECK-LABEL: @convert_layout_loop_iter_arg_is_not_op_result
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+func.func @convert_layout_loop_iter_arg_is_not_op_result(
+    %out: memref<16x16xf32>, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %false = arith.constant 0 : i1
+  %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
+  // CHECK: hivm.hir.vadd
+  // CHECK: {ExtractedLoadOrStore}
+  %els = scf.for %i = %c0 to %c16 step %c1 iter_args(%it = %init) -> (tensor<16x16xf32>) {
+    %sl = tensor.extract_slice %it[0, 0] [1, 16] [1, 1] : tensor<16x16xf32> to tensor<1x16xf32>
+    %e = tensor.empty() : tensor<1x16xf32>
+    %v = hivm.hir.vadd ins(%sl, %sl : tensor<1x16xf32>, tensor<1x16xf32>) outs(%e : tensor<1x16xf32>) -> tensor<1x16xf32>
+    %ins = tensor.insert_slice %v into %it[0, 0] [1, 16] [1, 1] : tensor<1x16xf32> into tensor<16x16xf32>
+    scf.yield %ins : tensor<16x16xf32>
+  } {ExtractedLoadOrStore}
+  // The iter_arg feeding mmadL1 is converted inside the consuming loop.
+  // CHECK: scf.for
+  // CHECK: hivm.hir.vtranspose
+  // CHECK: %[[NZ:.*]] = hivm.hir.copy
+  // CHECK-SAME: "hivm.inserted-copy"
+  // CHECK-SAME: -> tensor<2x1x16x8xf32>
+  // CHECK: hivm.hir.mmadL1 ins(%[[NZ]],
+  %res = scf.for %j = %c0 to %c16 step %c1 iter_args(%carry = %els) -> (tensor<16x16xf32>) {
+    %m = hivm.hir.mmadL1 ins(%carry, %rhs, %false, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
+    scf.yield %m : tensor<16x16xf32>
+  }
+  // CHECK: hivm.hir.store
+  hivm.hir.store ins(%res : tensor<16x16xf32>) outs(%out : memref<16x16xf32>)
+  return
+}
+}
