@@ -18,6 +18,7 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/TreeReduce.h"
 
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -26,14 +27,132 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
 using namespace mlir::hfusion;
 
 //===----------------------------------------------------------------------===//
-// Shared fold-schedule helpers for the RA tree-reduce.
+// Shared analysis and fold schedule for the RA tree-reduce.
 //===----------------------------------------------------------------------===//
+
+static bool isSupportedRATreeElementType(Type type) {
+  return type.isF32() || type.isF16() || type.isBF16();
+}
+
+std::optional<unsigned> hfusion::getRATreeReductionDim(linalg::LinalgOp op) {
+  if (!op.hasPureTensorSemantics() || op.getNumDpsInits() != 1 ||
+      op.getNumReductionLoops() != 1 || !op.getNumParallelLoops())
+    return std::nullopt;
+  SmallVector<unsigned> reductionDims;
+  op.getReductionDims(reductionDims);
+  unsigned reductionDim = reductionDims.front();
+  if (reductionDim + 1 >= op.getNumLoops())
+    return std::nullopt;
+
+  OpOperand *init = op.getDpsInitOperand(0);
+  auto type = dyn_cast<RankedTensorType>(init->get().getType());
+  if (!type || !isSupportedRATreeElementType(type.getElementType()))
+    return std::nullopt;
+  auto parallelMap =
+      AffineMap::getMultiDimIdentityMap(op.getNumLoops(), op.getContext())
+          .dropResult(reductionDim);
+  if (op.getMatchingIndexingMap(init) != parallelMap)
+    return std::nullopt;
+  return reductionDim;
+}
+
+// Recognize a plain input or a single widening cast from an input.
+static BlockArgument getRAContributionInput(linalg::LinalgOp op,
+                                            Value contribution) {
+  if (!contribution)
+    return {};
+  if (auto ext = contribution.getDefiningOp<arith::ExtFOp>())
+    contribution = ext.getIn();
+  auto arg = dyn_cast<BlockArgument>(contribution);
+  if (!arg || arg.getOwner() != op.getBlock() ||
+      arg.getArgNumber() >= op.getNumDpsInputs() ||
+      !isSupportedRATreeElementType(arg.getType()))
+    return {};
+  return arg;
+}
+
+// Match the single accumulator's addf combiner and return its other operand.
+static Value matchRARowContribution(linalg::LinalgOp op) {
+  if (!llvm::all_of(op.getBlock()->without_terminator(),
+                    [](Operation &op) { return isMemoryEffectFree(&op); }))
+    return {};
+  auto accumulators = op.getRegionOutputArgs();
+  if (accumulators.size() != 1)
+    return {};
+  SmallVector<Operation *, 1> combiners;
+  Value contribution = matchReduction(accumulators, /*redPos=*/0, combiners);
+  if (!contribution || combiners.size() != 1 ||
+      !isa<arith::AddFOp>(combiners.front()) ||
+      !isSupportedRATreeElementType(contribution.getType()))
+    return {};
+  return contribution;
+}
+
+std::optional<RARowComputation>
+hfusion::analyzeRARowComputation(linalg::LinalgOp op) {
+  Value contribution = matchRARowContribution(op);
+  if (!contribution)
+    return std::nullopt;
+  if (auto arg = getRAContributionInput(op, contribution))
+    return RARowComputation{arg, {arg}};
+  return std::nullopt;
+}
+
+// Directly read identity-mapped tensor inputs.
+static Value getDirectRAInput(linalg::LinalgOp op, BlockArgument arg) {
+  if (!arg)
+    return {};
+  OpOperand *operand = op.getDpsInputOperand(arg.getArgNumber());
+  if (!isa<RankedTensorType>(operand->get().getType()) ||
+      !op.getMatchingIndexingMap(operand).isIdentity())
+    return {};
+  return operand->get();
+}
+
+Value hfusion::getReusableRAInput(linalg::LinalgOp op, BlockArgument arg) {
+  if (!arg || arg.getArgNumber() != 0 || !arg.getType().isF32())
+    return {};
+  return getDirectRAInput(op, arg);
+}
+
+BlockArgument hfusion::getRARowDirectInput(linalg::LinalgOp op) {
+  Value contribution = matchRARowContribution(op);
+  if (!contribution)
+    return {};
+  return getRAContributionInput(op, contribution);
+}
+
+// Find a static reduction extent in the operands that index the row axis.
+// The first input may be scalar, broadcast or indexed in a different order.
+static std::optional<int64_t> getRAReductionExtent(linalg::LinalgOp op,
+                                                   unsigned reductionDim) {
+  AffineExpr row = getAffineDimExpr(reductionDim, op.getContext());
+  std::optional<int64_t> extent;
+  for (OpOperand *operand : op.getDpsInputOperands()) {
+    Type type = operand->get().getType();
+    auto map = op.getMatchingIndexingMap(operand);
+    if (!map.isProjectedPermutation(/*allowZeroInResults=*/true) ||
+        (isa<ShapedType>(type) && !isa<RankedTensorType>(type)))
+      return std::nullopt;
+    auto axis = map.getResultPosition(row);
+    if (!axis)
+      continue;
+    int64_t size = op.getShape(operand)[*axis];
+    if (ShapedType::isDynamic(size))
+      continue;
+    if (size <= 0 || (extent && *extent != size))
+      return std::nullopt;
+    extent = size;
+  }
+  return extent;
+}
 
 RAFoldPlan hfusion::computeRAFoldPlan(int64_t reductionSize) {
   assert(reductionSize > 0 && "fold schedule needs a positive extent");
@@ -120,6 +239,76 @@ scf::ForOp hfusion::emitCarryLoop(RewriterBase &rewriter, Location loc,
 // Tree reduction on the tiled loop nest
 //===----------------------------------------------------------------------===//
 
+// Project the current row through this operand's own indexing map. A lane
+// projection becomes a rank-one slice; an operand that omits the lane axis
+// contributes a scalar to the row.
+static std::pair<Value, AffineMap>
+buildRowOperand(RewriterBase &rewriter, linalg::LinalgOp reduceOp,
+                BlockArgument arg, ValueRange rowOffsets, Value width) {
+  Location loc = reduceOp.getLoc();
+  OpOperand *operand = reduceOp.getDpsInputOperand(arg.getArgNumber());
+  Value input = operand->get();
+  AffineMap scalar = AffineMap::get(1, 0, {}, rewriter.getContext());
+  auto type = dyn_cast<RankedTensorType>(input.getType());
+  if (!type)
+    return {input, scalar};
+
+  AffineMap map = reduceOp.getMatchingIndexingMap(operand);
+  SmallVector<Value> offsets;
+  for (AffineExpr expr : map.getResults()) {
+    auto dim = dyn_cast<AffineDimExpr>(expr);
+    // The lane offset is zero, which also indexes broadcast dimensions.
+    offsets.push_back(dim ? rowOffsets[dim.getPosition()] : rowOffsets.back());
+  }
+  auto laneAxis =
+      map.getResultPosition(rewriter.getAffineDimExpr(rowOffsets.size() - 1));
+  if (!laneAxis)
+    return {rewriter.create<tensor::ExtractOp>(loc, input, offsets), scalar};
+
+  OpFoldResult one = rewriter.getIndexAttr(1);
+  SmallVector<OpFoldResult> sizes(type.getRank(), one);
+  SmallVector<OpFoldResult> strides(type.getRank(), one);
+  sizes[*laneAxis] = getAsOpFoldResult(width);
+  auto sliceOffsets = getAsOpFoldResult(offsets);
+  auto sliceType = tensor::ExtractSliceOp::inferCanonicalRankReducedResultType(
+      1, type, sliceOffsets, sizes, strides);
+  Value slice = rewriter.create<tensor::ExtractSliceOp>(
+      loc, sliceType, input, sliceOffsets, sizes, strides);
+  return {slice, rewriter.getMultiDimIdentityMap(1)};
+}
+
+static Value buildParallelLeaf(RewriterBase &rewriter,
+                               linalg::LinalgOp reduceOp,
+                               const RARowComputation &computation,
+                               ValueRange rowOffsets, Value width,
+                               int64_t leafTileSize) {
+  Location loc = reduceOp.getLoc();
+  Type computeType = rewriter.getF32Type();
+  SmallVector<Value> inputs;
+  SmallVector<AffineMap> maps;
+  for (BlockArgument arg : computation.inputs) {
+    auto [row, map] =
+        buildRowOperand(rewriter, reduceOp, arg, rowOffsets, width);
+    inputs.push_back(row);
+    maps.push_back(map);
+  }
+  maps.push_back(rewriter.getMultiDimIdentityMap(1));
+  Value dest = rewriter.create<tensor::EmptyOp>(
+      loc, ArrayRef<OpFoldResult>{getAsOpFoldResult(width)}, computeType);
+  auto leaf = rewriter.create<linalg::GenericOp>(
+      loc, TypeRange{dest.getType()}, inputs, ValueRange{dest}, maps,
+      ArrayRef{utils::IteratorType::parallel},
+      [&](OpBuilder &builder, Location bodyLoc, ValueRange args) {
+        Value value = args.front();
+        if (value.getType() != computeType)
+          value = builder.create<arith::ExtFOp>(bodyLoc, computeType, value);
+        builder.create<linalg::YieldOp>(bodyLoc, value);
+      });
+  leaf->setAttr(kRATreeLeafAttr,
+                rewriter.getDenseI64ArrayAttr(ArrayRef<int64_t>{leafTileSize}));
+  return leaf.getResult(0);
+}
+
 // Replaces an RA reduction that sits in the loop nest the plan layer tiled
 // (outer parallel loops, and the innermost parallel dim split into
 // vector-length column chunks) with a batched-RA tree, emitted as vector IR
@@ -137,73 +326,60 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
                                         linalg::LinalgOp reduceOp,
                                         unsigned vectorLength, bool inPlace) {
   Location loc = reduceOp.getLoc();
-  Value input = reduceOp.getDpsInputs()[0];
-  Value acc = reduceOp.getDpsInits()[0];
-  auto inputTy = cast<RankedTensorType>(input.getType());
-  auto accTy = cast<RankedTensorType>(acc.getType());
-  // The tree always computes in f32; narrow candidates (f16/bf16)
-  // read narrow slices and upcast (extf) each masked row into f32 vectors.
-  // The pad of every masked narrow
-  // read is the narrow element zero, so upcast masked-off lanes are exact
-  // 0.0 and cannot inject NaN/Inf into the sum.  Input and accumulator
-  // element types are handled independently: the high-precision flow runs a
-  // narrow input into an f32 accumulator (extf lives in the reduce body), so
-  // the merge reads/writes the accumulator in its own element type.
-  Type inElemTy = inputTy.getElementType();
-  Type accElemTy = accTy.getElementType();
-  Type computeTy = (inElemTy.isF32() && accElemTy.isF32())
-                       ? inElemTy
-                       : rewriter.getF32Type();
+  auto dim = getRATreeReductionDim(reduceOp);
+  if (!dim || vectorLength == 0)
+    return failure();
+  unsigned reductionDim = *dim;
+  unsigned rank = reduceOp.getNumLoops();
+  auto reductionExtent = getRAReductionExtent(reduceOp, reductionDim);
+  auto computation = analyzeRARowComputation(reduceOp);
+  if (!reductionExtent || !computation)
+    return failure();
+  BlockArgument sourceArg = computation->directInput;
+  int64_t R = *reductionExtent;
 
-  SmallVector<unsigned> reductionDims;
-  reduceOp.getReductionDims(reductionDims);
-  if (reductionDims.size() != 1 || accTy.getRank() + 1 != inputTy.getRank())
-    return failure();
-  unsigned reductionDim = reductionDims.front();
-  unsigned rank = inputTy.getRank();
-  // The plan never tiles the reduction axis, so its extent stays static.
-  if (inputTy.isDynamicDim(reductionDim))
-    return failure();
-  int64_t R = inputTy.getDimSize(reductionDim);
-  // Tree contract: the row offsets pin every non-reduction, non-innermost
-  // dimension at 0 and read the whole tile extent there, so the tree folds
-  // only the reduction axis.  A tiled slice wider than 1 in those dimensions
-  // (the vsstb multi-axis tile path can produce one) would make the tree
-  // silently fold just row 0 of a multi-row tile — reject it with a
-  // definite failure instead of computing a wrong sum.
-  for (unsigned d = 0; d < rank; ++d) {
-    if (d == reductionDim || d == rank - 1)
+  Value acc = reduceOp.getDpsInits().front();
+  auto accTy = cast<RankedTensorType>(acc.getType());
+  Type accElemTy = accTy.getElementType();
+  Value input = getDirectRAInput(reduceOp, sourceArg);
+  Type computeTy = rewriter.getF32Type();
+  Type inElemTy = input ? sourceArg.getType() : computeTy;
+  Value reusableInput =
+      inPlace ? getReusableRAInput(reduceOp, sourceArg) : Value{};
+  inPlace = static_cast<bool>(reusableInput);
+
+  // Only the lane dimension of the parallel tile may hold multiple elements.
+  for (unsigned d = 0; d + 1 < rank; ++d) {
+    if (d == reductionDim)
       continue;
-    if (inputTy.isDynamicDim(d) || inputTy.getDimSize(d) != 1) {
+    int64_t extent = accTy.getDimSize(d - (d > reductionDim));
+    if (extent != 1)
       return reduceOp.emitOpError()
              << "tree_reduce_ra expects a tiled slice of extent 1 in every "
                 "non-reduction, non-innermost dimension, but dim "
              << d << " is "
-             << (inputTy.isDynamicDim(d)
-                     ? StringRef("dynamic")
-                     : StringRef(std::to_string(inputTy.getDimSize(d))));
-    }
+             << (ShapedType::isDynamic(extent) ? "dynamic"
+                                               : std::to_string(extent));
   }
 
   // vectorLength arrives in input elements (the plan's column chunk width);
   // no element-size division here.
   const int64_t VL = vectorLength;
-  // The in-place route folds f32 partials back into the input rows, so it
-  // needs those rows to hold f32 values.  The plan already restricts the
-  // flag to f32 inputs; ignore a request made against a narrow (f16/bf16)
-  // input instead of emitting f32 transfers on a narrow tensor, and keep the
-  // buffered route (same sums, separate working tensor).
-  if (inPlace && inElemTy != computeTy)
-    inPlace = false;
   RAFoldPlan fold = computeRAFoldPlan(R);
 
   bool stagesMaterialized = false;
-  auto inputSlice = input.getDefiningOp<tensor::ExtractSliceOp>();
+  auto inputSlice = reusableInput
+                        ? reusableInput.getDefiningOp<tensor::ExtractSliceOp>()
+                        : tensor::ExtractSliceOp{};
   auto columnLoop = dyn_cast<scf::ForOp>(reduceOp->getParentOp());
   if (inPlace && fold.needsWorkingTensor && inputSlice && columnLoop &&
       inputSlice->getParentOp() == columnLoop && inElemTy == computeTy) {
     SmallVector<OpFoldResult> offsets = inputSlice.getMixedOffsets();
+    // Staging uses source coordinates with the tiled input's axis numbers.
     bool canSeparate =
+        inputSlice.getSourceType().getRank() == rank &&
+        llvm::all_of(inputSlice.getStaticStrides(),
+                     [](int64_t stride) { return stride == 1; }) &&
         offsets.back().dyn_cast<Value>() == columnLoop.getInductionVar();
     auto isDefinedOutsideColumns = [&](Value value) {
       Operation *parent = value.getParentBlock()->getParentOp();
@@ -344,7 +520,8 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
 
   // The column chunk extent: the innermost dimension of the tiled slice.  It
   // is dynamic for a partial final chunk; tensor.dim folds for static ones.
-  Value chunkExtent = rewriter.create<tensor::DimOp>(loc, input, rank - 1);
+  Value chunkExtent = rewriter.create<tensor::DimOp>(
+      loc, input ? input : acc, input ? rank - 1 : accTy.getRank() - 1);
   Value valid = rewriter.create<arith::MinSIOp>(loc, cVL, chunkExtent);
   Value mask = rewriter.create<vector::CreateMaskOp>(loc, maskTy, valid);
 
@@ -357,9 +534,16 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
     return offsets;
   };
   auto readInputRow = [&](Value row) -> Value {
-    Value narrow = emitMaskedRead(rewriter, loc, input, inputOffsets(row),
-                                  vecInTy, inZero, mask);
-    return upcastToCompute(narrow, inElemTy);
+    auto offsets = inputOffsets(row);
+    if (input) {
+      Value narrow =
+          emitMaskedRead(rewriter, loc, input, offsets, vecInTy, inZero, mask);
+      return upcastToCompute(narrow, inElemTy);
+    }
+    Value leaf =
+        buildParallelLeaf(rewriter, reduceOp, *computation, offsets, valid, VL);
+    return emitMaskedRead(rewriter, loc, leaf, ValueRange{c0}, vecTy,
+                          computeZero, mask);
   };
   auto writeWorkingRow = [&](Value tensor, Value row, Value vec) -> Value {
     return emitMaskedWrite(rewriter, loc, vec, tensor,
@@ -370,7 +554,7 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
                           vecTy, computeZero, mask);
   };
 
-  Value working = inPlace ? input : Value{};
+  Value working = reusableInput;
   if (!inPlace && fold.needsWorkingTensor) {
     int64_t workingRows = fold.tailR > 0 ? fold.mainR : fold.mainR / 16;
     working = rewriter.create<tensor::EmptyOp>(

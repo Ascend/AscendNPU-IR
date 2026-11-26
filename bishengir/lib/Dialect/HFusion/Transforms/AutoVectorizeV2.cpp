@@ -1187,18 +1187,10 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
                  << "\n";
   });
 
-  // In-place vs buffered: the tree may write its fold results back into the
-  // input rows only when the input's root value has no observers besides
-  // this reduction (see canReuseRAInput) and the rows can hold
-  // the f32 partials the tree folds.  A narrow (f16/bf16) input keeps the
-  // buffered route: its rows cannot receive the f32 vectors the tree
-  // reads/writes, and a narrow working buffer would round every fold step.
-  // Shared inputs (e.g. an exp tensor that a later division reads) keep the
-  // buffered route as well.
-  auto inputTy =
-      cast<RankedTensorType>(linalgOp.getDpsInputOperand(0)->get().getType());
+  // Only reuse an identity-mapped f32 input whose root can be overwritten.
+  BlockArgument directInput = getRARowDirectInput(linalgOp);
   bool inPlace =
-      canReuseRAInput(linalgOp) && inputTy.getElementType().isF32();
+      getReusableRAInput(linalgOp, directInput) && canReuseRAInput(linalgOp);
   const bool promoteShortColumns = info.shape.back() < VL && loops.size() > 1;
   LLVM_DEBUG({
     llvm::dbgs() << "[tree-reduce-ra] inPlace=" << (inPlace ? "true" : "false")

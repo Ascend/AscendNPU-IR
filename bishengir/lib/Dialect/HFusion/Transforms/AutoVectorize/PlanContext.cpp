@@ -11,6 +11,7 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/PlanContext.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/TreeReduce.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Scope/Utils/Utils.h"
@@ -32,89 +33,25 @@ namespace hfusion {
 
 static bool isTreeReduceRACandidate(Operation *op, ArrayRef<int64_t> shape) {
   auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
-  if (!linalgOp) {
+  if (!linalgOp)
     return false;
-  }
-  if (!hfusion::isSupportedTreeReductionCandidate(op)) {
+  auto reductionDim = getRATreeReductionDim(linalgOp);
+  if (!reductionDim ||
+      llvm::any_of(shape, [](int64_t extent) { return extent <= 0; }) ||
+      llvm::none_of(shape.drop_front(*reductionDim + 1),
+                    [](int64_t extent) { return extent > 1; }) ||
+      (isa<linalg::GenericOp>(op) && linalgOp.hasIndexSemantics()) ||
+      llvm::any_of(op->getOperandTypes(), [](Type type) {
+        auto tensor = dyn_cast<RankedTensorType>(type);
+        return tensor && !tensor.hasStaticShape();
+      }))
     return false;
-  }
-  if (linalgOp.getNumDpsInputs() != 1 || linalgOp.getNumDpsInits() != 1) {
+  auto computation = analyzeRARowComputation(linalgOp);
+  if (!computation || !computation->directInput)
     return false;
-  }
-
-  auto inputTy = dyn_cast<RankedTensorType>(
-      linalgOp.getDpsInputOperand(0)->get().getType());
-  auto initTy = dyn_cast<RankedTensorType>(
-      linalgOp.getDpsInitOperand(0)->get().getType());
-  if (!inputTy || !initTy || !inputTy.hasStaticShape() ||
-      !initTy.hasStaticShape()) {
-    return false;
-  }
-  if (inputTy.getRank() < 2 || initTy.getRank() + 1 != inputTy.getRank()) {
-    return false;
-  }
-
-  // f16/bf16 join f32 as RA candidate element types.  Input and
-  // accumulator may differ (the high-precision flow runs narrow inputs into
-  // an f32 accumulator); the tree upcasts narrow rows to f32
-  // compute and writes the accumulator's own element type back.  fp8 stays
-  // rejected pending a semantics decision.
-  auto isUpcastableFloat = [](Type t) {
-    return t.isF32() || isa<Float16Type>(t) || isa<BFloat16Type>(t);
-  };
-  if (!isUpcastableFloat(inputTy.getElementType()) ||
-      !isUpcastableFloat(initTy.getElementType())) {
-    return false;
-  }
-
-  SmallVector<unsigned> reductionDims;
-  linalgOp.getReductionDims(reductionDims);
-  if (reductionDims.size() != 1) {
-    return false;
-  }
-  unsigned reductionDim = reductionDims.front();
-
-  // Only a true RA shape: the reduction axis is not innermost and at least
-  // one axis after it is non-degenerate.  A trailing run of unit dims makes
-  // the reduction effectively innermost and belongs to the AR path.
-  if (reductionDim + 1 >= shape.size()) {
-    return false;
-  }
-  int64_t inner = 1;
-  for (size_t d = reductionDim + 1; d < shape.size(); ++d)
-    inner *= shape[d];
-  if (inner <= 1) {
-    return false;
-  }
-
-  // A computed payload (an extf chain, a fused multiply) would have to be
-  // replayed per leaf; only the plain reduction is handled here.
-  SmallVector<Operation *, 1> combinerOps;
-  Value reducedValue =
-      matchReduction(linalgOp.getRegionOutputArgs(), /*redPos=*/0, combinerOps);
-  if (!reducedValue || combinerOps.size() != 1 ||
-      linalgOp.getRegionInputArgs().size() != 1) {
-    return false;
-  }
-
-  // The payload must be the plain region input, or a single extf of
-  // it: the high-precision accumulation upcasts inside the reduce body
-  // (extf(narrow in) + f32 acc), which the tree reproduces by reading the
-  // input rows and upcasting with identical semantics.  Anything else is a
-  // computed payload the tree cannot replay.
-  Value inputValue = linalgOp.getRegionInputArgs().front();
-  if (reducedValue != inputValue) {
-    auto extf = dyn_cast_or_null<arith::ExtFOp>(reducedValue.getDefiningOp());
-    if (!extf || extf.getIn() != inputValue) {
-      return false;
-    }
-  }
-
-  if (!linalgOp.getMatchingIndexingMap(linalgOp.getDpsInputOperand(0))
-           .isIdentity()) {
-    return false;
-  }
-  return true;
+  return linalgOp.getNumDpsInputs() == 1 &&
+         linalgOp.getMatchingIndexingMap(linalgOp.getDpsInputOperand(0))
+             .isIdentity();
 }
 
 // Select the route once with the original tiling priority.

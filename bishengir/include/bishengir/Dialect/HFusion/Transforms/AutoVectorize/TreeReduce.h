@@ -34,6 +34,7 @@
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/PlanContext.h"
 
 #include "mlir/IR/PatternMatch.h"
+#include <optional>
 
 namespace mlir {
 class Location;
@@ -52,6 +53,27 @@ class SequenceOp;
 } // namespace transform
 
 namespace hfusion {
+
+inline constexpr llvm::StringLiteral kRATreeLeafAttr = "hfusion.ra_tree_leaf";
+
+/// Return the reduction axis for a tensor RA with a single accumulator whose
+/// indexing map preserves the order of the parallel axes.
+std::optional<unsigned> getRATreeReductionDim(linalg::LinalgOp op);
+
+struct RARowComputation {
+  BlockArgument directInput;
+  SmallVector<BlockArgument> inputs;
+};
+
+/// Analyze the scalar computation that supplies a row to the combiner.
+std::optional<RARowComputation> analyzeRARowComputation(linalg::LinalgOp op);
+
+/// Return the direct input of a validated RA candidate's row, or null when
+/// the row is computed.
+BlockArgument getRARowDirectInput(linalg::LinalgOp op);
+
+/// Return the first input when it can store f32 fold results in place.
+Value getReusableRAInput(linalg::LinalgOp op, BlockArgument arg);
 
 /// Fold schedule for a batched-RA tree over a reduction extent: fold the tail
 /// rows one by one, then radix-16 stages, then a final register tree.
