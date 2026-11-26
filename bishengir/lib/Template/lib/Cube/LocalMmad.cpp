@@ -446,7 +446,7 @@ mma_tile(memref_t<__cbuf__ SRC_TYPE, 4> *ma, memref_t<__cbuf__ SRC_TYPE, 4> *mb,
     INTRINSIC(wait_flag, PIPE_M, PIPE_MTE1, EVENT_ID1);
   }
 
-  int64_t k_part_b = (I4 && (m0 < n0)) ? (2 * k_part) : k_part;
+  int64_t k_part_b = I4 ? (2 * k_part) : k_part;
   const int64_t k_part_loop = (k_actual + k_part - 1) / k_part;
   for (int64_t k_part_idx = 0; k_part_idx < k_part_loop; k_part_idx++) {
     const bool is_outer_k_start = k_part_idx == 0;
