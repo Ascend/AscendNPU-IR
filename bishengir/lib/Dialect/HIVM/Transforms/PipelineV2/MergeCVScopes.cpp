@@ -85,7 +85,8 @@ private:
   struct CarriedEdge {
     unsigned from;
     unsigned to;
-    unsigned argIndex;
+    std::optional<unsigned> iterArgIndex;
+    BlockArgument funcArg;
   };
 
   static Value getMemBase(Value v);
@@ -228,8 +229,12 @@ void ScopeDependenceGraph::printSummary(
   for (const CarriedEdge &e : carried) {
     os << "[MergeCVScopes]   carried: "
        << "#" << e.from << " " << nodes[e.from]->getName() << " -> "
-       << "#" << e.to << " " << nodes[e.to]->getName() << " via arg "
-       << e.argIndex << (e.from == e.to ? " (self)" : "") << "\n";
+       << "#" << e.to << " " << nodes[e.to]->getName();
+    if (e.iterArgIndex)
+      os << " via arg " << *e.iterArgIndex;
+    else if (e.funcArg)
+      os << " via func arg %arg" << e.funcArg.getArgNumber();
+    os << (e.from == e.to ? " (self)" : "") << "\n";
   }
   if (groups.empty()) {
     os << "[MergeCVScopes]   no loop-carried group; nothing to merge\n";
@@ -245,16 +250,44 @@ void ScopeDependenceGraph::printSummary(
 
 /// Follow view-like ops back to the buffer that is actually accessed.
 Value ScopeDependenceGraph::getMemBase(Value v) {
-  while (Operation *def = v.getDefiningOp()) {
-    if (auto view = dyn_cast<ViewLikeOpInterface>(def)) {
-      v = view.getViewSource();
-      continue;
+  while (v) {
+    if (Operation *def = v.getDefiningOp()) {
+      if (auto view = dyn_cast<ViewLikeOpInterface>(def)) {
+        v = view.getViewSource();
+        continue;
+      }
+      if (isa<memref::CastOp, memref::MemorySpaceCastOp,
+              memref::CollapseShapeOp, memref::ExpandShapeOp,
+              memref::ReinterpretCastOp, memref::ReshapeOp, memref::ViewOp,
+              memref::SubViewOp>(def) &&
+          def->getNumOperands() > 0) {
+        v = def->getOperand(0);
+        continue;
+      }
+      if (auto scope = dyn_cast<ScopeOp>(def)) {
+        Region &region = scope.getRegion();
+        if (!region.empty()) {
+          auto retOp =
+              dyn_cast<scope::ReturnOp>(region.front().getTerminator());
+          unsigned resIdx = cast<OpResult>(v).getResultNumber();
+          if (retOp && resIdx < retOp.getNumOperands()) {
+            v = retOp.getOperand(resIdx);
+            continue;
+          }
+        }
+      }
+      break;
     }
-    if (isa<memref::CastOp, memref::MemorySpaceCastOp, memref::CollapseShapeOp,
-            memref::ExpandShapeOp, memref::ReinterpretCastOp>(def) &&
-        def->getNumOperands() > 0) {
-      v = def->getOperand(0);
-      continue;
+    if (auto blkArg = dyn_cast<BlockArgument>(v)) {
+      if (auto forOp = dyn_cast_if_present<scf::ForOp>(
+              blkArg.getOwner()->getParentOp())) {
+        OpOperand *init = forOp.getTiedLoopInit(blkArg);
+        OpOperand *yielded = forOp.getTiedLoopYieldedValue(blkArg);
+        if (init && yielded && yielded->get() == blkArg) {
+          v = init->get();
+          continue;
+        }
+      }
     }
     break;
   }
@@ -279,6 +312,14 @@ void ScopeDependenceGraph::collectMemAccesses(Operation *top,
       return;
     if (op->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
       return;
+
+    SmallVector<Value, 2> loadSrcs;
+    getLoadLikeSrcMemRefs(op, loadSrcs);
+    for (Value src : loadSrcs)
+      recordMemref(info, src, /*isWrite=*/false);
+    if (Value storeDst = getStoreLikeDstMemRef(op))
+      recordMemref(info, storeDst, /*isWrite=*/true);
+
     if (auto iface = dyn_cast<MemoryEffectOpInterface>(op)) {
       SmallVector<MemoryEffects::EffectInstance> effects;
       iface.getEffects(effects);
@@ -416,7 +457,33 @@ void ScopeDependenceGraph::buildCarriedEdges() {
 
     for (unsigned p : producers)
       for (unsigned u : users)
-        carried.push_back({p, u, static_cast<unsigned>(argIndex)});
+        carried.push_back(
+            {p, u, static_cast<unsigned>(argIndex), BlockArgument()});
+  }
+
+  // Also treat store-like writes and load-like reads targeting the same
+  // enclosing function BlockArgument memref as loop-carried dependencies so
+  // readers and writers are grouped in the same merged scope.
+  if (auto funcOp = loop->getParentOfType<func::FuncOp>()) {
+    llvm::MapVector<BlockArgument,
+                    std::pair<SmallVector<unsigned>, SmallVector<unsigned>>>
+        funcArgAccesses;
+    for (unsigned i = 0; i < nodes.size(); ++i) {
+      SmallVector<BlockArgument> loadArgs;
+      SmallVector<BlockArgument> storeArgs;
+      collectFuncArgLoadStoreAccesses(nodes[i], loadArgs, storeArgs, funcOp);
+      for (BlockArgument arg : storeArgs)
+        funcArgAccesses[arg].first.push_back(i);
+      for (BlockArgument arg : loadArgs)
+        funcArgAccesses[arg].second.push_back(i);
+    }
+    for (const auto &[funcArg, rw] : funcArgAccesses) {
+      if (rw.first.empty() || rw.second.empty())
+        continue;
+      for (unsigned w : rw.first)
+        for (unsigned r : rw.second)
+          carried.push_back({w, r, std::nullopt, funcArg});
+    }
   }
 }
 
@@ -600,9 +667,12 @@ bool LoopScopeMerger::isScalarOnlyCubeAndVectorScope(ScopeOp scope) {
       getScopeCoreType(scope) != TCoreType::CUBE_AND_VECTOR)
     return false;
   return !scope
-              ->walk([](Operation *op) {
-                return isCoreOp(op) ? WalkResult::interrupt()
-                                    : WalkResult::advance();
+              ->walk([&](Operation *op) {
+                if (op == scope.getOperation())
+                  return WalkResult::advance();
+                return (isCoreOp(op) || !isMemoryEffectFree(op))
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
               })
               .wasInterrupted();
 }
@@ -865,25 +935,16 @@ ScopeOp LoopScopeMerger::mergeScopeGroup(SmallPtrSetImpl<Operation *> &group) {
       }))
     return ScopeOp();
 
-  Operation *terminator = parentBlock->getTerminator();
-
+  ScopeDependenceGraph blockGraph(parentBlock);
   DenseMap<Operation *, SmallVector<Operation *>> opDeps;
   DenseMap<Operation *, SmallVector<Operation *>> opUsers;
-  for (Operation &topOp : *parentBlock) {
-    if (&topOp == terminator)
-      continue;
-    SmallPtrSet<Operation *, 8> seenDeps;
-    topOp.walk([&](Operation *nested) {
-      for (Value opnd : nested->getOperands()) {
-        Operation *def = opnd.getDefiningOp();
-        while (def && def->getBlock() != parentBlock)
-          def = def->getParentOp();
-        if (def && def != &topOp && seenDeps.insert(def).second) {
-          opDeps[&topOp].push_back(def);
-          opUsers[def].push_back(&topOp);
-        }
-      }
-    });
+  for (unsigned i = 0; i < blockGraph.getSize(); ++i) {
+    Operation *op = blockGraph.getNode(i);
+    for (unsigned succIdx : blockGraph.getSuccessors(i)) {
+      Operation *succOp = blockGraph.getNode(succIdx);
+      opDeps[succOp].push_back(op);
+      opUsers[op].push_back(succOp);
+    }
   }
 
   auto collectExternalReachable =
@@ -957,6 +1018,27 @@ ScopeOp LoopScopeMerger::mergeScopeGroup(SmallPtrSetImpl<Operation *> &group) {
   if (orderedScopes.size() < 2)
     return orderedScopes.empty() ? ScopeOp() : orderedScopes.front();
 
+  // Do not merge the scope group when an intervening operation has a potential
+  // aliasing store / RAW / WAR / WAW hazard on a function argument with any
+  // member of the group.
+  if (auto funcOp =
+          parentBlock->getParentOp()->getParentOfType<func::FuncOp>()) {
+    std::optional<unsigned> firstIdx =
+        blockGraph.getIndex(orderedScopes.front());
+    std::optional<unsigned> lastIdx = blockGraph.getIndex(orderedScopes.back());
+    if (!firstIdx || !lastIdx)
+      return ScopeOp();
+    for (unsigned midIdx = *firstIdx + 1; midIdx < *lastIdx; ++midIdx) {
+      Operation *midOp = blockGraph.getNode(midIdx);
+      if (group.contains(midOp))
+        continue;
+      if (llvm::any_of(orderedScopes, [&](ScopeOp s) {
+            return hasFuncArgMemHazard(midOp, s, funcOp);
+          }))
+        return ScopeOp();
+    }
+  }
+
   Operation *earliestDescendant = nullptr;
   for (Operation &op : *parentBlock) {
     if (extDescendants.contains(&op)) {
@@ -971,6 +1053,19 @@ ScopeOp LoopScopeMerger::mergeScopeGroup(SmallPtrSetImpl<Operation *> &group) {
       if (extAncestors.contains(&op) &&
           earliestDescendant->isBeforeInBlock(&op))
         ancestorsToHoist.push_back(&op);
+    }
+    for (Operation *anc : ancestorsToHoist) {
+      ScopeDependenceGraph::NodeMemInfo memAnc;
+      ScopeDependenceGraph::collectMemAccesses(anc, memAnc);
+      for (Operation *op = earliestDescendant; op != anc;
+           op = op->getNextNode()) {
+        if (llvm::is_contained(ancestorsToHoist, op))
+          continue;
+        ScopeDependenceGraph::NodeMemInfo memOp;
+        ScopeDependenceGraph::collectMemAccesses(op, memOp);
+        if (ScopeDependenceGraph::hasMemConflict(memOp, memAnc))
+          return ScopeOp();
+      }
     }
     for (Operation *anc : ancestorsToHoist)
       anc->moveBefore(earliestDescendant);
@@ -1002,6 +1097,7 @@ ScopeOp LoopScopeMerger::tryMergeBackwardFromSeed(ScopeOp seed) {
   auto seedCore = getScopeCoreType(seed);
   if (!seedBlock || !seedCore)
     return ScopeOp();
+  ScopeDependenceGraph blockGraph(seedBlock);
   TCoreType targetCore = *seedCore;
   SmallPtrSet<Operation *, 16> mergeSet = {seed.getOperation()};
   SmallVector<ScopeOp> worklist = {seed};
@@ -1016,6 +1112,22 @@ ScopeOp LoopScopeMerger::tryMergeBackwardFromSeed(ScopeOp seed) {
       auto depCore = getScopeCoreType(dep);
       return depCore && !areCompatibleCoreTypes(targetCore, *depCore);
     });
+    if (!hasIncompatibleDep) {
+      if (std::optional<unsigned> currIdx = blockGraph.getIndex(curr)) {
+        hasIncompatibleDep = llvm::any_of(
+            blockGraph.getPredecessors(*currIdx), [&](unsigned predIdx) {
+              auto predScope = dyn_cast<ScopeOp>(blockGraph.getNode(predIdx));
+              if (!predScope)
+                return false;
+              if (predScope->hasAttr(kCVMergedScopeAttrName))
+                return true;
+              if (!isEligibleForCoreMerge(predScope))
+                return false;
+              auto predCore = getScopeCoreType(predScope);
+              return predCore && !areCompatibleCoreTypes(targetCore, *predCore);
+            });
+      }
+    }
     if (hasIncompatibleDep)
       continue;
 
@@ -1298,6 +1410,9 @@ bool LoopScopeMerger::tryMergeSmallScopeIntoConnected(ScopeOp scopeA,
         wrapper->getBlock() != loopOp.getBody())
       return false;
 
+    if (hasLoopCarriedDep(scopeA, loopOp))
+      return false;
+
     wrapper = pruneUnusedWrapperResults(wrapper);
     blockA = &wrapper.getRegion().front();
     auto finalizeWrapper = [](ScopeOp w) {
@@ -1543,6 +1658,19 @@ bool LoopScopeMerger::applyGraphSameCoreRule() {
               });
       if (!sameCore && !counterSelection)
         return false;
+
+      auto [lo, hi] = std::minmax(first, second);
+      if (lo + 1 < hi) {
+        if (auto funcOp =
+                body->getParentOp()->getParentOfType<func::FuncOp>()) {
+          for (unsigned mid = lo + 1; mid < hi; ++mid) {
+            Operation *midOp = graph.getNode(mid);
+            if (hasFuncArgLoadStoreHazard(midOp, firstScope, funcOp) ||
+                hasFuncArgLoadStoreHazard(midOp, secondScope, funcOp))
+              return false;
+          }
+        }
+      }
 
       SmallVector<Operation *> members{firstScope, secondScope};
       auto wrapper = wrapGroupInScope(body, members);
