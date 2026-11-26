@@ -23,6 +23,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
@@ -375,6 +376,38 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownMarkOp(
   return success();
 }
 
+static memref::SubViewOp getBlockAlignedLoadWindow(Value dst) {
+  auto view = dst.getDefiningOp<memref::SubViewOp>();
+  if (!view || !view.getSource().getDefiningOp<memref::AllocOp>())
+    return {};
+  auto type = view.getSourceType();
+  if (!type.getRank() || !type.getLayout().isIdentity() ||
+      view.getType().getRank() != type.getRank() ||
+      view.getStaticStrides().back() != 1)
+    return {};
+  int64_t width = type.getShape().back();
+  if (ShapedType::isDynamic(width) || width % mlir::utils::getNumPerBlock(type))
+    return {};
+  return view;
+}
+
+// ALIGN.V2 subtracts left_padding_num from the destination offset. With an
+// aligned allocation and row pitch, the inner offset gives its DMA block
+// residue.
+static void rebaseLeftPadding(hivm::LoadOp load, memref::SubViewOp dst,
+                              PatternRewriter &rewriter) {
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPoint(load);
+  Location loc = load.getLoc();
+  Value offset = getValueOrCreateConstantIndexOp(rewriter, loc,
+                                                 dst.getMixedOffsets().back());
+  Value block = rewriter.create<arith::ConstantIndexOp>(
+      loc, mlir::utils::getNumPerBlock(dst.getType()));
+  Value padding = rewriter.createOrFold<arith::RemUIOp>(loc, offset, block);
+  rewriter.modifyOpInPlace(
+      load, [&] { load.getLeftPaddingNumMutable().assign(padding); });
+}
+
 LogicalResult BufferizationPropagateDownPattern::propagateDownLoadOp(
     hivm::LoadOp loadOp, UnrealizedConversionCastOp propagateOp,
     PatternRewriter &rewriter) const {
@@ -391,6 +424,16 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownLoadOp(
   if (!propagateInputType)
     return failure();
 
+  auto tilingDimInfo = getTilingDimInfo(propagateOp);
+  if (Value padding = loadOp.getLeftPaddingNum();
+      tilingDimInfo.tilingDim == propagateInputType.getRank() - 1 && padding &&
+      getConstantIntValue(padding) != 0) {
+    auto window = getBlockAlignedLoadWindow(newDst);
+    if (!window || loadOp.isSpanPaddedLoad())
+      return failure();
+    rebaseLeftPadding(loadOp, window, rewriter);
+  }
+
   rewriter.modifyOpInPlace(loadOp,
                            [&]() { loadOp.getDstMutable().set(newDst); });
 
@@ -406,7 +449,6 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownLoadOp(
       defOp && defOp->hasAttr(kBubbleUpPropagateUp)) {
     srcUp = cast<UnrealizedConversionCastOp>(defOp);
   } else {
-    auto tilingDimInfo = getTilingDimInfo(propagateOp);
     srcUp = createBubblePropagatorUpLink(
         loadSrc, slicedSrcType, tilingDimInfo.offset, tilingDimInfo.size,
         tilingDimInfo.tilingDim, rewriter);

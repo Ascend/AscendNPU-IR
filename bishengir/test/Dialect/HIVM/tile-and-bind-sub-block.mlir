@@ -1479,6 +1479,92 @@ func.func @broadcast_two_different_dims(%arg0: tensor<64xf32>, %arg1: memref<64x
 }
 
 // -----
+
+// The DMA burst starts at destination offset minus left padding. Derive both
+// from the same tile-local landing point in the fresh allocation.
+// CHECK-LABEL: func.func @padded_tail_load(
+// CHECK: %[[BLOCK:.*]] = arith.constant 8 : index
+// CHECK: %[[BUF:.*]] = memref.alloc() : memref<32xf32>
+// CHECK: %[[DST:.*]] = memref.subview %[[BUF]][%[[OFFSET:[0-9]+]]]
+// CHECK: %[[PAD:.*]] = arith.remui %[[OFFSET]], %[[BLOCK]] : index
+// CHECK: hivm.hir.load ins({{.*}}) outs(%[[DST]] : {{.*}}) {{.*}}left_padding_num = %[[PAD]] : index
+// CHECK: mapping = [#hivm.sub_block<x>]
+func.func @padded_tail_load(%src: memref<?xf32>, %out: memref<64xf32>, %start: index, %len: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c8 = arith.constant 8 : index
+  %zero = arith.constant 0.0 : f32
+  %buffer = memref.alloc() : memref<64xf32>
+  %source = memref.reinterpret_cast %src to offset: [0], sizes: [64], strides: [1] : memref<?xf32> to memref<64xf32>
+  %src_tail = memref.subview %source[%start] [%len] [1] : memref<64xf32> to memref<?xf32, strided<[1], offset: ?>>
+  %dst_tail = memref.subview %buffer[%start] [%len] [1] : memref<64xf32> to memref<?xf32, strided<[1], offset: ?>>
+  %pad = arith.remui %start, %c8 : index
+  hivm.hir.load ins(%src_tail : memref<?xf32, strided<[1], offset: ?>>) outs(%dst_tail : memref<?xf32, strided<[1], offset: ?>>) pad_mode = <PadValue> pad_value = %zero : f32 left_padding_num = %pad : index init_out_buffer = true
+  %t = bufferization.to_tensor %buffer restrict writable : memref<64xf32>
+  hivm.hir.store ins(%t : tensor<64xf32>) outs(%out : memref<64xf32>)
+  return
+}
+
+// -----
+
+// The MesaNet beta load tiles dimension 0 of a rank-2 destination.
+// CHECK-LABEL: func.func @padded_column_vector(
+// CHECK-SAME: %[[START:[a-zA-Z0-9_]+]]: index,
+// CHECK: %[[BLOCK:.*]] = arith.constant 16 : index
+// CHECK: %[[PAD:.*]] = arith.remui %[[START]], %[[BLOCK]] : index
+// CHECK: hivm.hir.load ins({{.*}}) outs({{.*}} : memref<?x1xf16, {{.*}}>) {{.*}}left_padding_num = %[[PAD]] : index
+// CHECK: mapping = [#hivm.sub_block<x>]
+func.func @padded_column_vector(%src: memref<?xf16>, %out: memref<32x1xf16>, %start: index, %len: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c16 = arith.constant 16 : index
+  %zero = arith.constant 0.0 : f16
+  %buffer = memref.alloc() : memref<32x1xf16>
+  %source = memref.reinterpret_cast %src to offset: [0], sizes: [32, 1], strides: [8, 1] : memref<?xf16> to memref<32x1xf16, strided<[8, 1]>>
+  %src_tail = memref.subview %source[%start, 0] [%len, 1] [1, 1] : memref<32x1xf16, strided<[8, 1]>> to memref<?x1xf16, strided<[8, 1], offset: ?>>
+  %dst_tail = memref.subview %buffer[%start, 0] [%len, 1] [1, 1] : memref<32x1xf16> to memref<?x1xf16, strided<[1, 1], offset: ?>>
+  %pad = arith.remui %start, %c16 : index
+  hivm.hir.load ins(%src_tail : memref<?x1xf16, strided<[8, 1], offset: ?>>) outs(%dst_tail : memref<?x1xf16, strided<[1, 1], offset: ?>>) pad_mode = <PadValue> pad_value = %zero : f16 left_padding_num = %pad : index init_out_buffer = true
+  %t = bufferization.to_tensor %buffer restrict writable : memref<32x1xf16>
+  hivm.hir.store ins(%t : tensor<32x1xf16>) outs(%out : memref<32x1xf16>)
+  return
+}
+
+// -----
+
+// A 20-element f32 tile is not a whole number of DMA blocks.
+// CHECK-LABEL: func.func @padded_tail_unaligned_tile(
+// CHECK: limit_sub_block_id0
+func.func @padded_tail_unaligned_tile(%src: memref<?xf32>, %out: memref<40xf32>, %start: index, %len: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c8 = arith.constant 8 : index
+  %zero = arith.constant 0.0 : f32
+  %buffer = memref.alloc() : memref<40xf32>
+  %source = memref.reinterpret_cast %src to offset: [0], sizes: [40], strides: [1] : memref<?xf32> to memref<40xf32>
+  %src_tail = memref.subview %source[%start] [%len] [1] : memref<40xf32> to memref<?xf32, strided<[1], offset: ?>>
+  %dst_tail = memref.subview %buffer[%start] [%len] [1] : memref<40xf32> to memref<?xf32, strided<[1], offset: ?>>
+  %pad = arith.remui %start, %c8 : index
+  hivm.hir.load ins(%src_tail : memref<?xf32, strided<[1], offset: ?>>) outs(%dst_tail : memref<?xf32, strided<[1], offset: ?>>) pad_mode = <PadValue> pad_value = %zero : f32 left_padding_num = %pad : index init_out_buffer = true
+  %t = bufferization.to_tensor %buffer restrict writable : memref<40xf32>
+  hivm.hir.store ins(%t : tensor<40xf32>) outs(%out : memref<40xf32>)
+  return
+}
+
+// -----
+
+// Tiling rows preserves the innermost landing offset and padding operand.
+// CHECK-LABEL: func.func @outer_tile_left_padding(
+// CHECK-SAME: %[[PAD:[a-zA-Z0-9_]+]]: index)
+// CHECK: hivm.hir.load ins({{.*}}) outs({{.*}} : memref<32x?xf32, {{.*}}>) {{.*}}left_padding_num = %[[PAD]] : index
+// CHECK: mapping = [#hivm.sub_block<x>]
+func.func @outer_tile_left_padding(%src: memref<?xf32>, %out: memref<64x16xf32>, %start: index, %len: index, %pad: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %zero = arith.constant 0.0 : f32
+  %buffer = memref.alloc() : memref<64x16xf32>
+  %source = memref.reinterpret_cast %src to offset: [0], sizes: [64, 16], strides: [16, 1] : memref<?xf32> to memref<64x16xf32>
+  %src_tail = memref.subview %source[0, %start] [64, %len] [1, 1] : memref<64x16xf32> to memref<64x?xf32, strided<[16, 1], offset: ?>>
+  %dst_tail = memref.subview %buffer[0, %start] [64, %len] [1, 1] : memref<64x16xf32> to memref<64x?xf32, strided<[16, 1], offset: ?>>
+  hivm.hir.load ins(%src_tail : memref<64x?xf32, strided<[16, 1], offset: ?>>) outs(%dst_tail : memref<64x?xf32, strided<[16, 1], offset: ?>>) pad_mode = <PadValue> pad_value = %zero : f32 left_padding_num = %pad : index init_out_buffer = true
+  %t = bufferization.to_tensor %buffer restrict writable : memref<64x16xf32>
+  hivm.hir.store ins(%t : tensor<64x16xf32>) outs(%out : memref<64x16xf32>)
+  return
+}
+
+// -----
 // CHECK-LABEL:   func.func @load_and_store_same_GM(
 // CHECK:           limit_sub_block_id0
 func.func @load_and_store_same_GM(%arg0: tensor<64xf32>, %arg1: memref<?xf32>, %arg2: memref<?xf32>, %arg3: memref<?xf32>, %arg4: memref<?xf32>, %arg5: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
