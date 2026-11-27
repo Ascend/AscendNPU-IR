@@ -161,3 +161,42 @@ func.func @shared_exit(%a: tensor<2x7xf32>, %b: tensor<2x7xf32>) -> (tensor<7x2x
   %r = math.absf %p : tensor<7x2xf32>
   return %l, %r : tensor<7x2xf32>, tensor<7x2xf32>
 }
+
+// One boundary input may be another's destination. Erase them in reverse block
+// order so a chain of any length is cleaned up in a single sweep, and so the
+// result does not depend on which operand discover() met first.
+// CHECK-LABEL: func.func @init_chain
+// CHECK-NOT: implicit_load_permute
+// CHECK: %[[S:.*]] = arith.addf %arg0, %arg1 : tensor<2x3xf32>
+// CHECK: %[[T:.*]] = arith.addf %[[S]], %arg2 : tensor<2x3xf32>
+// CHECK: linalg.transpose ins(%[[T]] : tensor<2x3xf32>)
+func.func @init_chain(%a: tensor<2x3xf32>, %b: tensor<2x3xf32>, %c: tensor<2x3xf32>,
+                      %e: tensor<3x2xf32>) -> tensor<3x2xf32> {
+  %t1 = linalg.transpose ins(%a : tensor<2x3xf32>) outs(%e : tensor<3x2xf32>) permutation = [1, 0] {implicit_load_permute}
+  %t2 = linalg.transpose ins(%b : tensor<2x3xf32>) outs(%t1 : tensor<3x2xf32>) permutation = [1, 0] {implicit_load_permute}
+  %t3 = linalg.transpose ins(%c : tensor<2x3xf32>) outs(%t2 : tensor<3x2xf32>) permutation = [1, 0] {implicit_load_permute}
+  %z = arith.addf %t1, %t2 : tensor<3x2xf32>
+  %w = arith.addf %z, %t3 : tensor<3x2xf32>
+  return %w : tensor<3x2xf32>
+}
+
+// rewrite() clones in block order, which is a valid schedule only where a
+// definition precedes its uses. A graph region may place a use first, so leave
+// such a component alone rather than cloning against a half-filled mapping.
+// CHECK-LABEL: func.func @graph_region
+// CHECK: ml_program.subgraph @g
+// CHECK-NEXT: %[[T:.*]] = linalg.transpose {{.*}}implicit_load_permute
+// CHECK-NEXT: %[[Q:.*]] = arith.addi %[[P:.*]], %[[T]]
+// CHECK-NEXT: %[[P]] = arith.muli %[[T]], %[[T]]
+// CHECK-NEXT: ml_program.output %[[Q]]
+func.func @graph_region() {
+  builtin.module {
+    ml_program.subgraph @g(%a: tensor<2x3xi32>, %e: tensor<3x2xi32>) -> tensor<3x2xi32> {
+      %t = linalg.transpose ins(%a : tensor<2x3xi32>) outs(%e : tensor<3x2xi32>) permutation = [1, 0] {implicit_load_permute}
+      %q = arith.addi %p, %t : tensor<3x2xi32>
+      %p = arith.muli %t, %t : tensor<3x2xi32>
+      ml_program.output %q : tensor<3x2xi32>
+    }
+  }
+  return
+}

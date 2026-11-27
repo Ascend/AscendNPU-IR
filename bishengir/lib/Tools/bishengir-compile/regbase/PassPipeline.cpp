@@ -630,7 +630,8 @@ static void buildSimdSimtMixPassPipeline(mlir::OpPassManager &pm) {
 
 void buildBiShengHIRPipeline(OpPassManager &pm,
                              const BiShengIRCompileMainConfig &config) {
-  if (config.getEnableTritonKernelCompile() &&
+  if (config.getForceExplicitLoadTranspose() &&
+      config.getEnableTritonKernelCompile() &&
       config.getEnableHfusionCompile() &&
       hacc::utils::isAscend950(config.getTarget()))
     addSinkTransposePass(pm);

@@ -12,22 +12,17 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/RegionKindInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/Support/CommandLine.h"
 
 using namespace mlir;
 
 namespace {
-static llvm::cl::opt<bool> forceExplicitLoadTranspose(
-    "force-explicit-load-transpose",
-    llvm::cl::desc(
-        "Sink TA-marked load transposes through tensor elementwise ops"),
-    llvm::cl::init(false));
 constexpr StringLiteral implicitLoadPermuteAttr = "implicit_load_permute";
 
 bool isPointwise(Operation *op) {
@@ -101,8 +96,10 @@ struct ElementwiseGraph {
   void discover(Operation *seed) {
     Block *block = seed->getBlock();
     auto addNode = [&](Operation *op) {
-      if (op && op->getBlock() == block && isPointwise(op))
-        nodes.insert(op);
+      if (!op || op->getBlock() != block || !isPointwise(op))
+        return false;
+      nodes.insert(op);
+      return true;
     };
     nodes.insert(seed);
     for (size_t i = 0; i < nodes.size(); ++i) {
@@ -113,10 +110,8 @@ struct ElementwiseGraph {
         if (!isa<ShapedType>(operand.getType()))
           continue;
         Operation *def = operand.getDefiningOp();
-        if (def && def->getBlock() == block && isPointwise(def)) {
-          nodes.insert(def);
+        if (addNode(def))
           continue;
-        }
         if (!inputs.insert(operand) || !def || def->getBlock() != block)
           continue;
         // Branches may share an entry without sharing a pointwise producer.
@@ -143,17 +138,19 @@ struct ElementwiseGraph {
       if (!sameTile(input.getType()) || !def || def->getBlock() != block)
         return false;
       if (auto t = dyn_cast<linalg::TransposeOp>(def)) {
-        if (!t.hasPureTensorSemantics() ||
-            !t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr) ||
-            cast<RankedTensorType>(t.getInput().getType()).getEncoding() ||
-            (!transposes.empty() && t.getPermutation() != ArrayRef(perm)))
+        assert(t.hasPureTensorSemantics() && "tensor result implies tensor in");
+        if (!t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr) ||
+            cast<RankedTensorType>(t.getInput().getType()).getEncoding())
           return false;
         if (transposes.empty())
           perm.assign(t.getPermutation().begin(), t.getPermutation().end());
+        else if (t.getPermutation() != ArrayRef(perm))
+          return false;
         transposes.push_back(t);
       } else if (auto br = dyn_cast<linalg::BroadcastOp>(def)) {
-        if (!br.hasPureTensorSemantics() ||
-            cast<RankedTensorType>(br.getInput().getType()).getEncoding())
+        assert(br.hasPureTensorSemantics() &&
+               "tensor result implies tensor ins");
+        if (cast<RankedTensorType>(br.getInput().getType()).getEncoding())
           return false;
         broadcasts.push_back(br);
       } else {
@@ -169,29 +166,35 @@ struct ElementwiseGraph {
   }
 
   llvm::SmallPtrSet<Operation *, 16> plan() const {
+    SmallVector<Operation *> vertices;
+    vertices.reserve(transposes.size() + nodes.size());
+    for (linalg::TransposeOp t : transposes)
+      vertices.push_back(t);
+    vertices.append(nodes.begin(), nodes.end());
+
     llvm::DenseMap<Operation *, unsigned> index;
     unsigned next = 2;
-    for (Operation *op : transposes) {
-      index[op] = next;
-      next += 2;
-    }
-    for (Operation *op : nodes) {
+    for (Operation *op : vertices) {
       index[op] = next;
       next += 2;
     }
     LayoutCut cut(next);
     unsigned hard = transposes.size() + 1;
-    for (Operation *op : transposes)
-      cut.add(LayoutCut::source, index.at(op), hard);
-    for (auto [op, value] : index) {
-      unsigned uses = value + 1;
+    for (linalg::TransposeOp t : transposes)
+      cut.add(LayoutCut::source, index.at(t), hard);
+    llvm::SmallPtrSet<Operation *, 4> consumers;
+    for (Operation *op : vertices) {
+      unsigned value = index.at(op), uses = value + 1;
       cut.add(value, uses, 1);
       bool escapes = false;
+      consumers.clear();
       for (Operation *user : op->getUsers()) {
         if (!nodes.contains(user)) {
           escapes = true;
           continue;
         }
+        if (!consumers.insert(user).second)
+          continue;
         unsigned consumer = index.at(user);
         cut.add(uses, consumer, hard);
         // A physical consumer needs a physical producer. The producer may
@@ -262,9 +265,21 @@ struct ElementwiseGraph {
       }
       op->erase();
     }
-    for (Value input : inputs)
-      if (input.use_empty())
-        input.getDefiningOp()->erase();
+    // One input may be another's destination, so erase in reverse block order.
+    // Walking `inputs` directly would depend on the order discover() happened
+    // to meet the operands.
+    SmallVector<Operation *> boundary;
+    boundary.reserve(inputs.size());
+    for (Value input : inputs) {
+      assert(input.getDefiningOp() && "graph input without a defining op");
+      boundary.push_back(input.getDefiningOp());
+    }
+    llvm::sort(boundary, [](Operation *a, Operation *b) {
+      return b->isBeforeInBlock(a);
+    });
+    for (Operation *op : boundary)
+      if (op->use_empty())
+        op->erase();
   }
 };
 
@@ -278,10 +293,15 @@ struct SinkTransposePass
   void runOnOperation() override {
     SmallVector<Operation *> seeds;
     getOperation().walk([&](linalg::TransposeOp t) {
-      if (t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr))
-        for (Operation *user : t->getUsers())
-          if (user->getBlock() == t->getBlock() && isPointwise(user))
-            seeds.push_back(user);
+      if (!t->getAttrOfType<UnitAttr>(implicitLoadPermuteAttr))
+        return;
+      // rewrite() clones in block order and erases in reverse block order, a
+      // valid schedule only where a definition precedes its uses.
+      if (mayBeGraphRegion(*t->getParentRegion()))
+        return;
+      for (Operation *user : t->getUsers())
+        if (user->getBlock() == t->getBlock() && isPointwise(user))
+          seeds.push_back(user);
     });
     llvm::SmallPtrSet<Operation *, 32> visited;
     for (Operation *seed : seeds) {
@@ -302,6 +322,5 @@ void bishengir::regbase::registerSinkTransposePass() {
 }
 
 void bishengir::regbase::addSinkTransposePass(OpPassManager &pm) {
-  if (forceExplicitLoadTranspose)
-    pm.addNestedPass<func::FuncOp>(std::make_unique<SinkTransposePass>());
+  pm.addNestedPass<func::FuncOp>(std::make_unique<SinkTransposePass>());
 }
