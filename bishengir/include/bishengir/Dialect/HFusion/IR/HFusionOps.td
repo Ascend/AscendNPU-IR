@@ -185,7 +185,7 @@ def InterleaveOp : HFusion_Op<"interleave", [Pure,
 // DeinterleaveOp
 //===----------------------------------------------------------------------===//
 
-def DeinterleaveOp : HFusion_Op<"deinterleave", [Pure, Commutative,
+def DeinterleaveOp : HFusion_Op<"deinterleave", [Pure,
                                                  SameOperandsAndResultRank,
                                                  DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface>,
                                                  AllTypesMatch<["output"]>]> {
