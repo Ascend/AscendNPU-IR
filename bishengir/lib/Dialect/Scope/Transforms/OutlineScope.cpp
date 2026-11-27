@@ -146,10 +146,17 @@ class OutlineScopeOp : public OpRewritePattern<scope::ScopeOp> {
     newFuncOp->removeAttr(OutlineAttr::getMnemonic());
     newFuncOp->removeAttr(SymFuncNameAttr::name);
     newFuncOp->removeAttr(CallAttrsAttr::name);
-    // Transfer layout attribute from the defining op of an input to the
-    // outlined function argument, if present.
+    // Preserve divisibility of captured function arguments and layout
+    // attributes on captured operation results.
     for (auto [idx, input] : llvm::enumerate(inputs)) {
-      if (isa<BlockArgument>(input)) {
+      if (auto blockArg = dyn_cast<BlockArgument>(input)) {
+        // Region arguments (e.g. loop induction variables) do not inherit
+        // the enclosing function argument attributes.
+        if (blockArg.getOwner() == &parF.getBody().front()) {
+          if (auto attr =
+                  parF.getArgAttr(blockArg.getArgNumber(), "tt.divisibility"))
+            newFuncOp.setArgAttr(idx, "tt.divisibility", attr);
+        }
         continue;
       }
       auto defOp = input.getDefiningOp();
