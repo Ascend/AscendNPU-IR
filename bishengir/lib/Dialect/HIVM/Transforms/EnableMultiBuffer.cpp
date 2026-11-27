@@ -57,6 +57,25 @@ std::optional<int> getYieldValueIdx(Value targetVal, ValueRange yieldedValues) {
 
   return std::nullopt;
 }
+
+/// Reads the slot records the sync pass left on \p cast and retires them.
+///
+/// Returns the blocks whose uses of \p cast follow a record; a cast may name
+/// several, because each stage holding a use of it was recorded on its own.
+static SmallVector<Block *> takeSlotAnchors(hivm::PointerCastOp cast) {
+  SmallVector<Block *> anchors;
+  SmallVector<Operation *> marks;
+  for (Operation *user : cast->getUsers())
+    if (auto mark = dyn_cast<annotation::MarkOp>(user))
+      if (mark->hasAttr(kMultiBufferIdAttr)) {
+        anchors.push_back(mark->getBlock());
+        marks.push_back(mark.getOperation());
+      }
+  for (Operation *mark : marks)
+    mark->erase();
+  return anchors;
+}
+
 class MultiBufferHelper {
 public:
   explicit MultiBufferHelper(hivm::PointerCastOp &ptrCastOp)
@@ -101,6 +120,10 @@ public:
       return failure();
     }
 
+    // Read the records before any rewrite: createMarkOp re-issues every mark on
+    // the new casts, and a copy would name the block it lands in.
+    SmallVector<Block *> anchors = takeSlotAnchors(ptrCastOp_);
+
     OpBuilder builder(ptrCastOp_);
     auto newPtrCastOps = createPtrCastOps(builder);
     // Multi-buffer factor = number of physical buffers (one per addr)
@@ -111,40 +134,86 @@ public:
     }
     createMarkOp(builder, newPtrCastOps);
 
-    // Find guarded consumer.
-    Block *selectionBlock = getSingleConsumerBlock();
+    // One selection per block whose uses rotate together: a recorded block
+    // reads its own counter, a use no record names keeps master's anchor.
+    // Safe because an entry into a block does one iteration's work on the
+    // buffer it holds, and a conflict crossing two blocks keeps its sync at the
+    // loop body holding both, which is stronger than either block's own sync.
+    Block *legacyAnchor = getSingleConsumerBlock();
+    SmallVector<Block *> selectedAt;
+    SmallVector<bool> isRecorded;
+    SmallVector<SmallVector<Operation *>> grouped;
+    for (Operation *user : ptrCastOp_->getUsers()) {
+      // createMarkOp re-issued every mark on the new casts and erased the old
+      // ones, so a mark here is neither a rotation owner nor a consumer.
+      if (isa<annotation::MarkOp>(user))
+        continue;
+      Block *anchor =
+          hivm::findInnermostEnclosingBlock(anchors, user->getBlock());
+      bool recorded = anchor != nullptr;
+      if (!recorded)
+        anchor = legacyAnchor;
+      auto slot = llvm::find(selectedAt, anchor);
+      if (slot == selectedAt.end()) {
+        selectedAt.push_back(anchor);
+        isRecorded.push_back(recorded);
+        grouped.emplace_back();
+        slot = std::prev(selectedAt.end());
+      }
+      grouped[std::distance(selectedAt.begin(), slot)].push_back(user);
+    }
 
     Location loc = ptrCastOp_->getLoc();
     auto idxType = builder.getI64Type();
-    Value modularIndex =
-        createNestedIndexModular(builder, ptrCastOp_.getOperation(), factor);
+    for (auto [anchor, recorded, users] :
+         llvm::zip_equal(selectedAt, isRecorded, grouped)) {
+      Value modularIndex;
+      if (recorded) {
+        Value counter = MultiBufferLoopAdapter::findCounterValue(anchor);
+        assert(counter && "a recorded block carries the counter the sync "
+                          "pass built");
+        // The record names the block, so the index is read there: its counter
+        // sits at the block head and dominates every use the record covers.
+        if (counter) {
+          builder.setInsertionPointAfter(counter.getDefiningOp());
+          modularIndex = MultiBufferLoopAdapter::modularIndex(builder, counter,
+                                                              factor, loc);
+        }
+      }
+      if (!modularIndex)
+        modularIndex = createNestedIndexModular(
+            builder, ptrCastOp_.getOperation(), factor);
+      // Restore selection locality: building the index may have moved the
+      // insertion point to the counter's block, so put it back at the anchor,
+      // where the users are.
+      if (anchor && modularIndex.getParentBlock() != anchor)
+        builder.setInsertionPointToStart(anchor);
+      Value modularIdx =
+          builder.create<arith::IndexCastOp>(loc, idxType, modularIndex);
 
-    // Restore selection locality.
-    if (selectionBlock)
-      builder.setInsertionPointToStart(selectionBlock);
-    Value modularIdx =
-        builder.create<arith::IndexCastOp>(loc, idxType, modularIndex);
-
-    // Build N-way selection:
-    //   selected = buf0;
-    //   for i in 1..factor-1:
-    //     if (idx == i) selected = bufi else keep previous
-    Value selectedBuffer = newPtrCastOps[0];
-    for (unsigned i = 1; i < factor; ++i) {
+      // Build N-way selection:
+      //   selected = buf0;
+      //   for i in 1..factor-1:
+      //     if (idx == i) selected = bufi else keep previous
+      Value selectedBuffer = newPtrCastOps[0];
+      for (unsigned i = 1; i < factor; ++i) {
 #ifndef BSPUB_DAVINCI_BISHENGIR_A5
-      Value iVal = builder.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(i), idxType);
+        Value iVal = builder.create<arith::ConstantIntOp>(
+            loc, static_cast<int64_t>(i), idxType);
 #else
-      Value iVal = builder.create<arith::ConstantIntOp>(
-          loc, idxType, static_cast<int64_t>(i));
+        Value iVal = builder.create<arith::ConstantIntOp>(
+            loc, idxType, static_cast<int64_t>(i));
 #endif
-      Value cond = builder.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq,
-                                                 modularIdx, iVal);
-      selectedBuffer = builder.create<arith::SelectOp>(
-          loc, ptrCastOp_.getType(), cond, newPtrCastOps[i], selectedBuffer);
+        Value cond = builder.create<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::eq, modularIdx, iVal);
+        selectedBuffer = builder.create<arith::SelectOp>(
+            loc, ptrCastOp_.getType(), cond, newPtrCastOps[i], selectedBuffer);
+      }
+      for (Operation *user : users)
+        user->replaceUsesOfWith(ptrCastOp_.getResult(), selectedBuffer);
     }
 
-    ptrCastOp_.replaceAllUsesWith(selectedBuffer);
+    assert(ptrCastOp_->use_empty() && "a multi-buffer user kept the old cast");
     ptrCastOp_.erase();
     return success();
   }
@@ -484,6 +553,12 @@ void EnableMultiBufferPass::runOnOperation() {
 
   if (failed(lowerPoolSlots(funcOp)))
     return signalPassFailure();
+
+  // Retire the ids the sync pass listed on the counters: each cast's marks are
+  // read by the helper that rewrites it, and the ids describe those records.
+  funcOp->walk([&](hivm::MultiBufferCounterOp counter) {
+    counter->removeAttr(kMultiBufferIdsAttr);
+  });
 
   RewritePatternSet patterns(&getContext());
   patterns.insert<MultiBufferPattern>(patterns.getContext());

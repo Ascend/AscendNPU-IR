@@ -189,6 +189,36 @@ private:
 
   // Ensure a barrier-all exists before function return.
   void insertBarrierAllBeforeReturn(IRRewriter &rewriter);
+
+  // Give every stage of a software-pipelined loop body its own counter, and
+  // write the records EnableMultiBuffer reads back.
+  void retargetStageCounters();
+
+  // Rebuilds the slot reads made inside \p stage on that stage's own counter,
+  // and records which multi-buffered casts it rotates.
+  void retargetStage(IRRewriter &rewriter, Block *stage,
+                     llvm::ArrayRef<hivm::PointerCastOp> casts,
+                     llvm::ArrayRef<Value> slots, int64_t &nextId);
+
+  // Leaves one mark per cast in \p usedCasts and lists their ids on
+  // \p counter.
+  void writeStageRecords(IRRewriter &rewriter, Block *stage, Value counter,
+                         llvm::ArrayRef<hivm::PointerCastOp> usedCasts,
+                         int64_t &nextId);
+
+  // Every slot value the select paths created. Only these can read a counter,
+  // so only these need rebuilding per stage.
+  llvm::SmallVector<Value> collectedSlotValues() const;
+
+  // Rebuilds \p slot on top of \p stageCounter, at the builder's insertion
+  // point.
+  //
+  // \returns the value \p stage uses, or null when a step of the chain cannot
+  // be rebuilt.
+  Value cloneSlotIntoStage(IRRewriter &rewriter, Value slot, Block *stage,
+                           Value stageCounter,
+                           llvm::DenseMap<Value, bool> &readsForeign,
+                           llvm::DenseMap<Value, Value> &cloned);
 };
 
 } // namespace mlir::hivm::syncsolver

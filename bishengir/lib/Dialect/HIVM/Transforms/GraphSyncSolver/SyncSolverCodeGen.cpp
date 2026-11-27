@@ -16,8 +16,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/SyncSolverCodeGen.h"
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Utils/MultiBufferLoopAdapter.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/SCF/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -29,6 +31,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -484,6 +487,271 @@ Value CodeGenerator::getPoolSlotEventId(IRRewriter &rewriter,
         rewriter.create<arith::ConstantIndexOp>(slot.getLoc(), base));
   return cached = rewriter.createOrFold<arith::IndexCastOp>(
              slot.getLoc(), rewriter.getI64Type(), eventId);
+}
+
+namespace {
+
+/// Collects the stage blocks of every software-pipelined loop under \p root.
+///
+/// One stage of such a loop is entered once per rotation of the buffers its
+/// transfers use, which is not once per loop iteration. A loop body qualifies
+/// when one of its direct children carries `kSsbufferIfAttr`.
+/// The then- and else-region blocks of every direct `scf.if` child are then
+/// stages: a rewrite that rebuilds an `scf.if` drops attributes it does not
+/// know.
+static llvm::SmallVector<Block *> collectSsbufferStages(Operation *root) {
+  llvm::SmallVector<Block *> stages;
+  if (!root)
+    return stages;
+  root->walk([&](LoopLikeOpInterface loop) {
+    auto forOp = dyn_cast<scf::ForOp>(loop.getOperation());
+    auto whileOp = dyn_cast<scf::WhileOp>(loop.getOperation());
+    // A stage is a slice of the loop body; the `before` region of a scf.while
+    // only computes the condition.
+    Block *body = forOp     ? forOp.getBody()
+                  : whileOp ? whileOp.getAfterBody()
+                            : nullptr;
+    if (!body || body->empty())
+      return;
+    bool pipelined =
+        llvm::any_of(body->without_terminator(), [](Operation &op) {
+          return op.hasAttr(hivm::kSsbufferIfAttr);
+        });
+    if (!pipelined)
+      return;
+    for (Operation &op : body->without_terminator()) {
+      auto guard = dyn_cast<scf::IfOp>(&op);
+      if (!guard)
+        continue;
+      for (Region *region : {&guard.getThenRegion(), &guard.getElseRegion()})
+        if (!region->empty())
+          stages.push_back(&region->front());
+    }
+  });
+  return stages;
+}
+
+/// True when \p cast has a use other than a mark inside \p block.
+bool hasUseIn(Block *block, hivm::PointerCastOp cast) {
+  return llvm::any_of(cast->getUsers(), [&](Operation *user) {
+    return !isa<annotation::MarkOp>(user) &&
+           block->findAncestorOpInBlock(*user);
+  });
+}
+
+/// The counter op at the head of \p block, created when it has none.
+Value ensureStageCounter(IRRewriter &rewriter, Block *block) {
+  if (Value counter = hivm::MultiBufferLoopAdapter::findCounterValue(block))
+    return counter;
+  rewriter.setInsertionPointToStart(block);
+  return rewriter
+      .create<hivm::MultiBufferCounterOp>(block->getParentOp()->getLoc(),
+                                          rewriter.getI64Type())
+      .getResult();
+}
+
+/// The id already recorded for \p cast in \p block, or nullopt.
+/// Keyed on the pair, so codegen running twice over one function keeps the
+/// records it made the first time.
+std::optional<int64_t> recordedIdIn(Block *block, Value cast) {
+  for (Operation *user : cast.getUsers())
+    if (auto mark = dyn_cast<annotation::MarkOp>(user))
+      if (mark->getBlock() == block)
+        if (auto id =
+                mark->getAttrOfType<IntegerAttr>(hivm::kMultiBufferIdAttr))
+          return id.getInt();
+  return std::nullopt;
+}
+
+/// True when \p value reads, directly or through its operands, a counter op
+/// outside \p stage: it then counts loop iterations instead of stage entries.
+bool readsCounterOutsideStage(Value value, Block *stage,
+                              llvm::DenseMap<Value, bool> &memo) {
+  auto it = memo.find(value);
+  if (it != memo.end())
+    return it->second;
+  // Recorded first so a loop-carried operand cannot recurse forever.
+  memo[value] = false;
+  bool outside = false;
+  if (Operation *def = value.getDefiningOp()) {
+    if (isa<hivm::MultiBufferCounterOp>(def))
+      outside = !stage->findAncestorOpInBlock(*def);
+    else
+      outside = llvm::any_of(def->getOperands(), [&](Value operand) {
+        return readsCounterOutsideStage(operand, stage, memo);
+      });
+  }
+  memo[value] = outside;
+  return outside;
+}
+
+} // namespace
+
+llvm::SmallVector<Value> CodeGenerator::collectedSlotValues() const {
+  llvm::SmallVector<Value> slots;
+  for (const auto &entry : nestedIndexModularMem)
+    slots.push_back(entry.second);
+  for (const auto &entry : bufferSelectedMem)
+    for (const auto &select : entry.second)
+      slots.push_back(select.second);
+  for (const auto &entry : explicitBufferSelectedMem)
+    for (const auto &select : entry.second)
+      slots.push_back(select.second);
+  return slots;
+}
+
+Value CodeGenerator::cloneSlotIntoStage(
+    IRRewriter &rewriter, Value slot, Block *stage, Value stageCounter,
+    llvm::DenseMap<Value, bool> &readsForeign,
+    llvm::DenseMap<Value, Value> &cloned) {
+  if (auto it = cloned.find(slot); it != cloned.end())
+    return it->second;
+  Operation *def = slot.getDefiningOp();
+  // A block argument (the loop IV, a value hoisted before the loop) is defined
+  // ahead of the stage and needs no rebuild.
+  if (!def)
+    return slot;
+  if (isa<hivm::MultiBufferCounterOp>(def))
+    return stage->findAncestorOpInBlock(*def) ? slot : stageCounter;
+  if (!readsCounterOutsideStage(slot, stage, readsForeign))
+    return slot;
+  // A step that changes an operand has to be re-created, and only a pure step
+  // can be: a stateful one (an allocation, a handshake) has no meaning twice.
+  if (!isMemoryEffectFree(def)) {
+    def->emitError("multi-buffer slot step reads a counter outside its stage "
+                   "and is not pure, so it cannot be rebuilt there");
+    return nullptr;
+  }
+  // Operands first: the clones must precede the op that consumes them.
+  IRMapping mapping;
+  for (Value operand : def->getOperands()) {
+    Value rebuilt = cloneSlotIntoStage(rewriter, operand, stage, stageCounter,
+                                       readsForeign, cloned);
+    if (!rebuilt)
+      return nullptr;
+    mapping.map(operand, rebuilt);
+  }
+  Operation *copy = rewriter.clone(*def, mapping);
+  for (auto [from, to] : llvm::zip_equal(def->getResults(), copy->getResults()))
+    cloned[from] = to;
+  rewriter.setInsertionPointAfter(copy);
+  return cloned.lookup(slot);
+}
+
+void CodeGenerator::retargetStageCounters() {
+  // A stage is entered once per rotation of the buffers it transfers and not
+  // once per loop iteration, so a slot index read inside it must advance on the
+  // stage's counter.
+  // The records EnableMultiBuffer reads back are written here: one mark per
+  // multi-buffered cast used in a stage, and the ids on the counter that owns
+  // them.
+  //
+  // Safety of giving every stage its own counter without reading the flags of
+  // the handshake that protects a buffer:
+  //   A stage is one slice of the loop body, so an entry into it performs one
+  //   iteration's worth of work on the buffers it holds -> a counter advancing
+  //   once per entry, i.e. once per rotation of those buffers.
+  //   A conflict GSS believes crosses stages keeps its sync at the loop body
+  //   holding both, which is stronger than either stage's own sync, so the
+  //   per-stage counter cannot weaken a real cross-stage dependence.
+  llvm::SmallVector<Block *> stages = collectSsbufferStages(funcOp);
+  if (stages.empty())
+    return;
+
+  // The casts a stage can rotate: the same set EnableMultiBuffer expands.
+  llvm::SmallVector<hivm::PointerCastOp> casts;
+  funcOp->walk([&](hivm::PointerCastOp cast) {
+    if (cast.getAddrs().size() > 1 && !util::isGMPointerCastOp(cast))
+      casts.push_back(cast);
+  });
+
+  llvm::SmallVector<Value> slots = collectedSlotValues();
+  IRRewriter rewriter(funcOp->getContext());
+  // Continues after the ids a previous run over this function left, so a new
+  // record never reuses one.
+  int64_t nextId = 0;
+  funcOp->walk([&](annotation::MarkOp mark) {
+    if (auto id = mark->getAttrOfType<IntegerAttr>(hivm::kMultiBufferIdAttr))
+      nextId = std::max<int64_t>(nextId, id.getInt() + 1);
+  });
+  for (Block *stage : stages)
+    retargetStage(rewriter, stage, casts, slots, nextId);
+}
+
+void CodeGenerator::retargetStage(IRRewriter &rewriter, Block *stage,
+                                  llvm::ArrayRef<hivm::PointerCastOp> casts,
+                                  llvm::ArrayRef<Value> slots,
+                                  int64_t &nextId) {
+  llvm::SmallVector<hivm::PointerCastOp> usedCasts;
+  for (hivm::PointerCastOp cast : casts)
+    if (hasUseIn(stage, cast))
+      usedCasts.push_back(cast);
+
+  // Uses in this stage whose slot still reads a counter outside it, so the
+  // index counts loop iterations instead of entries into the stage.
+  llvm::SmallVector<OpOperand *> foreignUses;
+  for (Value slot : slots)
+    for (OpOperand &use : slot.getUses())
+      if (stage->findAncestorOpInBlock(*use.getOwner()))
+        foreignUses.push_back(&use);
+  if (usedCasts.empty() && foreignUses.empty())
+    return;
+
+  Value counter = ensureStageCounter(rewriter, stage);
+  // One chain per stage: two stages read different counters, and a stage may
+  // reuse the chain a sibling already rebuilt.
+  llvm::DenseMap<Value, bool> readsForeign;
+  llvm::DenseMap<Value, Value> cloned;
+  rewriter.setInsertionPointAfter(counter.getDefiningOp());
+  for (OpOperand *use : foreignUses) {
+    Value rebuilt = cloneSlotIntoStage(rewriter, use->get(), stage, counter,
+                                       readsForeign, cloned);
+    if (!rebuilt)
+      llvm::report_fatal_error("multi-buffer slot cannot be rebuilt on the "
+                               "counter of the stage that reads it");
+    if (rebuilt != use->get())
+      use->set(rebuilt);
+  }
+
+  writeStageRecords(rewriter, stage, counter, usedCasts, nextId);
+}
+
+void CodeGenerator::writeStageRecords(
+    IRRewriter &rewriter, Block *stage, Value counter,
+    llvm::ArrayRef<hivm::PointerCastOp> usedCasts, int64_t &nextId) {
+  llvm::SmallVector<int64_t> ids;
+  for (hivm::PointerCastOp cast : usedCasts) {
+    if (auto id = recordedIdIn(stage, cast)) {
+      ids.push_back(*id);
+      continue;
+    }
+    // A record is a block, so it can only name the stage: the mark goes after
+    // the stage counter, and its operand must therefore be defined outside
+    // the stage.
+    // A cast nested in the stage cannot be named this way, and marking its
+    // own block instead would leave the rest of the stage's uses of it on the
+    // loop counter, so report the shape.
+    if (cast->getBlock() != stage && stage->findAncestorOpInBlock(*cast)) {
+      cast->emitError("multi-buffered cast is defined in a block nested under "
+                      "a stage, so its slot record cannot name the stage");
+      llvm::report_fatal_error("multi-buffer slot record has no block to "
+                               "name for a cast nested under a stage");
+    }
+    // A mark must follow the cast it names when the cast lives in this block.
+    if (cast->getBlock() == stage)
+      rewriter.setInsertionPointAfter(cast.getOperation());
+    else
+      rewriter.setInsertionPointAfter(counter.getDefiningOp());
+    int64_t id = nextId++;
+    auto mark =
+        rewriter.create<annotation::MarkOp>(cast.getLoc(), cast.getResult());
+    mark->setAttr(hivm::kMultiBufferIdAttr, rewriter.getI64IntegerAttr(id));
+    ids.push_back(id);
+  }
+  if (!ids.empty())
+    counter.getDefiningOp()->setAttr(
+        hivm::kMultiBufferIdsAttr,
+        DenseI64ArrayAttr::get(funcOp->getContext(), ids));
 }
 
 Value CodeGenerator::getMultiBufferSelectOpConsecutive(IRRewriter &rewriter,
@@ -1072,6 +1340,10 @@ void CodeGenerator::generateResultOps() {
     handleUnitFlagEnabledOps(rewriter);
     insertBarrierAllBeforeReturn(rewriter);
   }
+
+  // Every slot value exists now, so a stage counter can take over the reads
+  // made inside it.
+  retargetStageCounters();
 }
 
 // Insert generated sync ops into funcIr (in-memory IR) for testing/inspection.
