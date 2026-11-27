@@ -1089,7 +1089,7 @@ void MemLivenessAnalysis::UpdatePreloadBuffersKillInfo(OpInfo *opInfo) {
 /// 1:  func.func {
 /// 2:    scf.for {
 /// 3:      %alloc = memref.alloc()
-/// 4:      annotation.mark %alloc {hivm.preload_local_buffer = 1 : i32}
+/// 4:      annotation.mark %alloc {hivm.preload_local_buffer}
 /// 5:      scope.scope : () -> () {
 /// 6:        ops
 /// 7:        hivm.hir.load outs(%alloc)
@@ -1312,7 +1312,7 @@ bool MemLivenessAnalysis::AllDeadAfter(Operation *op, SetVector<Value> aliasVec,
     return live.isDeadAfter(aliasBuffer, op) &&
            llvm::all_of(aliasBuffer.getUsers(), [&](Operation *user) {
              // user is before or equal to (in same op but different block) op.
-             return !util::isBeforeInMemoryView(op, user);
+             return !utils::isBeforeInMemoryView(op, user);
            });
   });
 }

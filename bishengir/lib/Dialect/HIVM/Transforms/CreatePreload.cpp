@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "PipelineV2/Util.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
@@ -281,8 +282,7 @@ static Value getPreloadCondition(const PreloadInfo &info, Location loc,
 static bool isRematerializableAliasOp(Operation *op) {
   if (!op)
     return false;
-  // View-like ops, pointer casts, and pure arithmetic ops can be rematerialized
-  // as part of a result chain in the preload skip branch.
+  // Rebuild both the view and the index expressions for its offsets and sizes.
   return isa<ViewLikeOpInterface, hivm::PointerCastOp, affine::AffineApplyOp>(
              op) ||
          isa<arith::ArithDialect>(op->getDialect());
@@ -1571,6 +1571,9 @@ void CreatePreloadPass::runOnOperation() {
     }
   });
   for (scf::ForOp forOp : candidateLoops) {
+    // Legacy-pipelined loops must skip the V2 preprocessing below
+    if (hasLegacyCVPipelinedLoop(forOp->getParentOfType<func::FuncOp>()))
+      continue;
     forOp = preprocessPreloadLoop(forOp);
     if (failed(exportCarriedLocalBuffers(forOp))) {
       signalPassFailure();
