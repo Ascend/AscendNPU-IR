@@ -167,7 +167,7 @@ simtSinCompute(__ubuf__ DTYPE *src, __ubuf__ DTYPE *dst, const int64_t total,
 
 // Rank-generic kernel: the element offset is reconstructed from the memref
 // sizes/strides, so non-unit innermost strides and non-contiguous views are
-// handled. Only used for rank >= 2; rank 1 keeps the cheaper contiguous
+// handled. Used for non-contiguous rank >= 2; contiguous views use the linear
 // kernel above. Dimensions above RANK are passed as extent 1 / stride 0.
 template <typename DTYPE, int RANK>
 __simt_vf__ LAUNCH_BOUND(SIN_SIMT_THREAD_NUM)
@@ -233,16 +233,21 @@ sinSimtImpl(memref_t<__ubuf__ DTYPE, RANK> *src,
     int64_t total = 1;
     for (int dim = 0; dim < RANK; ++dim)
       total *= src->sizes[dim];
-    cce::async_invoke<simtSinComputeND<DTYPE, RANK>>(
-        cce::dim3{SIN_SIMT_THREAD_NUM}, srcPtr, dstPtr, total,
-        sinSimtExtent<RANK>(src, 0), sinSimtExtent<RANK>(src, 1),
-        sinSimtExtent<RANK>(src, 2), sinSimtExtent<RANK>(src, 3),
-        sinSimtExtent<RANK>(src, 4), sinSimtStride<RANK>(src, 0),
-        sinSimtStride<RANK>(src, 1), sinSimtStride<RANK>(src, 2),
-        sinSimtStride<RANK>(src, 3), sinSimtStride<RANK>(src, 4),
-        sinSimtStride<RANK>(dst, 0), sinSimtStride<RANK>(dst, 1),
-        sinSimtStride<RANK>(dst, 2), sinSimtStride<RANK>(dst, 3),
-        sinSimtStride<RANK>(dst, 4), tblPtr);
+    if (simtIsContiguous<RANK>(src) && simtIsContiguous<RANK>(dst)) {
+      cce::async_invoke<simtSinCompute<DTYPE>>(cce::dim3{SIN_SIMT_THREAD_NUM},
+                                               srcPtr, dstPtr, total, tblPtr);
+    } else {
+      cce::async_invoke<simtSinComputeND<DTYPE, RANK>>(
+          cce::dim3{SIN_SIMT_THREAD_NUM}, srcPtr, dstPtr, total,
+          sinSimtExtent<RANK>(src, 0), sinSimtExtent<RANK>(src, 1),
+          sinSimtExtent<RANK>(src, 2), sinSimtExtent<RANK>(src, 3),
+          sinSimtExtent<RANK>(src, 4), sinSimtStride<RANK>(src, 0),
+          sinSimtStride<RANK>(src, 1), sinSimtStride<RANK>(src, 2),
+          sinSimtStride<RANK>(src, 3), sinSimtStride<RANK>(src, 4),
+          sinSimtStride<RANK>(dst, 0), sinSimtStride<RANK>(dst, 1),
+          sinSimtStride<RANK>(dst, 2), sinSimtStride<RANK>(dst, 3),
+          sinSimtStride<RANK>(dst, 4), tblPtr);
+    }
   }
 }
 

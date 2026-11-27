@@ -159,8 +159,8 @@ simtSincosCompute(__ubuf__ DTYPE *src, __ubuf__ DTYPE *dstSin,
 }
 
 // Rank-generic kernel: element offsets are reconstructed from the memref
-// sizes/strides. Only used for rank >= 2; rank 1 keeps the cheaper 1-D kernel,
-// which applies the strides directly instead of decomposing an index.
+// sizes/strides. Used for non-contiguous rank >= 2; contiguous views use the
+// cheaper 1-D kernel above instead of decomposing an index.
 template <typename DTYPE, int RANK>
 __simt_vf__ LAUNCH_BOUND(SINCOS_SIMT_THREAD_NUM)
 __aiv__ __attribute__((always_inline)) void simtSincosComputeND(
@@ -234,19 +234,26 @@ sincosSimtImpl(memref_t<__ubuf__ DTYPE, RANK> *src,
     int64_t total = 1;
     for (int dim = 0; dim < RANK; ++dim)
       total *= src->sizes[dim];
-    cce::async_invoke<simtSincosComputeND<DTYPE, RANK>>(
-        cce::dim3{SINCOS_SIMT_THREAD_NUM}, srcPtr, dstSinPtr, dstCosPtr, total,
-        sincosSimtExtent<RANK>(src, 0), sincosSimtExtent<RANK>(src, 1),
-        sincosSimtExtent<RANK>(src, 2), sincosSimtExtent<RANK>(src, 3),
-        sincosSimtExtent<RANK>(src, 4), sincosSimtStride<RANK>(src, 0),
-        sincosSimtStride<RANK>(src, 1), sincosSimtStride<RANK>(src, 2),
-        sincosSimtStride<RANK>(src, 3), sincosSimtStride<RANK>(src, 4),
-        sincosSimtStride<RANK>(dstSin, 0), sincosSimtStride<RANK>(dstSin, 1),
-        sincosSimtStride<RANK>(dstSin, 2), sincosSimtStride<RANK>(dstSin, 3),
-        sincosSimtStride<RANK>(dstSin, 4), sincosSimtStride<RANK>(dstCos, 0),
-        sincosSimtStride<RANK>(dstCos, 1), sincosSimtStride<RANK>(dstCos, 2),
-        sincosSimtStride<RANK>(dstCos, 3), sincosSimtStride<RANK>(dstCos, 4),
-        tblPtr);
+    if (simtIsContiguous<RANK>(src) && simtIsContiguous<RANK>(dstSin) &&
+        simtIsContiguous<RANK>(dstCos)) {
+      cce::async_invoke<simtSincosCompute<DTYPE>>(
+          cce::dim3{SINCOS_SIMT_THREAD_NUM}, srcPtr, dstSinPtr, dstCosPtr,
+          total, 1, 1, 1, tblPtr);
+    } else {
+      cce::async_invoke<simtSincosComputeND<DTYPE, RANK>>(
+          cce::dim3{SINCOS_SIMT_THREAD_NUM}, srcPtr, dstSinPtr, dstCosPtr,
+          total, sincosSimtExtent<RANK>(src, 0), sincosSimtExtent<RANK>(src, 1),
+          sincosSimtExtent<RANK>(src, 2), sincosSimtExtent<RANK>(src, 3),
+          sincosSimtExtent<RANK>(src, 4), sincosSimtStride<RANK>(src, 0),
+          sincosSimtStride<RANK>(src, 1), sincosSimtStride<RANK>(src, 2),
+          sincosSimtStride<RANK>(src, 3), sincosSimtStride<RANK>(src, 4),
+          sincosSimtStride<RANK>(dstSin, 0), sincosSimtStride<RANK>(dstSin, 1),
+          sincosSimtStride<RANK>(dstSin, 2), sincosSimtStride<RANK>(dstSin, 3),
+          sincosSimtStride<RANK>(dstSin, 4), sincosSimtStride<RANK>(dstCos, 0),
+          sincosSimtStride<RANK>(dstCos, 1), sincosSimtStride<RANK>(dstCos, 2),
+          sincosSimtStride<RANK>(dstCos, 3), sincosSimtStride<RANK>(dstCos, 4),
+          tblPtr);
+    }
   }
 }
 

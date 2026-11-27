@@ -319,6 +319,7 @@ int sincos_simt_host() {
     float src[6] = {1.0f, 2.0f, 3.0f, -1.0f, -2.0f, -3.0f};
     float dstSin[6] = {};
     float dstCos[6] = {};
+    float standaloneDst[6] = {};
     int64_t sizes[2] = {2, 3};
     int64_t strides[2] = {3, 1};
     memref_t<float, 2> s{src, src, 0, {2, 3}, {3, 1}};
@@ -327,6 +328,12 @@ int sincos_simt_host() {
     _mlir_ciface_sincos_fp32_simt_2d(&s, &table, &dS, &dC);
     checkMemRef<2>("rank2", src, dstSin, dstCos, sizes, strides, strides,
                    strides, 0, 6);
+    memref_t<float, 2> d{standaloneDst, standaloneDst, 0, {2, 3}, {3, 1}};
+    _mlir_ciface_sin_fp32_simt_2d(&s, &table, &d);
+    bool standaloneOk = true;
+    for (int i = 0; i < 6; ++i)
+      standaloneOk &= sameBits(dstSin[i], standaloneDst[i]);
+    report(standaloneOk, "standalone-sin-rank2-contiguous");
   }
 
   // Rank 2, transposed source and independent destination views.
@@ -334,6 +341,7 @@ int sincos_simt_host() {
     float src[6] = {1.0f, 2.0f, 3.0f, -1.0f, -2.0f, -3.0f};
     float dstSin[6] = {};
     float dstCos[6] = {};
+    float standaloneDst[6] = {};
     int64_t sizes[2] = {2, 3};
     int64_t srcStrides[2] = {1, 2};
     int64_t sinStrides[2] = {3, 1};
@@ -344,6 +352,14 @@ int sincos_simt_host() {
     _mlir_ciface_sincos_fp32_simt_2d(&s, &table, &dS, &dC);
     checkMemRef<2>("rank2-strided", src, dstSin, dstCos, sizes, srcStrides,
                    sinStrides, cosStrides, 0, 6);
+    memref_t<float, 2> d{standaloneDst, standaloneDst, 0, {2, 3}, {3, 1}};
+    _mlir_ciface_sin_fp32_simt_2d(&s, &table, &d);
+    bool standaloneOk = true;
+    for (int i = 0; i < 6; ++i)
+      standaloneOk &= sameBits(dstSin[i], standaloneDst[i]);
+    report(standaloneOk, "standalone-sin-rank2-strided");
+    report(!simtIsContiguous<2>(&s) && simtIsContiguous<2>(&d),
+           "contiguous-strided-check");
   }
 
   // Rank 3 with a non-zero base offset and a non-contiguous source.
@@ -370,12 +386,15 @@ int sincos_simt_host() {
     float dstCos[8] = {};
     int64_t sizes[4] = {2, 2, 1, 2};
     int64_t strides[4] = {4, 2, 2, 1};
-    memref_t<float, 4> s{src, src, 0, {2, 2, 1, 2}, {4, 2, 2, 1}};
-    memref_t<float, 4> dS{dstSin, dstSin, 0, {2, 2, 1, 2}, {4, 2, 2, 1}};
-    memref_t<float, 4> dC{dstCos, dstCos, 0, {2, 2, 1, 2}, {4, 2, 2, 1}};
+    memref_t<float, 4> s{src, src, 0, {2, 2, 1, 2}, {4, 2, 77, 1}};
+    memref_t<float, 4> dS{dstSin, dstSin, 0, {2, 2, 1, 2}, {4, 2, 77, 1}};
+    memref_t<float, 4> dC{dstCos, dstCos, 0, {2, 2, 1, 2}, {4, 2, 77, 1}};
     _mlir_ciface_sincos_fp32_simt_4d(&s, &table, &dS, &dC);
     checkMemRef<4>("rank4", src, dstSin, dstCos, sizes, strides, strides,
                    strides, 0, 8);
+    report(simtIsContiguous<4>(&s) && simtIsContiguous<4>(&dS) &&
+               simtIsContiguous<4>(&dC),
+           "contiguous-singleton-stride");
   }
 
   // Rank 5, the last rank with a template-library entry point.
@@ -414,8 +433,12 @@ int main() { return sincos_simt_host(); }
 // CHECK: rank1: PASS
 // CHECK: rank1-strided: PASS
 // CHECK: rank2: PASS
+// CHECK: standalone-sin-rank2-contiguous: PASS
 // CHECK: rank2-strided: PASS
+// CHECK: standalone-sin-rank2-strided: PASS
+// CHECK: contiguous-strided-check: PASS
 // CHECK: rank3-offset: PASS
 // CHECK: rank4: PASS
+// CHECK: contiguous-singleton-stride: PASS
 // CHECK: rank5: PASS
 // CHECK: failures: 0
