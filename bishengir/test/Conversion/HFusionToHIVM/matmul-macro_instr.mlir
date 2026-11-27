@@ -31,3 +31,38 @@ func.func @test_matmul_with_scope_matmul_limited_in_cube(%arg1: memref<16x16xf32
   } {hivm.tcore_type = #hivm.tcore_type<CUBE>, hivm.matmul_limited_in_cube}
   return
 }
+
+// -----
+// Infer packed i4 mode directly from the input element types.
+// CHECK-LABEL: func.func @test_packed_i4
+// CHECK-SAME: %[[A:[^:]+]]: tensor<16x64xi4>, %[[B:[^:]+]]: tensor<64x64xi4>, %[[C:[^:]+]]: tensor<16x64xi32>
+// CHECK: %[[RET:.+]] = hivm.hir.mmadL1 {enable_I4} ins(%[[A]], %[[B]],
+// CHECK-SAME: : tensor<16x64xi4>, tensor<64x64xi4>, i1, index, index, index) outs(%[[C]] : tensor<16x64xi32>) -> tensor<16x64xi32>
+// CHECK-NOT: annotation.mark
+// CHECK: return %[[RET]] : tensor<16x64xi32>
+module attributes {hacc.target = #hacc.target<"Ascend910B2">} {
+  func.func @test_packed_i4(%a: tensor<16x64xi4>, %b: tensor<64x64xi4>,
+                            %c: tensor<16x64xi32>) -> tensor<16x64xi32> {
+    %d = linalg.matmul ins(%a, %b : tensor<16x64xi4>, tensor<64x64xi4>)
+                       outs(%c : tensor<16x64xi32>) -> tensor<16x64xi32>
+    return %d : tensor<16x64xi32>
+  }
+}
+
+// -----
+// Ordinary i8 matmul must not acquire the i4 flag.
+// CHECK-LABEL: func.func @test_plain_i8
+// CHECK-SAME: %[[A:[^:]+]]: tensor<16x64xi8>, %[[B:[^:]+]]: tensor<64x64xi8>, %[[C:[^:]+]]: tensor<16x64xi32>
+// CHECK-NOT: enable_I4
+// CHECK: %[[RET:.+]] = hivm.hir.mmadL1 ins(%[[A]], %[[B]],
+// CHECK-SAME: : tensor<16x64xi8>, tensor<64x64xi8>, i1, index, index, index) outs(%[[C]] : tensor<16x64xi32>) -> tensor<16x64xi32>
+// CHECK-NOT: enable_I4
+// CHECK: return %[[RET]] : tensor<16x64xi32>
+module attributes {hacc.target = #hacc.target<"Ascend910B2">} {
+  func.func @test_plain_i8(%a: tensor<16x64xi8>, %b: tensor<64x64xi8>,
+                           %c: tensor<16x64xi32>) -> tensor<16x64xi32> {
+    %d = linalg.matmul ins(%a, %b : tensor<16x64xi8>, tensor<64x64xi8>)
+                       outs(%c : tensor<16x64xi32>) -> tensor<16x64xi32>
+    return %d : tensor<16x64xi32>
+  }
+}
