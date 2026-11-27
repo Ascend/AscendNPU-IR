@@ -157,7 +157,7 @@ def MulExtUiOp : HFusion_Op<"mulextui", [Pure, Commutative,
 // InterleaveOp
 //===----------------------------------------------------------------------===//
 
-def InterleaveOp : HFusion_Op<"interleave", [Pure, Commutative,
+def InterleaveOp : HFusion_Op<"interleave", [Pure,
                                              SameOperandsAndResultRank,
                                              DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface>,
                                              AllTypesMatch<["input"]>]> {
