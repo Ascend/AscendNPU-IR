@@ -13,6 +13,8 @@ def Mode : I32EnumAttr<"Mode", "", [I32EnumAttrCase<"On", 0, "on">]> {
   let cppNamespace = "::mlir::test";
 }
 
+def GlobalMode : I32EnumAttr<"GlobalMode", "", [I32EnumAttrCase<"On", 0, "on">]>;
+
 def ACompact : EnumAttr<Test, Mode, "compact"> {
   let cppClassName = "CompactAttr";
 }
@@ -29,7 +31,7 @@ def Wrapped : AttrDef<Test, "Wrapped"> {
 
 def Named : AttrDef<Test, "Named"> {
   let mnemonic = "named";
-  let parameters = (ins EnumParameter<Mode>:$mode);
+  let parameters = (ins EnumParameter<GlobalMode>:$mode);
   let assemblyFormat = "`<` $mode `>`";
 }
 
@@ -56,6 +58,7 @@ def Plain : AttrDef<Test, "Plain"> {
 // CHECK-LABEL: class QualifiedAttr:
 // CHECK: _Attribute.parse(f'#test.qualified<{value}>', context=context)
 // CHECK-LABEL: class NamedAttr:
+// CHECK: def get(value: _enums.GlobalMode, context=None):
 // CHECK: _Attribute.parse(f'#test.named<{value}>', context=context)
 // CHECK: @_register_builder('Named')
 // CHECK-LABEL: class WrappedAttr:
