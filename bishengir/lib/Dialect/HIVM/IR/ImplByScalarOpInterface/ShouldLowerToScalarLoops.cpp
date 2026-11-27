@@ -107,38 +107,50 @@ ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VSubOp)
 ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VMinOp)
 ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VMaxOp)
 ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VAbsOp)
-ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VShLOp)
 ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL(VDivOp)
 #undef ENABLE_DEFAULT_OP_SHOULD_LOWER_TO_SCALAR_LOOPS_IMPL
 
 //===----------------------------------------------------------------------===//
-// VShROp
+// VShLOp / VShROp
 //===----------------------------------------------------------------------===//
 
-bool VShROp::shouldLowerToScalarLoops() {
-  if (!hasPureBufferSemantics()) {
+namespace mlir::hivm {
+
+template <typename HIVMOP> bool shouldShiftOpLowerToScalarLoops(HIVMOP op) {
+  if (!op.hasPureBufferSemantics()) {
     return false;
   }
 
-  if (util::isSIMTVF(getOperation()) || hasHWUnsupportedScalarOperand())
+  if (util::isSIMTVF(op.getOperation()) || op.hasHWUnsupportedScalarOperand())
     return true;
 
-  auto elemType = getElementTypeOrSelf(getOperandTypes()[0]);
+  auto elemType = getElementTypeOrSelf(op.getOperandTypes()[0]);
   if (elemType.isInteger(64))
     return true;
 
-  // Mem-based (A3): ConvertHIVMToStandard would emit `vshr_*` library calls for
-  // shaped / broadcast shift amounts, but those symbols are not provided on A3.
-  // Lower them to scalar loops instead. Reg-based (A5) keeps the HIVM op for the
-  // AVE / template path.
-  auto mod = getOperation()->getParentOfType<ModuleOp>();
+  // Mem-based (A3): ConvertHIVMToStandard would emit `vshl_*`/`vshr_*` library
+  // calls for shaped / broadcast shift amounts, but those vector-vector symbols
+  // are not provided on A3 (only the `...s_vs_*` scalar-amount forms exist).
+  // Lower them to scalar loops instead. Reg-based (A5) keeps the HIVM op for
+  // the AVE / template path.
+  auto mod = op.getOperation()->template getParentOfType<ModuleOp>();
   if (!hacc::utils::isRegBasedArch(mod)) {
-    auto inputs = getDpsInputs();
+    auto inputs = op.getDpsInputs();
     if (inputs.size() > 1 && isa<ShapedType>(inputs[1].getType()))
       return true;
   }
 
   return false;
+}
+
+} // namespace mlir::hivm
+
+bool VShLOp::shouldLowerToScalarLoops() {
+  return shouldShiftOpLowerToScalarLoops(*this);
+}
+
+bool VShROp::shouldLowerToScalarLoops() {
+  return shouldShiftOpLowerToScalarLoops(*this);
 }
 
 // TODO: Use unified method to decide if we should lower to loops

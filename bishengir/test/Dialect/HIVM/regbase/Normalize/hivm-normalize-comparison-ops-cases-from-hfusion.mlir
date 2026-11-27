@@ -15,9 +15,11 @@
 //   arithmetic right shift path. The converted input is therefore not the same
 //   rewrite semantics as the HFusion source case.
 // - `test_NormalizeShiftI8ToI16_i8_shift`
-//   The HFusion source input is vector-vector `shli`. After conversion it becomes
-//   vector-vector `hivm.hir.vshl`. Current HIVM `vshl` only accepts scalar rhs,
-//   so the converted input is not a legal positive HIVM normalize input.
+//   The HFusion source input is vector-vector `shli` on `tensor<...xi8>`. After
+//   conversion it becomes `hivm.hir.vshl` on i8, and `vshl` accepts only
+//   i16/i32/i64 element types, so the converted input is not legal HIVM IR. This
+//   is an element-type limit, not a shift-amount one: `vshr` additionally allows
+//   i8, which is why the `i8_shrsi` case above is copied over.
 // - `test_NormalizeI8I32Cmp_select_i1_to_i16_compare`
 //   The HFusion source testcase keeps this historical name, but the IR body is
 //   a `hfusion.select` testcase. It does not exercise the migrated HIVM
