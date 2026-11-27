@@ -97,10 +97,18 @@ void setupHFusionPipelineOptions(
   // Fall back to TreeReduceV2 before configuring VFFusion and vectorization,
   // including the delayed vectorization pipeline. Preserve the RA/AR mode.
   // Keep the requested settings when the toolkit version is unavailable.
+  //
+  // The bisheng of those toolkits also has no dynamic machine scheduler, so it
+  // cannot interleave the 16 unrolled AR leaf loads and spills all of them:
+  // 34 vector slots (8960 B) against the 8 KB VF stack hivmc asks for. Re-roll
+  // the leaf set there too. The re-roll preserves the accumulation order, but
+  // it costs an extra scratch round-trip, so leave the unrolled form in place
+  // on toolkits whose backend schedules the loads itself.
   if (auto version = detectCannVersion();
       version && *version < std::make_tuple(9u, 2u, 0u)) {
     hfusionPipelineOptions.enableTreeReduce = false;
     hfusionPipelineOptions.enableTreeReduceV2 = true;
+    hfusionPipelineOptions.rerollARLeaves = true;
   }
 
   hfusionPipelineOptions.insertFFTS =
