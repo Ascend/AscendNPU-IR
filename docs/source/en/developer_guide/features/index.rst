@@ -10,6 +10,7 @@ Features
    cv_optimization
    auto_subtiling
    auto_sync
+   pbarrier
    tile_cube_and_vector_loop
    cv_pipelining
    custom_op

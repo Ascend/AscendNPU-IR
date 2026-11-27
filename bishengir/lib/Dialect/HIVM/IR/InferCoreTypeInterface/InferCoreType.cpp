@@ -266,6 +266,41 @@ std::optional<TCoreType> SyncBlockUnlockOp::inferCoreType() {
 std::optional<TCoreType> FreeLockVarOp::inferCoreType() {
   return TCoreType::VECTOR;
 }
+
+// Follow the enclosing core after mixed kernels split. Both core types have
+// the same pbarrier device ABI.
+template <typename PBarrierOpTy>
+static std::optional<TCoreType> inferPBarrierCoreType(PBarrierOpTy *op) {
+  func::FuncOp enclosingFunc = (*op)->template getParentOfType<func::FuncOp>();
+  if (!enclosingFunc)
+    return TCoreType::CUBE_OR_VECTOR;
+
+  auto funcCoreTypeAttr =
+      enclosingFunc->getAttrOfType<TFuncCoreTypeAttr>(TFuncCoreTypeAttr::name);
+  if (!funcCoreTypeAttr)
+    return TCoreType::CUBE_OR_VECTOR;
+
+  switch (funcCoreTypeAttr.getFuncCoreType()) {
+  case TFuncCoreType::AIC:
+    return TCoreType::CUBE;
+  case TFuncCoreType::AIV:
+    return TCoreType::VECTOR;
+  default:
+    return TCoreType::CUBE_OR_VECTOR;
+  }
+}
+
+std::optional<TCoreType> PBarrierArriveOp::inferCoreType() {
+  return inferPBarrierCoreType(this);
+}
+
+std::optional<TCoreType> PBarrierWaitOp::inferCoreType() {
+  return inferPBarrierCoreType(this);
+}
+
+std::optional<TCoreType> PBarrierTryWaitOp::inferCoreType() {
+  return inferPBarrierCoreType(this);
+}
 //===----------------------------------------------------------------------===//
 // HIVM DMA Ops
 //===----------------------------------------------------------------------===//

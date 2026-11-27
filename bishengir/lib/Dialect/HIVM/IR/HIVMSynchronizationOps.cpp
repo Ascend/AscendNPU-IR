@@ -16,7 +16,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/Support/LogicalResult.h"
+#include <limits>
 
 #define GET_OP_CLASSES
 #include "bishengir/Dialect/HIVM/IR/HIVMSynchronizationOps.cpp.inc"
@@ -81,6 +83,39 @@ void hivm::printFlagID(OpAsmPrinter &printer, Operation *op,
     return;
   }
   printer << flagIDValue;
+}
+
+//===----------------------------------------------------------------------===//
+// Printing/parsing for PBarrier Threshold
+//===----------------------------------------------------------------------===//
+
+ParseResult hivm::parseThreshold(
+    OpAsmParser &parser, IntegerAttr &thresholdAttr,
+    std::optional<OpAsmParser::UnresolvedOperand> &thresholdValue) {
+  OpAsmParser::UnresolvedOperand operand;
+  auto res = parser.parseOptionalOperand(operand);
+  if (res.has_value() && succeeded(res.value())) {
+    thresholdValue = operand;
+    return success();
+  }
+  thresholdValue = std::nullopt;
+  int64_t integer;
+  if (failed(parser.parseInteger(integer)))
+    return failure();
+  if (integer <= 0 || integer > std::numeric_limits<int32_t>::max())
+    return parser.emitError(parser.getCurrentLocation(),
+                            "static threshold must be positive and fit in i32");
+  thresholdAttr = IntegerAttr::get(parser.getBuilder().getI32Type(), integer);
+  return success();
+}
+
+void hivm::printThreshold(OpAsmPrinter &printer, Operation *op,
+                          IntegerAttr thresholdAttr, Value thresholdValue) {
+  if (thresholdAttr) {
+    printer << thresholdAttr.getValue();
+    return;
+  }
+  printer << thresholdValue;
 }
 
 //===----------------------------------------------------------------------===//
@@ -486,4 +521,104 @@ LogicalResult CreateSyncBlockLockOp::verify() {
         "'create_sync_block_lock' op should only support static shape");
 
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// PBarrier operations
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+LogicalResult verifyBarrierArray(Operation *op, MemRefType type) {
+  if (type.getMemorySpace() &&
+      getOptionalHIVMAddressSpace(type) != AddressSpace::GM)
+    return op->emitOpError("barriers must reside in global memory");
+  auto layout = dyn_cast<StridedLayoutAttr>(type.getLayout());
+  if (!layout ||
+      (layout.getStrides().front() != CreatePBarriersOp::kDefaultStride &&
+       layout.getStrides().front() != CreatePBarriersOp::kLegacyStride))
+    return op->emitOpError("barrier stride must be ")
+           << CreatePBarriersOp::kDefaultStride << " or "
+           << CreatePBarriersOp::kLegacyStride << " i32 elements";
+  return success();
+}
+
+template <typename OpT> LogicalResult verifyBarrierAccess(OpT op) {
+  auto type = op.getBarriers().getType();
+  if (auto index = getConstantIntValue(op.getIndex()))
+    if (*index < 0 || (!type.isDynamicDim(0) && *index >= type.getDimSize(0)))
+      return op.emitOpError("barrier index is out of bounds");
+  return verifyBarrierArray(op, type);
+}
+
+template <typename OpT> LogicalResult verifyPBarrierThreshold(OpT op) {
+  auto attr = op.getStaticThreshold();
+  Value dynamic = op.getDynamicThreshold();
+  if (attr.has_value() && dynamic)
+    return op.emitOpError("only one threshold form is supported");
+  if (!attr.has_value() && !dynamic)
+    return op.emitOpError("a threshold is needed");
+  if (attr.has_value() && !attr->getType().isSignlessInteger(32))
+    return op.emitOpError("static threshold must have type i32");
+  if (dynamic) {
+    if (auto count = getConstantIntValue(dynamic); count && *count <= 0)
+      return op.emitOpError("constant threshold must be positive");
+  }
+  if (attr.has_value() && attr->getValue().sle(0))
+    return op.emitOpError("static threshold must be positive");
+  return success();
+}
+
+} // namespace
+
+LogicalResult CreatePBarriersOp::verify() {
+  auto type = getBarriers().getType();
+  auto source = getBarrierBuf().getType();
+  if (failed(verifyBarrierArray(*this, type)))
+    return failure();
+  if (!source.getLayout().isIdentity() ||
+      source.getMemorySpace() != type.getMemorySpace())
+    return emitOpError(
+        "requires a contiguous byte buffer in the same memory space");
+  auto layout = cast<StridedLayoutAttr>(type.getLayout());
+  if (layout.getOffset() != 0 && !ShapedType::isDynamic(layout.getOffset()))
+    return emitOpError("barrier array starts at offset zero");
+  auto count = getConstantIntValue(getNumBarriers());
+  if (count &&
+      (*count < 0 || (!type.isDynamicDim(0) && *count != type.getDimSize(0))))
+    return emitOpError(
+        "barrier count must be nonnegative and match the result extent");
+  if (!type.isDynamicDim(0))
+    count = type.getDimSize(0);
+  int64_t slotBytes = layout.getStrides().front() * sizeof(int32_t);
+  if (count && !source.isDynamicDim(0) &&
+      *count > source.getDimSize(0) / slotBytes)
+    return emitOpError("buffer is too small for the requested barriers");
+  return success();
+}
+
+LogicalResult PBarrierArriveOp::verify() { return verifyBarrierAccess(*this); }
+
+OpFoldResult PBarrierWaitOp::getThreshold() {
+  if (auto attr = getStaticThreshold())
+    return *attr;
+  return getDynamicThreshold();
+}
+
+LogicalResult PBarrierWaitOp::verify() {
+  if (failed(verifyBarrierAccess(*this)))
+    return failure();
+  return verifyPBarrierThreshold(*this);
+}
+
+OpFoldResult PBarrierTryWaitOp::getThreshold() {
+  if (auto attr = getStaticThreshold())
+    return *attr;
+  return getDynamicThreshold();
+}
+
+LogicalResult PBarrierTryWaitOp::verify() {
+  if (failed(verifyBarrierAccess(*this)))
+    return failure();
+  return verifyPBarrierThreshold(*this);
 }

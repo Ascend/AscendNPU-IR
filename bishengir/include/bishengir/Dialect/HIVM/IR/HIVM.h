@@ -135,6 +135,17 @@ parseSyncID(OpAsmParser &parser, IntegerAttr &syncIDAttr,
 void printSyncID(OpAsmPrinter &printer, Operation *op, IntegerAttr syncIDAttr,
                  Value syncIDValue);
 
+//===----------------------------------------------------------------------===//
+// Printing/parsing for PBarrier Threshold
+//===----------------------------------------------------------------------===//
+
+ParseResult
+parseThreshold(OpAsmParser &parser, IntegerAttr &thresholdAttr,
+               std::optional<OpAsmParser::UnresolvedOperand> &thresholdValue);
+
+void printThreshold(OpAsmPrinter &printer, Operation *op,
+                    IntegerAttr thresholdAttr, Value thresholdValue);
+
 namespace detail {
 
 //===----------------------------------------------------------------------===//
