@@ -1647,6 +1647,42 @@ ParseResult FixpipeOp::parse(::mlir::OpAsmParser &parser,
   return ::mlir::success();
 }
 
+// AIV sub-block count of the enclosing function: the vector part of its CV
+// ratio. Returns std::nullopt when neither hivm.core_ratio nor the target is
+// known, so the caller skips the check.
+static std::optional<int64_t> getAivSubBlockNum(func::FuncOp func) {
+  if (!func)
+    return std::nullopt;
+  if (auto ratio = getCoreRatioAttr(func)) {
+    int32_t vector = ratio.getVector();
+    // 1:0 (valid) keeps sub-block 0 legal.
+    return vector > 0 ? vector : 1;
+  }
+  auto moduleOp = func->getParentOfType<ModuleOp>();
+  if (!moduleOp)
+    return std::nullopt;
+  auto targetDevice = hacc::utils::getTargetDevice(moduleOp);
+  if (!targetDevice)
+    return std::nullopt;
+  if (auto ratio = hacc::utils::getDefaultCoreRatio(*targetDevice))
+    return ratio->second;
+  return std::nullopt;
+}
+
+LogicalResult L12UBOp::verify() {
+  const int64_t subBlockIdx = getSubBlockIdx();
+  if (subBlockIdx < 0)
+    return emitOpError() << "sub_block_idx must be non-negative, got "
+                         << subBlockIdx;
+  auto func = (*this)->getParentOfType<func::FuncOp>();
+  if (auto subBlockNum = getAivSubBlockNum(func);
+      subBlockNum && subBlockIdx >= *subBlockNum)
+    return emitOpError() << "sub_block_idx must be in [0, " << *subBlockNum
+                         << ") for this function's CV ratio, got "
+                         << subBlockIdx;
+  return success();
+}
+
 LogicalResult FixpipeOp::verify() {
   // Target support for DMA mode, address space, channel_split, quant_scale,
   // and dual_dst_mode is the Fixpipe capability profile, checked by

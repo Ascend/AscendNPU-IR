@@ -543,8 +543,15 @@ def L12UBOp : HIVM_DmaOp<"l12ub",
      HIVMCoreTypeInterface, CubeCoreTypeTrait
     ]> {
   let summary = "HIVM data copy operation from L1 to UB Memory with NZ2ND conversion";
-  let description = [{ NZ2ND does data movement from L1 to UB with NZ2ND conversion. }];
-  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst);
+  let description = [{
+    NZ2ND does data movement from L1 to UB with NZ2ND conversion.
+
+    #### `sub_block_idx`
+    Selects which AIV sub-block's UB the copy targets when the kernel is split
+    1:N across sub-blocks (0 or 1). Defaults to 0.
+  }];
+  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
+                       DefaultValuedOptionalAttr<I64Attr, "0">:$sub_block_idx);
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let assemblyFormat = [{
     attr-dict
@@ -552,6 +559,7 @@ def L12UBOp : HIVM_DmaOp<"l12ub",
     `outs` `(` $dst `:` type($dst) `)`
     (`->` type($result_tensor)^)?
   }];
+  let hasVerifier = 1;
   let extraClassDeclaration = DmaOpBaseDecl;
 }
 
