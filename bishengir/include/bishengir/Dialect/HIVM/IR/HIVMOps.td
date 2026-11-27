@@ -1012,6 +1012,8 @@ class HIVM_CustomOp<string mnemonic, list<Trait> traits = []>
       std::optional<int32_t>
       getInplaceInputIndexForOutput(int64_t outputIndex);
 
+      bool isInplaceInputOperand(OpOperand &operand);
+
       int getMaxRank() {
         if (auto maxRankAttr =
                 getOperation()->template getAttrOfType<IntegerAttr>(kMaxRankAttrName))

@@ -917,6 +917,14 @@ CustomMacroOp::getInplaceInputIndexForOutput(int64_t outputIndex) {
   return ::getInplaceInputIndexForOutput(*this, outputIndex);
 }
 
+bool CustomOp::isInplaceInputOperand(OpOperand &operand) {
+  return ::isInplaceInputOperand(*this, operand);
+}
+
+bool CustomMacroOp::isInplaceInputOperand(OpOperand &operand) {
+  return ::isInplaceInputOperand(*this, operand);
+}
+
 void CustomOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {

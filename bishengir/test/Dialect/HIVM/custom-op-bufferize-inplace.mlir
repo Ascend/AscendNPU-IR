@@ -120,3 +120,69 @@ func.func @custom_inplace_variadic(%arg0 : memref<128xf32>,
       -> (tensor<128xf32>, tensor<128xf32>)
   return
 }
+
+// -----
+
+// Each iteration must read the original loop-invariant tensor. The copy must
+// also be passed as the mapped destination to preserve the inplace binding.
+// CHECK-LABEL: func.func @custom_inplace_loop_conflict
+// CHECK-SAME: (%[[BASE:.*]]: memref<64xf32>,
+// CHECK: scf.for
+// CHECK: %[[COPY:.*]] = memref.alloc
+// CHECK: memref.copy %[[BASE]], %[[COPY]]
+// CHECK: hivm.hir.custom
+// CHECK-SAME: ins(%[[COPY]] : memref<64xf32> {inplace_outs = 0 : i32})
+// CHECK-SAME: outs(%[[COPY]] : memref<64xf32>)
+func.func @custom_inplace_loop_conflict(%arg0: memref<64xf32>, %n: index) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %in = bufferization.to_tensor %arg0 restrict writable : memref<64xf32>
+  scf.for %i = %c0 to %n step %c1 {
+    %r = hivm.hir.custom
+        {hivm.tcore_type = #hivm.tcore_type<VECTOR>,
+         hivm.pipe = #hivm.pipe<PIPE_V>,
+         hivm.vf_mode = #hivm.vf_mode<SIMD>,
+         symbol = "k_loop_inplace"}
+        "user.loop_inplace"
+        ins(%in : tensor<64xf32> {inplace_outs = 0 : i32})
+        outs(%in : tensor<64xf32>) -> tensor<64xf32>
+  }
+  return
+}
+
+// -----
+
+// Both results are read after the second write, so their buffers must be
+// distinct. The undefined input can be allocated out of place without a copy.
+// CHECK-LABEL: func.func @custom_inplace_undefined_input
+// CHECK: %[[SECOND:.*]] = memref.alloc
+// CHECK: %[[FIRST:.*]] = memref.alloc
+// CHECK-NOT: memref.copy
+// CHECK: "user.first" ins(%[[FIRST]] : memref<64xf32> {inplace_outs = 0 : i32}) outs(%[[FIRST]] : memref<64xf32>)
+// CHECK-NOT: memref.copy
+// CHECK: "user.second" ins(%[[SECOND]] : memref<64xf32> {inplace_outs = 0 : i32}) outs(%[[SECOND]] : memref<64xf32>)
+// CHECK: memref.load %[[FIRST]]
+// CHECK: memref.load %[[SECOND]]
+func.func @custom_inplace_undefined_input() -> (f32, f32) {
+  %c0 = arith.constant 0 : index
+  %in = bufferization.alloc_tensor() : tensor<64xf32>
+  %first = hivm.hir.custom
+      {hivm.tcore_type = #hivm.tcore_type<VECTOR>,
+       hivm.pipe = #hivm.pipe<PIPE_V>,
+       hivm.vf_mode = #hivm.vf_mode<SIMD>,
+       symbol = "k_first"}
+      "user.first"
+      ins(%in : tensor<64xf32> {inplace_outs = 0 : i32})
+      outs(%in : tensor<64xf32>) -> tensor<64xf32>
+  %second = hivm.hir.custom
+      {hivm.tcore_type = #hivm.tcore_type<VECTOR>,
+       hivm.pipe = #hivm.pipe<PIPE_V>,
+       hivm.vf_mode = #hivm.vf_mode<SIMD>,
+       symbol = "k_second"}
+      "user.second"
+      ins(%in : tensor<64xf32> {inplace_outs = 0 : i32})
+      outs(%in : tensor<64xf32>) -> tensor<64xf32>
+  %a = tensor.extract %first[%c0] : tensor<64xf32>
+  %b = tensor.extract %second[%c0] : tensor<64xf32>
+  return %a, %b : f32, f32
+}
