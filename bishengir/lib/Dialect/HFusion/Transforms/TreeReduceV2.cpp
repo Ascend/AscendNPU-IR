@@ -2134,6 +2134,35 @@ Value TreeReduceV2Pass::buildARReductionStage(
     Value zeroVec = rewriter.create<vector::BroadcastOp>(
         loc, builder.vec1DComputeTy, builder.computeCstZero);
 
+    // The radix-16 leaf set is re-rolled into `kARRerollGroups` subtrees so
+    // that only `16 / kARRerollGroups` leaves are live at once instead of all
+    // 16.  Keeping all 16 live costs 34 vector stack slots (8960 B) and
+    // overflows the 8 KB VF stack on bisheng builds whose dynamic machine
+    // scheduler cannot interleave the loads (CANN 9.1.0 SPC001B243 through
+    // 9.2.0-beta.2).
+    //
+    // This is order preserving.  `buildTreeReduction` folds with
+    // `v[i] += v[i + half]`, and that tree factors exactly for any
+    // `G` dividing `R`:
+    //
+    //   halving_R(p) == halving_G([t_0 .. t_{G-1}])
+    //   t_i          == halving_{R/G}([p_i, p_{i+G}, p_{i+2G}, ...])
+    //
+    // so the subtree leaf sets must be strided by `G`, not contiguous (the
+    // contiguous grouping yields a different tree and a different sum).  The
+    // subtree results live in a `G`-slot scratch tensor because `i` is a loop
+    // induction variable and cannot index SSA accumulators.
+    //
+    // Rolling the leaf *producers* into the loop is what reduces pressure;
+    // parking the partials in a tensor while the producers stay unrolled does
+    // not, because the scheduler then hoists all 16 load chains above the
+    // stores and the peak returns.
+    constexpr int64_t kARRadix = 16;
+    constexpr int64_t kARRerollGroups = 4;
+    const int64_t innerLeaves = kARRadix / kARRerollGroups;
+    static_assert(kARRadix % kARRerollGroups == 0,
+                  "re-roll group count must divide the AR radix");
+
     auto loopA = rewriter.create<scf::ForOp>(
         loc, builder.c0, outerBound, builder.c1, ValueRange{workingTensor});
     rewriter.setInsertionPointToStart(loopA.getBody());
@@ -2144,11 +2173,66 @@ Value TreeReduceV2Pass::buildARReductionStage(
     rewriter.setInsertionPointToStart(loopR.getBody());
     Value loopRAcc = loopR.getRegionIterArg(0), ivR = loopR.getInductionVar();
 
+    // Scratch for the `kARRerollGroups` subtree results, one vector each.
+    auto scratchTy = RankedTensorType::get({kARRerollGroups * vectorLength},
+                                           builder.computeElemTy);
+    Value scratchInit = rewriter.create<tensor::EmptyOp>(
+        loc, scratchTy.getShape(), builder.computeElemTy);
+
+    auto slotOffset = [&](Value slot) -> Value {
+      return rewriter.create<arith::MulIOp>(loc, slot, builder.c64);
+    };
+    auto readSlot = [&](Value scratch, Value slot) -> Value {
+      auto sliceTy =
+          RankedTensorType::get({vectorLength}, builder.computeElemTy);
+      SmallVector<OpFoldResult> offsets = {slotOffset(slot)};
+      SmallVector<OpFoldResult> sizes = {rewriter.getIndexAttr(vectorLength)};
+      SmallVector<OpFoldResult> strides = {rewriter.getIndexAttr(1)};
+      Value slice = rewriter.create<tensor::ExtractSliceOp>(
+          loc, sliceTy, scratch, offsets, sizes, strides);
+      return rewriter
+          .create<vector::TransferReadOp>(
+              loc, builder.vec1DComputeTy, slice, ValueRange{builder.c0},
+              builder.computeCstZero, ArrayRef<bool>{true})
+          .getResult();
+    };
+    auto writeSlot = [&](Value vec1D, Value scratch, Value slot) -> Value {
+      auto sliceTy =
+          RankedTensorType::get({vectorLength}, builder.computeElemTy);
+      SmallVector<OpFoldResult> offsets = {slotOffset(slot)};
+      SmallVector<OpFoldResult> sizes = {rewriter.getIndexAttr(vectorLength)};
+      SmallVector<OpFoldResult> strides = {rewriter.getIndexAttr(1)};
+      Value slice = rewriter.create<tensor::ExtractSliceOp>(
+          loc, sliceTy, scratch, offsets, sizes, strides);
+      Value written = rewriter
+                          .create<vector::TransferWriteOp>(
+                              loc, vec1D, slice, ValueRange{builder.c0},
+                              ArrayRef<bool>{true})
+                          .getResult();
+      return rewriter
+          .create<tensor::InsertSliceOp>(loc, written, scratch, offsets, sizes,
+                                         strides)
+          .getResult();
+    };
+
+    auto loopG = rewriter.create<scf::ForOp>(
+        loc, builder.c0,
+        rewriter.create<arith::ConstantIndexOp>(loc, kARRerollGroups),
+        builder.c1, ValueRange{scratchInit});
+    rewriter.setInsertionPointToStart(loopG.getBody());
+    Value scratchAcc = loopG.getRegionIterArg(0), ivG = loopG.getInductionVar();
+    Value ivGStride =
+        rewriter.create<arith::MulIOp>(loc, ivG, firstStageVecsVal);
+
     SmallVector<Value> leaves;
-    leaves.reserve(16);
-    for (int i = 0; i < 16; ++i) {
-      Value stride =
-          rewriter.create<arith::ConstantIndexOp>(loc, i * firstStageVecs);
+    leaves.reserve(innerLeaves);
+    for (int64_t g = 0; g < innerLeaves; ++g) {
+      // Leaf index is `j = ivG + kARRerollGroups * g`, so the vector stride is
+      // `ivG * firstStageVecs + (kARRerollGroups * g) * firstStageVecs`.
+      Value stride = rewriter.create<arith::AddIOp>(
+          loc, ivGStride,
+          rewriter.create<arith::ConstantIndexOp>(loc, kARRerollGroups * g *
+                                                           firstStageVecs));
       Value sourceVec = rewriter.create<arith::AddIOp>(loc, ivR, stride);
       Value rIdx = rewriter.create<arith::MulIOp>(loc, sourceVec, builder.c64);
       Value head = readVec(stageInput, ivA, rIdx, nullptr);
@@ -2157,23 +2241,30 @@ Value TreeReduceV2Pass::buildARReductionStage(
         continue;
       }
 
-      int64_t groupBegin = i * firstStageVecs;
-      int64_t groupEnd = groupBegin + firstStageVecs;
-      if (groupBegin >= tailVecs) {
+      // `j` spans [kARRerollGroups * g, kARRerollGroups * g + kARRerollGroups)
+      // as `ivG` runs over the loop, so classify the whole span at compile
+      // time.  At most one `g` straddles the tail boundary.
+      int64_t jLo = kARRerollGroups * g;
+      int64_t jHi = jLo + kARRerollGroups - 1;
+      if (jLo * firstStageVecs >= tailVecs) {
+        // Every leaf in this span is past the tail: head only, exactly as the
+        // unrolled implementation did.
         leaves.push_back(head);
         continue;
       }
 
       Value tailRIdx = rIdx;
       Value minLen;
-      if (groupEnd <= tailVecs) {
+      if ((jHi + 1) * firstStageVecs <= tailVecs) {
         minLen = rewriter.create<affine::AffineMinOp>(
             loc, minMap, ValueRange{rIdx, tailRVal});
       } else {
-        // This is the only leaf group that can straddle the end of the tail.
-        // Clamp its read to the last valid tail vector and independently
-        // clamp the active lane count to [0, vectorLength].  An all-false
-        // mask therefore still reads from a legal base address.
+        // This span straddles the end of the tail.  Clamp the read to the last
+        // valid tail vector and independently clamp the active lane count to
+        // [0, vectorLength].  An all-false mask therefore still reads from a
+        // legal base address, and a leaf that is entirely past the tail
+        // contributes +0.0 instead of being skipped -- indistinguishable
+        // except that an all--0.0 input yields +0.0 rather than -0.0.
         Value lastTailVec =
             rewriter.create<arith::ConstantIndexOp>(loc, tailVecs - 1);
         Value safeSourceVec =
@@ -2193,7 +2284,19 @@ Value TreeReduceV2Pass::buildARReductionStage(
       leaves.push_back(builder.createAdd(head, cleanTail));
     }
 
-    Value reduced = builder.buildTreeReduction(leaves);
+    // Subtree `t_{ivG}` over the strided leaf set, then park it in the scratch.
+    Value subtree = builder.buildTreeReduction(leaves);
+    rewriter.create<scf::YieldOp>(loc, writeSlot(subtree, scratchAcc, ivG));
+    rewriter.setInsertionPointAfter(loopG);
+
+    // Outer combine: halving over the `kARRerollGroups` subtree results.
+    SmallVector<Value> subtrees;
+    subtrees.reserve(kARRerollGroups);
+    for (int64_t i = 0; i < kARRerollGroups; ++i)
+      subtrees.push_back(readSlot(
+          loopG.getResult(0), rewriter.create<arith::ConstantIndexOp>(loc, i)));
+
+    Value reduced = builder.buildTreeReduction(subtrees);
     Value writeIdx = rewriter.create<arith::MulIOp>(loc, ivR, builder.c64);
     Value written = writeVec(reduced, loopRAcc, ivA, writeIdx);
     rewriter.create<scf::YieldOp>(loc, written);
