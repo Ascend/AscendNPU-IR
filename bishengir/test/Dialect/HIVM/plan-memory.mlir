@@ -2629,6 +2629,48 @@ module {
 // -----
 
 module {
+  // Only the outer scope carries a preload stage; the inner scope has none.
+  // CHECK-LABEL: func.func @test_nested_scope_outer_preload_num
+  func.func @test_nested_scope_outer_preload_num(
+      %src: memref<16xf32, #hivm.address_space<gm>>,
+      %dst: memref<16xf32, #hivm.address_space<gm>>) {
+    // CHECK: %[[STRIDE:.*]] = arith.constant 64 : i64
+    // CHECK: %[[BASE:.*]] = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    // CHECK: scf.for
+    // CHECK: %[[BUF:.*]] = hivm.hir.pointer_cast(%[[BASE]], %[[STRIDE]]) : memref<16xf32, #hivm.address_space<ub>>
+    // CHECK: annotation.mark %[[BUF]] {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer}
+    // CHECK: scope.scope : () -> () {
+    // CHECK-NEXT: scope.scope : () -> () {
+    // CHECK: hivm.hir.load ins(%arg0 : {{.*}}) outs(%[[BUF]] : {{.*}})
+    // CHECK: hivm.hir.store ins(%[[BUF]] : {{.*}}) outs(%arg1 : {{.*}})
+    // CHECK: scope.return
+    // CHECK-NEXT: }
+    // CHECK-NEXT: scope.return
+    // CHECK-NEXT: } {hivm.preload_num = 1 : i32}
+    scf.for %i = %c0 to %c2 step %c1 {
+      %buf = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
+      annotation.mark %buf {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer} : memref<16xf32, #hivm.address_space<ub>>
+      scope.scope : () -> () {
+        scope.scope : () -> () {
+          hivm.hir.load ins(%src : memref<16xf32, #hivm.address_space<gm>>)
+                        outs(%buf : memref<16xf32, #hivm.address_space<ub>>)
+          hivm.hir.store ins(%buf : memref<16xf32, #hivm.address_space<ub>>)
+                         outs(%dst : memref<16xf32, #hivm.address_space<gm>>)
+          scope.return
+        }
+        scope.return
+      } {hivm.preload_num = 1 : i32}
+    }
+    return
+  }
+}
+
+// -----
+
+module {
   func.func @vf_reuse_direct(%arg0: memref<256x128xf32, #hivm.address_space<ub>>, %arg1: memref<256x128xf32, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
     %c0 = arith.constant 0 : index
     %cst = arith.constant 0.000000e+00 : f32

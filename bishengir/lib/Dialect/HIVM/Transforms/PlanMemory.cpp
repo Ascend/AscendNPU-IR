@@ -1132,26 +1132,26 @@ void MemLivenessAnalysis::GeneratePreloadBufferReuseableInfo() {
     auto parentScope = opInfo->operation->getParentOfType<scope::ScopeOp>();
     // Independent Load scopes do not carry a compute preload stage. Keep
     // extending their buffer lifetimes without deriving scope reuse windows.
-    if (parentScope && parentScope->hasAttr(hivm::LoadPreloadAttr::name))
-      parentScope = nullptr;
-    // Get scope start index(line 6) and preload num. Scope start will be
-    // reuseableBufferLifeBeforeGen's allocTime.
-    if (parentScope && opInfo->operation == &parentScope.getBody()->front()) {
-      auto preloadNumAttr = parentScope->getAttr(hivm::PreloadNumAttr::name);
-      assert(llvm::isa_and_nonnull<IntegerAttr>(preloadNumAttr) &&
-             "preload_num must be set and its value must be an integer");
-      preloadNum = cast<IntegerAttr>(preloadNumAttr).getInt();
-      scopeStart = opInfo->index;
-    }
-    // Save scope end index(line 14) to reuseableBufferLifeAfterKill's freeTime.
-    if (llvm::isa_and_nonnull<scope::ReturnOp>(opInfo->operation)) {
-      for (auto killBuffer : killBuffers) {
-        preloadBufferReuseableInfo[killBuffer]
-            .reuseableBufferLifeAfterKill->freeTime = opInfo->index;
+    if (parentScope && parentScope->hasAttr(hivm::PreloadNumAttr::name)) {
+      // Get scope start index(line 6) and preload num. Scope start will be
+      // reuseableBufferLifeBeforeGen's allocTime.
+      if (opInfo->operation == &parentScope.getBody()->front()) {
+        auto preloadNumAttr = parentScope->getAttr(hivm::PreloadNumAttr::name);
+        assert(llvm::isa<IntegerAttr>(preloadNumAttr) &&
+               "preload_num attr's value must be an integer");
+        preloadNum = cast<IntegerAttr>(preloadNumAttr).getInt();
+        scopeStart = opInfo->index;
       }
-      killBuffers.clear();
+      // Save scope end index(line 14) to reuseableBufferLifeAfterKill's
+      // freeTime.
+      if (llvm::isa<scope::ReturnOp>(opInfo->operation)) {
+        for (auto killBuffer : killBuffers) {
+          preloadBufferReuseableInfo[killBuffer]
+              .reuseableBufferLifeAfterKill->freeTime = opInfo->index;
+        }
+        killBuffers.clear();
+      }
     }
-
     auto it = genKillMap.find(opInfo);
     if (it == genKillMap.end()) {
       continue;
