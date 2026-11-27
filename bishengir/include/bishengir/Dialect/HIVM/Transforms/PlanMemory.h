@@ -973,11 +973,12 @@ private:
   };
 
   /// Check and commit one candidate section; callers control traversal.
-  SpecAllocStep
-  TrySpecAllocSection(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
-                      const SpecInfo &si, int localLevel,
-                      MemBoundListConstIter &start, MemBoundListConstIter end,
-                      uint64_t size, std::optional<uint64_t> candidate);
+  SpecAllocStep TrySpecAllocSection(MemBoundList &outline, PlanRecHis &his,
+                                    StorageEntry *e, const SpecInfo &si,
+                                    int localLevel,
+                                    MemBoundListConstIter &start,
+                                    MemBoundListConstIter end, uint64_t size,
+                                    std::optional<uint64_t> candidate);
 
 protected:
   using BankOffsetLookup =

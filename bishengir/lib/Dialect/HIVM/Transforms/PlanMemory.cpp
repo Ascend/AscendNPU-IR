@@ -3643,9 +3643,8 @@ LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
           size = last->offset + last->extent - *candidate;
         else
           size += last->extent;
-        SpecAllocStep step =
-            TrySpecAllocSection(outline, his, e, si, localLevel, start, end,
-                                size, *candidate);
+        SpecAllocStep step = TrySpecAllocSection(
+            outline, his, e, si, localLevel, start, end, size, *candidate);
         if (step == SpecAllocStep::Continue)
           continue;
         if (step == SpecAllocStep::Success)
