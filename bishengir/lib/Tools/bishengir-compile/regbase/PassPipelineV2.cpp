@@ -53,6 +53,8 @@ void setupV2PipelineOptions(const BiShengIRCompileMainConfig &config,
   v2Options.enableMultiBuffer = config.getEnableAutoMultiBuffer();
   v2Options.enableAutoBlockifyLoop = hivmOptions.enableTritonKernelCompile &&
                                      hivmOptions.enableAutoBlockifyLoop;
+  v2Options.enableContiguousAutoBlockifyLoop =
+      hivmOptions.enableContiguousAutoBlockifyLoop;
   v2Options.disableHIVMAutoInjectSync = hivmOptions.disableHIVMAutoInjectSync;
   v2Options.disableAutoInjectBlockSync = hivmOptions.disableAutoInjectBlockSync;
   v2Options.enableHIVMInjectBarrierAllSync =

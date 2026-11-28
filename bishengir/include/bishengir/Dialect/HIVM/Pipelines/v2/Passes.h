@@ -45,6 +45,12 @@ struct V2PipelineOptions : public mlir::PassPipelineOptions<V2PipelineOptions> {
       llvm::cl::desc("Loop over logical blocks beyond the physical core count"),
       llvm::cl::init(false)};
 
+  PassOptions::Option<bool> enableContiguousAutoBlockifyLoop{
+      *this, "enable-contiguous-auto-blockify-loop",
+      llvm::cl::desc("Bind each physical core to a contiguous logical block "
+                     "range in AutoBlockifyParallelLoop"),
+      llvm::cl::init(false)};
+
   // V2 uses graph solvers except for intra-core barrier-all mode.
   PassOptions::Option<bool> disableHIVMAutoInjectSync{
       *this, "disable-hivm-auto-inject-sync",

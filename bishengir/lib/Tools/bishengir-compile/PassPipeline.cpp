@@ -135,6 +135,7 @@ public:
     SmallVector<Pass::Option<bool> *> sharedWithHIVMCompileBool = {
         &enableAutoBindSubBlock,
         &enableAutoBlockifyLoop,
+        &enableContiguousAutoBlockifyLoop,
         &enableHIVMAutoCVBalance,
         &enablePreload,
         &enableAutoMultiBuffer,

@@ -757,6 +757,13 @@ def EnableAutoBlockifyLoop : HIVMOptimizationControlOptions<
   "false"
 >;
 
+def EnableContiguousAutoBlockifyLoop : HIVMOptimizationControlOptions<
+  "Bind each physical core to a contiguous logical block range in "
+  "AutoBlockifyParallelLoop (requires enable-auto-blockify-loop).",
+  "bool",
+  "false"
+>;
+
 def SuperBlockFactor : HIVMOptimizationControlOptions<
   "The factor of super-blocking (must be a power of 2, >= 1). "
   "1 means no super-blocking.",

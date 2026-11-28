@@ -99,7 +99,8 @@ static void buildPreVectorizationPhase(OpPassManager &pm,
 
   if (options.enableAutoBlockifyLoop) {
     pm.addPass(createInferFuncCoreTypePass());
-    addFuncPass(pm, createAutoBlockifyParallelLoopPass());
+    addFuncPass(pm, createAutoBlockifyParallelLoopPass(
+                        options.enableContiguousAutoBlockifyLoop));
     // Keep entry and exit CTRL writes outside the logical block loop.
     addFuncPass(pm, createInitEntryKernelPass());
   }
