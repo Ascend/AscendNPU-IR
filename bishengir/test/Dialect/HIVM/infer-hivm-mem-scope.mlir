@@ -722,6 +722,33 @@ func.func @triton_conv2d_fp32_aligned_mix_aic(%arg0: i64 {hacc.arg_type = #hacc.
 
 // -----
 
+// Regression: a non-external device function (e.g. an outlined vector
+// function) that returns a memref used to leave its function-type result
+// without a memory scope. fixDeviceCallSite then looked up the scope of the
+// result type and dereferenced a null memory-space attribute in
+// getHIVMAddressSpaceAttr (release builds compile the guard assert out),
+// segfaulting the compiler. The result scope must be synced from the return
+// operand and propagated to the call result.
+// CHECK-LABEL: func.func @vf_kernel_with_return(
+// CHECK-SAME: %{{.*}}: memref<16xf32, #hivm.address_space<ub>>
+// CHECK-SAME: -> memref<16xf32, #hivm.address_space<ub>>
+module {
+  func.func @vf_kernel_with_return(%arg0: memref<16xf32>) -> memref<16xf32> attributes {hivm.vector_function, hivm.func_core_type = #hivm.func_core_type<AIV>} {
+    return %arg0 : memref<16xf32>
+  }
+  // CHECK-LABEL: func.func @vf_caller(
+  // CHECK-SAME: -> memref<16xf32, #hivm.address_space<ub>>
+  func.func @vf_caller() -> memref<16xf32> attributes {hacc.function_kind = #hacc.function_kind<HOST>} {
+    %alloc = memref.alloc() {alignment = 64 : i64} : memref<16xf32>
+    // CHECK: %[[RES:.*]] = call @vf_kernel_with_return(%{{.*}}) {hivm.vector_function}
+    // CHECK-SAME: : (memref<16xf32, #hivm.address_space<ub>>) -> memref<16xf32, #hivm.address_space<ub>>
+    %0 = call @vf_kernel_with_return(%alloc) {hivm.vector_function} : (memref<16xf32>) -> memref<16xf32>
+    return %0 : memref<16xf32>
+  }
+}
+
+// -----
+
 // CHECK-LABEL: func.func @test_mmadL1_output_multi_root(
 func.func @test_mmadL1_output_multi_root(%condition: i1) attributes {
     hacc.function_kind = #hacc.function_kind<DEVICE>} {
