@@ -6868,3 +6868,108 @@ func.func @row_tile_with_dynamic_source_width(%src: memref<24x?xf32>, %dst: memr
   hivm.hir.store ins(%wide : tensor<24x10xi32>) outs(%dst : memref<24x10xi32>)
   return
 }
+
+// -----
+// A 32x64 store inside a step-32 row loop is column-split for the two
+// sub-blocks. Bubble-up must slice the tensor source and the memref
+// destination together, so the column-split store keeps matching shapes and
+// the pass does not revert on a src/dst dimension mismatch.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @column_split_store_slice_mix_aiv
+// CHECK: hivm.hir.store ins(%{{.*}} : tensor<16x64xf32>) outs(%{{.*}} : memref<16x64xf32
+// CHECK-NOT: memref<32x16xf32>
+// CHECK: map_for_to_forall
+
+module attributes {hacc.target = #hacc.target<"Ascend910B3">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  // expected-remark @+1 {{Selected tiling dim might have broadcast two different axis. Automatically disables strict mode.}}
+  func.func @column_split_store_slice_mix_aiv(%workspace: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}, %gm: memref<?xf32> {tt.tensor_kind = 1 : i32}, %ub: index, %len: index, %gm_off: index, %row_off: index, %col_off: index, %rows: index, %cols: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %cst = arith.constant 0.000000e+00 : f32
+    %w64 = memref_ext.alloc_workspace() from %workspace offset = [%c0] : from memref<?xi8> to memref<4x64x64xf32>
+    %w64b = memref_ext.alloc_workspace() from %workspace offset = [%c0] : from memref<?xi8> to memref<4x64x64xf32>
+    %w32 = memref_ext.alloc_workspace() from %workspace offset = [%c0] : from memref<?xi8> to memref<4x64x32xf32>
+    %w32b = memref_ext.alloc_workspace() from %workspace offset = [%c0] : from memref<?xi8> to memref<4x64x32xf32>
+    %acc = tensor.empty() : tensor<4x64x32xf32>
+    %row = tensor.empty() : tensor<4x64xf32>
+    %mask4 = tensor.empty() : tensor<4x64x64xi1>
+    %mat4 = tensor.empty() : tensor<4x64x64xf32>
+    %full = tensor.empty() : tensor<64x64xf32>
+    %arange_out = tensor.empty() : tensor<64xi32>
+    %arange = hivm.hir.varange {vector_producer_to_fuse_0} offset[%c0] strides[%c1] outs(%arange_out : tensor<64xi32>) -> tensor<64xi32>
+    %brc_i = tensor.empty() : tensor<64x64xi32>
+    %cmp_out = tensor.empty() : tensor<64x64xi1>
+    %tail_out = tensor.empty() : tensor<64x32xf32>
+    scf.for %iv = %c0 to %ub step %c1 {
+      %produced:4 = scf.for %j = %c0 to %ub step %c1 iter_args(%a0 = %row, %a1 = %mask4, %a2 = %mat4, %a3 = %row) -> (tensor<4x64xf32>, tensor<4x64x64xi1>, tensor<4x64x64xf32>, tensor<4x64xf32>) {
+        %alloc = memref.alloc() : memref<64x1xf32>
+        %loaded = bufferization.to_tensor %alloc restrict writable : memref<64x1xf32>
+        %collapsed = tensor.collapse_shape %loaded [[0, 1]] {vector_producer_to_fuse_0} : tensor<64x1xf32> into tensor<64xf32>
+        // expected-warning @+1 {{Extract slice is not fully bubbled up}}
+        %expanded = tensor.expand_shape %arange [[0, 1]] output_shape [64, 1] {vector_producer_to_fuse_0} : tensor<64xi32> into tensor<64x1xi32>
+        %expanded_4 = tensor.expand_shape %arange [[0, 1]] output_shape [1, 64] {vector_producer_to_fuse_0} : tensor<64xi32> into tensor<1x64xi32>
+        %broadcast = hivm.hir.vbrc {vector_producer_to_fuse_0} ins(%expanded_4 : tensor<1x64xi32>) outs(%brc_i : tensor<64x64xi32>) broadcast_dims = [0] -> tensor<64x64xi32>
+        %vmax = hivm.hir.vmax {vector_producer_to_fuse_0} ins(%expanded, %expanded_4 : tensor<64x1xi32>, tensor<1x64xi32>) outs(%brc_i : tensor<64x64xi32>) broadcast = [0, 1] -> tensor<64x64xi32>
+        %cmp = hivm.hir.vcmp {vector_producer_to_fuse_0} ins(%vmax, %broadcast : tensor<64x64xi32>, tensor<64x64xi32>) outs(%cmp_out : tensor<64x64xi1>) -> tensor<64x64xi1>
+        %inserted_mask = tensor.insert_slice %cmp into %a1[%j, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<64x64xi1> into tensor<4x64x64xi1>
+        %expanded_9 = tensor.expand_shape %loaded [[0, 1], [2]] output_shape [1, 64, 1] : tensor<64x1xf32> into tensor<1x64x1xf32>
+        %collapsed_10 = tensor.collapse_shape %expanded_9 [[0], [1, 2]] {vector_producer_to_fuse_0} : tensor<1x64x1xf32> into tensor<1x64xf32>
+        %sub = hivm.hir.vsub {vector_producer_to_fuse_0} ins(%collapsed_10, %loaded : tensor<1x64xf32>, tensor<64x1xf32>) outs(%full : tensor<64x64xf32>) broadcast = [0, 1] -> tensor<64x64xf32>
+        %inserted_mat = tensor.insert_slice %sub into %a2[%j, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<64x64xf32> into tensor<4x64x64xf32>
+        %inserted_row = tensor.insert_slice %collapsed into %a3[%j, 0] [1, 64] [1, 1] : tensor<64xf32> into tensor<4x64xf32>
+        scf.yield %a0, %inserted_mask, %inserted_mat, %inserted_row : tensor<4x64xf32>, tensor<4x64x64xi1>, tensor<4x64x64xf32>, tensor<4x64xf32>
+      }
+      %src64 = bufferization.to_tensor %w64 restrict writable : memref<4x64x64xf32>
+      %src32 = bufferization.to_tensor %w32b restrict writable : memref<4x64x32xf32>
+      %carried = scf.for %j = %c0 to %ub step %c1 iter_args(%acc_j = %acc) -> (tensor<4x64x32xf32>) {
+        %subview = memref.subview %w64b[%j, 0, 0] [1, 64, 64] [1, 1, 1] : memref<4x64x64xf32> to memref<1x64x64xf32, strided<[4096, 64, 1], offset: ?>>
+        %collapse_shape = memref.collapse_shape %subview [[0, 1], [2]] : memref<1x64x64xf32, strided<[4096, 64, 1], offset: ?>> into memref<64x64xf32, strided<[64, 1], offset: ?>>
+        %tile64 = tensor.extract_slice %src64[%j, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<4x64x64xf32> to tensor<64x64xf32>
+        %tile32 = tensor.extract_slice %src32[%j, 0, 0] [1, 64, 32] [1, 1, 1] : tensor<4x64x32xf32> to tensor<64x32xf32>
+        %mat = tensor.extract_slice %produced#2[%j, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<4x64x64xf32> to tensor<64x64xf32>
+        %mask = tensor.extract_slice %produced#1[%j, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<4x64x64xi1> to tensor<64x64xi1>
+        %row_dyn = tensor.extract_slice %produced#3[%j, 0] [1, 64] [1, 1] : tensor<4x64xf32> to tensor<64xf32>
+        %row_part = tensor.extract_slice %row_dyn[0] [%len] [1] : tensor<64xf32> to tensor<?xf32>
+        %row_dst = tensor.extract_slice %produced#0[%j, 0] [1, 64] [1, 1] : tensor<4x64xf32> to tensor<64xf32>
+        %inserted_slice = tensor.insert_slice %row_part into %row_dst[0] [%len] [1] : tensor<?xf32> into tensor<64xf32>
+        %acc_tile = tensor.extract_slice %acc_j[%j, 0, 0] [1, 64, 32] [1, 1, 1] : tensor<4x64x32xf32> to tensor<64x32xf32>
+        %reduced = scf.for %r = %c0 to %c64 step %c32 iter_args(%acc_r = %acc_tile) -> (tensor<64x32xf32>) {
+          %mask_r = tensor.extract_slice %mask[%r, 0] [32, 64] [1, 1] : tensor<64x64xi1> to tensor<32x64xi1>
+          %src_r = tensor.extract_slice %tile64[%r, 0] [32, 64] [1, 1] : tensor<64x64xf32> to tensor<32x64xf32>
+          %buf = tensor.empty() : tensor<32x64xf32>
+          %ld = hivm.hir.load ins(%src_r : tensor<32x64xf32>) outs(%buf : tensor<32x64xf32>) {"hivm.inserted-load", vector_producer_to_fuse_1} core_type = <VECTOR> -> tensor<32x64xf32>
+          %mat_r = tensor.extract_slice %mat[%r, 0] [32, 64] [1, 1] : tensor<64x64xf32> to tensor<32x64xf32>
+          %mul = hivm.hir.vmul {vector_producer_to_fuse_1} ins(%ld, %mat_r : tensor<32x64xf32>, tensor<32x64xf32>) outs(%buf : tensor<32x64xf32>) -> tensor<32x64xf32>
+          %sel = hivm.hir.vsel {vector_producer_to_fuse_1} ins(%mask_r, %mul, %cst : tensor<32x64xi1>, tensor<32x64xf32>, f32) outs(%buf : tensor<32x64xf32>) -> tensor<32x64xf32>
+          %dst = memref.subview %collapse_shape[%r, 0] [32, 64] [1, 1] : memref<64x64xf32, strided<[64, 1], offset: ?>> to memref<32x64xf32, strided<[64, 1], offset: ?>>
+          hivm.hir.store ins(%sel : tensor<32x64xf32>) outs(%dst : memref<32x64xf32, strided<[64, 1], offset: ?>>) {op_to_tile_1_0}
+          %part = tensor.extract_slice %tile32[%r, 0] [32, 32] [1, 1] : tensor<64x32xf32> to tensor<32x32xf32>
+          %buf32 = tensor.empty() : tensor<32x32xf32>
+          %ld32 = hivm.hir.load ins(%part : tensor<32x32xf32>) outs(%buf32 : tensor<32x32xf32>) {"hivm.inserted-load", vector_producer_to_fuse_1} core_type = <VECTOR> -> tensor<32x32xf32>
+          %row_r = tensor.extract_slice %inserted_slice[%r] [32] [1] : tensor<64xf32> to tensor<32xf32>
+          %expanded_row = tensor.expand_shape %row_r [[0, 1]] output_shape [32, 1] : tensor<32xf32> into tensor<32x1xf32>
+          %acc_r_slice = tensor.extract_slice %acc_r[%r, 0] [32, 32] [1, 1] : tensor<64x32xf32> to tensor<32x32xf32>
+          %mul_b = hivm.hir.vmul {vector_producer_to_fuse_1} ins(%ld32, %expanded_row : tensor<32x32xf32>, tensor<32x1xf32>) outs(%acc_r_slice : tensor<32x32xf32>) broadcast = [1] -> tensor<32x32xf32>
+          %inserted = tensor.insert_slice %mul_b into %acc_r[%r, 0] [32, 32] [1, 1] : tensor<32x32xf32> into tensor<64x32xf32>
+          scf.yield %inserted : tensor<64x32xf32>
+        }
+        %yield_acc = tensor.insert_slice %reduced into %acc_j[%j, 0, 0] [1, 64, 32] [1, 1, 1] : tensor<64x32xf32> into tensor<4x64x32xf32>
+        scf.yield %yield_acc : tensor<4x64x32xf32>
+      }
+      %tail_src = bufferization.to_tensor %w32 restrict writable : memref<4x64x32xf32>
+      scf.for %j = %c0 to %ub step %c1 {
+        %view = memref.reinterpret_cast %gm to offset: [%gm_off], sizes: [64, 32], strides: [1024, 1] : memref<?xf32> to memref<64x32xf32, strided<[1024, 1], offset: ?>>
+        %tile = tensor.extract_slice %tail_src[%j, 0, 0] [1, 64, 32] [1, 1, 1] : tensor<4x64x32xf32> to tensor<64x32xf32>
+        %ld = hivm.hir.load ins(%tile : tensor<64x32xf32>) outs(%tail_out : tensor<64x32xf32>) {"hivm.inserted-load", vector_producer_to_fuse_2} core_type = <VECTOR> -> tensor<64x32xf32>
+        %prev = tensor.extract_slice %carried[%j, 0, 0] [1, 64, 32] [1, 1, 1] : tensor<4x64x32xf32> to tensor<64x32xf32>
+        %sum = hivm.hir.vadd {vector_producer_to_fuse_2} ins(%ld, %prev : tensor<64x32xf32>, tensor<64x32xf32>) outs(%tail_out : tensor<64x32xf32>) -> tensor<64x32xf32>
+        %slice = tensor.extract_slice %sum[%row_off, %col_off] [%rows, %cols] [1, 1] : tensor<64x32xf32> to tensor<?x?xf32>
+        %sub = memref.subview %view[0, 0] [%rows, %cols] [1, 1] : memref<64x32xf32, strided<[1024, 1], offset: ?>> to memref<?x?xf32, strided<[1024, 1], offset: ?>>
+        hivm.hir.store ins(%slice : tensor<?x?xf32>) outs(%sub : memref<?x?xf32, strided<[1024, 1], offset: ?>>) {op_to_tile_2_0}
+      }
+    }
+    return
+  }
+}
