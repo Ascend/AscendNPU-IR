@@ -334,10 +334,49 @@ eltwise_sv_2d(T scalar, memref_t<__ubuf__ T, 2> *src1,
                               mode);
 }
 
+template <typename T>
+static __aiv__ __attribute__((always_inline)) bool
+can_prepare_unaligned_unary_broadcast_2d(memref_t<__ubuf__ T, 2> *src,
+                                         memref_t<__ubuf__ T, 2> *dst,
+                                         memref_t<__ubuf__ T, 1> *tmp_buf) {
+  // Check only the layout that the regular stride check rejects. A row
+  // stride of 1 can select vbrcb, which reads the original source directly.
+  if (src->sizes[1] != 1 || dst->sizes[1] <= 1 || src->sizes[0] <= 1 ||
+      src->sizes[0] != dst->sizes[0] || src->strides[1] != 1 ||
+      !eltwise_has_unsupported_stride<T, 2>(src, dst, 0))
+    return false;
+
+  if (dst->strides[1] != 1 || !is32ByteAligned<T>(dst->strides[0]) ||
+      !isAddress32ByteAligned(dst->aligned + dst->offset))
+    return false;
+
+  constexpr int num_per_block = INTR_BYTES_PER_BLOCK / sizeof(T);
+  if (tmp_buf == nullptr || tmp_buf->strides[0] != 1 ||
+      tmp_buf->sizes[0] / num_per_block < src->sizes[0] ||
+      !isAddress32ByteAligned(tmp_buf->aligned + tmp_buf->offset))
+    return false;
+
+  // Strides count whole elements, so all rows preserve scalar alignment.
+  return reinterpret_cast<uintptr_t>(src->aligned + src->offset) % alignof(T) ==
+         0;
+}
+
 template <VectorOpTy OP, typename T>
 __aiv__ __attribute__((always_inline)) void
 eltwise_v_2d(memref_t<__ubuf__ T, 2> *src0, memref_t<__ubuf__ T, 2> *dst,
              memref_t<__ubuf__ T, 1> *tmp_buf, VectorLastAxisMode mode) {
+  if constexpr (OP != VectorOpTy::VNOT) {
+    if (mode == VectorLastAxisMode::V &&
+        can_prepare_unaligned_unary_broadcast_2d(src0, dst, tmp_buf)) {
+      // Prepare the source before the vector routine checks the operands.
+      memref_t<__ubuf__ T, 2> prepared_src;
+      vector_last_axis_brc_2d(src0, &prepared_src, tmp_buf);
+      vector_eltwise_v_2d<OP, T>(&prepared_src, dst, tmp_buf,
+                                 VectorLastAxisMode::B);
+      return;
+    }
+  }
+
   auto scalar_num =
       eltwise_get_element_nums_on_scalar<T, 2>(src0, nullptr, dst);
   memref_t<__ubuf__ T, 2> aligned_src0 = *src0;
@@ -503,8 +542,8 @@ vector_last_axis_brc_2d(memref_t<__ubuf__ SRC_T, 2> *src,
                         memref_t<__ubuf__ DST_T, 2> *dst,
                         memref_t<__ubuf__ SRC_T, 1> *tmp_buf) {
   constexpr int num_per_block = INTR_BYTES_PER_BLOCK / sizeof(SRC_T);
-  memref_t<__ubuf__ SRC_T, 2> tmp_buf_for_brc{tmp_buf->aligned,
-                                              tmp_buf->allocated,
+  memref_t<__ubuf__ SRC_T, 2> tmp_buf_for_brc{tmp_buf->allocated,
+                                              tmp_buf->aligned,
                                               tmp_buf->offset,
                                               {src->sizes[0], num_per_block},
                                               {num_per_block, 1}};
