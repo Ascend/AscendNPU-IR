@@ -432,6 +432,7 @@ hfusionAutoVectorizePipeline(OpPassManager &pm,
   treeReduceOptions.enableRA = treeReduceFlags.enableRA;
   treeReduceOptions.enableAR = treeReduceFlags.enableAR;
   treeReduceOptions.ascendStyleRA = hfusionOptions.useAscendStyleRA;
+  treeReduceOptions.rerollARLeaves = hfusionOptions.rerollARLeaves;
   pm.addPass(hivm::createFuseOpIntoLoadPass());
   if (enableSIMDVFFusion(hfusionOptions)) {
     bool runRegBasePasses = !hfusionOptions.enableMixedCV &&
@@ -521,6 +522,7 @@ hfusionAutoVectorizePipeline(OpPassManager &pm,
     legacyTreeOptions.enableRA = treeReduceFlags.enableRA;
     legacyTreeOptions.enableAR = treeReduceFlags.enableAR;
     legacyTreeOptions.onlyLegacyScope = true;
+    legacyTreeOptions.rerollARLeaves = hfusionOptions.rerollARLeaves;
     pm.addPass(createTreeReduceV2Pass(legacyTreeOptions));
   } else if (hfusionOptions.enableTreeReduceV2) {
     pm.addPass(createTreeReduceV2Pass(treeReduceOptions));
