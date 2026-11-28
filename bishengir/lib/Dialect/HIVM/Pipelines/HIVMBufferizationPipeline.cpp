@@ -88,6 +88,7 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   // copies into aliasing ops, and the second run copies a swapped iter arg.
   pm.addPass(
       bishengir::bufferization::createInsertLoopInitCopiesPass(oneShotOptions));
+  pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
   pm.addPass(
       bishengir::bufferization::createTensorCopyInsertionPass(oneShotOptions));
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
