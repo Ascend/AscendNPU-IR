@@ -26,8 +26,10 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_CAS_atomic_cas_i16
 // CHECK: %[[LOCK:.*]] = hivm.hir.create_sync_block_lock : memref<1xi64>
 // CHECK: hivm.hir.sync_block_lock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
+// CHECK: %[[LOADED:.*]] = bufferization.to_tensor %{{.*}} restrict writable : memref<256xi16>
 // CHECK: %[[CMP:.*]] = hivm.hir.vcmp
-// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%[[CMP]], %{{.*}}, %{{.*}} : tensor<256xi1>, tensor<256xi16>, tensor<256xi16>) outs(%{{.*}} : tensor<256xi16>) -> tensor<256xi16>
+// CHECK: %[[SEL_OUT:.*]] = tensor.empty() : tensor<256xi16>
+// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%[[CMP]], %{{.*}}, %[[LOADED]] : tensor<256xi1>, tensor<256xi16>, tensor<256xi16>) outs(%[[SEL_OUT]] : tensor<256xi16>) -> tensor<256xi16>
 // CHECK: bufferization.materialize_in_destination %[[SEL]] in writable %{{.*}} : (tensor<256xi16>, memref<256xi16, strided<[1]>>) -> ()
 // CHECK: hivm.hir.sync_block_unlock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
 // CHECK-NOT: bufferization.to_memref

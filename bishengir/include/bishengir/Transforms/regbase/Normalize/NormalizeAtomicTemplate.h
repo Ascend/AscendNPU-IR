@@ -509,8 +509,9 @@ struct NormalizeAtomicStoreElemwise : public OpRewritePattern<StoreOpTy> {
 ///   old = GM
 ///   GM = (old == compare) ? store : old
 ///
-/// When the op has a result, that result is the loaded `old` value. FP8
-/// equality is evaluated after widening both sides to FP32.
+/// Select writes a fresh `tensor.empty`. `old` is the loaded GM tensor, and
+/// it stays intact when the op's result is that value. FP8 equality is
+/// evaluated after widening both sides to FP32.
 template <typename AtomicCasOpTy, typename Traits>
 struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
   using OpRewritePattern<AtomicCasOpTy>::OpRewritePattern;
@@ -580,9 +581,16 @@ struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
                                          gmValTensor.getType(),
                                          /*isForward=*/true),
           CompareKind::EQ);
+      // The loaded tensor is the returned old value and is inserted into the
+      // caller's accumulator. Select must not write that buffer: a later hoist
+      // of `to_tensor -> insert_slice -> yield` would make the accumulator and
+      // this outs the same memref, and one-shot would not see a read of the
+      // pre-swap value.
+      Value selectOut = rewriter.create<tensor::EmptyOp>(
+          loc, gmValTensor.getType(), ValueRange{});
       Value selectedResult =
           Traits::createSelectOp(rewriter, loc, cmpResult, *maybeStoringTensor,
-                                 gmValTensor, gmValTensor);
+                                 gmValTensor, selectOut);
       auto selectedResultTensor =
           dyn_cast<TypedValue<TensorType>>(selectedResult);
       if (!selectedResultTensor)
