@@ -22,42 +22,42 @@
 
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace mlir {
 namespace hivm {
 
-/// Memoization cache intended to prevent recomputation of
-/// IsInplaceReuseReachable when called with the same value.
+/// Track components known to be reachable to MTE2 or MTE3.
 class InplaceReuseReachableMap {
 public:
-  template <PIPE Pipe> void put(Value key, bool val) {
+  template <PIPE Pipe> void put(Value key) {
     key = find(key);
     if constexpr (Pipe == PIPE::PIPE_MTE3) {
-      mte3Reachable[key] = val;
+      mte3Reachable.insert(key);
     } else if constexpr (Pipe == PIPE::PIPE_MTE2) {
-      mte2Reachable[key] = val;
+      mte2Reachable.insert(key);
     } else {
       llvm::report_fatal_error("Unsupported pipe type");
     }
   }
 
-  template <PIPE Pipe> std::optional<bool> get(Value key) {
+  template <PIPE Pipe> bool get(Value key) {
     key = find(key);
     if constexpr (Pipe == PIPE::PIPE_MTE3) {
-      auto iter = mte3Reachable.find(key);
-      if (iter != mte3Reachable.end()) {
-        return iter->second;
-      }
+      return mte3Reachable.contains(key);
     } else if constexpr (Pipe == PIPE::PIPE_MTE2) {
-      auto iter = mte2Reachable.find(key);
-      if (iter != mte2Reachable.end()) {
-        return iter->second;
-      }
+      return mte2Reachable.contains(key);
     } else {
       llvm::report_fatal_error("Unsupported pipe type");
     }
-    return std::nullopt;
   }
+
+  /// Mark the component of `key` as containing a multi-buffer.
+  void putMultiBuffer(Value key) { multiBufferRoots.insert(find(key)); }
+
+  /// Return true if the component of `key` contains any buffer marked as
+  /// multi-buffer.
+  bool isMultiBuffer(Value key) { return multiBufferRoots.contains(find(key)); }
 
   void unite(Value val1, Value val2) {
     Value genRoot = find(val1);
@@ -65,20 +65,33 @@ public:
     if (genRoot == killRoot)
       return;
 
-    // propagate killRoot's reachability to genRoot before union
-    auto killLoad = get<PIPE::PIPE_MTE2>(killRoot);
-    auto killStore = get<PIPE::PIPE_MTE3>(killRoot);
-    if (killLoad && killLoad.value())
-      put<PIPE::PIPE_MTE2>(genRoot, true);
-    if (killStore && killStore.value())
-      put<PIPE::PIPE_MTE3>(genRoot, true);
+    // Propagate reachability and remove entries for the old root.
+    if (mte2Reachable.erase(killRoot))
+      mte2Reachable.insert(genRoot);
+    if (mte3Reachable.erase(killRoot))
+      mte3Reachable.insert(genRoot);
+
+    // propagate killRoot's multi-buffer flag to genRoot before union;
+    // erase the stale non-root entry so the set only keeps roots
+    if (multiBufferRoots.erase(killRoot))
+      multiBufferRoots.insert(genRoot);
 
     parent[killRoot] = genRoot;
   }
 
+  void clear() {
+    mte3Reachable.clear();
+    mte2Reachable.clear();
+    parent.clear();
+    multiBufferRoots.clear();
+  }
+
 private:
-  DenseMap<Value, bool> mte3Reachable;
-  DenseMap<Value, bool> mte2Reachable;
+  DenseSet<Value> mte3Reachable;
+  DenseSet<Value> mte2Reachable;
+
+  /// Roots of components that contain at least one multi-buffer.
+  DenseSet<Value> multiBufferRoots;
 
   DenseMap<Value, Value> parent;
 

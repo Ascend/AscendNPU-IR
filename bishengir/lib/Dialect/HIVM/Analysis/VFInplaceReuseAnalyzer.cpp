@@ -18,7 +18,6 @@
 #include "bishengir/Dialect/HIVM/Analysis/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Debug.h"
 
 using namespace mlir;
@@ -270,6 +269,7 @@ bool isNoWideningWrite(vector::TransferReadOp read,
 // 4. `read` op must precedes `write` op
 // 5. `read` op should have same subview iterations as `write` op
 // 6. `write` element width should not be wider than `read` element width
+// 7. parameter layouts (strides and offset) must match
 void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
   ReadMapT arg2reads;
   WriteMapT arg2writes;
@@ -294,7 +294,8 @@ void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
           auto readArg = getReadArg(read, arg2reads);
           if (!readArg.has_value() || !onlyReadOnce(readArg.value()) ||
               !isNoWideningWrite(read, write) ||
-              !hasSameIteration(read, write)) {
+              !hasSameIteration(read, write) ||
+              !util::haveSameInplaceLayout(ba, readArg.value())) {
             return;
           }
           reusableReadArgs.insert(readArg.value());
@@ -370,39 +371,6 @@ void VFInplaceReuseAnalysis::print(raw_ostream &os) const {
   }
 }
 
-/// Returns true if the given gen and kill buffer pair is inplace reusable.
-bool VFCallInplaceReuseInfo::isInplaceReusable(Operation *op, Value genBuffer,
-                                               Value killBuffer) {
-  if (!hivm::isVFCall(op)) {
-    return false;
-  }
-  auto callOp = cast<func::CallOp>(op);
-  if (!callsite2bufferinfo.contains(callOp)) {
-    return false;
-  }
-
-  VFArgInfoMapT replaceInfo = callsite2bufferinfo[callOp];
-  if (!replaceInfo.contains(genBuffer)) {
-    return false;
-  }
-  VFArgListT replaceList = replaceInfo[genBuffer];
-  return replaceList.contains(killBuffer);
-}
-
-bool VFCallInplaceReuseInfo::hasAliasArgRisk(Operation *op) {
-  if (!hivm::isVFCall(op))
-    return false;
-  DenseSet<Operation *> seenAllocs;
-  for (Value operand : op->getOperands()) {
-    auto alloc = utils::tracebackMemRefToAlloc(operand);
-    if (!alloc.has_value())
-      continue;
-    if (!seenAllocs.insert(alloc->getOperation()).second)
-      return true; // duplicate alloc
-  }
-  return false;
-}
-
 Value traceAllocBuffer(Value value) {
   std::optional<memref::AllocOp> alloc = utils::tracebackMemRefToAlloc(value);
   if (!alloc.has_value()) {
@@ -411,6 +379,36 @@ Value traceAllocBuffer(Value value) {
     return value;
   }
   return alloc.value();
+}
+
+/// True when more than one operand of `op` traces to `buffer`.
+static bool bufferPassedMoreThanOnce(Operation *op, Value buffer) {
+  unsigned count = 0;
+  for (Value operand : op->getOperands()) {
+    if (traceAllocBuffer(operand) == buffer && ++count > 1)
+      return true;
+  }
+  return false;
+}
+
+/// Returns true if the given gen and kill buffer pair is inplace reusable.
+bool VFCallInplaceReuseInfo::isInplaceReusable(Operation *op, Value genBuffer,
+                                               Value killBuffer) {
+  if (!hivm::isVFCall(op))
+    return false;
+  auto callOp = cast<func::CallOp>(op);
+  auto it = callsite2bufferinfo.find(callOp);
+  if (it == callsite2bufferinfo.end())
+    return false;
+
+  const VFArgInfoMapT &replaceInfo = it->second;
+  auto genIt = replaceInfo.find(genBuffer);
+  if (genIt == replaceInfo.end() || !genIt->second.contains(killBuffer))
+    return false;
+  // gen and kill are the two buffers being placed. An alias among the other
+  // operands does not apply to this pair.
+  return !bufferPassedMoreThanOnce(callOp, genBuffer) &&
+         !bufferPassedMoreThanOnce(callOp, killBuffer);
 }
 
 SmallVector<Value>
@@ -451,7 +449,7 @@ void VFCallInplaceReuseInfo::update(func::CallOp callOp,
     }
     bufferInfo[argBuffer] = reuseBuffers;
   }
-  callsite2bufferinfo[callOp] = bufferInfo;
+  callsite2bufferinfo[callOp] = std::move(bufferInfo);
 }
 
 /// Dumps the vf call inplace-reuse information in a human readable format.
@@ -461,10 +459,10 @@ void VFCallInplaceReuseInfo::dump() const { print(llvm::errs()); }
 void VFCallInplaceReuseInfo::print(raw_ostream &os) const {
   os << "-------- VFCallInplaceReuseInfo ---------\n";
   os << "vf caller func: " << callerFunc << "\n";
-  for (auto [call, info] : callsite2bufferinfo) {
+  for (auto [call, bufferInfo] : callsite2bufferinfo) {
     os << "- vf callsite to buffer info:\n";
     os << "- vf call: " << call << "\n";
-    for (auto [operand, reuseList] : info) {
+    for (auto [operand, reuseList] : bufferInfo) {
       os << "-- inplace reusable values for operand: " << operand << "\n";
       for (Value reuseV : reuseList) {
         os << "--- " << reuseV << "\n";

@@ -515,7 +515,7 @@ private:
                               Interval{std::max(range.start(), xRange.start()),
                                         std::min(range.end(), xRange.end())}});
 
-              
+
               currOffset = llvm::alignTo(currOffset, buffer->alignment);
               if (allowGlobalScratch && dyn_cast<gpu::ConvertLayoutOp>(buffer->owner) && smemSize > 0 && static_cast<int64_t>(currOffset) * superBlockFactor > smemSize) {
                 OpBuilder builder(buffer->owner->getContext());

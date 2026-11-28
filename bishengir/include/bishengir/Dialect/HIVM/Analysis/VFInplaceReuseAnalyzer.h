@@ -52,7 +52,8 @@ public:
 
   /// Returns the callee argument-index pairs {dstArgIdx, srcArgIdx} that are
   /// proven inplace reusable inside the vf callee function body.
-  SmallVector<std::pair<unsigned, unsigned>> getInplaceReusableArgPairs(func::FuncOp callee) const;
+  SmallVector<std::pair<unsigned, unsigned>>
+  getInplaceReusableArgPairs(func::FuncOp callee) const;
 
   /// Dumps the inplace-reuse information in a human readable format.
   void dump() const;
@@ -82,7 +83,10 @@ public:
   explicit VFCallInplaceReuseInfo(func::FuncOp caller = nullptr)
       : callerFunc(caller) {}
 
-  /// Returns true if the given gen and kill `buffer` pair is inplace reusable.
+  /// Returns true if `genBuffer` may reuse `killBuffer` at `op`.
+  /// The callee must have proved that pair. A buffer that is passed as more
+  /// than one operand is not reusable: placing it would also move the extra
+  /// operand. Other operands may alias each other without blocking this pair.
   bool isInplaceReusable(Operation *op, Value genBuffer, Value killBuffer);
 
   /// Returns all possible inplace reusable `op` operands for given `operand`.
@@ -93,10 +97,6 @@ public:
 
   /// Dumps the vf call inplace-reuse information to the given stream.
   void print(raw_ostream &os) const;
-
-  /// Returns true if any two VF operands trace to the same alloc.
-  /// If so, skip inplace reuse for this call to avoid unsound optimizations.
-  static bool hasAliasArgRisk(Operation *op);
 
 private:
   // Map call site to inplace reuse buffers (i.e. alloc) for caller arguments.
