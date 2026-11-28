@@ -107,7 +107,9 @@ public:
         MemRefType::get({totalBytes}, rewriter.getI8Type(), mlir::AffineMap{},
                         currentMemRefType.getMemorySpace());
     Location loc = op->getLoc();
-    auto newAlloc = rewriter.create<AllocLikeOp>(loc, newType);
+    auto newAlloc =
+        rewriter.create<AllocLikeOp>(loc, newType, op.getAlignmentAttr());
+    newAlloc->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     auto startOffset = rewriter.create<arith::ConstantIndexOp>(loc, 0);
     rewriter.replaceOpWithNewOp<memref::ViewOp>(
         op, /*resultType=*/currentMemRefType, /*source=*/newAlloc.getResult(),
@@ -137,7 +139,8 @@ private:
     });
 
     for (Operation *user : annotateUsers)
-      rewriter.eraseOp(user);
+      hivm::removeMarkOpAttr(cast<annotation::MarkOp>(user),
+                             utils::kBufferSizeInByteAttr, rewriter);
   }
 };
 
