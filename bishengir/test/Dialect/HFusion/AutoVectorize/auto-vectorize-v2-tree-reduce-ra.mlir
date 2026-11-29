@@ -1,6 +1,6 @@
 // RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="emit-transform-sequence=true tree-reduce=true" -hfusion-auto-vectorize-interpreter -split-input-file | FileCheck %s
 // RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="tree-reduce=true" -outline-vector-function --hfusion-auto-vectorize-verifier -split-input-file | FileCheck %s --check-prefix=OUTLINE
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="emit-transform-sequence=true tree-reduce=true" -split-input-file | FileCheck %s --check-prefix=TRANSFORM
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="emit-transform-sequence=true tree-reduce=true" -split-input-file | FileCheck %s --check-prefixes=TRANSFORM,LEGACY
 
 // The RA tree-reduce puts the tree inside the loops the plan
 // tiled: a batched reduction gets its reduction axis tree-ified inside both
@@ -128,6 +128,188 @@ module {
 
 // -----
 
+// The RA tree and a plain sibling have different loop ranks but expose the
+// same batch host (0..7, step 1). The non-RA sibling is allowed to share it.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_and_plain_share_batch
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 64]
+// TRANSFORM: transform.loop.fuse_sibling
+// CHECK-LABEL: func.func @ra_and_plain_share_batch
+// CHECK: scf.for {{.*}} -> (tensor<7x128xf32>, tensor<7x128xf32>) {
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_and_plain_share_batch(%data: tensor<7x8x128xf32>,
+                                      %other: tensor<7x128xf32>,
+                                      %sum_init: tensor<7x128xf32>,
+                                      %mul_init: tensor<7x128xf32>)
+      -> (tensor<7x128xf32>, tensor<7x128xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %sum = linalg.reduce ins(%data : tensor<7x8x128xf32>)
+        outs(%sum_init : tensor<7x128xf32>) dimensions = [1]
+      (%in: f32, %acc: f32) {
+        %next = arith.addf %in, %acc : f32
+        linalg.yield %next : f32
+      }
+    %mul = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%other, %other : tensor<7x128xf32>, tensor<7x128xf32>)
+        outs(%mul_init : tensor<7x128xf32>) -> tensor<7x128xf32>
+    return %sum, %mul : tensor<7x128xf32>, tensor<7x128xf32>
+  }
+}
+
+// -----
+
+// A unit batch axis still gets a host loop, so the RA and plain sibling share it.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_unit_batch_and_plain
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 64]
+// TRANSFORM: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.vectorize
+// CHECK-LABEL: func.func @ra_unit_batch_and_plain
+// CHECK-NOT: linalg.reduce
+// CHECK: return
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_unit_batch_and_plain(%data: tensor<1x8x128xf32>,
+                                      %other: tensor<1x128xf32>,
+                                      %sum_init: tensor<1x128xf32>,
+                                      %mul_init: tensor<1x128xf32>)
+      -> (tensor<1x128xf32>, tensor<1x128xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %sum = linalg.reduce ins(%data : tensor<1x8x128xf32>)
+        outs(%sum_init : tensor<1x128xf32>) dimensions = [1]
+      (%in: f32, %acc: f32) {
+        %next = arith.addf %in, %acc : f32
+        linalg.yield %next : f32
+      }
+    %mul = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%other, %other : tensor<1x128xf32>, tensor<1x128xf32>)
+        outs(%mul_init : tensor<1x128xf32>) -> tensor<1x128xf32>
+    return %sum, %mul : tensor<1x128xf32>, tensor<1x128xf32>
+  }
+}
+
+// -----
+
+// A unit first batch axis still gets a host loop; the later batch and column
+// loops nest inside it and fuse with the plain sibling.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_unit_first_batch_and_plain
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 1, 0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 1, 64]
+// TRANSFORM: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.vectorize
+// CHECK-LABEL: func.func @ra_unit_first_batch_and_plain
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_unit_first_batch_and_plain(%data: tensor<1x7x8x128xf32>,
+                                           %other: tensor<1x7x128xf32>,
+                                           %sum_init: tensor<1x7x128xf32>,
+                                           %mul_init: tensor<1x7x128xf32>)
+      -> (tensor<1x7x128xf32>, tensor<1x7x128xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %sum = linalg.reduce ins(%data : tensor<1x7x8x128xf32>)
+        outs(%sum_init : tensor<1x7x128xf32>) dimensions = [2]
+      (%in: f32, %acc: f32) {
+        %next = arith.addf %in, %acc : f32
+        linalg.yield %next : f32
+      }
+    %mul = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%other, %other : tensor<1x7x128xf32>, tensor<1x7x128xf32>)
+        outs(%mul_init : tensor<1x7x128xf32>) -> tensor<1x7x128xf32>
+    return %sum, %mul : tensor<1x7x128xf32>, tensor<1x7x128xf32>
+  }
+}
+
+// -----
+
+// RA f32 folds set the width floor for the shared batch loop.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_and_plain_f16
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 64]
+// TRANSFORM: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.vectorize {{.*}} vector_sizes [1, 1, 64]
+// TRANSFORM: transform.structured.vectorize {{.*}} vector_sizes [1, 64]
+// CHECK-LABEL: func.func @ra_and_plain_f16
+// CHECK: arith.addf {{.*}} : vector<64xf32>
+// CHECK: arith.mulf {{.*}} : vector<{{(1x)?}}64xf16>
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_and_plain_f16(%data: tensor<7x8x128xf16>,
+                              %other: tensor<7x128xf16>,
+                              %sum_init: tensor<7x128xf16>,
+                              %mul_init: tensor<7x128xf16>)
+      -> (tensor<7x128xf16>, tensor<7x128xf16>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %sum = linalg.reduce ins(%data : tensor<7x8x128xf16>)
+        outs(%sum_init : tensor<7x128xf16>) dimensions = [1]
+      (%in: f16, %acc: f16) {
+        %next = arith.addf %in, %acc : f16
+        linalg.yield %next : f16
+      }
+    %mul = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%other, %other : tensor<7x128xf16>, tensor<7x128xf16>)
+        outs(%mul_init : tensor<7x128xf16>) -> tensor<7x128xf16>
+    return %sum, %mul : tensor<7x128xf16>, tensor<7x128xf16>
+  }
+}
+
+// -----
+
+// Both ops qualify for the RA route and have the same iteration shape. But
+// the first tiles axis 0 and the second tiles axis 1. Their bounds match,
+// but the two batch hosts have different axes.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_different_outer_batch
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM-NOT: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 1, 64]
+// TRANSFORM-NOT: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM-NOT: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.vectorize
+// CHECK-LABEL: func.func @ra_different_outer_batch
+// CHECK: scf.for {{.*}} -> (tensor<4x128xf32>) {
+// CHECK: scf.for {{.*}} -> (tensor<4x128xf32>) {
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_different_outer_batch(%x: tensor<4x4x128xf32>,
+                                      %y: tensor<4x4x128xf32>,
+                                      %x_init: tensor<4x128xf32>,
+                                      %y_init: tensor<4x128xf32>)
+      -> (tensor<4x128xf32>, tensor<4x128xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %a = linalg.reduce ins(%x : tensor<4x4x128xf32>)
+        outs(%x_init : tensor<4x128xf32>) dimensions = [1]
+      (%in: f32, %acc: f32) {
+        %next = arith.addf %in, %acc : f32
+        linalg.yield %next : f32
+      }
+    %b = linalg.reduce ins(%y : tensor<4x4x128xf32>)
+        outs(%y_init : tensor<4x128xf32>) dimensions = [0]
+      (%in: f32, %acc: f32) {
+        %next = arith.addf %in, %acc : f32
+        linalg.yield %next : f32
+      }
+    return %a, %b : tensor<4x128xf32>, tensor<4x128xf32>
+  }
+}
+
+// -----
+
 // Plan-level contract (payload only, no interpreter): the three-step plan
 // each RA shape gets — an outer parallel tile over the batch dims, a column
 // split of the innermost parallel dim into vector-length chunks, and the
@@ -250,28 +432,22 @@ module {
 
 // -----
 
-// Shared-bias two-reduce fusion (VFFusion-fused topology, verbatim from the
-// addfusion experiment's AV2-boundary IR): the broadcast bias producer is
-// shared by two elemwise adds feeding two reduces that share one fill init.
-// Both reduces take the tree-reduce route — two tree_reduce_ra plans whose
-// column loops are merged by fuse_sibling + fuse_nested{recursive} into one
-// nest (:2 iter_args), and the shared broadcast producer is vectorized into
-// the host loop.
+// The shared bias feeds two axis-zero reductions. Each RA tree keeps its own
+// column loop when sibling fusion requires a leading batch tile.
 // TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.shared_bias_two_reduces_fused_0
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
+// TRANSFORM: %{{[^,]+}}, %[[COL0:[^ ]+]] = transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
 // TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
-// TRANSFORM: transform.structured.tree_reduce_ra {{.*}}
-// TRANSFORM: transform.loop.fuse_sibling
-// TRANSFORM: transform.loop.fuse_nested_siblings {{.*}} {recursive = true}
+// TRANSFORM: %{{[^,]+}}, %[[COL1:[^ ]+]] = transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM-NOT: transform.loop.fuse_sibling %[[COL0]] into %[[COL1]]
+// TRANSFORM: transform.structured.vectorize
 // CHECK-LABEL: func.func private @shared_bias_two_reduces_fused_0
 // CHECK-NOT: linalg.reduce
-// CHECK: arith.addf {{.*}} vector<1x64xf32>
-// CHECK: scf.for {{.*}} iter_args({{.*}}) -> (tensor<128xf32>, tensor<128xf32>) {
+// CHECK: scf.for {{.*}} iter_args({{.*}}) -> (tensor<128xf32>) {
 // CHECK: arith.addf {{.*}} vector<64xf32>
-// OUTLINE-LABEL: func.func @shared_bias_two_reduces_fused_0_outlined_vf_2
-// OUTLINE: hivm.vector_function
-// OUTLINE: arith.addf {{.*}} vector<64xf32>
+// CHECK: scf.for {{.*}} iter_args({{.*}}) -> (tensor<128xf32>) {
+// CHECK: arith.addf {{.*}} vector<64xf32>
+// CHECK: return
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, hfusion.regular_tree_reduction_scope, hfusion.tree_reduction_selection_frozen, ssbuffer.insertionOptimization} {
   func.func private @shared_bias_two_reduces_fused_0(%arg0: tensor<128xf32>, %arg1: tensor<128x128xf32>, %arg2: tensor<128x128xf32>, %arg3: tensor<128x128xf32>, %arg4: f32, %arg5: tensor<128xf32>) -> (tensor<128xf32>, tensor<128xf32>) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
     %cst = arith.constant 0.000000e+00 : f32
@@ -589,5 +765,185 @@ module {
         linalg.yield %1 : f16
       }
     return %reduced : tensor<64xf16>
+  }
+}
+
+// -----
+
+// A selected RA and an axis-zero legacy split expose different outer axes.
+// LEGACY-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_with_legacy_split
+// LEGACY: transform.structured.tree_reduce_ra
+// LEGACY: transform.structured.split_reduction
+// LEGACY-NOT: transform.loop.fuse_sibling
+// LEGACY: transform.structured.vectorize
+module {
+  func.func @ra_with_legacy_split(%data: tensor<7x24x128xf32>,
+                                  %ra_init: tensor<7x128xf32>,
+                                  %split_init: tensor<24x128xf32>)
+      -> (tensor<7x128xf32>, tensor<24x128xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %ra = linalg.reduce ins(%data : tensor<7x24x128xf32>)
+        outs(%ra_init : tensor<7x128xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %split = linalg.reduce ins(%data : tensor<7x24x128xf32>)
+        outs(%split_init : tensor<24x128xf32>) dimensions = [0]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    return %ra, %split : tensor<7x128xf32>, tensor<24x128xf32>
+  }
+}
+
+// -----
+
+// VSSTB's multi-axis tile must not enlarge a selected RA's batch slice.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_with_vsstb
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 1, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM: annotate {{.*}} "unroll_for_vsstb"
+// TRANSFORM-NOT: transform.loop.fuse_sibling
+// TRANSFORM: transform.structured.vectorize
+module attributes {hfusion.regular_tree_reduction_scope} {
+  func.func @ra_with_vsstb(%data: tensor<7x3x80x8xf32>,
+                          %transpose_input: tensor<7x16x8xf32>,
+                          %ra_init: tensor<7x80x8xf32>,
+                          %transpose_init: tensor<16x7x8xf32>)
+      -> (tensor<7x80x8xf32>, tensor<16x7x8xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %ra = linalg.reduce ins(%data : tensor<7x3x80x8xf32>)
+        outs(%ra_init : tensor<7x80x8xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %transpose = linalg.transpose ins(%transpose_input : tensor<7x16x8xf32>)
+        outs(%transpose_init : tensor<16x7x8xf32>) permutation = [1, 0, 2]
+    return %ra, %transpose : tensor<7x80x8xf32>, tensor<16x7x8xf32>
+  }
+}
+
+// -----
+
+// The two tree producers feed an ordinary add through identity maps. After the
+// first producer joins the node, the second tree must keep its own loop.
+// LEGACY-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_producer_into_split_node
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.tree_reduce_ra
+// LEGACY: transform.structured.fuse_into_containing_op
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.split_reduction
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+module {
+  func.func @ra_producer_into_split_node(%split_input: tensor<4x8x64xf32>,
+                                        %ra_input: tensor<4x32x64xf32>,
+                                        %split_init: tensor<4x64xf32>,
+                                        %ra_init: tensor<4x64xf32>,
+                                        %out: tensor<4x64xf32>)
+      -> tensor<4x64xf32> attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %split = linalg.reduce ins(%split_input : tensor<4x8x64xf32>)
+        outs(%split_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %ra = linalg.reduce ins(%ra_input : tensor<4x32x64xf32>)
+        outs(%ra_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %sum = linalg.add ins(%split, %ra : tensor<4x64xf32>, tensor<4x64xf32>)
+        outs(%out : tensor<4x64xf32>) -> tensor<4x64xf32>
+    return %sum : tensor<4x64xf32>
+  }
+}
+
+// -----
+
+// LEGACY-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.split_producer_into_ra_node
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.split_reduction
+// LEGACY: transform.structured.fuse_into_containing_op
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.tree_reduce_ra
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+module {
+  func.func @split_producer_into_ra_node(%ra_input: tensor<4x32x64xf32>,
+                                        %split_input: tensor<4x8x64xf32>,
+                                        %ra_init: tensor<4x64xf32>,
+                                        %split_init: tensor<4x64xf32>,
+                                        %out: tensor<4x64xf32>)
+      -> tensor<4x64xf32> attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %ra = linalg.reduce ins(%ra_input : tensor<4x32x64xf32>)
+        outs(%ra_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %split = linalg.reduce ins(%split_input : tensor<4x8x64xf32>)
+        outs(%split_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %sum = linalg.add ins(%ra, %split : tensor<4x64xf32>, tensor<4x64xf32>)
+        outs(%out : tensor<4x64xf32>) -> tensor<4x64xf32>
+    return %sum : tensor<4x64xf32>
+  }
+}
+
+// -----
+
+// LEGACY-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_producer_into_ra_node
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.tree_reduce_ra
+// LEGACY: transform.structured.fuse_into_containing_op
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+// LEGACY: transform.structured.tree_reduce_ra
+// LEGACY-NOT: transform.structured.fuse_into_containing_op
+module {
+  func.func @ra_producer_into_ra_node(%lhs: tensor<4x32x64xf32>,
+                                     %rhs: tensor<4x24x64xf32>,
+                                     %lhs_init: tensor<4x64xf32>,
+                                     %rhs_init: tensor<4x64xf32>,
+                                     %out: tensor<4x64xf32>)
+      -> tensor<4x64xf32> attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %ra0 = linalg.reduce ins(%lhs : tensor<4x32x64xf32>)
+        outs(%lhs_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %ra1 = linalg.reduce ins(%rhs : tensor<4x24x64xf32>)
+        outs(%rhs_init : tensor<4x64xf32>) dimensions = [1]
+      (%value: f32, %acc: f32) {
+        %next = arith.addf %value, %acc : f32
+        linalg.yield %next : f32
+      }
+    %sum = linalg.add ins(%ra0, %ra1 : tensor<4x64xf32>, tensor<4x64xf32>)
+        outs(%out : tensor<4x64xf32>) -> tensor<4x64xf32>
+    return %sum : tensor<4x64xf32>
   }
 }

@@ -62,6 +62,37 @@ void FusedNode::insertOrdered(Operation *op) {
 }
 
 bool FusedNode::hasCommonAxis(Operation *op) const {
+  auto usesLegacyTree = [&](Operation *member) {
+    auto route = ctx.getInfo(member).tilingRoute;
+    return route == TilingRoute::RegisterTree ||
+           route == TilingRoute::SplitTree;
+  };
+  auto usesRA = [&](Operation *member) {
+    return ctx.getInfo(member).tilingRoute == TilingRoute::RA;
+  };
+  auto isReductionFirstAxis = [&](Operation *member) {
+    return cast<linalg::LinalgOp>(member).getIteratorTypesArray().front() ==
+           utils::IteratorType::reduction;
+  };
+
+  auto hasRAOnReductionAxis = [&](Operation *member) {
+    return usesRA(member) && isReductionFirstAxis(member);
+  };
+  auto hasLegacyTreeOnReductionAxis = [&](Operation *member) {
+    return usesLegacyTree(member) && isReductionFirstAxis(member);
+  };
+
+  if (hasRAOnReductionAxis(op) || llvm::any_of(ops(), hasRAOnReductionAxis))
+    return false;
+  if ((usesRA(op) && llvm::any_of(ops(), hasLegacyTreeOnReductionAxis)) ||
+      (hasLegacyTreeOnReductionAxis(op) && llvm::any_of(ops(), usesRA)))
+    return false;
+
+  // VSSTB can assign a tile greater than one to an RA batch axis.
+  if ((usesRA(op) || llvm::any_of(ops(), usesRA)) &&
+      (hasVsstb() || analysis::isVsstbPatternTransposeOp(op)))
+    return false;
+
   const auto &shape1 = ctx.getInfo(op).shape;
   const auto &shape2 = ctx.getInfo(*leaf.begin()).shape;
   if (shape1 == shape2)
@@ -234,6 +265,20 @@ bool FusedNode::hasNestedProducerUse(Operation *producer) const {
 
 bool FusedNode::canFuseProducer(Operation *producer) const {
   if (useAsDpsInits(producer) || hasNestedProducerUse(producer))
+    return false;
+
+  // Check the whole node because an earlier producer can already own a tree.
+  // The planner separately checks register trees and pairs of legacy trees.
+  TilingRoute producerRoute = ctx.getInfo(producer).tilingRoute;
+  auto conflictsWithRATree = [&](Operation *member) {
+    TilingRoute memberRoute = ctx.getInfo(member).tilingRoute;
+    return memberRoute == TilingRoute::RA ||
+           (producerRoute == TilingRoute::RA &&
+            memberRoute == TilingRoute::SplitTree);
+  };
+  if ((producerRoute == TilingRoute::RA ||
+       producerRoute == TilingRoute::SplitTree) &&
+      llvm::any_of(ops(), conflictsWithRATree))
     return false;
 
   SmallVector<int64_t> estimatedTileSize;
