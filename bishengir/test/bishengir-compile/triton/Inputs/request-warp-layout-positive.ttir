@@ -1,0 +1,84 @@
+// Synthetic two-stage sampler: each request chooses a group and then an item.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  tt.func public @two_stage_sampler(
+      %output: !tt.ptr<i32> {tt.divisibility = 16 : i32},
+      %group_weights: !tt.ptr<f32> {tt.divisibility = 16 : i32},
+      %item_weights: !tt.ptr<f32> {tt.divisibility = 16 : i32},
+      %random: !tt.ptr<f32> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %zero = arith.constant 0.0 : f32
+    %zeroes = arith.constant dense<0.0> : tensor<128xf32>
+    %invalid = arith.constant dense<-1> : tensor<128xi32>
+    %width = arith.constant 128 : i32
+    %last_group = arith.constant 127 : i32
+    %request = tt.get_program_id x : i32
+    %indices = tt.make_range {start = 0 : i32, end = 128 : i32} : tensor<128xi32>
+    %row = arith.muli %request, %width : i32
+    %groups_base = tt.addptr %group_weights, %row : !tt.ptr<f32>, i32
+    %groups_splat = tt.splat %groups_base : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>>
+    %groups_ptr = tt.addptr %groups_splat, %indices : tensor<128x!tt.ptr<f32>>, tensor<128xi32>
+    %groups = tt.load %groups_ptr : tensor<128x!tt.ptr<f32>>
+    %group_cdf = "tt.scan"(%groups) <{axis = 0 : i32, reverse = false}> ({
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      tt.scan.return %sum : f32
+    }) : (tensor<128xf32>) -> tensor<128xf32>
+    %total = "tt.reduce"(%groups) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<128xf32>) -> f32
+    %random_ptr = tt.addptr %random, %request : !tt.ptr<f32>, i32
+    %scale = tt.load %random_ptr : !tt.ptr<f32>
+    %threshold = arith.mulf %total, %scale : f32
+    %threshold_splat = tt.splat %threshold : f32 -> tensor<128xf32>
+    %group_le = arith.cmpf ole, %group_cdf, %threshold_splat : tensor<128xf32>
+    %group_flags = arith.extui %group_le : tensor<128xi1> to tensor<128xi32>
+    %group_count = "tt.reduce"(%group_flags) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %sum = arith.addi %a, %b : i32
+      tt.reduce.return %sum : i32
+    }) : (tensor<128xi32>) -> i32
+    %selected_group = arith.minsi %group_count, %last_group : i32
+    %selected_splat = tt.splat %selected_group : i32 -> tensor<128xi32>
+    %prefix_mask = arith.cmpi slt, %indices, %selected_splat : tensor<128xi32>
+    %prefix_values = arith.select %prefix_mask, %groups, %zeroes : tensor<128xi1>, tensor<128xf32>
+    %prefix = "tt.reduce"(%prefix_values) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<128xf32>) -> f32
+    %local_cut = arith.subf %threshold, %prefix : f32
+    %clamped_cut = arith.maxnumf %local_cut, %zero : f32
+    %cut = tt.splat %clamped_cut : f32 -> tensor<128xf32>
+    %item_row = arith.muli %selected_group, %width : i32
+    %items_base = tt.addptr %item_weights, %item_row : !tt.ptr<f32>, i32
+    %items_splat = tt.splat %items_base : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>>
+    %items_ptr = tt.addptr %items_splat, %indices : tensor<128x!tt.ptr<f32>>, tensor<128xi32>
+    %items = tt.load %items_ptr : tensor<128x!tt.ptr<f32>>
+    %item_cdf = "tt.scan"(%items) <{axis = 0 : i32, reverse = false}> ({
+    ^bb0(%a: f32, %b: f32):
+      %sum = arith.addf %a, %b : f32
+      tt.scan.return %sum : f32
+    }) : (tensor<128xf32>) -> tensor<128xf32>
+    %fine_le = arith.cmpf ole, %item_cdf, %cut : tensor<128xf32>
+    %item_flags = arith.extui %fine_le : tensor<128xi1> to tensor<128xi32>
+    %item_count = "tt.reduce"(%item_flags) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %sum = arith.addi %a, %b : i32
+      tt.reduce.return %sum : i32
+    }) : (tensor<128xi32>) -> i32
+    %positive = arith.cmpf ogt, %items, %zeroes : tensor<128xf32>
+    %last_or_invalid = arith.select %positive, %indices, %invalid : tensor<128xi1>, tensor<128xi32>
+    %last = "tt.reduce"(%last_or_invalid) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %maximum = arith.maxsi %a, %b : i32
+      tt.reduce.return %maximum : i32
+    }) : (tensor<128xi32>) -> i32
+    %in_range = arith.cmpi slt, %item_count, %width : i32
+    %selected_item = arith.select %in_range, %item_count, %last : i32
+    %result = arith.addi %item_row, %selected_item : i32
+    %output_ptr = tt.addptr %output, %request : !tt.ptr<i32>, i32
+    tt.store %output_ptr, %result : !tt.ptr<i32>
+    tt.return
+  }
+}

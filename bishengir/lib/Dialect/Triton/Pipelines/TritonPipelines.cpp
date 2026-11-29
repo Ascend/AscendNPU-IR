@@ -46,11 +46,10 @@ using namespace mlir;
 #define ADD_CANONICALIZER_PASS_WITHOUT_OPTION_DEFS                             \
   pm.nest<func::FuncOp>().addPass(createCanonicalizerPass(options))
 
-
 namespace {
 #if BISHENGIR_ENABLE_TRITON_COMPILE
 
-void buildTritonGPUOptimizationPipeline(
+void optimizeThroughLayoutAssignment(
     OpPassManager &pm,
     const bishengir::triton::LowerTritonPipelineOptions &tritonOptions) {
   pm.addPass(triton::gpu::createTritonGPUCoalesce());
@@ -79,11 +78,6 @@ void buildTritonGPUOptimizationPipeline(
   if (!tritonOptions.disableDecomposeReduction)
     pm.addPass(bishengir::triton::createDecomposeReductionPass());
   pm.addPass(bishengir::triton::createOptimizeLayoutsPass());
-  pm.addPass(mlir::triton::createTritonLoopAwareCSE());
-  pm.addPass(createSymbolDCEPass());
-  pm.addPass(createSCCPPass());
-  pm.addPass(createCSEPass());
-  ADD_CANONICALIZER_PASS_WITHOUT_OPTION_DEFS;
 }
 
 #endif
@@ -96,14 +90,19 @@ namespace triton {
 #if BISHENGIR_ENABLE_TRITON_COMPILE
 void buildLowerTritonPipeline(OpPassManager &pm,
                               const LowerTritonPipelineOptions &options) {
+  buildLowerTritonPipeline(pm, options, {});
+}
+
+void buildTritonLayoutPipeline(OpPassManager &pm,
+                               const LowerTritonPipelineOptions &options,
+                               llvm::StringRef gridRemainderHelper) {
   pm.addNestedPass<mlir::triton::FuncOp>(
       bishengir::triton::createCatchUnsupportedKernelsPass());
   if (!options.enableSIMTDeviceDebug)
     pm.addPass(mlir::triton::ascend::createEraseTritonDebugOps());
 
   bishengir::SetBishengirSimtOptAttrOptions optionsSimtOpt;
-  optionsSimtOpt.simtOptimizationMode =
-      options.simtOptimizationMode;
+  optionsSimtOpt.simtOptimizationMode = options.simtOptimizationMode;
 
   pm.addPass(bishengir::triton::createConvertZeroDimTensorsPass());
 
@@ -116,19 +115,20 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   bishengir::SetAllowGlobalScratchAttrOptions optionsGlobalScratch;
   optionsGlobalScratch.enableGlobalScratchAllocation =
       options.enableGlobalScratchAllocation;
-  pm.addPass(
-      bishengir::triton::createSetAllowGlobalScratchAttrPass(optionsGlobalScratch));
+  pm.addPass(bishengir::triton::createSetAllowGlobalScratchAttrPass(
+      optionsGlobalScratch));
   AdaptTritonIRKernelOptions adaptOpt;
   adaptOpt.superBlockBarrier = options.superBlockBarrier;
   pm.addNestedPass<mlir::triton::FuncOp>(
       bishengir::triton::createAdaptTritonIRKernelPass(adaptOpt));
   if (options.enableSIMTAutoBlockify)
     pm.addNestedPass<mlir::triton::FuncOp>(
-        bishengir::triton::createSIMTAutoBlockifyPass(
-            options.superBlockFactor));
+        bishengir::triton::createSIMTAutoBlockifyPass(options.superBlockFactor,
+                                                      gridRemainderHelper));
   pm.addNestedPass<mlir::triton::FuncOp>(
       bishengir::triton::createOptimizeSIMTExpressionsPass());
-  pm.addPass(bishengir::triton::createOptimizeLoadsPass());
+  pm.addPass(bishengir::triton::createOptimizeLoadsPass(
+      /*foldTileBounds=*/!gridRemainderHelper.empty()));
   pm.addPass(bishengir::triton::createLoopRestructureArangeOptimizationPass());
   if (options.enableCGroupingDotTileLowering)
     pm.addNestedPass<mlir::triton::FuncOp>(
@@ -141,7 +141,8 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   tileDotLoadsOpts.smemBudgetBytes = options.sharedDynamicSize;
   tileDotLoadsOpts.KTileSize = options.KTileSize;
   tileDotLoadsOpts.superBlockFactor = options.superBlockFactor;
-  tileDotLoadsOpts.enableGlobalScratchAllocation = options.enableGlobalScratchAllocation;
+  tileDotLoadsOpts.enableGlobalScratchAllocation =
+      options.enableGlobalScratchAllocation;
   pm.addNestedPass<mlir::triton::FuncOp>(
       bishengir::triton::createTileDotLoadsPass(tileDotLoadsOpts));
   pm.addPass(bishengir::triton::createEnableAscendDPXMMAPass());
@@ -153,7 +154,8 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   pm.addNestedPass<mlir::triton::FuncOp>(
       bishengir::triton::createHoistAndFuseDotChainsPass(hoistFuseOpts));
   if (options.enableOptimizeMath) {
-    pm.addNestedPass<mlir::triton::FuncOp>(bishengir::triton::createOptimizeMathPass());
+    pm.addNestedPass<mlir::triton::FuncOp>(
+        bishengir::triton::createOptimizeMathPass());
   }
   pm.addPass(bishengir::triton::createEnableAscendDPXMMAPass());
   pm.addNestedPass<mlir::triton::FuncOp>(
@@ -194,7 +196,21 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   // local_load can produce the dot's chosen LinearEncoding directly (no
   // extra `ttg.convert_layout` from blocked → linear), and the SHM swizzle
   // can be picked knowing the load-side target layout.
-  buildTritonGPUOptimizationPipeline(pm, options);
+  optimizeThroughLayoutAssignment(pm, options);
+}
+
+void buildLowerTritonPipeline(OpPassManager &pm,
+                              const LowerTritonPipelineOptions &options,
+                              llvm::StringRef gridRemainderHelper) {
+  buildTritonLayoutPipeline(pm, options, gridRemainderHelper);
+  pm.addPass(mlir::triton::createTritonLoopAwareCSE());
+  pm.addPass(createSymbolDCEPass());
+  pm.addPass(createSCCPPass());
+  pm.addPass(createCSEPass());
+  CanonicalizerOptions canonicalizerOptions;
+  canonicalizerOptions.enableExtendedPattern = true;
+  pm.nest<func::FuncOp>().addPass(
+      createCanonicalizerPass(canonicalizerOptions));
   // Convert tt.load/tt.store with ptr<6> to ttg.local_load/local_store.
   // Runs post-CDITL on purpose: see comment above.
   pm.addPass(bishengir::triton::createLowerDotBuffersAndSharedMemPass());
@@ -229,16 +245,18 @@ void buildLowerTritonPipeline(OpPassManager &pm,
   mlir::triton::ConvertTritonAscendGPUToLLVMOptions convertOptions;
   convertOptions.enableCGroupingDotTileLowering =
       options.enableCGroupingDotTileLowering;
-  pm.addPass(mlir::triton::createConvertTritonAscendGPUToLLVMPass(
-      convertOptions));
+  pm.addPass(
+      mlir::triton::createConvertTritonAscendGPUToLLVMPass(convertOptions));
   if (options.enableSinkDPXLoad) {
     pm.addPass(createCSEPass());
     pm.addPass(mlir::triton::ascend::createSinkDPXLoad());
   }
   pm.addPass(bishengir::triton::createFlattenMemDescArgsPass());
   pm.addPass(createCSEPass());
-  pm.addPass(bishengir::triton::proton::gpu::createAllocateProtonAscendGlobalScratchBufferPass());
-  pm.addPass(bishengir::triton::proton::gpu::createConvertProtonAscendGPUToLLVMPass());
+  pm.addPass(bishengir::triton::proton::gpu::
+                 createAllocateProtonAscendGlobalScratchBufferPass());
+  pm.addPass(
+      bishengir::triton::proton::gpu::createConvertProtonAscendGPUToLLVMPass());
   std::unique_ptr<OperationPass<ModuleOp>> convertTritonGPUToLLVMPass =
       mlir::triton::createConvertTritonGPUToLLVMPass(70, 73);
   pm.addPass(std::unique_ptr<mlir::Pass>(

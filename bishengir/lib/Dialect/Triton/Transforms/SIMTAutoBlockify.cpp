@@ -29,9 +29,11 @@
 #include "bishengir/Dialect/AscendDPX/IR/AscendDPX.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "bishengir/Dialect/Triton/Transforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -95,14 +97,44 @@ static FailureOr<int64_t> getPhysicalBlockNum(mlir::triton::FuncOp funcOp) {
   return intAttr.getValue().getSExtValue();
 }
 
+static Value buildLogicalX(OpBuilder &builder, Location loc,
+                           Value linearProgramId, Value gridX,
+                           StringRef gridRemainderHelper) {
+  if (gridRemainderHelper.empty())
+    return builder.create<arith::RemUIOp>(loc, linearProgramId, gridX);
+
+  Value belowGridX = builder.create<arith::CmpIOp>(
+      loc, arith::CmpIPredicate::ult, linearProgramId, gridX);
+  auto xId = builder.create<scf::IfOp>(loc, TypeRange{builder.getI32Type()},
+                                       belowGridX, /*withElseRegion=*/true);
+  {
+    OpBuilder::InsertionGuard insertion(builder);
+    builder.setInsertionPointToStart(xId.thenBlock());
+    builder.create<scf::YieldOp>(loc, linearProgramId);
+    builder.setInsertionPointToStart(xId.elseBlock());
+    // Outlining keeps the downstream scheduler from hoisting a divide onto
+    // the direct path when every logical program already fits the X grid.
+    auto call = builder.create<LLVM::CallOp>(
+        loc, TypeRange{builder.getI32Type()}, gridRemainderHelper,
+        ValueRange{linearProgramId, gridX});
+    call->setAttr(mlir::hivm_regbaseintrins::kDavinciCallingConvAttrName,
+                  mlir::hivm_regbaseintrins::SIMT_CallableAttr::get(
+                      builder.getContext()));
+    builder.create<scf::YieldOp>(loc, call.getResult());
+  }
+  return xId.getResult(0);
+}
+
 static LogicalProgramIds
 buildLogicalProgramIds(OpBuilder &builder, Location locX, Location locY,
-                       Location locZ, Value linearProgramId, GridArgs grid) {
+                       Location locZ, Value linearProgramId, GridArgs grid,
+                       StringRef gridRemainderHelper) {
   // The x division is shared by the y and z indices, so attribute it to the
   // x-axis program id.
   Value divX = builder.create<arith::DivUIOp>(locX, linearProgramId, grid.x);
   return {
-      builder.create<arith::RemUIOp>(locX, linearProgramId, grid.x),
+      buildLogicalX(builder, locX, linearProgramId, grid.x,
+                    gridRemainderHelper),
       builder.create<arith::RemUIOp>(locY, divX, grid.y),
       builder.create<arith::DivUIOp>(locZ, divX, grid.y),
   };
@@ -110,7 +142,16 @@ buildLogicalProgramIds(OpBuilder &builder, Location locX, Location locY,
 
 struct SIMTAutoBlockifyPass
     : public impl::SIMTAutoBlockifyBase<SIMTAutoBlockifyPass> {
-  explicit SIMTAutoBlockifyPass(unsigned factor) { superBlockFactor = factor; }
+  SIMTAutoBlockifyPass(unsigned factor, StringRef gridRemainderHelper)
+      : gridRemainderHelper(gridRemainderHelper.str()) {
+    superBlockFactor = factor;
+  }
+  std::string gridRemainderHelper;
+  void getDependentDialects(DialectRegistry &registry) const override {
+    impl::SIMTAutoBlockifyBase<SIMTAutoBlockifyPass>::getDependentDialects(
+        registry);
+    registry.insert<LLVM::LLVMDialect>();
+  }
 
   void runOnOperation() override {
     mlir::triton::FuncOp ttFunc = getOperation();
@@ -311,10 +352,11 @@ struct SIMTAutoBlockifyPass
           return pidOp.getLoc();
       return loc;
     };
-    LogicalProgramIds logicalPids = buildLogicalProgramIds(
-        builder, axisLoc(mlir::triton::ProgramIDDim::X),
-        axisLoc(mlir::triton::ProgramIDDim::Y),
-        axisLoc(mlir::triton::ProgramIDDim::Z), linearProgramId, grid);
+    LogicalProgramIds logicalPids =
+        buildLogicalProgramIds(builder, axisLoc(mlir::triton::ProgramIDDim::X),
+                               axisLoc(mlir::triton::ProgramIDDim::Y),
+                               axisLoc(mlir::triton::ProgramIDDim::Z),
+                               linearProgramId, grid, gridRemainderHelper);
 
     auto replaceProgramId = [&logicalPids](mlir::triton::GetProgramIdOp op) {
       Value replacement = logicalPids.x;
@@ -356,7 +398,12 @@ struct SIMTAutoBlockifyPass
 } // namespace
 
 std::unique_ptr<mlir::Pass> createSIMTAutoBlockifyPass(unsigned factor) {
-  return std::make_unique<SIMTAutoBlockifyPass>(factor);
+  return createSIMTAutoBlockifyPass(factor, {});
+}
+
+std::unique_ptr<mlir::Pass>
+createSIMTAutoBlockifyPass(unsigned factor, StringRef gridRemainderHelper) {
+  return std::make_unique<SIMTAutoBlockifyPass>(factor, gridRemainderHelper);
 }
 
 } // namespace triton

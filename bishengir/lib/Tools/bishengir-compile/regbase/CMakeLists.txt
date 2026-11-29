@@ -4,7 +4,9 @@ get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
 get_property(extension_libs GLOBAL PROPERTY MLIR_EXTENSION_LIBS)
 set(triton_libs)
 set(triton_deps)
+set(triton_sources)
 if(BISHENGIR_ENABLE_TRITON_COMPILE)
+  list(APPEND triton_sources SparseToken.cpp CoarseCrossing.cpp RequestWarpLayout.cpp)
   list(APPEND triton_libs TritonAggregateLib)
   # Explicitly list all proton IncGen targets whose generated .h.inc files are
   # pulled in (via InitAllDialects.h -> RegisterTritonDialects.h) when
@@ -23,6 +25,7 @@ if(BISHENGIR_ENABLE_TRITON_COMPILE)
 endif()
 
 add_bishengir_library(BiShengIRRegBaseCompileLib
+  ${triton_sources}
   PassPipeline.cpp
   PassPipelineV2.cpp
   BiShengIRCompileMain.cpp
