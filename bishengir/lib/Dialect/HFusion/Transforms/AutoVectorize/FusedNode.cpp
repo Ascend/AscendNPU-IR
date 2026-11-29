@@ -151,8 +151,12 @@ void FusedNode::estimateTileSizeForOp(
   const unsigned vectorLength = ctx.getVectorLength();
   unsigned maxElemBitWidthInFusedNode = 1;
   for (Operation *nodeOp : ops()) {
-    maxElemBitWidthInFusedNode = std::max(maxElemBitWidthInFusedNode,
-                                          ctx.getInfo(nodeOp).maxElemBitWidth);
+    const auto &nodeInfo = ctx.getInfo(nodeOp);
+    maxElemBitWidthInFusedNode =
+        std::max(maxElemBitWidthInFusedNode, nodeInfo.maxElemBitWidth);
+    // RA folds in f32 even if its source and accumulator are narrower.
+    if (nodeInfo.tilingRoute == TilingRoute::RA)
+      maxElemBitWidthInFusedNode = std::max(maxElemBitWidthInFusedNode, 32u);
   }
 
   bool shouldMultiAxisVectorize = hasVsstb();

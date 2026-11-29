@@ -12,15 +12,14 @@
 // CHECK-LABEL: func.func @ra_tree_nested_loops
 // CHECK-NOT: linalg.reduce
 // CHECK: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x256xf32>) {
-// CHECK: tensor.extract_slice {{.*}} tensor<16x256xf32> to tensor<1x256xf32>
-// CHECK: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<1x256xf32>) {
+// CHECK: tensor.extract_slice {{.*}} tensor<16x256xf32> to tensor<1x64xf32>
+// CHECK: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x256xf32>) {
 // CHECK: vector.transfer_read {{.*}} tensor<1x128x64xf32>, vector<64xf32>
 // CHECK: vector.transfer_write
 // CHECK: vector.transfer_read {{.*}} tensor<1x64xf32>, vector<64xf32>
 // CHECK: arith.addf {{.*}} vector<64xf32>
 // CHECK: vector.transfer_write {{.*}} tensor<1x64xf32>
-// CHECK: tensor.insert_slice {{.*}} tensor<1x64xf32> into tensor<1x256xf32>
-// CHECK: tensor.insert_slice {{.*}} tensor<1x256xf32> into tensor<16x256xf32>
+// CHECK: tensor.insert_slice {{.*}} tensor<1x64xf32> into tensor<16x256xf32>
 module {
   func.func @ra_tree_nested_loops(%arg0: tensor<16x128x256xf32>) -> tensor<16x256xf32>
       attributes {
@@ -49,11 +48,9 @@ module {
 // hosts both trees.  That fused loop outlines as outlined_vf_1; the shared
 // fill hosts the remaining vector work and outlines separately as vf_0.
 // CHECK-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.two_ra_trees_one_vf
-// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 0]
-// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [0, 0, 64]
+// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
 // CHECK: transform.structured.tree_reduce_ra {{.*}}
-// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 0]
-// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [0, 0, 64]
+// CHECK: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
 // CHECK: transform.structured.tree_reduce_ra {{.*}}
 // CHECK: transform.loop.fuse_sibling
 // CHECK: transform.loop.fuse_nested_siblings {{.*}} {recursive = true}
@@ -62,7 +59,7 @@ module {
 // OUTLINE-LABEL: func.func @two_ra_trees_one_vf_outlined_vf_1
 // OUTLINE: hivm.vector_function
 // OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x256xf32>, tensor<16x256xf32>) {
-// OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<1x256xf32>, tensor<1x256xf32>) {
+// OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x256xf32>, tensor<16x256xf32>) {
 // OUTLINE: vector.transfer_read {{.*}} tensor<1x128x64xf32>, vector<64xf32>
 // OUTLINE: arith.addf {{.*}} vector<64xf32>
 module {
@@ -99,16 +96,12 @@ module {
 
 // -----
 
-// The fail20 family topology (batched reduction, inner extent inside one
-// vector chunk) takes the tree-reduce route: the tree is materialized
-// inside the batch tile and the single-trip column split, outlined through the
-// normal outlined-loop-target labels (the batch loop stays in the caller and
-// drives the VF per batch element), and passes outline + verifier.
-// OUTLINE-LABEL: func.func @ra_batched_small_inner_compiles_outlined_vf_0
+// After column promotion, the RA vector function reads a static column slice.
+// OUTLINE-LABEL: func.func @ra_batched_small_inner_compiles_outlined_vf_{{[0-9]+}}({{[^)]*}}tensor<16x128x6xf32>
 // OUTLINE-NOT: AutoVectorizeV2 failed
 // OUTLINE-NOT: unexpected vector operation outside vector function
-// OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<1x6xf32>) {
-// OUTLINE: vector.transfer_read {{.*}} tensor<1x128x?xf32>, vector<64xf32>
+// OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x6xf32>) {
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x128x6xf32>, vector<64xf32>
 // OUTLINE: arith.addf {{.*}} vector<64xf32>
 module {
   func.func @ra_batched_small_inner_compiles(
@@ -172,8 +165,7 @@ module {
 // innermost dim is column-split, and the tree_reduce_ra op materializes the tree
 // inside both.
 // TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_batched
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 0]
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 0, 64]
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
 // TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
 module {
   func.func @ra_batched(%arg0: tensor<16x128x256xf32>) -> tensor<16x256xf32>
@@ -230,13 +222,9 @@ module attributes {hfusion.regular_tree_reduction_scope} {
 
 // -----
 
-// A batched reduction (redDim = 1) whose inner extent fits one vector chunk:
-// the tree-reduce route applies unconditionally — the batch tile and
-// the column split are both emitted and the tree_reduce_ra op materializes the tree
-// inside them.
+// Promote the short column loop before emitting the tree in the batch loop.
 // TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_batched_small_inner
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 0]
-// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [0, 0, 64]
+// TRANSFORM: transform.structured.tile_using_for {{.*}} tile_sizes [1, 0, 64]
 // TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
 module {
   func.func @ra_batched_small_inner(%arg0: tensor<16x128x6xf32>)
@@ -360,6 +348,105 @@ module attributes {hfusion.regular_tree_reduction_scope} {
         linalg.yield %s : f32
       } -> tensor<32xf32>
     return %reduced : tensor<32xf32>
+  }
+}
+
+// -----
+
+// Promote the short column loop before building the buffered RA tree. The
+// independent AR-to-add fusion exercises the late single-trip sweep while
+// the unit batch loop must survive as the RA outline host.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_unit_short_with_ar_producer
+// TRANSFORM: %[[RA:[^ ]+]] = transform.structured.match attributes {"[[RA_TAG:hfusion-auto-vectorize-target-[0-9]+]]"}
+// TRANSFORM: %{{[^,]+}}, %[[RA_LOOPS:[^:]+]]:2 = transform.structured.tile_using_for %[[RA]] tile_sizes [1, 0, 64]
+// TRANSFORM: transform.loop.promote_if_one_iteration %[[RA_LOOPS]]#1
+// TRANSFORM: apply_patterns to %[[RA_LOOPS]]#0
+// TRANSFORM: transform.apply_patterns.canonicalization
+// TRANSFORM: disable_patterns = ["SimplifyTrivialLoops"]
+// TRANSFORM: %[[RA_MATCH:[^ ]+]] = transform.structured.match attributes {"[[RA_TAG]]"} in %[[RA_LOOPS]]#0
+// TRANSFORM: transform.structured.tree_reduce_ra %[[RA_MATCH]] vector_length = 64
+// TRANSFORM: annotate %[[RA_LOOPS]]#0 "outlined-loop-target-{{[0-9]+}}"
+// TRANSFORM: transform.structured.fuse_into_containing_op
+// TRANSFORM: transform.structured.tile_reduction_using_for {{.*}} by tile_sizes = [0, 0, 64]
+// TRANSFORM: transform.hfusion.eliminate_single_iteration_scf_for
+// CHECK-LABEL: func.func @ra_unit_short_with_ar_producer(
+// CHECK: scf.for {{.*}} -> (tensor<1x6xf32>) {
+// CHECK: vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// OUTLINE-LABEL: func.func @ra_unit_short_with_ar_producer_outlined_vf_0(
+// OUTLINE-SAME: -> tensor<1x6xf32> attributes {hivm.vector_function
+// OUTLINE: %[[RA_MASK:[^ ]+]] = vector.constant_mask [6] : vector<64xi1>
+// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_read {{.*}} tensor<1x24x6xf32>, vector<64xf32>
+// OUTLINE: vector.transfer_write {{.*}} vector<64xf32>, tensor<16x64xf32>
+// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// OUTLINE-LABEL: func.func @ra_unit_short_with_ar_producer(
+// OUTLINE: func.call @ra_unit_short_with_ar_producer_outlined_vf_0({{.*}} -> tensor<1x6xf32>
+module {
+  func.func @ra_unit_short_with_ar_producer(
+      %ra_input: tensor<1x24x6xf32>, %ra_init: tensor<1x6xf32>,
+      %ar_input: tensor<4x128x64xf32>, %ar_init: tensor<4x128xf32>,
+      %bias: tensor<4x128xf32>) -> (tensor<1x6xf32>, tensor<4x128xf32>)
+      attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %ra = linalg.reduce ins(%ra_input : tensor<1x24x6xf32>)
+        outs(%ra_init : tensor<1x6xf32>) dimensions = [1]
+      (%in: f32, %acc: f32) {
+        %sum = arith.addf %in, %acc : f32
+        linalg.yield %sum : f32
+      }
+    %empty = tensor.empty() : tensor<4x128xf32>
+    %ar = linalg.reduce ins(%ar_input : tensor<4x128x64xf32>)
+        outs(%ar_init : tensor<4x128xf32>) dimensions = [2]
+      (%in: f32, %acc: f32) {
+        %sum = arith.addf %in, %acc : f32
+        linalg.yield %sum : f32
+      }
+    %add = linalg.add ins(%ar, %bias : tensor<4x128xf32>, tensor<4x128xf32>)
+        outs(%empty : tensor<4x128xf32>) -> tensor<4x128xf32>
+    return %ra, %add : tensor<1x6xf32>, tensor<4x128xf32>
+  }
+}
+
+// -----
+
+// The shared host exposes the RA mask to the AR producer's slice-merging LICM.
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.ra_short_shared_input
+// TRANSFORM: transform.loop.promote_if_one_iteration
+// TRANSFORM: transform.structured.tree_reduce_ra
+// TRANSFORM: transform.loop.fuse_sibling
+// TRANSFORM: transform.loop.merge_producer_extract_uses
+// OUTLINE-LABEL: func.func @ra_short_shared_input_outlined_vf_1(
+// OUTLINE: %[[MASK:[^ ]+]] = vector.constant_mask [32] : vector<64xi1>
+// OUTLINE: vector.mask %[[MASK]] { vector.transfer_read {{.*}} tensor<1x32x32xf32>, vector<64xf32>
+module {
+  func.func @ra_short_shared_input(%input: tensor<1x32x32xf32>,
+                                   %bias: tensor<1x32xf32>)
+      -> (tensor<1x32xf32>, tensor<1x32xf32>) attributes {
+        hacc.entry,
+        hacc.function_kind = #hacc.function_kind<DEVICE>,
+        hfusion.fusion_kind = #hfusion.fusion_kind<ANY_PBR>
+      } {
+    %zero = arith.constant 0.0 : f32
+    %empty = tensor.empty() : tensor<1x32xf32>
+    %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<1x32xf32>)
+        -> tensor<1x32xf32>
+    %ra = linalg.reduce ins(%input : tensor<1x32x32xf32>)
+        outs(%init : tensor<1x32xf32>) dimensions = [1]
+      (%in: f32, %acc: f32) {
+        %sum = arith.addf %in, %acc : f32
+        linalg.yield %sum : f32
+      }
+    %ar = linalg.reduce ins(%input : tensor<1x32x32xf32>)
+        outs(%empty : tensor<1x32xf32>) dimensions = [2]
+      (%in: f32, %acc: f32) {
+        %sum = arith.addf %in, %acc : f32
+        linalg.yield %sum : f32
+      }
+    %add = linalg.add ins(%ar, %bias : tensor<1x32xf32>, tensor<1x32xf32>)
+        outs(%empty : tensor<1x32xf32>) -> tensor<1x32xf32>
+    return %ra, %add : tensor<1x32xf32>, tensor<1x32xf32>
   }
 }
 

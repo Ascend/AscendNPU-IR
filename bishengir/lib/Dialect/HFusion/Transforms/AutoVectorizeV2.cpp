@@ -960,8 +960,6 @@ private:
       SmallVector<std::pair<std::string, SmallVector<int64_t>>>
           &otherVectorizableOps,
       PlanContext &result);
-  Value getOpTransformHandle(StringRef label, OpBuilder &builder,
-                             transform::SequenceOp seqOp);
   void planFuseSiblingForLeafNodes(Block *block, PlanContext &result);
   void planFuseProducersIntoConsumers(Block *block, PlanContext &result);
   void planFuseProducerIntoFusedNode(Block *block, Operation *producer,
@@ -1144,118 +1142,58 @@ void AutoVectorizeV2::planFuseProducerIntoFusedNode(Block *block,
   }
 }
 
-Value AutoVectorizeV2::getOpTransformHandle(StringRef label, OpBuilder &builder,
-                                            transform::SequenceOp seqOp) {
+static Value getOpTransformHandle(StringRef label, OpBuilder &builder,
+                                  transform::SequenceOp seqOp,
+                                  Value scope = {}) {
+  if (!scope)
+    scope = seqOp.getBodyBlock()->getArguments().front();
   DictionaryAttr opAttr = builder.getDictionaryAttr(
       builder.getNamedAttr(label, builder.getUnitAttr()));
   Value linalgOpHandle =
       builder
           .create<transform::MatchOp>(
-              seqOp.getLoc(), builder.getType<transform::AnyOpType>(),
-              seqOp.getBodyBlock()->getArguments().front(), ArrayAttr(),
-              transform::MatchInterfaceEnumAttr{}, opAttr, DictionaryAttr{},
-              TypeAttr{}, ArrayAttr{})
+              seqOp.getLoc(), builder.getType<transform::AnyOpType>(), scope,
+              ArrayAttr(), transform::MatchInterfaceEnumAttr{}, opAttr,
+              DictionaryAttr{}, TypeAttr{}, ArrayAttr{})
           .getResults();
   return linalgOpHandle;
 }
 
 //===----------------------------------------------------------------------===//
-// The three-step plan: outer tile, column split, structured.tree_reduce_ra.
+// The two-step plan: tiled loop nest, structured.tree_reduce_ra.
 //===----------------------------------------------------------------------===//
 
-// Emits the three-step RA tree-reduce plan for a candidate: tile the outer
-// parallel (batch) dims so the tree body sees one batch element per
-// iteration, split the innermost parallel dim into vector-length column
-// chunks, then emit the structured.tree_reduce_ra op that rewrites the
-// reduction axis in place.  Only loops that provably make more than one trip
-// are emitted: a single-trip tile loop would be erased mid-sequence by
-// eliminate-single-iteration-scf-for (producer fusion runs that pass
-// function-wide) and strand the tree outside every labeled loop.
+// Emit the batch and column loops with one tile transform, then fold the
+// reduction axis inside the column loop.  A unit batch axis keeps its
+// single-trip loop so it can host sibling fusion.
 static Value emitTreeReduceRAPlan(OpBuilder &builder,
                                   transform::SequenceOp seqOp, Operation *op,
-                                  Value handle, FusableOpInfo &info,
-                                  PlanContext &ctx) {
+                                  Value handle, FusableOpInfo &info) {
   auto linalgOp = cast<linalg::LinalgOp>(op);
   auto loc = seqOp->getLoc();
   SmallVector<unsigned> reductionDims;
   linalgOp.getReductionDims(reductionDims);
-  unsigned reductionDim = reductionDims.front();
-  int64_t numLoops = info.numLoops;
-  auto inputTy =
-      cast<RankedTensorType>(linalgOp.getDpsInputOperand(0)->get().getType());
-  // The column chunk is sized in f32-equivalent elements (64 lanes =
-  // 2048 bits, the width the AVE lowering accepts) for every float candidate
-  // — a narrow (f16/bf16) chunk of 64 elements upcasts to a 64-lane f32
-  // compute vector; a 128-lane narrow chunk would upcast to a 4096-bit f32
-  // vector that crashes the AVE bits check.  ctx.getVectorLength() is a byte
-  // length (256 = 8 blocks × 32 bytes), so kF32ByteWidth (4) f32
-  // bytes/element gives the 64-element chunk.
-  constexpr int64_t kF32ByteWidth = 4;
-  const int64_t VL = ctx.getVectorLength() / kF32ByteWidth;
+  assert(info.numLoops == static_cast<int64_t>(linalgOp.getNumLoops()));
+  assert(info.tileSize.size() == static_cast<size_t>(info.numLoops));
 
-  // Outer parallel tile: batch dims (before the reduction) tiled by the plan
-  // size, the reduction and the vector-chunk dim left to the steps below.
-  // The plan size is 1 here, so only batch dims wider than their tile make a
-  // multi-trip loop; narrower ones stay inside the op.
-  SmallVector<int64_t> outerSizes(numLoops, 0);
-  bool hasOuterLoop = false;
-  for (int64_t d = 0; d + 1 < numLoops; ++d) {
-    if (d == reductionDim || info.shape[d] <= info.tileSize[d])
-      continue;
-    // The tree reads every tiled batch dimension at offset 0, so a tiled
-    // dimension must keep exactly one row in the slice; a multi-row tile
-    // (the vsstb multi-axis tile path can emit one) would fold only row 0.
-    // The interpreter-side emitTreeReduceRA enforces the same contract with
-    // a definite failure.
-    assert(info.tileSize[d] == 1 && "RA tree plan tiles batch dims by 1 only");
-    outerSizes[d] = info.tileSize[d];
-    hasOuterLoop = true;
-  }
+  SmallVector<int64_t> tileSizes = info.tileSize;
+  // The tree folds the full reduction axes inside the column loop.
+  for (unsigned reductionDim : reductionDims)
+    tileSizes[reductionDim] = 0;
+  // Use the same column width for tiling and vectorization.
+  const int64_t VL = tileSizes.back();
 
-  Value tiledHandle = handle;
-  Value outerLoopHandle;
-  if (hasOuterLoop) {
-    auto outerTile =
-        builder.create<transform::TileUsingForOp>(loc, handle, outerSizes);
-    tiledHandle = outerTile.getTiledLinalgOp();
-    outerLoopHandle = outerTile.getLoops().front();
-  }
-
-  // Inner column split: chunk the innermost parallel dim into vector-length
-  // pieces, so each tree iteration folds R rows for one chunk.  The split is
-  // emitted unconditionally: candidates with an inner extent above the chunk
-  // size make a multi-trip loop, candidates at or below it (e.g. [32,32],
-  // [16,64]) make a single-trip loop.  Either way the mask stays
-  // loop-dependent: tiling materializes the column slice extent as affine.min
-  // over the loop induction variable, so create_mask binds a runtime
-  // tensor.dim and LICM cannot hoist a constant mask out of the labeled
-  // loops.  A single-trip column loop survives the leaf path (applyCleanUp
-  // runs no function-wide single-iteration elimination), but
-  // fuseProducersIntoConsumers runs eliminate-single-iteration-scf-for
-  // function-wide after every producer fusion.  The unwind can only strand
-  // the tree when the labeled host loop is itself single-trip, and that
-  // combination is not reachable today: a redDim=0 output (the only shape
-  // whose sole host is the single-trip column loop) produces a 1-D result,
-  // and 1-D consumers never fuse (measured), so the function-wide
-  // elimination never runs for it.  Whether some future consumer topology
-  // changes that is a known limitation to be settled by outline/verifier
-  // end-to-end tests.
-  SmallVector<int64_t> innerSizes(numLoops, 0);
-  innerSizes[numLoops - 1] = VL;
-  auto innerTile =
-      builder.create<transform::TileUsingForOp>(loc, tiledHandle, innerSizes);
-  tiledHandle = innerTile.getTiledLinalgOp();
-  Value columnLoopHandle = innerTile.getLoops().front();
+  auto tilingResult =
+      builder.create<transform::TileUsingForOp>(loc, handle, tileSizes);
+  auto loops = tilingResult.getLoops();
+  Value tiledHandle = tilingResult.getTiledLinalgOp();
+  Value tiledLoopHandle = loops.front();
 
   LLVM_DEBUG({
-    std::string outerStr;
-    std::string innerStr;
-    llvm::raw_string_ostream osO(outerStr);
-    llvm::raw_string_ostream osI(innerStr);
-    llvm::interleaveComma(outerSizes, osO);
-    llvm::interleaveComma(innerSizes, osI);
-    llvm::dbgs() << "[tree-reduce-ra] plan outerTile=[" << osO.str()
-                 << "] colTile=[" << osI.str()
+    std::string tileStr;
+    llvm::raw_string_ostream os(tileStr);
+    llvm::interleaveComma(tileSizes, os);
+    llvm::dbgs() << "[tree-reduce-ra] plan tile=[" << os.str()
                  << "] colLoopTrips=" << (info.shape.back() + VL - 1) / VL
                  << "\n";
   });
@@ -1268,17 +1206,44 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
   // reads/writes, and a narrow working buffer would round every fold step.
   // Shared inputs (e.g. an exp tensor that a later division reads) keep the
   // buffered route as well.
+  auto inputTy =
+      cast<RankedTensorType>(linalgOp.getDpsInputOperand(0)->get().getType());
   bool inPlace =
       inputExclusiveForTreeReduce(linalgOp) && inputTy.getElementType().isF32();
+  const bool promoteShortColumns = info.shape.back() < VL && loops.size() > 1;
   LLVM_DEBUG({
     llvm::dbgs() << "[tree-reduce-ra] inPlace=" << (inPlace ? "true" : "false")
                  << "\n";
+    llvm::dbgs() << "[tree-reduce-ra] plan shortColumnPromotion="
+                 << (promoteShortColumns ? "true" : "false")
+                 << " colExtent=" << info.shape.back() << " VL=" << VL
+                 << " tiledLoops=" << loops.size() << "\n";
   });
+
+  if (promoteShortColumns) {
+    LLVM_DEBUG({
+      llvm::dbgs() << "[tree-reduce-ra] plan promoteLoop=" << (loops.size() - 1)
+                   << " tile=" << VL << " extent=" << info.shape.back() << "\n";
+    });
+    builder.create<transform::LoopPromoteIfOneIterationOp>(loc, loops.back());
+
+    // Refine the slice types before masked tensor writes are emitted.
+    auto canonicalize = builder.create<transform::ApplyPatternsOp>(
+        loc, tiledLoopHandle, [](OpBuilder &builder, Location loc) {
+          builder.create<transform::ApplyCanonicalizationPatternsOp>(loc);
+        });
+    canonicalize.setDisablePatternsAttr(
+        builder.getArrayAttr({builder.getStringAttr("SimplifyTrivialLoops")}));
+
+    // Rematch within the host after promotion consumes the old handle.
+    tiledHandle =
+        getOpTransformHandle(info.label, builder, seqOp, tiledLoopHandle);
+  }
 
   builder.create<transform::TreeReduceRAOp>(loc, tiledHandle,
                                             static_cast<int64_t>(VL), inPlace);
 
-  return outerLoopHandle ? outerLoopHandle : columnLoopHandle;
+  return tiledLoopHandle;
 }
 
 void AutoVectorizeV2::tileAndFuseSiblingForLeafNodes(
@@ -1315,7 +1280,7 @@ void AutoVectorizeV2::tileAndFuseSiblingForLeafNodes(
             leafNodeInfo.label, otherVectorizableOps));
       } else if (leafNodeInfo.tilingRoute == TilingRoute::RA) {
         tiledLoopHandles.push_back(emitTreeReduceRAPlan(
-            builder, seqOp, leafNode, leafNodeHandle, leafNodeInfo, ctx));
+            builder, seqOp, leafNode, leafNodeHandle, leafNodeInfo));
       } else {
         transform::TileUsingForOp tilingResult =
             builder.create<transform::TileUsingForOp>(
@@ -1405,8 +1370,7 @@ void AutoVectorizeV2::fuseProducersIntoConsumers(
         // route of the AV2 tree-reduce.  The producer is already fused into
         // the containing loop, so its tree-reduce loops nest inside the
         // labeled containing loop.
-        emitTreeReduceRAPlan(builder, seqOp, producer, fusedOp, producerInfo,
-                             ctx);
+        emitTreeReduceRAPlan(builder, seqOp, producer, fusedOp, producerInfo);
       } else if (!isa<tensor::ExpandShapeOp>(producer)) {
         builder.create<transform::TileUsingForOp>(loc, fusedOp,
                                                   producerInfo.tileSize);
