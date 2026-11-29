@@ -289,21 +289,8 @@ canShareTreeReductionSiblingLoop(Operation *candidate,
     return false;
   if (!treeReduction && !candidateTreeDims.empty())
     treeReduction = candidate;
-  if (!treeReduction) {
-    // The node carries no tree-route candidate.  With the tree-reduce switch
-    // on, an RA candidate still materializes a column-split loop while a
-    // non-RA sibling materializes its own tile loops -- the two loop
-    // configurations can never match for fuse_sibling, so keep them in
-    // separate nodes instead of chaining a cross-class pair that the
-    // interpreter rejects.  With the switch off the separation is merely
-    // conservative.
-    bool candidateRA = isTreeReduceRACandidate(candidate);
-    bool nodeHasRA = llvm::any_of(
-        node->ops(), [](Operation *op) { return isTreeReduceRACandidate(op); });
-    if (candidateRA != nodeHasRA)
-      return false;
+  if (!treeReduction)
     return true;
-  }
 
   SmallVector<unsigned> parallelDims =
       getTreeReductionParallelDims(treeReduction, treeReduce);
@@ -311,21 +298,6 @@ canShareTreeReductionSiblingLoop(Operation *candidate,
   auto isCompatible = [&](Operation *op) {
     const FusableOpInfo &info = ctx.getInfo(op);
     if (info.numLoops != treeInfo.numLoops)
-      return false;
-    // fuse_sibling requires the two loops' bound SSA values to be identical,
-    // which only holds when the sibling materializes the same loop
-    // configuration.  The configuration is decided by each leaf's route: an
-    // RA candidate materializes a column-split loop ([0, 64] on a [16, 64]
-    // reduction), while a plain-tiled sibling materializes its own tile
-    // loops (an elementwise [16, 64] tiled [1, 64] makes a 16-trip batch
-    // loop) — the two can never match and the interpreter rejects the pair
-    // with "operations cannot be fused", failing the whole attempt.  The
-    // per-op tile sizes are only finalized in computeTileSize() after
-    // grouping, so the route class is the grouping-time proxy: keep only
-    // leaves that materialize on the same route as the tree.
-    bool candMaterializesRA = isTreeReduceRACandidate(op);
-    bool treeMaterializesRA = isTreeReduceRACandidate(treeReduction);
-    if (candMaterializesRA != treeMaterializesRA)
       return false;
     for (unsigned dim : parallelDims) {
       if (info.shape[dim] != treeInfo.shape[dim])
