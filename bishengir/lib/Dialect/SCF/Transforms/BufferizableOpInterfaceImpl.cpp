@@ -165,39 +165,25 @@ AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
 } // namespace ConditionOpInterfaceForOpReuseInPlanMemory
 
 namespace WhileOpInterfaceForOpReuseInPlanMemory {
-static BufferRelation bufferRelation(Operation *op, OpResult opResult,
-                                     const AnalysisState &state) {
-  unsigned int resultNumber = opResult.getResultNumber();
-  auto whileOp = cast<scf::WhileOp>(op);
+static bool areWhileArgumentsAliasing(scf::WhileOp whileOp,
+                                      unsigned beforeIndex, unsigned afterIndex,
+                                      const AnalysisState &state) {
+  Value beforeArg = whileOp.getBeforeArguments()[beforeIndex];
+  Value afterArg = whileOp.getAfterArguments()[afterIndex];
+  if (!isa<TensorType>(beforeArg.getType()) ||
+      !isa<TensorType>(afterArg.getType()))
+    return false;
 
-  if (resultNumber >= whileOp.getBeforeArguments().size())
-    return BufferRelation::Unknown;
-  if (opResult.getType() !=
-      whileOp.getBeforeArguments()[resultNumber].getType())
-    return BufferRelation::Unknown;
-
-  auto conditionOp = whileOp.getConditionOp();
-  BlockArgument beforeBbArg = whileOp.getBeforeArguments()[resultNumber];
-  Value conditionOperand = conditionOp.getArgs()[resultNumber];
-  auto yieldOp = whileOp.getYieldOp();
-  BlockArgument afterBbArg = whileOp.getAfterArguments()[resultNumber];
-  Value yieldOperand = yieldOp.getOperand(resultNumber);
-
-  bool equivCondition = false;
-  auto &oneShotState = static_cast<const OneShotAnalysisState &>(state);
-  oneShotState.applyOnAliases(conditionOperand,
-                              [&equivCondition, beforeBbArg](Value alias) {
-                                if (alias == beforeBbArg)
-                                  equivCondition = true;
-                              });
-  bool equivYield = false;
-  oneShotState.applyOnAliases(yieldOperand,
-                              [&equivYield, afterBbArg](Value alias) {
-                                if (alias == afterBbArg)
-                                  equivYield = true;
-                              });
-  return equivCondition || equivYield ? BufferRelation::Equivalent
-                                      : BufferRelation::Unknown;
+  OpOperand &conditionOperand =
+      whileOp.getConditionOp().getArgsMutable()[afterIndex];
+  OpOperand &yieldOperand = whileOp.getYieldOp()->getOpOperand(beforeIndex);
+  bool aliasesCondition =
+      state.isInPlace(conditionOperand) &&
+      state.areAliasingBufferizedValues(conditionOperand.get(), beforeArg);
+  bool aliasesYield =
+      state.isInPlace(yieldOperand) &&
+      state.areAliasingBufferizedValues(yieldOperand.get(), afterArg);
+  return aliasesCondition || aliasesYield;
 }
 
 /// Reads and writes of two distinct ops that are both nested inside the loop
@@ -234,25 +220,47 @@ LogicalResult resolveConflicts(Operation *op, RewriterBase &rewriter,
 
 AliasingOpOperandList getAliasingOpOperands(Operation *op, Value value,
                                             const AnalysisState &state) {
-
-  if (auto opResult = llvm::dyn_cast<OpResult>(value))
+  if (isa<OpResult>(value))
     return bufferization::detail::defaultGetAliasingOpOperands(value, state);
-  // value need to be blockArgument.
+
+  auto whileOp = cast<scf::WhileOp>(op);
   auto bbArg = cast<BlockArgument>(value);
-  auto whileOp = dyn_cast<scf::WhileOp>(op);
-  auto opResult = cast<OpResult>(whileOp.getResult(bbArg.getArgNumber()));
-  BufferRelation relation = bufferRelation(op, opResult, state);
+  unsigned argIndex = bbArg.getArgNumber();
+
+  AliasingOpOperandList aliases;
   if (bbArg.getOwner() == whileOp.getBeforeBody()) {
-    auto conditionOp = whileOp.getConditionOp();
-    auto &conditionOperand = conditionOp.getArgsMutable()[bbArg.getArgNumber()];
-    return {{&conditionOperand, relation,
-             /*isDefinite=*/relation == BufferRelation::Equivalent}};
+    // conditionOperand is always alias with after bbArg
+    for (auto [afterIndex, conditionOpOperand] :
+         llvm::enumerate(whileOp.getConditionOp().getArgsMutable())) {
+      if (areWhileArgumentsAliasing(whileOp, argIndex, afterIndex, state))
+        aliases.addAlias({&conditionOpOperand, BufferRelation::Equivalent,
+                          /*isDefinite=*/false});
+    }
   } else {
-    auto yieldOp = whileOp.getYieldOp();
-    auto &yieldOperand = yieldOp->getOpOperand(bbArg.getArgNumber());
-    return {{&yieldOperand, relation,
-             /*isDefinite=*/relation == BufferRelation::Equivalent}};
+    // yieldOperand is always alias with before bbArg
+    for (auto [beforeIndex, yieldOpOperand] :
+         llvm::enumerate(whileOp.getYieldOp()->getOpOperands())) {
+      if (areWhileArgumentsAliasing(whileOp, beforeIndex, argIndex, state))
+        aliases.addAlias({&yieldOpOperand, BufferRelation::Equivalent,
+                          /*isDefinite=*/false});
+    }
   }
+  return aliases;
+}
+
+AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
+                                    const AnalysisState &state) {
+  auto whileOp = cast<scf::WhileOp>(op);
+  unsigned beforeIndex = opOperand.getOperandNumber();
+
+  AliasingValueList aliases;
+  for (OpResult result : whileOp->getResults()) {
+    if (areWhileArgumentsAliasing(whileOp, beforeIndex,
+                                  result.getResultNumber(), state))
+      aliases.addAlias(
+          {result, BufferRelation::Equivalent, /*isDefinite=*/false});
+  }
+  return aliases;
 }
 } // namespace WhileOpInterfaceForOpReuseInPlanMemory
 
@@ -462,6 +470,12 @@ RegisterOpInterfaceOverride(
     /*InterfaceMethod=*/getAliasingValues,
     /*Impl=*/
     &ConditionOpInterfaceForOpReuseInPlanMemory::getAliasingValues);
+
+RegisterOpInterfaceOverride(
+    /*Op=*/scf::WhileOp, /*Interface=*/BufferizableOpInterface,
+    /*InterfaceMethod=*/getAliasingValues,
+    /*Impl=*/
+    &WhileOpInterfaceForOpReuseInPlanMemory::getAliasingValues);
 
 RegisterOpInterfaceOverride(
     /*Op=*/scf::WhileOp, /*Interface=*/BufferizableOpInterface,

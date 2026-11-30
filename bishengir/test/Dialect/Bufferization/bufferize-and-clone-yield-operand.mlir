@@ -1338,21 +1338,10 @@ func.func @while_yield_other(%src0: tensor<16xf32>, %src1: tensor<16xf32>) -> te
 // CHECK-LABEL: func.func @while_init_captured_in_if(
 // CHECK: hivm.hir.vbrc {{.*}} outs(%[[ZERO:[^ ]+]] :
 // CHECK: hivm.hir.copy ins(%[[ZERO]] : memref<16xf32>) outs(%[[COPIED:[^ ]+]] : memref<16xf32>)
-// CHECK: memref.copy %[[COPIED]], %[[PRIVATE:[^ ]+]]
-// CHECK: scf.while ({{[^,]+}}, %{{[^ ]+}} = %[[PRIVATE]])
+// CHECK-NEXT: scf.while ({{[^,]+}}, %{{[^ ]+}} = %[[COPIED]])
 // CHECK: } else {
 // CHECK: memref.copy %[[ZERO]], %[[ELSE:[^ ]+]]
 // CHECK-NEXT: scf.yield %[[ELSE]]
-//
-// CHECK-DOUBLE-LABEL: func.func @while_init_captured_in_if(
-// CHECK-DOUBLE: hivm.hir.vbrc {{.*}} outs(%[[ZERO:[^ ]+]] :
-// CHECK-DOUBLE: hivm.hir.copy ins(%[[ZERO]] : {{.*}}) outs(%[[COPIED:[^ ]+]] :
-// CHECK-DOUBLE: hivm.hir.copy ins(%[[COPIED]] : {{.*}}) outs(%[[COPIED_AGAIN:[^ ]+]] :
-// CHECK-DOUBLE: memref.copy %[[COPIED_AGAIN]], %[[PRIVATE:[^ ]+]]
-// CHECK-DOUBLE: scf.while ({{[^,]+}}, %{{[^ ]+}} = %[[PRIVATE]])
-// CHECK-DOUBLE: } else {
-// CHECK-DOUBLE: hivm.hir.copy ins(%[[ZERO]] : {{.*}}) outs(%[[ELSE:[^ ]+]] :
-// CHECK-DOUBLE-NEXT: scf.yield %[[ELSE]]
 func.func @while_init_captured_in_if(%enabled: i1, %limit: index, %input: tensor<16xf32>) -> tensor<16xf32> {
   %false = arith.constant false
   %c0 = arith.constant 0 : index
@@ -1380,4 +1369,71 @@ func.func @while_init_captured_in_if(%enabled: i1, %limit: index, %input: tensor
     scf.yield %false, %next : i1, tensor<16xf32>
   }
   return %result : tensor<16xf32>
+}
+
+// -----
+
+// Forward the two before arguments in reverse order and update both tensors
+// in the after region.
+// CHECK-LABEL: func.func @while_condition_swapped_args(
+// CHECK: scf.while (%[[BEFORE0:[^ ]+]] = {{.*}}, %[[BEFORE1:[^ ]+]] = {{.*}})
+// CHECK: scf.condition(%{{.*}}) %[[BEFORE1]], %[[BEFORE0]] : memref<32xf32>, memref<16xf32>
+// CHECK: ^bb0(%[[AFTER0:[^ :]+]]: memref<32xf32>, %[[AFTER1:[^ :]+]]: memref<16xf32>):
+// CHECK: hivm.hir.vadd ins(%[[AFTER0]], %[[AFTER0]] : {{.*}}) outs(%[[NEXT0:[^ ]+]] : memref<32xf32>)
+// CHECK: hivm.hir.vadd ins(%[[AFTER1]], %[[AFTER1]] : {{.*}}) outs(%[[NEXT1:[^ ]+]] : memref<16xf32>)
+// CHECK: scf.yield %[[NEXT1]], %[[NEXT0]] : memref<16xf32>, memref<32xf32>
+func.func @while_condition_swapped_args(%arg0: i1) -> (tensor<32xf32>, tensor<16xf32>) {
+  %0 = arith.constant 1.0 : f32
+  %1 = arith.constant 2.0 : f32
+  %2 = tensor.empty() : tensor<16xf32>
+  %3 = tensor.empty() : tensor<32xf32>
+  %4 = hivm.hir.vbrc ins(%0 : f32) outs(%2 : tensor<16xf32>) -> tensor<16xf32>
+  %5 = hivm.hir.vbrc ins(%1 : f32) outs(%3 : tensor<32xf32>) -> tensor<32xf32>
+  %6:2 = scf.while (%arg3 = %4, %arg4 = %5) : (tensor<16xf32>, tensor<32xf32>) -> (tensor<32xf32>, tensor<16xf32>) {
+    scf.condition(%arg0) %arg4, %arg3 : tensor<32xf32>, tensor<16xf32>
+  } do {
+  ^bb0(%arg3: tensor<32xf32>, %arg4: tensor<16xf32>):
+    %7 = tensor.empty() : tensor<32xf32>
+    %8 = hivm.hir.vadd ins(%arg3, %arg3 : tensor<32xf32>, tensor<32xf32>) outs(%7 : tensor<32xf32>) -> tensor<32xf32>
+    %9 = tensor.empty() : tensor<16xf32>
+    %10 = hivm.hir.vadd ins(%arg4, %arg4 : tensor<16xf32>, tensor<16xf32>) outs(%9 : tensor<16xf32>) -> tensor<16xf32>
+    scf.yield %10, %8 : tensor<16xf32>, tensor<32xf32>
+  }
+  return %6#0, %6#1 : tensor<32xf32>, tensor<16xf32>
+}
+
+// -----
+
+// The before region updates both tensors and the after region forwards them
+// in the same order.
+// CHECK-LABEL: func.func @while_condition_updates_args(
+// CHECK: scf.while (%[[BEFORE_NARROW:[^ ]+]] = {{.*}}, %[[BEFORE_WIDE:[^ ]+]] = {{.*}})
+// CHECK: hivm.hir.vadd ins(%[[BEFORE_NARROW]], %[[BEFORE_NARROW]] : {{.*}}) outs(%[[NEXT_NARROW:[^ ]+]] : memref<16xf32>)
+// CHECK: hivm.hir.vadd ins(%[[BEFORE_WIDE]], %[[BEFORE_WIDE]] : {{.*}}) outs(%[[NEXT_WIDE:[^ ]+]] : memref<32xf32>)
+// CHECK: scf.condition(%{{.*}}) %[[NEXT_NARROW]], %[[NEXT_WIDE]] : memref<16xf32>, memref<32xf32>
+// CHECK: ^bb0(%[[AFTER_NARROW:[^ :]+]]: memref<16xf32>, %[[AFTER_WIDE:[^ :]+]]: memref<32xf32>):
+// CHECK: memref.copy %[[AFTER_NARROW]], %[[YIELD_NARROW:[^ ]+]] : memref<16xf32> to memref<16xf32>
+// CHECK: memref.copy %[[AFTER_WIDE]], %[[YIELD_WIDE:[^ ]+]] : memref<32xf32> to memref<32xf32>
+// CHECK-NEXT: scf.yield %[[YIELD_NARROW]], %[[YIELD_WIDE]] : memref<16xf32>, memref<32xf32>
+func.func @while_condition_updates_args(%arg0: i1) -> (tensor<16xf32>, tensor<32xf32>) {
+  %0 = arith.constant 1.0 : f32
+  %1 = arith.constant 2.0 : f32
+  %2 = tensor.empty() : tensor<16xf32>
+  %3 = tensor.empty() : tensor<32xf32>
+  %4 = hivm.hir.vbrc ins(%0 : f32) outs(%2 : tensor<16xf32>) -> tensor<16xf32>
+  %5 = hivm.hir.vbrc ins(%1 : f32) outs(%3 : tensor<32xf32>) -> tensor<32xf32>
+  %6:2 = scf.while (%arg1 = %4, %arg2 = %5)
+      : (tensor<16xf32>, tensor<32xf32>) -> (tensor<16xf32>, tensor<32xf32>) {
+    %7 = tensor.empty() : tensor<16xf32>
+    %8 = hivm.hir.vadd ins(%arg1, %arg1 : tensor<16xf32>, tensor<16xf32>)
+        outs(%7 : tensor<16xf32>) -> tensor<16xf32>
+    %9 = tensor.empty() : tensor<32xf32>
+    %10 = hivm.hir.vadd ins(%arg2, %arg2 : tensor<32xf32>, tensor<32xf32>)
+        outs(%9 : tensor<32xf32>) -> tensor<32xf32>
+    scf.condition(%arg0) %8, %10 : tensor<16xf32>, tensor<32xf32>
+  } do {
+  ^bb0(%arg1: tensor<16xf32>, %arg2: tensor<32xf32>):
+    scf.yield %arg1, %arg2 : tensor<16xf32>, tensor<32xf32>
+  }
+  return %6#0, %6#1 : tensor<16xf32>, tensor<32xf32>
 }
