@@ -26,6 +26,7 @@ endif()
 
 add_bishengir_library(BiShengIRRegBaseCompileLib
   ${triton_sources}
+  SinkTranspose.cpp
   PassPipeline.cpp
   PassPipelineV2.cpp
   BiShengIRCompileMain.cpp

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
+#include "SinkTranspose.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
 #include "bishengir/Config/bishengir-config.h"
@@ -629,6 +630,11 @@ static void buildSimdSimtMixPassPipeline(mlir::OpPassManager &pm) {
 
 void buildBiShengHIRPipeline(OpPassManager &pm,
                              const BiShengIRCompileMainConfig &config) {
+  if (config.getForceExplicitLoadTranspose() &&
+      config.getEnableTritonKernelCompile() &&
+      config.getEnableHfusionCompile() &&
+      hacc::utils::isAscend950(config.getTarget()))
+    addSinkTransposePass(pm);
   if (config.getUsePipelineVersion() == 2) {
     buildV2HIRPipeline(pm, config);
     return;
@@ -752,5 +758,6 @@ protected:
 } // namespace bishengir
 
 void bishengir::regbase::registerBiShengIRCompilePass() {
+  registerSinkTransposePass();
   PassRegistration<bishengir::regbase::BiShengIRCompilePass>();
 }
