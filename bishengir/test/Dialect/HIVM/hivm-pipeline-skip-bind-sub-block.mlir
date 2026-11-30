@@ -4,6 +4,7 @@
 // RUN: bishengir-opt %s --hacc-append-device-spec=target=Ascend960 --optimize-hivm-pipeline='target=Ascend960' --dump-pass-pipeline -o /dev/null 2>&1 | FileCheck %s --check-prefix=A6
 
 // DEFAULT: hivm-bind-sub-block{{.*}}enable-tile=true
+// DEFAULT: hivm-verify-capability{{(\{[^}]*\})?,?}}convert-hivm-to-std
 // SKIP-NOT: hivm-bind-sub-block
 // DISABLE-TILING: hivm-bind-sub-block{{.*}}enable-tile=false
 // A6: hivm-bind-sub-block

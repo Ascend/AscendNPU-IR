@@ -454,7 +454,7 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
 
   let hasCustomAssemblyFormat = 1;
   let hasFolder = 1;
-  let hasVerifier = 1; // verify parameter according to hardware version
+  let hasVerifier = 1; // target-independent constraints; hardware support is the capability profile
   let extraClassDeclaration = DmaOpBaseDecl # [{
     int getFixpipeState();
     int needFixpipePreFuse();

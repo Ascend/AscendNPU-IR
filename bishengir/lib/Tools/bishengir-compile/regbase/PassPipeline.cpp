@@ -394,6 +394,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   // Affinity inputs provide lock storage, views and control flow explicitly.
   if (!config.getEnableTlaMode())
     mlir::hivm::regbase::addSyncBlockLockFinalizePasses(pm);
+  pm.addPass(hivm::createVerifyCapabilityPass());
   pm.addPass(createConvertHIVMToStandardPass(hivmToStdOptions));
   pm.addPass(createConvertHIVMAVEToStandardPass());
   // DIScopeForLLVMFuncOpPass attaches a DISubprogram to every function, so
