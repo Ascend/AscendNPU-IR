@@ -3700,16 +3700,12 @@ private:
         .getResult(0);
   }
 
-  // Match the A5 signed i32 result for all rounding modes: positive/0
-  // saturates to INT_MAX, negative/0 to INT_MIN, and 0/0 is zero.
+  // For all rounding modes, division by zero returns INT_MIN for negative
+  // dividends and INT_MAX for nonnegative dividends.
   Value buildZeroDivisor(Value a) {
-    Value zero = intConstant(0);
-    Value positive = compare(CompareFn::vgt, a, zero);
-    Value negative = compare(CompareFn::vlt, a, zero);
-    Value nonpositive = select(
-        negative, intConstant(std::numeric_limits<int32_t>::min()), zero);
-    return select(positive, intConstant(std::numeric_limits<int32_t>::max()),
-                  nonpositive);
+    Value negative = compare(CompareFn::vlt, a, intConstant(0));
+    return select(negative, intConstant(std::numeric_limits<int32_t>::min()),
+                  intConstant(std::numeric_limits<int32_t>::max()));
   }
 
   Value buildConstantDivisor(Value a, Value b, RoundMode mode) {

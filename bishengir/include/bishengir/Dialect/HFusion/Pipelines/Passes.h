@@ -52,6 +52,10 @@ struct HFusionPipelineOptions
   /// Internal RegBase policy; not registered as a pipeline option.
   bool useAscendStyleRA{false};
 
+  /// Internal RegBase policy; not registered as a pipeline option.
+  /// Set from the detected CANN version by setupHFusionPipelineOptions.
+  bool rerollARLeaves{false};
+
   PassOptions::Option<std::string> externalTilingFuncPath{
       *this, "external-tiling-func-path",
       llvm::cl::desc("auto add external tiling func"), llvm::cl::init("-")};

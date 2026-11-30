@@ -577,8 +577,12 @@ LogicalResult InferHIVMMemScopePass::fixDeviceCallSite(func::FuncOp op) {
         continue;
 
       LDBG("call operand: " << callOperand);
+      auto operandScope = dyn_cast_if_present<hivm::AddressSpaceAttr>(
+          cast<BaseMemRefType>(funcOperandType).getMemorySpace());
+      if (!operandScope)
+        continue;
       if (failed(helper.Run(utils::tracebackMemRef(callOperand),
-                            getHIVMAddressSpaceAttr(funcOperandType)))) {
+                            operandScope))) {
         return op->emitOpError()
                << "Failed to propagate memory scope for operand "
                << callOperand;
@@ -594,8 +598,11 @@ LogicalResult InferHIVMMemScopePass::fixDeviceCallSite(func::FuncOp op) {
       if (!isa<BaseMemRefType>(funcReturnType))
         continue;
 
-      if (failed(helper.Run(returnValue,
-                            getHIVMAddressSpaceAttr(funcReturnType)))) {
+      auto resultScope = dyn_cast_if_present<hivm::AddressSpaceAttr>(
+          cast<BaseMemRefType>(funcReturnType).getMemorySpace());
+      if (!resultScope)
+        continue;
+      if (failed(helper.Run(returnValue, resultScope))) {
         return op->emitOpError()
                << "Failed to propagate memory scope for result " << returnValue;
       }
@@ -695,8 +702,12 @@ LogicalResult hivm::inferAndPropagateMemScopeForFunc(func::FuncOp op) {
     }
   }
   if (!args.empty()) {
+    SmallVector<Type> syncedResultTypes(op.getResultTypes());
+    auto returnOp = utils::getAssumedUniqueReturnOp(op);
+    if (returnOp && returnOp.getNumOperands() == op.getNumResults())
+      syncedResultTypes = llvm::to_vector(returnOp.getOperandTypes());
     auto newFt = op.getFunctionType().clone(
-        op.getBody().front().getArgumentTypes(), op.getResultTypes());
+        op.getBody().front().getArgumentTypes(), syncedResultTypes);
     op.setFunctionType(newFt);
   }
   if (op->getNumResults() > 0)
@@ -938,6 +949,11 @@ void InferHIVMMemScopePass::runOnOperation() {
 
   for (auto func : deviceFuncList) {
     if (failed(fixDeviceCallSite(func)))
+      signalPassFailure();
+  }
+
+  for (auto func : deviceFuncList) {
+    if (failed(fixHostFuncSignature(func)))
       signalPassFailure();
   }
 

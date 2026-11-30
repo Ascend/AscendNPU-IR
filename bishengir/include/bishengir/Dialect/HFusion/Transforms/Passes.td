@@ -218,6 +218,12 @@ def TreeReduceV2 : Pass<"tree-reduce-v2", "ModuleOp"> {
            "enable generalized staged RA reductions.">,
     Option<"onlyLegacyScope", "only-legacy-scope", "bool", "false",
            "Rewrite only modules selected for the legacy tree strategy.">,
+    Option<"rerollARLeaves", "reroll-ar-leaves", "bool", "false",
+           "Re-roll the AR fused-initial-stage leaf set into two interleaved "
+           "subtrees (even- and odd-indexed leaves) instead of unrolling all "
+           "16 leaves. Order preserving; cuts the live vector count so the "
+           "vector function fits the 8 KB VF stack on bisheng builds without "
+           "dynamic machine scheduling (CANN < 9.2.0).">,
   ];
 }
 
