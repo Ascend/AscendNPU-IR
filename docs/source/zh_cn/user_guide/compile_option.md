@@ -21,6 +21,7 @@ BiShengIR编译器通过一系列命令行编译选项控制编译流程、功�
 | --enable-triton-kernel-compile | 启用Triton内核编译功能 | bool | false |
 | --enable-torch-compile | 启用Torch-MLIR编译功能（仅支持Atlas A2系列产品、Atlas A3系列产品） | bool | false（仅在定义`BISHENGIR_ENABLE_TORCH_CONVERSIONS`编译宏时提供该选项） |
 | --enable-hivm-compile | 启用BiShengHIR HIVM编译功能 | bool | true |
+| --enable-bin-relocation | 在 Ascend 950 上，设为 `false` 可生成供后续链接的可重定位设备目标文件。默认执行最终设备链接。 | bool | true |
 | --enable-hfusion-compile | 启用BiShengHIR HFusion编译功能 | bool | false |
 | --enable-symbol-analysis | 启用符号分析功能（仅支持Atlas A2系列产品、Atlas A3系列产品） | bool | false |
 | --enable-multi-kernel | 关闭时计算图必须融合为单个内核；开启时支持外提生成多个内核（仅支持Atlas A2系列产品、Atlas A3系列产品） | bool | false |
