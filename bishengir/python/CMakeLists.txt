@@ -41,6 +41,70 @@ declare_mlir_python_sources(BiShengIRSiteInitialize
 )
 
 ################################################################################
+# Pass and pipeline bindings
+################################################################################
+
+declare_mlir_python_sources(BiShengIRPythonSources.Passes
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES
+    passes/__init__.py
+    passes/_core.py
+    passes/builtin.py
+)
+
+function(add_bishengir_python_pass_bindings name td_file)
+  cmake_parse_arguments(ARG "" "NAME_PREFIX" "PASSES;EXTRA_TD_FLAGS" ${ARGN})
+  set(td_flags ${ARG_EXTRA_TD_FLAGS})
+  if(ARG_NAME_PREFIX)
+    list(APPEND td_flags "-pass-name-prefix=${ARG_NAME_PREFIX}")
+  endif()
+  if(ARG_PASSES)
+    list(JOIN ARG_PASSES "," pass_filter)
+    list(APPEND td_flags "-pass-filter=${pass_filter}")
+  endif()
+  set(LLVM_TARGET_DEFINITIONS "${BISHENGIR_SRC_DIR}/include/${td_file}")
+  set(generated_file "passes/_gen_${name}.py")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/passes")
+  tablegen(BISHENGIR_PYTHON "${generated_file}"
+    -gen-python-passes
+    "-python-module-name=${name}"
+    ${td_flags}
+  )
+  add_public_tablegen_target(BiShengIRPythonPassesGen_${name})
+  declare_mlir_python_sources(BiShengIRPythonSources.Passes.${name}
+    ROOT_DIR "${CMAKE_CURRENT_BINARY_DIR}"
+    ADD_TO_PARENT BiShengIRPythonSources.Passes
+    SOURCES "${generated_file}"
+  )
+endfunction()
+
+set(_triton_td_flags)
+if(BISHENGIR_ENABLE_TRITON_COMPILE)
+  list(APPEND _triton_td_flags -DBISHENGIR_ENABLE_TRITON_COMPILE)
+endif()
+
+add_bishengir_python_pass_bindings(annotation bishengir/Dialect/Annotation/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(conversion bishengir/Conversion/Passes.td)
+add_bishengir_python_pass_bindings(hacc bishengir/Dialect/HACC/Transforms/Passes.td NAME_PREFIX hacc-)
+add_bishengir_python_pass_bindings(hfusion bishengir/Dialect/HFusion/Transforms/Passes.td NAME_PREFIX hfusion-)
+add_bishengir_python_pass_bindings(hivm bishengir/Dialect/HIVM/Transforms/Passes.td NAME_PREFIX hivm-)
+add_bishengir_python_pass_bindings(hivmave bishengir/Dialect/HIVMAVE/Transforms/Passes.td NAME_PREFIX ave-)
+add_bishengir_python_pass_bindings(scope bishengir/Dialect/Scope/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(transforms bishengir/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(triton bishengir/Dialect/Triton/Transforms/Passes.td
+  EXTRA_TD_FLAGS ${_triton_td_flags}
+)
+
+declare_mlir_python_sources(BiShengIRPythonSources.Pipelines
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES
+    pipelines/__init__.py
+    pipelines/tla.py
+)
+
+################################################################################
 # Dialect bindings
 ################################################################################
 

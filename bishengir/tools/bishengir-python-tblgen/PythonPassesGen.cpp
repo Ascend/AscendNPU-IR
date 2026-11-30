@@ -15,11 +15,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Emits typed ``add_<pass>`` functions for the passes of a Passes.td file.
-// The generated module is consumed by bishengir.passes: every function
-// forwards to a single ``_add_pass`` helper that appends the pass through the
-// MLIR pass registry, so the option surface stays in sync with TableGen and no
-// C++ glue has to be written per pass.
+// Emits typed pass builders from Passes.td. Each builder returns a textual
+// pipeline element for MLIR's PassManager.add, using _format_pass to serialize
+// options when needed.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,6 +35,7 @@
 
 #include <cctype>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 using namespace mlir::tblgen;
@@ -45,11 +44,11 @@ using namespace mlir::tblgen;
 /// means "every pass defined in the input file".
 static cl::list<std::string>
     passFilter("pass-filter", cl::CommaSeparated,
-               cl::desc("Only generate wrappers for these pass arguments"));
+               cl::desc("Only generate builders for these pass arguments"));
 
 /// Optional prefix stripped from a pass argument before it is turned into a
 /// Python function name, e.g. ``hivm-`` turns ``hivm-plan-memory`` into
-/// ``add_plan_memory``.  Empty keeps the full argument.
+/// ``plan_memory``.  Empty keeps the full argument.
 static cl::opt<std::string> namePrefix(
     "pass-name-prefix", cl::init(""),
     cl::desc("Prefix stripped from pass arguments for function names"));
@@ -81,8 +80,8 @@ StringRef scalarPythonType(StringRef cppType) {
   return "";
 }
 
-/// Returns the Python parameter name of \p option, escaping keywords.
-std::string pythonParameter(StringRef argument) {
+/// Converts a pass or option argument into a Python identifier.
+std::string pythonIdentifier(StringRef argument, const Record *record) {
   std::string name = argument.str();
   for (char &c : name)
     if (c == '-')
@@ -95,6 +94,11 @@ std::string pythonParameter(StringRef argument) {
       "pass",   "raise",  "return",  "try",      "while",    "with",   "yield"};
   if (keywords.contains(name))
     name += "_";
+  auto isIdentifierChar = [](char c) { return isAlnum(c) || c == '_'; };
+  if (name.empty() || isDigit(name.front()) ||
+      !llvm::all_of(name, isIdentifierChar))
+    PrintFatalError(record->getLoc(),
+                    "invalid Python identifier for '" + argument + "'");
   return name;
 }
 
@@ -118,25 +122,23 @@ std::string oneLine(StringRef text) {
   return result;
 }
 
-/// Emits one ``add_<pass>`` function.
-void emitPass(const Pass &pass, raw_ostream &os, bool &usesSequence) {
+/// Emits one pass builder.
+void emitPass(const Pass &pass, StringRef functionName, raw_ostream &os,
+              bool &usesSequence) {
   StringRef argument = pass.getArgument();
-  std::string functionName = argument.str();
-  if (!namePrefix.empty() && StringRef(functionName).starts_with(namePrefix) &&
-      functionName.size() > namePrefix.size())
-    functionName = functionName.substr(namePrefix.size());
-  for (char &c : functionName)
-    if (c == '-')
-      c = '_';
-
   ArrayRef<PassOption> options = pass.getOptions();
-
-  os << "\ndef add_" << functionName << "(\n";
-  os << "    pm: OpPassManagerLike,\n";
+  StringSet<> parameterNames;
+  SmallVector<std::string> parameters;
+  os << "\ndef " << functionName << "(";
   if (!options.empty())
-    os << "    *,\n";
+    os << "\n    *,\n";
   for (const PassOption &option : options) {
-    std::string parameter = pythonParameter(option.getArgument());
+    std::string parameter =
+        pythonIdentifier(option.getArgument(), pass.getDef());
+    if (!parameterNames.insert(parameter).second)
+      PrintFatalError(pass.getDef()->getLoc(), "duplicate Python parameter '" +
+                                                   parameter + "' for pass '" +
+                                                   argument + "'");
     std::string elementType = scalarPythonType(option.getType()).str();
     if (elementType.empty())
       elementType = "str";
@@ -145,23 +147,22 @@ void emitPass(const Pass &pass, raw_ostream &os, bool &usesSequence) {
       usesSequence = true;
     }
     os << "    " << parameter << ": Optional[" << elementType << "] = None,\n";
+    parameters.push_back(std::move(parameter));
   }
-  os << ") -> None:\n";
+  os << ") -> str:\n";
 
   std::string summary = oneLine(pass.getSummary());
   os << "    \"\"\"" << (summary.empty() ? argument.str() : summary) << "\n\n";
   os << "    Pass: ``" << argument << "``.\n";
   os << "    \"\"\"\n";
 
-  os << "    _add_pass(pm, \"" << argument << "\"";
   if (options.empty()) {
-    os << ")\n";
+    os << "    return \"" << argument << "\"\n";
     return;
   }
-  os << ", {\n";
-  for (const PassOption &option : options) {
-    os << "        \"" << option.getArgument()
-       << "\": " << pythonParameter(option.getArgument()) << ",\n";
+  os << "    return _format_pass(\"" << argument << "\", {\n";
+  for (auto [option, parameter] : llvm::zip_equal(options, parameters)) {
+    os << "        \"" << option.getArgument() << "\": " << parameter << ",\n";
   }
   os << "    })\n";
 }
@@ -169,7 +170,7 @@ void emitPass(const Pass &pass, raw_ostream &os, bool &usesSequence) {
 bool emitPythonPasses(const RecordKeeper &records, raw_ostream &os) {
   os << "# Generated by bishengir-python-tblgen. Do not edit.\n";
   if (!moduleName.empty())
-    os << "\"\"\"Typed pass wrappers for the " << moduleName
+    os << "\"\"\"Typed pass builders for the " << moduleName
        << " passes.\"\"\"\n";
   os << "\nfrom __future__ import annotations\n\n";
 
@@ -180,6 +181,7 @@ bool emitPythonPasses(const RecordKeeper &records, raw_ostream &os) {
   bool usesSequence = false;
   bool usesOptional = false;
   StringSet<> matched;
+  StringSet<> functionNames;
   for (const Record *record : records.getAllDerivedDefinitions("PassBase")) {
     Pass pass(record);
     StringRef argument = pass.getArgument();
@@ -188,9 +190,16 @@ bool emitPythonPasses(const RecordKeeper &records, raw_ostream &os) {
     if (!passFilter.empty() && !llvm::is_contained(passFilter, argument.str()))
       continue;
     matched.insert(argument);
+    StringRef baseName = argument;
+    if (baseName.size() > namePrefix.size())
+      baseName.consume_front(namePrefix);
+    std::string functionName = pythonIdentifier(baseName, record);
+    if (!functionNames.insert(functionName).second)
+      PrintFatalError(record->getLoc(),
+                      "duplicate Python pass builder '" + functionName + "'");
     if (!pass.getOptions().empty())
       usesOptional = true;
-    emitPass(pass, bodyStream, usesSequence);
+    emitPass(pass, functionName, bodyStream, usesSequence);
   }
 
   // A -pass-filter entry that names no pass is almost always a typo or a
@@ -211,7 +220,8 @@ bool emitPythonPasses(const RecordKeeper &records, raw_ostream &os) {
   if (!typingImports.empty())
     os << "from typing import " << llvm::join(typingImports, ", ") << "\n";
 
-  os << "from ._core import OpPassManagerLike, _add_pass\n";
+  if (usesOptional)
+    os << "from ._core import _format_pass\n";
   os << body;
   return false;
 }
@@ -220,7 +230,7 @@ bool emitPythonPasses(const RecordKeeper &records, raw_ostream &os) {
 
 static mlir::GenRegistration genPythonPasses(
     "gen-python-passes",
-    "Generate typed Python wrappers for passes defined in a Passes.td file",
+    "Generate typed Python builders for passes defined in a Passes.td file",
     [](const RecordKeeper &records, raw_ostream &os) {
       return emitPythonPasses(records, os);
     });
