@@ -269,6 +269,11 @@ store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
   const int64_t stride0_gm = dst->strides[0];
   auto src_ptr = src->aligned + src->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
+    // An atomic store cannot fall back to the scalar path below: scalar
+    // st_dev writes bypass the MTE3 atomic configuration and would overwrite
+    // instead of accumulate. Nothing is transferred here, so the destination
+    // keeps its old value. Upper layers are expected to keep atomic stores
+    // away from this branch by handing them an aligned UB source.
     if (!check_atomic_none(atomic_kind)) {
       set_store_atomic_none(atomic_kind);
       return;
