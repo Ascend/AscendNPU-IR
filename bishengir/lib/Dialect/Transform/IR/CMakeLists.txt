@@ -21,4 +21,5 @@ add_bishengir_dialect_library(BiShengIRTransformOps
   MLIRTransforms
   MLIRTransformDialect
   MLIRTransformDialectUtils
+  MLIRVectorDialect
   )

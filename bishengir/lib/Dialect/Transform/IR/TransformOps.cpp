@@ -16,8 +16,7 @@
 //===----------------------------------------------------------------------===//
 //
 // This file implements dialect-neutral transform ops used by the Bishengir
-// schedule infrastructure. The ops only depend on generic dialects (func,
-// tensor, linalg).
+// schedule infrastructure. The ops only depend on generic dialects.
 //
 //===----------------------------------------------------------------------===//
 
@@ -34,6 +33,7 @@
 #include "mlir/Dialect/Transform/IR/TransformOps.h"
 #include "mlir/Dialect/Transform/IR/TransformTypes.h"
 #include "mlir/Dialect/Transform/Interfaces/MatchInterfaces.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/CallInterfaces.h"
@@ -163,11 +163,16 @@ bool isTiledSliceBoundary(LoopLikeOpInterface loop) {
          hasAttrWithPrefix(loop.getOperation(), "outlined-loop-target-");
 }
 
+bool isVectorMaskCreation(Operation *op) {
+  return isa<vector::CreateMaskOp, vector::ConstantMaskOp>(op);
+}
+
 // Moving a region operation also moves its contents, so check the entire
 // subtree.
-bool canMoveAcrossAV2Boundary(Operation *op, bool preserveSlices) {
-  auto walker = [preserveSlices](Operation *nested) {
-    if (preserveSlices && isa<tensor::ExtractSliceOp>(nested))
+bool canMoveAcrossAV2Boundary(Operation *op, bool preserveBoundaryOps) {
+  auto walker = [preserveBoundaryOps](Operation *nested) {
+    if (preserveBoundaryOps &&
+        (isa<tensor::ExtractSliceOp>(nested) || isVectorMaskCreation(nested)))
       return WalkResult::interrupt();
     if (hasAttrWithPrefix(nested, "hfusion-auto-vectorize-target-"))
       return WalkResult::interrupt();
@@ -176,17 +181,15 @@ bool canMoveAcrossAV2Boundary(Operation *op, bool preserveSlices) {
   return !op->walk(walker).wasInterrupted();
 }
 
-// Check region operations as well: moving an entire region can otherwise carry
-// an extract_slice across the boundary without moving the slice individually.
 void moveLoopInvariantCodeWithSliceBoundary(LoopLikeOpInterface loop) {
-  const bool preserveSlices = isTiledSliceBoundary(loop);
+  const bool preserveBoundaryOps = isTiledSliceBoundary(loop);
   moveLoopInvariantCode(
       loop.getLoopRegions(),
       [&](Value value, Region *) { return loop.isDefinedOutsideOfLoop(value); },
       [&](Operation *op, Region *) {
         if (!isMemoryEffectFree(op) || !isSpeculatable(op))
           return false;
-        return canMoveAcrossAV2Boundary(op, preserveSlices);
+        return canMoveAcrossAV2Boundary(op, preserveBoundaryOps);
       },
       [&](Operation *op, Region *) { loop.moveOutOfLoop(op); });
 }
@@ -1058,11 +1061,8 @@ findAndMergeMultipleExtractUses(transform::TransformRewriter &rewriter,
       rewriter.replaceOp(extractUserOp, newInnerExtractSliceOp);
     }
   }
-  // Sink loop-invariant code into the loops that use it. The containing op is
-  // treated specially: the caller is in the middle of fusing producers into
-  // it, and hoisting a producer's slice past its header would leave the
-  // producer with no use inside the container for `FuseIntoContainingOp` to
-  // find. Hold the slices back there and let everything else leave as before.
+  // Hoist loop-invariant code while keeping producer slices and vector masks
+  // inside the containing outline loop.
   containingForOp->walk([&](LoopLikeOpInterface loopLike) {
     if (loopLike == containingForOp) {
       moveLoopInvariantCode(
@@ -1071,7 +1071,7 @@ findAndMergeMultipleExtractUses(transform::TransformRewriter &rewriter,
             return loopLike.isDefinedOutsideOfLoop(value);
           },
           [&](Operation *op, Region *) {
-            if (isa<tensor::ExtractSliceOp>(op))
+            if (isa<tensor::ExtractSliceOp>(op) || isVectorMaskCreation(op))
               return false;
             return isMemoryEffectFree(op) && isSpeculatable(op);
           },
