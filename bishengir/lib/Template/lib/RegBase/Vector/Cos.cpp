@@ -25,6 +25,13 @@ template <typename TYPE>
 __aicore__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
   float x = src;
   x = __fma(x, 0.0f, x);
+  if (__fabsf(x) <= 1.0f) {
+    float x2 = x * x;
+    float poly = __fma(x2, ONE_OVER_8_FACT, NEG_ONE_OVER_6_FACT);
+    poly = __fma(x2, poly, ONE_OVER_4_FACT);
+    poly = __fma(x2, poly, NEG_ONE_OVER_2_FACT);
+    return static_cast<TYPE>(__fma(x2, poly, ONE));
+  }
   int quadrant = 0;
   float reducedAngle = 0.0f;
   // Uses Payne-Hanek for large angles
@@ -137,7 +144,7 @@ __aicore__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
   return (TYPE)c;
 }
 
-// Template-lib SIMT cos (A3: threshold + Payne-Hanek / Cody-Waite + minimax).
+// Template-lib SIMT cos evaluates the polynomial directly on [-1, 1].
 // The body mirrors Sin.cpp: it uses the compiler-style Payne-Hanek reduction
 // (32-bit limbs, no uint64 math) with the 2/pi table staged into UB by the
 // caller. The cosine identity used here is
@@ -146,6 +153,13 @@ __aicore__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
                                                                                \
   float x = src;                                                               \
   x = __fma(x, 0.0f, x);                                                       \
+  if (__fabsf(x) <= 1.0f) {                                                    \
+    float x2 = x * x;                                                          \
+    float poly = __fma(x2, ONE_OVER_8_FACT, NEG_ONE_OVER_6_FACT);              \
+    poly = __fma(x2, poly, ONE_OVER_4_FACT);                                   \
+    poly = __fma(x2, poly, NEG_ONE_OVER_2_FACT);                               \
+    return static_cast<TYPE>(__fma(x2, poly, ONE));                            \
+  }                                                                            \
   int quadrant = 0;                                                            \
   float reducedAngle = 0.0f;                                                   \
                                                                                \
