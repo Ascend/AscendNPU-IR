@@ -17,7 +17,6 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
-#include "bishengir/Dialect/Utils/IndexBoundAnalyzer.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -34,350 +33,6 @@ namespace mlir {
 
 using namespace mlir;
 using namespace mlir::hivm;
-
-namespace {
-Value getOperandForDimOrSymbol(AffineExpr expr, AffineMap map,
-                               ValueRange operands) {
-  if (auto dimExpr = dyn_cast<AffineDimExpr>(expr))
-    return operands[dimExpr.getPosition()];
-  if (auto symbolExpr = dyn_cast<AffineSymbolExpr>(expr))
-    return operands[map.getNumDims() + symbolExpr.getPosition()];
-  return {};
-}
-
-/// This pattern is useful for sinking affine.max ops.
-/// Rewrite max(C, min(A, B)) into min(max(C, A), max(C, B)).
-/// If C & B are constant, fold max(C, min(A, B)) into max(C, K).
-/// Helping constantize compute the upper bound of dynamic dimension values.
-struct DistributeAffineMaxOverMin
-    : public OpRewritePattern<affine::AffineMaxOp> {
-  using OpRewritePattern<affine::AffineMaxOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(affine::AffineMaxOp maxOp,
-                                PatternRewriter &rewriter) const override {
-    AffineMap maxMap = maxOp.getAffineMap();
-    ValueRange maxOperands = maxOp.getMapOperands();
-
-    // Judge if the maxOp is max(C, min(A, B)).
-    std::optional<int64_t> constantLowerBound;
-    affine::AffineMinOp minOp;
-    for (AffineExpr expr : maxMap.getResults()) {
-      // If the expr include several constant expr, then we compute
-      // the max value of all constant expr or get the only constant expr.
-      // max(C, D, min(A, B)) -> max(max(C, D), min(A, B))
-      if (auto constExpr = dyn_cast<AffineConstantExpr>(expr)) {
-        constantLowerBound =
-            constantLowerBound.has_value()
-                ? std::max(*constantLowerBound, constExpr.getValue())
-                : constExpr.getValue();
-        continue;
-      }
-
-      // If the expr is not constant expr, then it must be min(A, B).
-      // Besides, only one min(A, B) is allowed.
-      Value operand = getOperandForDimOrSymbol(expr, maxMap, maxOperands);
-      if (!operand)
-        return failure();
-      auto operandMinOp = operand.getDefiningOp<affine::AffineMinOp>();
-      if (!operandMinOp)
-        return failure();
-      if (minOp && minOp != operandMinOp)
-        return failure();
-      minOp = operandMinOp;
-    }
-
-    // Only if the maxOp is max(C, min(A, B)), we can rewrite it.
-    if (!constantLowerBound.has_value() || !minOp)
-      return failure();
-
-    Location loc = maxOp.getLoc();
-    MLIRContext *ctx = rewriter.getContext();
-    AffineMap minMap = minOp.getAffineMap();
-    ValueRange minOperands = minOp.getMapOperands();
-
-    // Rewrite max(C, min(A, B)) into min(max(C, A), max(C, B)).
-    SmallVector<Value> newMinOperands;
-    SmallVector<AffineExpr> newMinExprs;
-    for (AffineExpr minExpr : minMap.getResults()) {
-      // If the minExpr is constant expr, for example A, then we compute
-      // max(C, A) as constant expr and add it to newMinExprs.
-      if (auto constExpr = dyn_cast<AffineConstantExpr>(minExpr)) {
-        newMinExprs.push_back(rewriter.getAffineConstantExpr(
-            std::max(*constantLowerBound, constExpr.getValue())));
-        continue;
-      }
-
-      // If the minExpr is not constant expr, for example B, then we compute
-      // max(C, B) as a new map and add it to newMinOperands and add affine
-      // expr max(C, B) to newMinExprs.
-      auto innerMaxMap = AffineMap::get(
-          minMap.getNumDims(), minMap.getNumSymbols(),
-          {rewriter.getAffineConstantExpr(*constantLowerBound), minExpr}, ctx);
-      Value innerMax =
-          rewriter.create<affine::AffineMaxOp>(loc, innerMaxMap, minOperands);
-      newMinOperands.push_back(innerMax);
-      newMinExprs.push_back(
-          rewriter.getAffineSymbolExpr(newMinOperands.size() - 1));
-    }
-
-    if (newMinExprs.empty())
-      return failure();
-
-    auto newMinMap =
-        AffineMap::get(/*dimCount=*/0, newMinOperands.size(), newMinExprs, ctx);
-    rewriter.replaceOpWithNewOp<affine::AffineMinOp>(maxOp, newMinMap,
-                                                     newMinOperands);
-    return success();
-  }
-};
-
-/// Result of resolving a dynamic dimension — either an exact constant or
-/// a conservative upper bound (worst-case size).
-struct ResolvedDim {
-  int64_t value;
-  bool isExact; ///< true if the value is the exact runtime constant
-};
-
-/// Walk the SSA chain of a dynamic dimension value and try to resolve it to a
-/// constant or at least an upper bound.  Handles arith.minsi (upper bound),
-/// arith.maxsi, affine.{apply,min,max}, arith.{constant,addi,subi,muli},
-/// arith.index_cast.  Returns the resolved bound or std::nullopt on failure.
-std::optional<ResolvedDim> resolveDynamicDimToBoundImpl(Value dim) {
-  if (!dim)
-    return std::nullopt;
-
-  auto *defOp = dim.getDefiningOp();
-  if (!defOp)
-    return std::nullopt;
-
-  // --- constants (exact) ---
-  if (auto constOp = dyn_cast<arith::ConstantIndexOp>(defOp))
-    return ResolvedDim{constOp.value(), /*isExact=*/true};
-  if (auto constOp = dyn_cast<arith::ConstantIntOp>(defOp))
-    return ResolvedDim{constOp.value(), /*isExact=*/true};
-
-  // --- minsi(a, b): max = min(max(a), max(b)) ---
-  if (auto minOp = dyn_cast<arith::MinSIOp>(defOp)) {
-    auto a = resolveDynamicDimToBoundImpl(minOp.getLhs());
-    auto b = resolveDynamicDimToBoundImpl(minOp.getRhs());
-    if (a.has_value() && b.has_value()) {
-      int64_t bound = std::min(a->value, b->value);
-      // The result is exact if both operands are exact, or an exact operand
-      // is proven to be <= the other operand.
-      utils::IndexBoundAnalyzer analyzer;
-      bool exact =
-          (a->isExact && b->isExact) ||
-          (a->isExact && a->value <= b->value &&
-           analyzer
-               .compare(minOp.getLhs(), utils::BoundComparisonPredicate::LE,
-                        minOp.getRhs())
-               .isSat()) ||
-          (b->isExact && b->value <= a->value &&
-           analyzer
-               .compare(minOp.getRhs(), utils::BoundComparisonPredicate::LE,
-                        minOp.getLhs())
-               .isSat());
-      return ResolvedDim{bound, exact};
-    }
-    if (a.has_value())
-      return ResolvedDim{a->value, /*isExact=*/false};
-    if (b.has_value())
-      return ResolvedDim{b->value, /*isExact=*/false};
-    return std::nullopt;
-  }
-
-  // --- maxsi(a, b): max = max(max(a), max(b)) ---
-  // Both operands need an upper bound. The result is exact if both are exact,
-  // or an exact operand is at least the other's upper bound.
-  if (auto maxOp = dyn_cast<arith::MaxSIOp>(defOp)) {
-    auto a = resolveDynamicDimToBoundImpl(maxOp.getLhs());
-    auto b = resolveDynamicDimToBoundImpl(maxOp.getRhs());
-    if (!a.has_value() && !b.has_value()) {
-      return std::nullopt;
-    } else if (!a.has_value()) {
-      // May not find an upper bound.
-      auto upper = utils::IndexBoundAnalyzer().get(maxOp.getLhs()).upper;
-      if (!upper.has_value())
-        return std::nullopt;
-      a = ResolvedDim{*upper, /*isExact=*/false};
-    } else if (!b.has_value()) {
-      // May not find an upper bound.
-      auto upper = utils::IndexBoundAnalyzer().get(maxOp.getRhs()).upper;
-      if (!upper.has_value())
-        return std::nullopt;
-      b = ResolvedDim{*upper, /*isExact=*/false};
-    }
-    int64_t bound = std::max(a->value, b->value);
-    bool exact = false;
-    if (a.has_value() && b.has_value()) {
-      if (a->isExact && b->isExact)
-        exact = true;
-      else if (a->isExact && a->value >= b->value)
-        exact = true;
-      else if (b->isExact && b->value >= a->value)
-        exact = true;
-    }
-    return ResolvedDim{bound, exact};
-  }
-
-  // --- affine.apply: evaluate with max values of operands to get upper bound
-  // --- isExact is set to true only if all operands are exact (then constant
-  // fold yields exact value).
-  if (auto affineOp = dyn_cast<affine::AffineApplyOp>(defOp)) {
-    SmallVector<ResolvedDim> resolvedOps;
-    for (auto operand : affineOp.getOperands()) {
-      auto resolved = resolveDynamicDimToBoundImpl(operand);
-      if (!resolved.has_value())
-        return std::nullopt;
-      resolvedOps.push_back(*resolved);
-    }
-    auto map = affineOp.getAffineMap();
-
-    // Upper bound: substitute max values for each operand
-    SmallVector<Attribute> maxAttrs;
-    for (auto &r : resolvedOps) {
-      maxAttrs.push_back(
-          IntegerAttr::get(IndexType::get(defOp->getContext()), r.value));
-    }
-    SmallVector<Attribute> maxResults;
-    if (failed(map.constantFold(maxAttrs, maxResults)) || maxResults.empty())
-      return std::nullopt;
-    auto maxAttr = dyn_cast<IntegerAttr>(maxResults[0]);
-    if (!maxAttr)
-      return std::nullopt;
-    int64_t maxVal = maxAttr.getValue().getSExtValue();
-
-    // Exact only if every operand is exact (then min == max and constant fold
-    // yields same)
-    bool isExact = llvm::all_of(resolvedOps,
-                                [](const ResolvedDim &r) { return r.isExact; });
-    return ResolvedDim{maxVal, isExact};
-  }
-
-  // --- affine.min: UB = min of available branch UBs.
-  // min(a, b) <= a always holds, so any bounded branch yields a sound upper
-  // bound; branches whose UB is unknown are ignored. If no branch is bounded,
-  // fail. isExact only when every branch is bounded and exact (otherwise the
-  // runtime value may be smaller than the bound).
-  if (auto minOp = dyn_cast<affine::AffineMinOp>(defOp)) {
-    AffineMap map = minOp.getAffineMap();
-    ValueRange operands = minOp.getMapOperands();
-    std::optional<int64_t> bound;
-    bool isExact = true;
-    for (AffineExpr expr : map.getResults()) {
-      std::optional<ResolvedDim> branch;
-      if (auto constExpr = dyn_cast<AffineConstantExpr>(expr)) {
-        branch = ResolvedDim{constExpr.getValue(), /*isExact=*/true};
-      } else {
-        Value operand = getOperandForDimOrSymbol(expr, map, operands);
-        if (operand)
-          branch = resolveDynamicDimToBoundImpl(operand);
-      }
-      if (!branch) {
-        isExact = false;
-        continue;
-      }
-      bound =
-          bound.has_value() ? std::min(*bound, branch->value) : branch->value;
-      if (!branch->isExact)
-        isExact = false;
-    }
-    if (!bound.has_value())
-      return std::nullopt;
-    return ResolvedDim{*bound, isExact};
-  }
-
-  // --- affine.max: UB = max of ALL non-constant branch UBs.
-  // max(a, b) <= U requires both a <= U and b <= U; if any non-constant branch
-  // is unbounded the max is unbounded -> fail. Constant branches are lower
-  // bounds and are folded into the running max for the all-constant case.
-  if (auto maxOp = dyn_cast<affine::AffineMaxOp>(defOp)) {
-    AffineMap affineMap = maxOp.getAffineMap();
-    ValueRange mapOperands = maxOp.getMapOperands();
-    std::optional<int64_t> upperBound;
-    bool isExact = true;
-    for (AffineExpr expr : affineMap.getResults()) {
-      if (auto constExpr = dyn_cast<AffineConstantExpr>(expr)) {
-        int64_t constValue = constExpr.getValue();
-        upperBound = upperBound.has_value() ? std::max(*upperBound, constValue)
-                                            : constValue;
-        continue;
-      }
-      Value branchOperand =
-          getOperandForDimOrSymbol(expr, affineMap, mapOperands);
-      if (!branchOperand)
-        return std::nullopt;
-      std::optional<ResolvedDim> branchBound =
-          resolveDynamicDimToBoundImpl(branchOperand);
-      if (!branchBound)
-        return std::nullopt;
-      upperBound = upperBound.has_value()
-                       ? std::max(*upperBound, branchBound->value)
-                       : branchBound->value;
-      if (!branchBound->isExact)
-        isExact = false;
-    }
-    if (!upperBound.has_value())
-      return std::nullopt;
-    return ResolvedDim{*upperBound, isExact};
-  }
-
-  // --- addi(a, b): max = max(a) + max(b) (non-negative assumed) ---
-  if (auto addOp = dyn_cast<arith::AddIOp>(defOp)) {
-    auto a = resolveDynamicDimToBoundImpl(addOp.getLhs());
-    auto b = resolveDynamicDimToBoundImpl(addOp.getRhs());
-    if (a.has_value() && b.has_value())
-      return ResolvedDim{a->value + b->value, a->isExact && b->isExact};
-    return std::nullopt;
-  }
-
-  // --- subi(a, b): conservative upper bound = max(a) - min(b).
-  // Since min(b) is unknown, we only handle cases where b is known to be
-  // non-negative and exact (so min(b)=max(b)=value). Otherwise return nothing
-  // to avoid underestimating the bound.
-  if (auto subOp = dyn_cast<arith::SubIOp>(defOp)) {
-    auto a = resolveDynamicDimToBoundImpl(subOp.getLhs());
-    auto b = resolveDynamicDimToBoundImpl(subOp.getRhs());
-    if (!a.has_value())
-      return std::nullopt;
-    // If b is exact and non‑negative, then max(a-b) = max(a) - b
-    if (b.has_value() && b->isExact && b->value >= 0)
-      return ResolvedDim{a->value - b->value, a->isExact && b->isExact};
-    // If b is not known precisely or could be negative, we cannot give a safe
-    // UB.
-    return std::nullopt;
-  }
-
-  // --- muli(a, b): max = max(a) * max(b) (assumes non-negative operands) ---
-  if (auto mulOp = dyn_cast<arith::MulIOp>(defOp)) {
-    auto a = resolveDynamicDimToBoundImpl(mulOp.getLhs());
-    auto b = resolveDynamicDimToBoundImpl(mulOp.getRhs());
-    if (a.has_value() && b.has_value()) {
-      // Check for potential overflow in multiplication (just a safety clamp)
-      int64_t product;
-      if (__builtin_mul_overflow(a->value, b->value, &product))
-        return std::nullopt;
-      return ResolvedDim{product, a->isExact && b->isExact};
-    }
-    return std::nullopt;
-  }
-
-  // --- arith.index_cast: recurse to source ---
-  if (auto castOp = dyn_cast<arith::IndexCastOp>(defOp))
-    return resolveDynamicDimToBoundImpl(castOp.getIn());
-
-  return std::nullopt;
-}
-
-FailureOr<int64_t> resolveDynamicDimToBound(Value dim) {
-  auto res = resolveDynamicDimToBoundImpl(dim);
-  if (res.has_value()) {
-    return res->value;
-  } else {
-    return failure();
-  }
-}
-} // namespace
 
 namespace {
 struct ConstantizeBufferPass
@@ -416,9 +71,6 @@ public:
           ValueBoundsConstraintSet::computeConstantBound(
               presburger::BoundType::UB, dynSize,
               /*stopCondition=*/nullptr, /*closedUB=*/true);
-      if (failed(upperBound)) {
-        upperBound = resolveDynamicDimToBound(dynSize);
-      }
       // If failed to compute constant upper bound, do nothing.
       if (failed(upperBound)) {
         newStaticSizes.push_back(size);
@@ -427,11 +79,10 @@ public:
       }
       newStaticSizes.push_back(*upperBound);
     }
-    if (newStaticSizes == currentSizes) {
+    if (newStaticSizes == currentSizes)
       return rewriter.notifyMatchFailure(op, " already constantized");
-    }
 
-    // Construct new alloc with all dimensions constantized
+    // Construct new alloc with all dimensions constantized.
     auto totalBits = utils::getStaticTotalSizeInBits(
         newStaticSizes, currentMemRefType.getElementType());
     if (!totalBits.has_value()) {
@@ -447,7 +98,8 @@ public:
         return rewriter.notifyMatchFailure(
             op, " constantized buffer size should not exceed set buffer size");
 
-      // remove all buffer_size_in_byte annotations if alloc can be constantized
+      // Remove all buffer_size_in_byte annotations if alloc can be
+      // constantized.
       eraseAnnotateBufferSizeUsers(op.getResult(), rewriter);
     }
 
@@ -468,9 +120,9 @@ private:
   std::optional<int64_t> getAnnotatedBufferSizeInBytes(Value value) const {
     std::optional<Operation *> markMaybe =
         utils::getAnnotateOpWithAttr(value, utils::kBufferSizeInByteAttr);
-    if (!markMaybe.has_value()) {
+    if (!markMaybe.has_value())
       return std::nullopt;
-    }
+
     auto markOp = cast<annotation::MarkOp>(markMaybe.value());
     return markOp->getAttrOfType<IntegerAttr>(utils::kBufferSizeInByteAttr)
         .getInt();
@@ -497,8 +149,6 @@ void ConstantizeBufferPass::runOnOperation() {
     return;
 
   RewritePatternSet patterns(&getContext());
-  if (hacc::utils::isMemBasedArch(funcOp->getParentOfType<ModuleOp>()))
-    patterns.add<DistributeAffineMaxOverMin>(patterns.getContext());
   patterns.add<ConstantizeAllocLikeOp<memref::AllocOp>,
                ConstantizeAllocLikeOp<memref::AllocaOp>>(patterns.getContext());
   (void)applyPatternsGreedily(funcOp, std::move(patterns));

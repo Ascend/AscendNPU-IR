@@ -750,15 +750,10 @@ def ConstantizeBufferSize
     : HIVMPass<"hivm-constantize-buffer-size", "func::FuncOp"> {
   let summary = "Constantize dynamic shape buffers from index bounds";
   let description = [{
-    Try to constantize dynamic shape buffers without any size marks:
-    resolve each dynamic dimension of a memref.alloc/alloca through
-    ValueBounds analysis and affine/arith index computation chains into
-    a constant or an upper bound. If every dimension resolves, the alloc
-    is rewritten into a static i8 alloc viewed back to the original
-    dynamic shape, and its buffer_size_in_byte marks (if any) are
-    dropped. An existing buffer_size_in_byte mark acts as a sanity cap:
-    the constantized size must not exceed it. Complementary to
-    hivm-set-buffer-size, which sizes allocs from their marks directly.
+    This pass tries to constantize dyanmic shape buffers by upper-bounding
+    their original shape.
+    If successful, a new, static shaped alloc will be created and subviewed to
+    the original shape for further use.
   }];
 
   let constructor = "mlir::hivm::createConstantizeBufferSizePass()";
