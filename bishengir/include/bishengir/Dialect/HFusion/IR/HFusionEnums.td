@@ -26,7 +26,7 @@ include "bishengir/Dialect/HFusion/IR/HFusionBase.td"
 include "mlir/IR/EnumAttr.td"
 
 // Define the function attribute enums matching the OpDSL functions.
-def UnaryFn : I32EnumAttr<"UnaryFn", "", [
+def HFusion_UnaryFn : I32EnumAttr<"UnaryFn", "", [
   I32EnumAttrCase<"relu", 0>,
   I32EnumAttrCase<"sqrt", 1>,
   I32EnumAttrCase<"rsqrt", 2>,
@@ -59,7 +59,7 @@ def UnaryFn : I32EnumAttr<"UnaryFn", "", [
   let cppNamespace = "::mlir::hfusion";
 }
 
-def BinaryFn : I32EnumAttr<"BinaryFn", "", [
+def HFusion_BinaryFn : I32EnumAttr<"BinaryFn", "", [
   I32EnumAttrCase<"vor", 0>,
   I32EnumAttrCase<"vand", 1>,
   I32EnumAttrCase<"vxor", 2>,
@@ -102,7 +102,7 @@ def CompareFn : I32EnumAttr<"CompareFn", "", [
   let cppNamespace = "::mlir::hfusion";
 }
 
-def TernaryFn : I32EnumAttr<"TernaryFn", "", [
+def HFusion_TernaryFn : I32EnumAttr<"TernaryFn", "", [
   I32EnumAttrCase<"select", 0>,
   I32EnumAttrCase<"fma", 1>
 ]> {
@@ -110,7 +110,7 @@ def TernaryFn : I32EnumAttr<"TernaryFn", "", [
   let cppNamespace = "::mlir::hfusion";
 }
 
-def TypeFn : I32EnumAttr<"TypeFn", "", [
+def HFusion_TypeFn : I32EnumAttr<"TypeFn", "", [
   I32EnumAttrCase<"cast_signed", 0>,
   I32EnumAttrCase<"cast_unsigned", 1>,
   I32EnumAttrCase<"bitcast", 2>

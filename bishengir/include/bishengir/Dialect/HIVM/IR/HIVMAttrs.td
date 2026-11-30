@@ -921,7 +921,7 @@ def HIVM_AxisKindAttr : HIVM_I32EnumAttr<"axis_kind", HIVM_AxisKindEnum> {
 
 def DimX : I64EnumAttrCase<"DimX", 0, "x">;
 
-def MappingIdEnum : I64EnumAttr<"MappingId", "Mapping ids for loop mapping", [DimX]> {
+def HIVM_MappingIdEnum : I64EnumAttr<"MappingId", "Mapping ids for loop mapping", [DimX]> {
   let cppNamespace = "::mlir::hivm";
 }
 
@@ -938,7 +938,7 @@ def HIVM_BlockMappingAttr
 def HIVM_SubBlockMappingAttr : HIVM_Attr<"HIVMSubBlockMapping", "sub_block", [
   DeclareAttrInterfaceMethods<DeviceMappingAttrInterface>
 ]> {
-  let parameters = (ins EnumParameter<MappingIdEnum>:$sub_block);
+  let parameters = (ins EnumParameter<HIVM_MappingIdEnum>:$sub_block);
   let assemblyFormat = "`<` params `>`";
   let description = [{
     HIVM sub block mapping attribute for the cv block dim ratio of mix func.
