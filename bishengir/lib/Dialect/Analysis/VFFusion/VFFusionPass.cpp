@@ -169,9 +169,8 @@ void VFFusionPass::runOnOperation() {
           selected ? hfusion::kRegisterTreeReductionSelectedAttr
                    : hfusion::kRegularTreeReductionSelectedAttr;
       op->setAttr(selectedAttr, UnitAttr::get(&getContext()));
-      // Attest input exclusivity for the in-place RA tree at the only point
-      // where every consumer of the input's memory is visible: right now the
-      // kernel graph is still unoutlined.  AutoVectorizeV2 later combines
+      // Attest input reuse before outlining can hide the producer and users.
+      // For block-argument roots, AutoVectorizeV2 later combines
       // this attestation with its own in-function user walk.  Attest only
       // op-produced roots — an argument root of the kernel entry is a
       // host-visible input and never reusable — and let the attestation
@@ -181,7 +180,7 @@ void VFFusionPass::runOnOperation() {
         continue;
       Value root = hfusion::getTreeReduceInputRoot(linalgOp);
       if (!isa<BlockArgument>(root) &&
-          hfusion::isTreeReduceInputChainExclusive(linalgOp))
+          hfusion::isTreeReduceInputChainReusable(linalgOp))
         op->setAttr(hfusion::kTreeInputReusableAttr,
                     UnitAttr::get(&getContext()));
     }

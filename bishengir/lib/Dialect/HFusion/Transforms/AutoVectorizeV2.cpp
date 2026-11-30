@@ -130,28 +130,17 @@ static SmallVector<unsigned> getTreeReductionParallelDims(Operation *op,
 }
 
 //===----------------------------------------------------------------------===//
-// Candidate predicate: what the RA tree-reduce can rewrite.
+// Input reuse for the in-place RA tree.
 //===----------------------------------------------------------------------===//
 
-// An RA reduction the AV2 tree-reduce can rewrite into a vector tree: the
-// reduction axis is not the innermost one, something non-degenerate follows
-// it, the payload is a plain `addf` of the input element, and every extent
-// is static.
 // The in-place RA tree writes its fold results back into the rows of the
 // reduce's input tensor.  That is only legal when nothing else observes
-// those rows.  Two checks combine, because neither alone has the whole
-// picture after VFFusion outlined the kernel:
-//  * the user walk covers this function's view of the input root (complete
-//    only while the root is produced inside the same function);
-//  * VFFusion attested, before outlining the kernel while every consumer was
-//    still visible, that no other consumer of the root's memory exists
-//    anywhere in it (kTreeInputReusableAttr).  That attestation is required
-//    whenever the root is a function argument: the caller's uses are
-//    invisible from inside the outlined function.  An argument root of the
-//    kernel entry itself is a host-visible input and never reusable.
-// Candidates that fail either check keep the buffered route.
-static bool inputExclusiveForTreeReduce(linalg::LinalgOp reduceOp) {
-  if (!hfusion::isTreeReduceInputChainExclusive(reduceOp))
+// those rows and any `to_tensor` root has `writable`.
+// For a block-argument root, require VFFusion's pre-outline attestation
+// (kTreeInputReusableAttr) in addition to the local check. Reject these roots
+// outside functions and in device entries.
+static bool canReuseRAInput(linalg::LinalgOp reduceOp) {
+  if (!hfusion::isTreeReduceInputChainReusable(reduceOp))
     return false;
   Value root = hfusion::getTreeReduceInputRoot(reduceOp);
   if (!isa<BlockArgument>(root))
@@ -1200,7 +1189,7 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
 
   // In-place vs buffered: the tree may write its fold results back into the
   // input rows only when the input's root value has no observers besides
-  // this reduction (see inputExclusiveForTreeReduce) and the rows can hold
+  // this reduction (see canReuseRAInput) and the rows can hold
   // the f32 partials the tree folds.  A narrow (f16/bf16) input keeps the
   // buffered route: its rows cannot receive the f32 vectors the tree
   // reads/writes, and a narrow working buffer would round every fold step.
@@ -1209,7 +1198,7 @@ static Value emitTreeReduceRAPlan(OpBuilder &builder,
   auto inputTy =
       cast<RankedTensorType>(linalgOp.getDpsInputOperand(0)->get().getType());
   bool inPlace =
-      inputExclusiveForTreeReduce(linalgOp) && inputTy.getElementType().isF32();
+      canReuseRAInput(linalgOp) && inputTy.getElementType().isF32();
   const bool promoteShortColumns = info.shape.back() < VL && loops.size() > 1;
   LLVM_DEBUG({
     llvm::dbgs() << "[tree-reduce-ra] inPlace=" << (inPlace ? "true" : "false")

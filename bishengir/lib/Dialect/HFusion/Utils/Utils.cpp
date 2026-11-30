@@ -1950,9 +1950,8 @@ bool hfusion::isRegisterTreeReductionCandidate(Operation *op) {
 Value hfusion::getTreeReduceInputRoot(linalg::LinalgOp reduceOp) {
   Value root = reduceOp.getDpsInputOperand(0)->get();
   // Mirror the whitelist used by the user walk in
-  // isTreeReduceInputChainExclusive: results of these view ops alias their
-  // source's buffer, so the trace must strip them all.  Anything else
-  // (elementwise, select, ...) materializes a fresh tensor and ends the chain.
+  // isTreeReduceInputChainReusable. Results of these view ops alias their
+  // source's buffer, so the trace must strip them all.
   while (Operation *def = root.getDefiningOp()) {
     if (auto slice = dyn_cast<tensor::ExtractSliceOp>(def)) {
       root = slice.getSource();
@@ -1969,8 +1968,14 @@ Value hfusion::getTreeReduceInputRoot(linalg::LinalgOp reduceOp) {
   return root;
 }
 
-bool hfusion::isTreeReduceInputChainExclusive(linalg::LinalgOp reduceOp) {
+bool hfusion::isTreeReduceInputChainReusable(linalg::LinalgOp reduceOp) {
   Value root = getTreeReduceInputRoot(reduceOp);
+  // In-place folding can force a full copy of a read-only `to_tensor` even
+  // when this reduction is its only user. Use the RA partial buffer instead.
+  if (auto toTensor = root.getDefiningOp<bufferization::ToTensorOp>();
+      toTensor && !toTensor.getWritable())
+    return false;
+
   SmallVector<Value> worklist{root};
   DenseSet<Operation *> visited;
   while (!worklist.empty()) {
