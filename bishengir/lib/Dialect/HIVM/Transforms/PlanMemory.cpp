@@ -784,22 +784,12 @@ void MemLivenessAnalysis::UpdateBuffer2AliasVec(
     const SetVector<Value> &aliasBuffersOfBuffer,
     const SetVector<Value> &aliasBuffersOfAliasBuffer, bool hasCond) {
   for (auto aliasBufferOfBuffer : aliasBuffersOfBuffer) {
-    auto bufferCondPair = FindBufferCondPair(buffer, aliasBufferOfBuffer);
-    auto bufferHasCond = bufferCondPair ? (*bufferCondPair)->second : false;
+    bool bufferHasCond = GetBufferAliasCond(buffer, aliasBufferOfBuffer);
     for (auto aliasBufferOfAliasBuffer : aliasBuffersOfAliasBuffer) {
-      auto aliasBufferCondPair =
-          FindBufferCondPair(aliasBuffer, aliasBufferOfAliasBuffer);
-      auto aliasBufferHasCond =
-          aliasBufferCondPair ? (*aliasBufferCondPair)->second : false;
-      bool resultCond = hasCond || bufferHasCond || aliasBufferHasCond;
-      auto newBufferPair =
-          FindBufferCondPair(aliasBufferOfBuffer, aliasBufferOfAliasBuffer);
-      if (newBufferPair) {
-        (*newBufferPair)->second = (*newBufferPair)->second || resultCond;
-      } else {
-        buffer2AliasVec[aliasBufferOfBuffer].push_back(
-            std::make_pair(aliasBufferOfAliasBuffer, resultCond));
-      }
+      bool aliasBufferHasCond =
+          GetBufferAliasCond(aliasBuffer, aliasBufferOfAliasBuffer);
+      RecordBufferAliasCond(aliasBufferOfBuffer, aliasBufferOfAliasBuffer,
+                            hasCond || bufferHasCond || aliasBufferHasCond);
     }
   }
 }
@@ -814,11 +804,12 @@ void MemLivenessAnalysis::UpdateBufferAlias(Value buffer, Value aliasBuffer,
 
   // update alias map info for each buffer
   // e.g. if A alias B, C alias D, now update:
-  // A alias B,C,D; B alias A,C,D; and update C,D's condition
+  // A alias B,C,D; B alias A,C,D; and record C,D's condition. A pair that is
+  // already recorded keeps the condition it was recorded with.
   UpdateBuffer2AliasVec(buffer, aliasBuffer, buffers, aliasBuffers, hasCond);
 
   // e.g. if A alias B, C alias D, now update:
-  // C alias A,B,D; D alias A,B,C; and update A,B's condition
+  // C alias A,B,D; D alias A,B,C; and record A,B's condition
   UpdateBuffer2AliasVec(aliasBuffer, buffer, aliasBuffers, buffers, hasCond);
 
   // AllocOp is DEFFINED, not AllocOp is UNDEFFINED.
@@ -836,14 +827,33 @@ void MemLivenessAnalysis::UpdateBufferAlias(Value buffer, Value aliasBuffer,
   }
 }
 
-std::optional<BufferCondPair *>
-MemLivenessAnalysis::FindBufferCondPair(Value buffer, Value aliasValue) {
-  for (BufferCondPair bufferCondPair : buffer2AliasVec[buffer]) {
+bool MemLivenessAnalysis::GetBufferAliasCond(Value buffer,
+                                             Value aliasValue) const {
+  auto *it = buffer2AliasVec.find(buffer);
+  if (it == buffer2AliasVec.end()) {
+    return false;
+  }
+  for (const BufferCondPair &bufferCondPair : it->second) {
     if (bufferCondPair.first == aliasValue) {
-      return &bufferCondPair;
+      return bufferCondPair.second;
     }
   }
-  return std::nullopt;
+  return false;
+}
+
+void MemLivenessAnalysis::RecordBufferAliasCond(Value buffer, Value aliasValue,
+                                                bool cond) {
+  // Look the pair up here instead of handing a pointer to the caller: the
+  // entries live in a vector the caller keeps appending to.
+  auto &aliasVec = buffer2AliasVec[buffer];
+  for (const BufferCondPair &bufferCondPair : aliasVec) {
+    if (bufferCondPair.first == aliasValue) {
+      // The condition of an already recorded pair is kept: the alias was seen
+      // before and the walk only revisits it through a longer path.
+      return;
+    }
+  }
+  aliasVec.push_back(std::make_pair(aliasValue, cond));
 }
 
 SmallVector<BufferCondPair>
