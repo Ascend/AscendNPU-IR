@@ -580,6 +580,7 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
   auto src_ptr = src->aligned + src->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
     store_ubuf_to_gm_3d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -607,6 +608,7 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
        (stride0_ub < stride1_ub || stride1_ub < stride2_ub))) {
     // Implicit transposition scenarios
     store_ubuf_to_gm_3d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   // axis 1 is contiguous
@@ -683,6 +685,7 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
   }
   // axis 0 is non-contiguous
   store_ubuf_to_gm_3d_by_scalar<T>(src, dst);
+  set_store_atomic_none(atomic_kind);
   return;
 }
 #else
@@ -726,6 +729,7 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
 
   if (!isAddress32ByteAligned(src_ptr)) {
     store_ubuf_to_gm_3d_by_scalar(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -743,6 +747,7 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
   constexpr int num_per_block = INTR_BYTES_PER_BLOCK / sizeof(T);
   if (src->strides[2] != 1 && src->strides[2] % num_per_block != 0) {
     store_ubuf_to_gm_3d_by_scalar(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 

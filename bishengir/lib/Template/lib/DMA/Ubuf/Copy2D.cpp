@@ -366,8 +366,10 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   const int64_t stride1_ub = src->strides[1];
   auto src_ptr = src->aligned + src->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
-    if (!check_atomic_none(atomic_kind))
+    if (!check_atomic_none(atomic_kind)) {
+      set_store_atomic_none(atomic_kind);
       return;
+    }
     if (stride1_ub != 1) {
       store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
       return;

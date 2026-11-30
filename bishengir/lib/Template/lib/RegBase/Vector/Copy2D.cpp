@@ -627,6 +627,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   auto dst_ptr = dst->aligned + dst->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -637,6 +638,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   if (stride0_ub < stride1_ub || stride0_gm < stride1_gm) {
     // Implicit transposition scenarios need to be moved through scalar
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   if (stride1_gm == 1 && stride1_ub == 1) [[likely]] {
@@ -658,6 +660,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
     // UB stride1 is not 1 thus compact mode is unavailable.
     // UB stride1 is not 32B aligned thus normal mode is unavailable.
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -683,6 +686,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   // axis 0 is non-contiguous.
   if (!isStrideAligned<T>(stride0_ub)) {
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   // UB stride0 is 32B aligned thus we can DMA to move each row.
@@ -742,6 +746,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
 
   if (!isAddress32ByteAligned(src_ptr)) {
     store_ubuf_to_gm_2d_by_scalar(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -757,6 +762,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   if (src->strides[0] < src->strides[1] || dst->strides[0] < dst->strides[1]) {
     // Implicit transposition scenarios need to be moved through scalar
     store_ubuf_to_gm_2d_by_scalar(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -767,6 +773,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   constexpr int num_per_block = INTR_BYTES_PER_BLOCK / sizeof(T);
   if (src->strides[1] != 1 && src->strides[1] % num_per_block != 0) {
     store_ubuf_to_gm_2d_by_scalar(src, dst);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   const int64_t size0 = dst->sizes[0];
