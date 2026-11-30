@@ -46,8 +46,12 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Interfaces/CastInterfaces.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 
 namespace mlir {
@@ -84,14 +88,46 @@ static bool writesInputInPlace(Operation *op) {
 /// True when `value` is used inside `region` as an operand that an
 /// `inplace_outs` CustomOp writes. Hoisting `value`'s producer would make every
 /// iteration reuse the same buffer and lose the previous iteration's result.
-static bool isWrittenInPlaceInside(Value value, Region *region) {
+///
+/// View-like ops are followed, because they address the same storage under a
+/// different type: a kernel typically reaches its inplace operand through a
+/// `tensor.collapse_shape` or `memref.cast`, never straight from the producer.
+/// Stopping at the producer's direct users misses exactly the case this pass
+/// exists for.
+static bool isWrittenInPlaceInside(Value value, Region *region,
+                                   unsigned depth = 0) {
+  // Alias chains are short in practice; the bound only guards against
+  // pathological IR that would otherwise recurse without limit.
+  constexpr unsigned kMaxAliasDepth = 8;
+  if (depth > kMaxAliasDepth)
+    return false;
+
   for (Operation *user : value.getUsers()) {
     if (!region->isAncestor(user->getParentRegion()))
       continue;
-    if (!writesInputInPlace(user))
+
+    if (writesInputInPlace(user)) {
+      for (OpOperand &operand : user->getOpOperands())
+        if (operand.get() == value)
+          return true;
       continue;
-    for (OpOperand &operand : user->getOpOperands())
-      if (operand.get() == value)
+    }
+
+    // Follow ops that forward the same storage under another type. A kernel
+    // reaches its inplace operand through such an op, never straight from the
+    // producer, so stopping at the producer's direct users misses the case this
+    // pass exists for.
+    //
+    // `ViewLikeOpInterface` covers memref views (subview, cast, reinterpret) but
+    // notably not the tensor reshapes: `tensor.collapse_shape` and
+    // `tensor.expand_shape` are declared `Pure` and implement no view
+    // interface, so they are listed explicitly. `bufferization.to_tensor` is
+    // what an un-bufferized kernel uses to spell the same forwarding.
+    if (!isa<ViewLikeOpInterface, CastOpInterface, tensor::CollapseShapeOp,
+             tensor::ExpandShapeOp, bufferization::ToTensorOp>(user))
+      continue;
+    for (Value result : user->getResults())
+      if (isWrittenInPlaceInside(result, region, depth + 1))
         return true;
   }
   return false;

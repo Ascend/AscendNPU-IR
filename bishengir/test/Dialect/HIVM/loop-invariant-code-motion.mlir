@@ -116,6 +116,34 @@ func.func @inplace_producer_stays(%n: index, %a: tensor<64xf32>, %b: tensor<64xf
 }
 
 // ---------------------------------------------------------------------------
+// The restriction, through a view. A kernel normally reaches its inplace
+// operand through a reshape, never straight from the producer, so the check has
+// to follow view-like ops. `tensor.collapse_shape` here is the shape the real
+// kernel takes and the reason a direct-operand-only check is not enough.
+// ---------------------------------------------------------------------------
+// CHECK-LABEL: func.func @inplace_producer_through_view_stays
+// CHECK:       scf.for
+// CHECK:         %[[IN:.*]] = arith.addf
+// CHECK:         %[[VIEW:.*]] = tensor.collapse_shape %[[IN]]
+// CHECK:         hivm.hir.custom
+// CHECK-SAME:      ins(%[[VIEW]] : tensor<64xf32> {inplace_outs = 0 : i32})
+func.func @inplace_producer_through_view_stays(%n: index, %a: tensor<64x1xf32>, %b: tensor<64x1xf32>) -> tensor<64xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %init = tensor.empty() : tensor<64xf32>
+  %res = scf.for %iv = %c0 to %n step %c1 iter_args(%arg = %init) -> (tensor<64xf32>) {
+    %in = arith.addf %a, %b : tensor<64x1xf32>
+    %view = tensor.collapse_shape %in [[0, 1]] : tensor<64x1xf32> into tensor<64xf32>
+    %r = hivm.hir.custom {hivm.tcore_type = #hivm.tcore_type<VECTOR>, hivm.pipe = #hivm.pipe<PIPE_V>, hivm.vf_mode = #hivm.vf_mode<SIMD>, symbol = "k_exp2", arg_attrs = [{inplace_outs = 0 : i32}]}
+        "k_exp2"
+        ins(%view : tensor<64xf32> {inplace_outs = 0 : i32})
+        outs(%view : tensor<64xf32>) -> tensor<64xf32>
+    scf.yield %r : tensor<64xf32>
+  }
+  return %res : tensor<64xf32>
+}
+
+// ---------------------------------------------------------------------------
 // Same producer, but the CustomOp is not inplace. Nothing writes the producer's
 // storage, so the restriction does not apply and it hoists as upstream would.
 // This guards against the restriction being widened to every CustomOp user.
