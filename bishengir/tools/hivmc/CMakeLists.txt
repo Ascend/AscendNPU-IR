@@ -39,6 +39,7 @@ set(LIBS
   BiShengIRSCFTransformOps
   BiShengIRSCFTransforms
   BiShengIRSCFUtils
+  BiShengIRScheduleDialect
   BiShengIRScopeDialect
   BiShengIRScopeTransforms
   BiShengIRSymbolDialect

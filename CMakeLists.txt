@@ -262,6 +262,7 @@ if (BISHENGIR_BUILD_STANDALONE_IR_ONLY)
   HIVMAVE
   MemRef
   MemRefExt
+  Schedule
   Scope
   Symbol
   Tensor
