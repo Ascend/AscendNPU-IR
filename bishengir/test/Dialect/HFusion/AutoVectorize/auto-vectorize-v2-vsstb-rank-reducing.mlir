@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2 --split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-scope-wrapping=true" --split-input-file | FileCheck %s --check-prefixes=CHECK,SCOPE
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-scope-wrapping=false" --split-input-file | FileCheck %s --check-prefixes=CHECK,NOSCOPE --implicit-check-not=scope.scope
 
 // Background:
 //   A vsstb-pattern transpose and a rank-reducing op (whose inputs carry
@@ -22,18 +23,27 @@
 
 
 // CHECK-LABEL: func.func @producer_vsstb_and_rank_reducing
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         hivm.hir.sync_block_set
-// CHECK:         %[[u:.*]] = scf.for
+// SCOPE:         %[[u:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[u:.*]] = scf.for
 // CHECK:           %[[t]]
 // CHECK:           arith.mulf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[r]], %[[u]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -71,13 +81,19 @@ module {
 //   +- // -> rank-reducing (sibling, leaf)
 
 // CHECK-LABEL: func.func @vsstb_and_rank_reducing
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[t]], %[[r]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -107,14 +123,20 @@ module {
 //   +- // -> rank-reducing (consumer, leaf)
 
 // CHECK-LABEL: func.func @vsstb_and_rank_reducing_consumer
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           %[[t]]
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[r]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -149,18 +171,27 @@ module {
 
 
 // CHECK-LABEL: func.func @producer_rank_reducing_and_vsstb
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         hivm.hir.sync_block_set
-// CHECK:         %[[u:.*]] = scf.for
+// SCOPE:         %[[u:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[u:.*]] = scf.for
 // CHECK:           %[[t]]
 // CHECK:           arith.mulf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[r]], %[[u]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -198,13 +229,19 @@ module {
 //   +- // -> vsstb (sibling, leaf)
 
 // CHECK-LABEL: func.func @rank_reducing_and_vsstb
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[r]], %[[t]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -234,14 +271,20 @@ module {
 //   +- // -> vsstb (consumer, leaf)
 
 // CHECK-LABEL: func.func @vsstb_and_rank_reducing_consumer
-// CHECK:         %[[r:.*]] = scf.for
+// SCOPE:         %[[r:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[r:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           %[[r]]
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[t]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>
@@ -282,19 +325,28 @@ module {
 //   +- // -> vsstb (consumer, leaf)
 
 // CHECK-LABEL: func.func @rank_reducing_not_leaf
-// CHECK:         %[[t:.*]] = scf.for
+// SCOPE:         %[[t:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[t:.*]] = scf.for
 // CHECK:           scf.for
 // CHECK:           } {unroll_for_vsstb}
 // CHECK:         } {"outlined-loop-target-
-// CHECK:         %[[re:.*]] = scf.for
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
+// SCOPE:         %[[re:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[re:.*]] = scf.for
 // CHECK:           arith.addf
 // CHECK:           arith.mulf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         hivm.hir.sync_block_set
-// CHECK:         %[[u:.*]] = scf.for
+// SCOPE:         %[[u:.*]] = scope.scope
+// SCOPE:           scf.for
+// NOSCOPE:       %[[u:.*]] = scf.for
 // CHECK:           %[[t]]
 // CHECK:           arith.mulf
 // CHECK:         } {"outlined-loop-target-
+// SCOPE:         } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 // CHECK:         return %[[u]], %[[re]]
 
 #map = affine_map<(d0, d1, d2) -> (d0)>

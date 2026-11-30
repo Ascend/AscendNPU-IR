@@ -1,22 +1,41 @@
-// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true emit-transform-sequence=true" -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=true emit-transform-sequence=true" -split-input-file | FileCheck %s --check-prefixes=CHECK,SCOPE
+// RUN: bishengir-opt %s -hfusion-auto-vectorize-v2="enable-multiple-consumer-fusion=true enable-scope-wrapping=false emit-transform-sequence=true" -split-input-file | FileCheck %s --check-prefixes=CHECK,NOSCOPE --implicit-check-not=scope.scope
 
 // U -> X -> P and Q -> D. P/Q (256 elements) fuse before U/R (128).
 // Contracting Q into P must connect P's predecessor X to Q's successor D.
 // Otherwise moving U next to R moves X and P/Q past D but leaves D behind,
 // making D use Q before its definition. Check SSA order and both fusion groups.
 // CHECK-LABEL: func.func @contraction
-// CHECK: %[[U:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-1"}
-// CHECK: %[[R:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-4"}
-// CHECK: %[[X:.*]] = tensor.extract %[[U]]
-// CHECK: %[[P:.*]] = linalg.generic
-// CHECK-SAME: ins({{.*}}, %[[X]] :
-// CHECK-SAME: {"hfusion-auto-vectorize-target-2"}
-// CHECK: %[[Q:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-3"}
-// CHECK: %[[D:.*]] = tensor.extract %[[Q]]
-// CHECK: return %[[P]], %[[R]], %[[D]]
+// SCOPE: %[[S1:.*]]:2 = scope.scope
+// SCOPE: %[[U:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-1"}
+// SCOPE: %[[R:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-4"}
+// SCOPE: scope.return %[[U]], %[[R]]
+// SCOPE: } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-1"}
+// SCOPE: %[[X:.*]] = tensor.extract %[[S1]]#0
+// SCOPE: %[[S2:.*]]:2 = scope.scope
+// SCOPE: %[[P:.*]] = linalg.generic
+// SCOPE-SAME: ins({{.*}}, %[[X]] :
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-2"}
+// SCOPE: %[[Q:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-3"}
+// SCOPE: scope.return %[[P]], %[[Q]]
+// SCOPE: } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-2"}
+// SCOPE: %[[D:.*]] = tensor.extract %[[S2]]#1
+// SCOPE: return %[[S2]]#0, %[[S1]]#1, %[[D]]
+// NOSCOPE: %[[U:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-1"}
+// NOSCOPE: %[[R:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-4"}
+// NOSCOPE: %[[X:.*]] = tensor.extract %[[U]]
+// NOSCOPE: %[[P:.*]] = linalg.generic
+// NOSCOPE-SAME: ins({{.*}}, %[[X]] :
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-2"}
+// NOSCOPE: %[[Q:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-3"}
+// NOSCOPE: %[[D:.*]] = tensor.extract %[[Q]]
+// NOSCOPE: return %[[P]], %[[R]], %[[D]]
 // CHECK: transform.sequence
 // CHECK: match attributes {"hfusion-auto-vectorize-target-1"}
 // CHECK: match attributes {"hfusion-auto-vectorize-target-4"}
@@ -65,18 +84,36 @@ module {
 // Reverse the P/Q order: now P's predecessor X must reach the existing Q
 // group's successor D when P is contracted into Q (the opposite cross term).
 // CHECK-LABEL: func.func @reverse_contraction
-// CHECK: %[[U:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-1"}
-// CHECK: %[[R:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-4"}
-// CHECK: %[[X:.*]] = tensor.extract %[[U]]
-// CHECK: %[[Q:.*]] = linalg.generic
-// CHECK-SAME: {"hfusion-auto-vectorize-target-2"}
-// CHECK: %[[P:.*]] = linalg.generic
-// CHECK-SAME: ins({{.*}}, %[[X]] :
-// CHECK-SAME: {"hfusion-auto-vectorize-target-3"}
-// CHECK: %[[D:.*]] = tensor.extract %[[Q]]
-// CHECK: return %[[P]], %[[R]], %[[D]]
+// SCOPE: %[[S1:.*]]:2 = scope.scope
+// SCOPE: %[[U:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-1"}
+// SCOPE: %[[R:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-4"}
+// SCOPE: scope.return %[[U]], %[[R]]
+// SCOPE: } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-1"}
+// SCOPE: %[[X:.*]] = tensor.extract %[[S1]]#0
+// SCOPE: %[[S2:.*]]:2 = scope.scope
+// SCOPE: %[[Q:.*]] = linalg.generic
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-2"}
+// SCOPE: %[[P:.*]] = linalg.generic
+// SCOPE-SAME: ins({{.*}}, %[[X]] :
+// SCOPE-SAME: {"hfusion-auto-vectorize-target-3"}
+// SCOPE: scope.return %[[Q]], %[[P]]
+// SCOPE: } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-2"}
+// SCOPE: %[[D:.*]] = tensor.extract %[[S2]]#0
+// SCOPE: return %[[S2]]#1, %[[S1]]#1, %[[D]]
+// NOSCOPE: %[[U:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-1"}
+// NOSCOPE: %[[R:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-4"}
+// NOSCOPE: %[[X:.*]] = tensor.extract %[[U]]
+// NOSCOPE: %[[Q:.*]] = linalg.generic
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-2"}
+// NOSCOPE: %[[P:.*]] = linalg.generic
+// NOSCOPE-SAME: ins({{.*}}, %[[X]] :
+// NOSCOPE-SAME: {"hfusion-auto-vectorize-target-3"}
+// NOSCOPE: %[[D:.*]] = tensor.extract %[[Q]]
+// NOSCOPE: return %[[P]], %[[R]], %[[D]]
 // CHECK: transform.sequence
 // CHECK: match attributes {"hfusion-auto-vectorize-target-1"}
 // CHECK: match attributes {"hfusion-auto-vectorize-target-4"}

@@ -48,6 +48,10 @@ struct FusableOpInfo {
 };
 
 class PlanContext {
+  unsigned scopeCount = 0;
+  std::string nextScopeLabel() {
+    return "outlined-scope-target-" + std::to_string(++scopeCount);
+  }
   unsigned loopCount = 0;
   std::string nextLoopLabel() {
     return "outlined-loop-target-" + std::to_string(++loopCount);
@@ -57,6 +61,7 @@ class PlanContext {
   bool enableMultipleConsumerFusion;
   bool enableCrossIfFusion;
   unsigned vectorLength;
+  bool enableScopeWrapping;
 
   analysis::VFStackInfoBuilder &vfStack;
 
@@ -68,11 +73,12 @@ class PlanContext {
 
 public:
   PlanContext(const RetriedOptions &options,
-              analysis::VFStackInfoBuilder &vfStack)
+              analysis::VFStackInfoBuilder &vfStack, bool enableScopeWrapping)
       : maxFusedOps(options.maxFusedOps),
         enableMultipleConsumerFusion(options.enableMultipleConsumerFusion),
         enableCrossIfFusion(options.enableCrossIfFusion),
-        vectorLength(options.vectorLength), vfStack(vfStack) {}
+        vectorLength(options.vectorLength),
+        enableScopeWrapping(enableScopeWrapping), vfStack(vfStack) {}
 
   bool canFitStack(ArrayRef<Operation *> ops) const {
     return vfStack.fitsStack(ops);
@@ -84,13 +90,15 @@ public:
   }
   bool getEnableCrossIfFusion() const { return enableCrossIfFusion; }
   unsigned getVectorLength() const { return vectorLength; }
+  bool getEnableScopeWrapping() const { return enableScopeWrapping; }
 
   auto nodes() const {
     return llvm::make_range(fusedNodesInBlock.begin(), fusedNodesInBlock.end());
   }
   size_t size() const { return fusedNodesInBlock.size(); }
   std::shared_ptr<FusedNode> add(Operation *op) {
-    auto fusedNode = std::make_shared<FusedNode>(*this, nextLoopLabel());
+    auto fusedNode =
+        std::make_shared<FusedNode>(*this, nextScopeLabel(), nextLoopLabel());
     fusedNodesInBlock.push_back(fusedNode);
     fusedNode->addLeaf(op);
     return fusedNode;

@@ -1,4 +1,5 @@
-// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2 --outline-vector-function -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=true" --outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=false" --outline-vector-function -split-input-file | FileCheck %s --implicit-check-not=scope.scope
 // CHECK-LABEL: func.func
 // CHECK: scf.for {{%.*}} = {{%.*}} to {{%.*}} step {{%.*}} iter_args({{%.*}} = [[ARG1:%.+]], {{%.*}} = [[ARG2:%.+]]) -> (tensor<?x8xi8>, tensor<?x8xi8>) {
 // CHECK-NOT: [[ARG1]] = [[ARG2]]

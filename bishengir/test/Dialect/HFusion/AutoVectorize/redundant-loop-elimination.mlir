@@ -1,10 +1,14 @@
-// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2 --canonicalize | FileCheck %s
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=true" --canonicalize | FileCheck %s --check-prefixes=CHECK,SCOPE
+// RUN: bishengir-opt %s --hfusion-auto-vectorize-v2="enable-scope-wrapping=false" --canonicalize | FileCheck %s --check-prefixes=CHECK,NOSCOPE --implicit-check-not=scope.scope
 
-// CHECK: %2:2 = scf.for %arg10 = %c0 to %c13 step %c1 iter_args(%arg11 = %1, %arg12 = %1) -> (tensor<13x151xi64>, tensor<13x151xi64>) {
-// CHECK-NEXT: %3:2 = scf.for %arg13 = %c0 to %c151 step %c64 iter_args(%arg14 = %arg11, %arg15 = %arg12) -> (tensor<13x151xi64>, tensor<13x151xi64>) {
-// CHECK-NEXT:   %4 = affine.min #map(%arg13)
-// CHECK-NEXT:   %extracted_slice = tensor.extract_slice %0[%arg10, %arg13] [1, %4] [1, 1] : tensor<13x151xi32> to tensor<1x?xi32>
-// CHECK-NEXT:   %5 = vector.create_mask %c1, %4 : vector<1x64xi1>
+// SCOPE: %{{[0-9]+}}:2 = scope.scope : () -> (tensor<13x151xi64>, tensor<13x151xi64>) {
+// SCOPE-NEXT: %{{[0-9]+}}:2 = scf.for %arg10 = %c0 to %c13 step %c1 iter_args(%arg11 = %1, %arg12 = %1) -> (tensor<13x151xi64>, tensor<13x151xi64>) {
+// NOSCOPE: %{{[0-9]+}}:2 = scf.for %arg10 = %c0 to %c13 step %c1 iter_args(%arg11 = %1, %arg12 = %1) -> (tensor<13x151xi64>, tensor<13x151xi64>) {
+// CHECK-NEXT: %{{[0-9]+}}:2 = scf.for %arg13 = %c0 to %c151 step %c64 iter_args(%arg14 = %arg11, %arg15 = %arg12) -> (tensor<13x151xi64>, tensor<13x151xi64>) {
+// CHECK-NEXT:   %[[MIN:[0-9]+]] = affine.min #map(%arg13)
+// CHECK-NEXT:   %extracted_slice = tensor.extract_slice %0[%arg10, %arg13] [1, %[[MIN]]] [1, 1] : tensor<13x151xi32> to tensor<1x?xi32>
+// CHECK-NEXT:   %{{[0-9]+}} = vector.create_mask %c1, %[[MIN]] : vector<1x64xi1>
+// SCOPE: } {hfusion.fused_node_scope, no_inline, "outlined-scope-target-
 
 #map = affine_map<(d0, d1) -> (d0, d1)>
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_957c">} {
