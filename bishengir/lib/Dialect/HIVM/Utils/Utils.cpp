@@ -1668,31 +1668,6 @@ bool isLastDimContiguous(Value operand) {
   return *shape.rbegin() == 1 || *strides.rbegin() == 1;
 }
 
-bool haveSameInplaceLayout(Value lhs, Value rhs) {
-  auto lhsMemRef = dyn_cast<MemRefType>(lhs.getType());
-  auto rhsMemRef = dyn_cast<MemRefType>(rhs.getType());
-  if (lhsMemRef && rhsMemRef) {
-    if (lhsMemRef.getRank() != rhsMemRef.getRank())
-      return false;
-    SmallVector<int64_t> lhsStrides;
-    SmallVector<int64_t> rhsStrides;
-    int64_t lhsOffset = 0;
-    int64_t rhsOffset = 0;
-    if (failed(utils::getStridesAndOffsetCompat(lhsMemRef, lhsStrides,
-                                                lhsOffset)) ||
-        failed(
-            utils::getStridesAndOffsetCompat(rhsMemRef, rhsStrides, rhsOffset)))
-      return false;
-    return lhsStrides == rhsStrides && lhsOffset == rhsOffset;
-  }
-
-  auto lhsTensor = dyn_cast<RankedTensorType>(lhs.getType());
-  auto rhsTensor = dyn_cast<RankedTensorType>(rhs.getType());
-  if (lhsTensor && rhsTensor)
-    return lhsTensor.getEncoding() == rhsTensor.getEncoding();
-  return false;
-}
-
 bool isGMPointerCastOp(Operation *op) {
   auto pointerCastOp = dyn_cast_or_null<hivm::PointerCastOp>(op);
   if (!pointerCastOp)
