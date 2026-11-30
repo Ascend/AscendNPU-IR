@@ -698,8 +698,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
                                      {size1, 1},
                                      {stride1_ub, 1}};
     store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
-    set_store_atomic_none(atomic_kind);
   }
+  set_store_atomic_none(atomic_kind);
 }
 #else
 ///========================================
