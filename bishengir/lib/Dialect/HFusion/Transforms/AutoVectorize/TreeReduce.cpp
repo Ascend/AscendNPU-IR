@@ -383,22 +383,6 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
     return emitMaskedRead(rewriter, loc, tensor, inputOffsets(row), vecTy,
                           computeZero, mask);
   };
-  auto readFirstStageRow = [&](Value row) -> Value {
-    if (fold.tailR == 0)
-      return readInputRow(row);
-    Value isFolded = rewriter.create<arith::CmpIOp>(
-        loc, arith::CmpIPredicate::slt, row, constIdx(fold.tailR));
-    auto select =
-        rewriter.create<scf::IfOp>(loc, TypeRange{vecTy}, isFolded, true);
-    {
-      OpBuilder::InsertionGuard g(rewriter);
-      rewriter.setInsertionPointToStart(&select.getThenRegion().front());
-      rewriter.create<scf::YieldOp>(loc, readWorkingRow(working, row));
-      rewriter.setInsertionPointToStart(&select.getElseRegion().front());
-      rewriter.create<scf::YieldOp>(loc, readInputRow(row));
-    }
-    return select.getResult(0);
-  };
 
   if (fold.tailR > 0 && !stagesMaterialized) {
     scf::ForOp tailLoop = emitCarryLoop(rewriter, loc, c0, constIdx(fold.tailR),
@@ -426,9 +410,10 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
   for (int64_t stage = 0; !stagesMaterialized && stage < fold.mainTimes;
        ++stage) {
     int64_t nextR = currentR / 16;
-    scf::ForOp foldLoop = emitCarryLoop(rewriter, loc, c0, constIdx(nextR), c1,
-                                        ValueRange{working});
-    {
+    auto emitFoldRows = [&](Value initial, Value lower, Value upper,
+                            int64_t numFoldedLeaves) -> Value {
+      scf::ForOp foldLoop =
+          emitCarryLoop(rewriter, loc, lower, upper, c1, ValueRange{initial});
       OpBuilder::InsertionGuard g(rewriter);
       rewriter.setInsertionPointToStart(foldLoop.getBody());
       Value buf = foldLoop.getRegionIterArgs()[0];
@@ -439,9 +424,9 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
             k == 0
                 ? row
                 : rewriter.create<arith::AddIOp>(loc, row, constIdx(k * nextR));
-        leaves.push_back(inPlace      ? readReusableRow(buf, src)
-                         : stage == 0 ? readFirstStageRow(src)
-                                      : readWorkingRow(buf, src));
+        leaves.push_back(inPlace               ? readReusableRow(buf, src)
+                         : k < numFoldedLeaves ? readWorkingRow(buf, src)
+                                               : readInputRow(src));
       }
       Value tree = buildStridedPairAddTree(rewriter, loc, leaves);
       if (inPlace)
@@ -450,8 +435,22 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
             emitMaskedWrite(rewriter, loc, tree, buf, inputOffsets(row), mask));
       else
         setYield(rewriter, foldLoop, writeWorkingRow(buf, row, tree));
+      return foldLoop.getResult(0);
+    };
+
+    // For src = row + k * nextR, the first stage reads scratch iff
+    // src < tailR. Split the row range at tailR % nextR so the source of
+    // each leaf is fixed throughout a loop.
+    int64_t numFoldedLeaves = 16;
+    Value lower = c0;
+    if (!inPlace && stage == 0) {
+      numFoldedLeaves = fold.tailR / nextR;
+      if (int64_t splitRow = fold.tailR % nextR; splitRow > 0) {
+        lower = constIdx(splitRow);
+        working = emitFoldRows(working, c0, lower, numFoldedLeaves + 1);
+      }
     }
-    working = foldLoop.getResult(0);
+    working = emitFoldRows(working, lower, constIdx(nextR), numFoldedLeaves);
     currentR = nextR;
   }
 
