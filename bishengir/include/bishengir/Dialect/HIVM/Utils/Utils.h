@@ -626,10 +626,6 @@ inline int64_t ceilDiv(int64_t x, int64_t y) { return (x + y - 1) / y; }
 
 bool isLastDimContiguous(Value operand);
 
-/// True when `lhs` and `rhs` have the same memref strides and offset, or the
-/// same ranked-tensor encoding. Mismatched layouts are not safe to inplace.
-bool haveSameInplaceLayout(Value lhs, Value rhs);
-
 /// Check if the operation is hivm::PointerCastOp with GM space
 /// Used to check if it is lowered from triton::IntToPtrOp
 bool isGMPointerCastOp(Operation *op);
