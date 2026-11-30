@@ -93,45 +93,6 @@ declare_mlir_python_extension(BiShengIRPythonExtensions.Main
     LLVMSupport
   EMBED_CAPI_LINK_LIBS
     BiShengIRCAPIRegisterEverything
-    BiShengIRCAPIHIVM
-    BiShengIRCAPIHFusion
-    BiShengIRCAPIAnnotation
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.HIVMDialectPasses
-  MODULE_NAME _bishengirHIVMPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.hivm
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    HIVMPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIHIVM
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.HFusionDialectPasses
-  MODULE_NAME _bishengirHFusionPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.hfusion
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    HFusionPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIHFusion
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.AnnotationDialectPasses
-  MODULE_NAME _bishengirAnnotationPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.annotation
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    AnnotationPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIAnnotation
 )
 
 ################################################################################
