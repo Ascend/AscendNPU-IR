@@ -2142,6 +2142,10 @@ def VerifyCapability : HIVMPass<"hivm-verify-capability"> {
 
     Every generated capability binding with Verify=1 is checked. The pass
     builds the request from that binding and queries that binding's profile.
+    It then calls `verifyCapability` on that operation. Every HIVM op has
+    this method, and the default returns true. An op replaces the default
+    by declaring `bool verifyCapability()`. A false result is reported with
+    the same strict or report behavior as a profile miss.
     A binding that shares an operation with another key, such as batched
     ND2NZ, sets Verify=0 so the operation is not checked twice. A new
     catalogue namespace is one call in the pass. A new op inside an existing
