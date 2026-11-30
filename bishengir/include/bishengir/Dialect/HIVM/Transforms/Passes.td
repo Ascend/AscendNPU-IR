@@ -45,6 +45,35 @@ def OptimizeRowLoads : HIVMPass<"hivm-optimize-row-loads", "func::FuncOp",
                            "scf::SCFDialect", "tensor::TensorDialect"];
 }
 
+def HIVMLoopInvariantCodeMotion
+    : HIVMPass<"hivm-loop-invariant-code-motion", "func::FuncOp"> {
+  let summary = "MLIR's LICM, holding inplace_outs producers in their loop";
+  let description = [{
+    This pass uses MLIR's `loop-invariant-code-motion` pass as its base.
+
+    Admission is upstream's rule verbatim -- an operation is hoisted when
+    `isMemoryEffectFree(op)` and `isSpeculatable(op)` both hold -- with one
+    extra rejection: an operation whose result is consumed inside the loop as
+    an `inplace_outs` operand stays in the loop.
+
+    The restriction is needed because upstream decides hoistability from the
+    candidate operation alone and never consults its users. A `hivm.hir.custom`
+    declaring `inplace_outs` writes the storage behind its bound input operand,
+    so it reports a Write and is never hoisted itself; but nothing in its
+    effects says anything about whatever produced that operand's value, so the
+    producer is still hoisted. One buffer would then serve every iteration and
+    iteration N+1 would overwrite the result iteration N still owns, producing a
+    wrong numeric result with no diagnostic.
+
+    Because the pass only ever rejects candidates, it is a strict subset of
+    `loop-invariant-code-motion`: it hoists strictly fewer operations, never
+    more. Anything it hoists was already hoisted upstream, so no extra masking
+    or guard is required when the loop body does not execute.
+  }];
+  let constructor = "mlir::hivm::createLoopInvariantCodeMotionPass()";
+  let dependentDialects = ["hivm::HIVMDialect"];
+}
+
 def InferFuncCoreType : HIVMPass<"hivm-infer-func-core-type", "ModuleOp"> {
   let summary = "Infer the core type of each function";
   let constructor = "mlir::hivm::createInferFuncCoreTypePass()";
