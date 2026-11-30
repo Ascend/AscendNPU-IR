@@ -540,6 +540,7 @@ void buildOptimizeHIVMPipeline(OpPassManager &pm,
   pm.nest<func::FuncOp>().addPass(createInsertInitAndFinishForDebugPass());
   pm.addPass(createMarkDisableLoadPass());
   syncBlockLockPipeline(pm, SyncBlockLockPipelinePhase::Finalize);
+  pm.addPass(createVerifyCapabilityPass());
   ConvertHIVMToStandardOptions hivmToStdOptions;
   hivmToStdOptions.isOpsAligned = options.enableHIVMAutoStorageAlign;
   hivmToStdOptions.markLibCallNoInline = options.enableLibCallNoInline;

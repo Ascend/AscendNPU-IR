@@ -2137,14 +2137,13 @@ def CacheModuleTarget : HIVMPass<"hivm-cache-module-target"> {
   let dependentDialects = ["hacc::HACCDialect"];
 }
 
-// Explicit capability check. Do not add this to a default pipeline.
+// Capability check, scheduled immediately before convert-hivm-to-std.
 // The pass walks every CapabilityBinding whose Verify bit is true. A new
 // bound op is checked without a hand-written checker.
 def VerifyCapability : HIVMPass<"hivm-verify-capability"> {
   let summary = "Check HIVM ops against the selected target capability";
   let description = [{
-    Explicitly invoked capability check. It is not part of the default
-    pipeline. The pass does not replace a target-independent op verifier.
+    This is a target dependent verifier.
 
     Every generated capability binding with Verify=1 is checked. The pass
     builds the request from that binding and queries that binding's profile.

@@ -363,7 +363,7 @@ static bool tryInsertFractalOutputFixpipe(PatternRewriter &rewriter,
       elemType, AddressSpace::L0C, elemType, AddressSpace::L1,
       FixpipeDMAMode::NZ2NZ, FixpipePreQuantMode::NO_QUANT,
       FixpipePreReluMode::NO_RELU, /*channelSplit=*/false,
-      /*quantScalePresent=*/false);
+      /*quantScalePresent=*/false, FixpipeDualDstMode::NO_DUAL);
   std::optional<bishengir::npu::NPUArchitectureKind> architecture =
       lookupModuleArchitecture(insertAfterOp);
   if (!architecture)

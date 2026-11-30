@@ -18,6 +18,7 @@ include "bishengir/Target/NPU/DMA/Fixpipe/FixpipeCapabilityProfile.td"
 // CHECK: `pre_relu`
 // CHECK: `channel_split`
 // CHECK: `quant_scale_present`
+// CHECK: `dual_dst_mode`
 // CHECK: Layout and shape are outside
 
 // C220 has separate NZ2ND and NZ2NZ (printed as normal) rows, and no NZ2DN.
