@@ -31,6 +31,7 @@
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
@@ -59,8 +60,12 @@ FailureOr<bool> isCoreTypeOp(Operation *op, enum TCoreType coreType) {
 }
 
 // mark the operands if the defining op is of given core type
-void annotateOpOperand(OpBuilder builder, Operation *op,
-                       enum TCoreType coreType) {
+void annotateOpOperandImpl(OpBuilder builder, Operation *op,
+                           enum TCoreType coreType,
+                           llvm::DenseSet<Operation *> &visited) {
+  if (!visited.insert(op).second)
+    return;
+
   size_t numInputOperands;
 
   if (auto dpsOp = dyn_cast<DestinationStyleOpInterface>(op))
@@ -68,7 +73,8 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
   else
     numInputOperands = op->getNumOperands();
 
-  auto propagateAnnotation = [&coreType, &builder](Value val) -> void {
+  auto propagateAnnotation = [&coreType, &builder,
+                              &visited](Value val) -> void {
     Operation *definingOp = val.getDefiningOp();
     if (!definingOp)
       return;
@@ -79,7 +85,7 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
       builder.setInsertionPointAfter(definingOp);
       builder.create<annotation::MarkOp>(definingOp->getLoc(), val);
     } else if (opCoreType.value() == TCoreType::CUBE_OR_VECTOR) {
-      annotateOpOperand(builder, definingOp, coreType);
+      annotateOpOperandImpl(builder, definingOp, coreType, visited);
     }
   };
 
@@ -104,6 +110,12 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
         propagateAnnotation(val);
     }
   }
+}
+
+void annotateOpOperand(OpBuilder builder, Operation *op,
+                       enum TCoreType coreType) {
+  llvm::DenseSet<Operation *> visited;
+  annotateOpOperandImpl(builder, op, coreType, visited);
 }
 
 static bool isDefinedOutside(Value value, Region &region) {
