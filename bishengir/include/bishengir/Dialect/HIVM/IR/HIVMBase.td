@@ -67,7 +67,8 @@ class ShapedTypeOf<list<Type> allowedTypes, list<Pred> preds = [],
 //===----------------------------------------------------------------------===//
 
 class HIVM_Op<string mnemonic, list<Trait> traits = []>
-    : Op<HIVM_Dialect, !strconcat("hir.", mnemonic), traits> {
+    : Op<HIVM_Dialect, !strconcat("hir.", mnemonic),
+         !listconcat([VerifyCapabilityOpInterface], traits)> {
   // C++ function that returns the op name.
   code opNameDeclaration = [{
     static StringRef getOpName() { return "}] # mnemonic # [{"; }
