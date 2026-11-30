@@ -188,32 +188,11 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
   if (!options.registerBased)
     return;
 
-  auto isSelectMask = [](Value v) -> bool {
-    for (Operation *user : v.getUsers()) {
-      if (isa<hfusion::SelectOp>(user) && user->getNumOperands() > 0 &&
-          user->getOperand(0) == v)
-        return true;
-    }
-    return false;
-  };
-
-  auto crossesBoundary = [](Value v) -> bool {
-    if (isa<BlockArgument>(v))
-      return isa<func::FuncOp>(
-          cast<BlockArgument>(v).getOwner()->getParentOp());
-    Operation *def = v.getDefiningOp();
-    return def && isa<func::CallOp>(def);
-  };
-
   for (const auto &valAndIdx : valueToDimIndicesIndex_) {
     Value val = valAndIdx.first;
     auto shapedTy = dyn_cast<ShapedType>(val.getType());
     if (!shapedTy || !shapedTy.hasRank() ||
         !shapedTy.getElementType().isInteger(1))
-      continue;
-    if (!isSelectMask(val))
-      continue;
-    if (!crossesBoundary(val))
       continue;
 
     const auto args = getValueDimIndices(val);

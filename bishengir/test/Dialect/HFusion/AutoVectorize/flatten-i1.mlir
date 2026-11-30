@@ -40,7 +40,21 @@ func.func private @where_mask_no_collapse(
 // CHECK-LABEL: func.func private @where_mask_byte_collapse(
 // CHECK: tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<8x8xi1> into tensor<64xi1>
 // CHECK: hfusion.select ins({{.*}} : tensor<64xi1>, f16, f16)
-func.func private @where_mask_byte_collapse(
+func.func private @where_mask_byte_collapse(%mask: tensor<8x8xi1>, %a: f16, %b: f16, %dst: tensor<8x8xf16>) -> tensor<8x8xf16> {
+  %result = hfusion.select ins(%mask, %a, %b : tensor<8x8xi1>, f16, f16) outs(%dst : tensor<8x8xf16>) -> tensor<8x8xf16>
+  return %result : tensor<8x8xf16>
+}
+
+// CHECK-LABEL: func.func private @returned_subbyte_mask(
+// CHECK: hfusion.compare {{.*}} -> tensor<14x9x9xi1>
+func.func private @returned_subbyte_mask(%data: tensor<14x9x9xi32>, %zero: i32, %dst: tensor<14x9x9xi1>) -> tensor<14x9x9xi1> {
+  %mask = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%data, %zero : tensor<14x9x9xi32>, i32) outs(%dst : tensor<14x9x9xi1>) -> tensor<14x9x9xi1>
+  return %mask : tensor<14x9x9xi1>
+}
+
+// CHECK-LABEL: func.func private @where_mask_connected_to_subbyte(
+// CHECK: hfusion.select ins({{.*}} : tensor<8x8xi1>, f16, f16)
+func.func private @where_mask_connected_to_subbyte(
     %mask: tensor<8x8xi1>, %f0: tensor<8x8xf16>,
     %f1: tensor<8x8x2xf16>, %m1: tensor<8x8x2xi1>,
     %c2: tensor<2xi1>, %f2: tensor<2xf16>,

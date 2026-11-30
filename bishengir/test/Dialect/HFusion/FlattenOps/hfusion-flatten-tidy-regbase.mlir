@@ -34,7 +34,7 @@ func.func @memref_load_store(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type
 // -----
 
 // CHECK-LABEL: test_arange_0
-// CHECK: hfusion.arange offset{{.*}} strides{{.*}} outs({{.*}} : tensor<150xi32>) -> tensor<150xi32>
+// CHECK: hfusion.arange offset{{.*}} strides{{.*}} outs({{.*}} : tensor<1x150xi32>) -> tensor<1x150xi32>
 func.func @test_arange_0(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sync_block_lock>}, %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}, %arg2: memref<?xi64> {tt.tensor_kind = 0 : i32}, %arg3: memref<?xi64> {tt.tensor_kind = 1 : i32}, %arg4: i32, %arg5: i32, %arg6: i32, %arg7: i32, %arg8: i32, %arg9: i32, %arg10: i32, %arg11: i32) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -1308,13 +1308,10 @@ func.func @indirect_store(%arg0: memref<?xi32>){
 // -----
 
 // CHECK-LABEL: test_gather_load_multi_dim_flatten
-// CHECK-DAG: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi64> into tensor<8xi64>
-// CHECK-DAG: %[[MASK:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi1> into tensor<8xi1>
 // CHECK-DAG: %[[INIT:.*]] = tensor.empty() : tensor<2x4xf32>
-// CHECK-DAG: %[[INIT_FLAT:.*]] = tensor.collapse_shape %[[INIT]] {{\[\[}}0, 1]] : tensor<2x4xf32> into tensor<8xf32>
-// CHECK-DAG: %[[OTHER:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xf32> into tensor<8xf32>
-// CHECK: %[[OUT:.*]] = hfusion.gather_load ins(%{{.*}} : memref<?xf32>, %[[IDX]] : tensor<8xi64>, %{{.*}} : i64, %[[MASK]] : tensor<8xi1>, %[[OTHER]] : tensor<8xf32>) outs(%[[INIT_FLAT]] : tensor<8xf32>) -> tensor<8xf32>
-// CHECK: tensor.expand_shape %[[OUT]] {{\[\[}}0, 1]] output_shape {{\[}}2, 4] : tensor<8xf32> into tensor<2x4xf32>
+// CHECK-DAG: %[[OTHER:.*]] = tensor.splat %{{.*}} : tensor<2x4xf32>
+// CHECK: %[[OUT:.*]] = hfusion.gather_load ins(%{{.*}} : memref<?xf32>, %{{.*}} : tensor<2x4xi64>, %{{.*}} : i64, %{{.*}} : tensor<2x4xi1>, %[[OTHER]] : tensor<2x4xf32>) outs(%[[INIT]] : tensor<2x4xf32>) -> tensor<2x4xf32>
+// CHECK: return %[[OUT]] : tensor<2x4xf32>
 func.func @test_gather_load_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor<2x4xi64>, %mask: tensor<2x4xi1>) -> tensor<2x4xf32> {
   %c1 = arith.constant 1 : i64
   %cst = arith.constant 0.000000e+00 : f32
@@ -1328,10 +1325,7 @@ func.func @test_gather_load_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor
 
 // CHECK-LABEL: test_scatter_store_multi_dim_flatten
 // CHECK-DAG: %[[BASE:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x8xf32> into tensor<16xf32>
-// CHECK-DAG: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi64> into tensor<8xi64>
-// CHECK-DAG: %[[DATA:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xf32> into tensor<8xf32>
-// CHECK-DAG: %[[MASK:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi1> into tensor<8xi1>
-// CHECK: %[[OUT:.*]] = hfusion.scatter_store ins(%[[IDX]] : tensor<8xi64>, %[[DATA]] : tensor<8xf32>, %{{.*}} : i64, %[[MASK]] : tensor<8xi1>) outs(%[[BASE]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[OUT:.*]] = hfusion.scatter_store ins(%{{.*}} : tensor<2x4xi64>, %{{.*}} : tensor<2x4xf32>, %{{.*}} : i64, %{{.*}} : tensor<2x4xi1>) outs(%[[BASE]] : tensor<16xf32>) -> tensor<16xf32>
 // CHECK: tensor.expand_shape %[[OUT]] {{\[\[}}0, 1]] output_shape {{\[}}2, 8] : tensor<16xf32> into tensor<2x8xf32>
 func.func @test_scatter_store_multi_dim_flatten(%base: tensor<2x8xf32>, %idx: tensor<2x4xi64>, %data: tensor<2x4xf32>, %mask: tensor<2x4xi1>) -> tensor<2x8xf32> {
   %c1 = arith.constant 1 : i64
@@ -1342,11 +1336,8 @@ func.func @test_scatter_store_multi_dim_flatten(%base: tensor<2x8xf32>, %idx: te
 // -----
 
 // CHECK-LABEL: test_scatter_store_separate_access_and_dst_domains
-// CHECK-DAG: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1, 2]] : tensor<2x4x5xi64> into tensor<40xi64>
-// CHECK-DAG: %[[DATA:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1, 2]] : tensor<2x4x5xf32> into tensor<40xf32>
-// CHECK-DAG: %[[MASK:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1, 2]] : tensor<2x4x5xi1> into tensor<40xi1>
 // CHECK-DAG: %[[BASE:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0], {{\[}}1, 2]] : tensor<4x12x10xf32> into tensor<4x120xf32>
-// CHECK: %[[OUT:.*]] = hfusion.scatter_store ins(%[[IDX]] : tensor<40xi64>, %[[DATA]] : tensor<40xf32>, %{{.*}} : i64, %[[MASK]] : tensor<40xi1>) outs(%[[BASE]] : tensor<4x120xf32>) -> tensor<4x120xf32>
+// CHECK: %[[OUT:.*]] = hfusion.scatter_store ins(%{{.*}} : tensor<2x4x5xi64>, %{{.*}} : tensor<2x4x5xf32>, %{{.*}} : i64, %{{.*}} : tensor<2x4x5xi1>) outs(%[[BASE]] : tensor<4x120xf32>) -> tensor<4x120xf32>
 // CHECK: %[[SLICE:.*]] = tensor.extract_slice %[[OUT]][0, 0] [2, 60] [2, 2] : tensor<4x120xf32> to tensor<2x60xf32>
 // CHECK: tensor.expand_shape %[[SLICE]] {{\[\[}}0], {{\[}}1, 2]] output_shape {{\[}}2, 12, 5] : tensor<2x60xf32> into tensor<2x12x5xf32>
 func.func @test_scatter_store_separate_access_and_dst_domains(%base: tensor<4x12x10xf32>, %idx: tensor<2x4x5xi64>, %data: tensor<2x4x5xf32>, %mask: tensor<2x4x5xi1>) -> tensor<2x12x5xf32> {
