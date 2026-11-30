@@ -213,6 +213,9 @@ struct StorageEntry {
   /// Conflict-memo id, assigned at construction from the owning MemPlan's
   /// id counter; unique per MemPlan instance, never reused.
   const EntryMemoId memoId;
+
+  /// The buffer's own life, if this entry still stores it as an endpoint.
+  std::optional<BufferLifeView> GetBufferLifeByValue(Value v) const;
 };
 
 struct MemoryBound {
@@ -970,12 +973,12 @@ private:
   };
 
   /// Check and commit one candidate section; callers control traversal.
-  SpecAllocStep TrySpecAllocSection(MemBoundList &outline, PlanRecHis &his,
-                                    StorageEntry *e, const SpecInfo &si,
-                                    int localLevel,
-                                    MemBoundListConstIter &start,
-                                    MemBoundListConstIter end, uint64_t size,
-                                    std::optional<uint64_t> candidate);
+  SpecAllocStep
+  TrySpecAllocSection(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
+                      const SpecInfo &si, int localLevel,
+                      MemBoundListConstIter &start, MemBoundListConstIter end,
+                      uint64_t size, std::optional<uint64_t> candidate,
+                      SmallVector<ValuePair> &stallPipelineInplacePairs);
 
 protected:
   using BankOffsetLookup =
@@ -1041,13 +1044,16 @@ private:
                                 const SpecInfo &si) const;
 
   /// spec_level == SPEC_LEVEL_0, life time reuse.
-  /// A `WaiveAtSameBase` result is a conflict unless, for every buffer at the
-  /// point, the first and other slots that intersect this bound share one
-  /// offset and the window starts there. That check stays at the call site so
-  /// the memo key can remain the (entry, bound) pair.
-  Stage0Conflict
+  inline bool
   VerifyConflictStage0(StorageEntry *e,
-                       const std::shared_ptr<MemoryBound> &last) const;
+                       const std::shared_ptr<MemoryBound> &last,
+                       SmallVector<ValuePair> &stallPipelineInplacePairs);
+
+  /// Check if any pair formed by inplaceBuffers from buffer and conflictBuffer
+  /// matches a pair in inplacableBufferPairs.
+  bool
+  IsInplacableBufferPairMatched(Value buffer, Value conflictBuffer,
+                                SmallVector<ValuePair> &matchedPairs) const;
 
   /// Update the outline information and record history
   void UpdateOutline(MemBoundList &outline, PlanRecHis &his, StorageEntry *e,
@@ -1097,23 +1103,13 @@ private:
   /// Update extra addresses offset caused by multi buffer reuse.
   void UpdateMultiBufferReuseExtraOffset();
 
-  /// Init inplace reachable map.
-  void InitReachableMap(const SmallVector<ValuePair> &inplaceList);
-
   /// generate inplace list by some rules
   SmallVector<ValuePair> GenerateInplaceList();
 
-  /// True when `op` can inplace `gen` onto `kill`.
-  /// A buffer marked ignoreInplace has an incomplete lifetime and is never
-  /// reusable. A VF call is decided by vfInplaceReuseInfo. An HIVM op is
-  /// decided by IsReuseHIVMOp. Any other op is not.
-  bool IsInplaceReusableOp(Operation *op, Value gen, Value kill) const;
-
-  /// True when `lifeA` and `lifeB` meet at `time` as a gen and a kill, and
-  /// IsInplaceReusableOp accepts that pair on the op at `time`.
-  /// Alloc time is the gen and free time is the kill.
-  bool IsGenKillPointReuse(BufferLifeView lifeA, BufferLifeView lifeB,
-                           int64_t time) const;
+  /// Check if src or its paired buffer in inplaceList has multi-buffer
+  /// attribute (multi-buffer num > 1).
+  bool IsInplaceMultiBuffer(Value src,
+                            const SmallVector<ValuePair> &inplaceList) const;
 
   /// Check if src can be reachable under DstOpType OP.
   template <typename DstOpType>
@@ -1124,15 +1120,24 @@ private:
   template <typename DstOpType>
   bool HasUser(Value src, const SmallVector<ValuePair> &inplaceList) const;
 
-  /// True when eager inplace of `gen` onto `kill` stalls the mte2/mte3 pipes.
-  /// A multi-buffer store/load pair stalls for any `op`. A VF call also stalls
-  /// inside a loop when `gen` reaches the store pipe and `kill` reaches the
-  /// load pipe. `disableVFReachableCheck` makes this return false.
-  bool IsInplaceStallPipeline(Operation *op, Value gen, Value kill);
+  /// Check if gen is store and kill is (or reuse) load when multi-buffer
+  /// scenario, then it can cause mte2/mte3 pipeline stalls, which can not be
+  /// reused.
+  bool InplaceStallPipeline(Value gen, Value kill,
+                            const SmallVector<ValuePair> &inplaceList);
 
   /// the hivmop that can reuse dst address and src address in limited situation
   bool IsReuseHIVMOp(Operation *op, const Value &genBuffer,
                      const Value &killBuffer) const;
+
+  /// Returns true if reusing root alloc `kill` for root alloc `gen` would stall
+  /// the mte2/mte3 pipeline, so the reuse must be rejected.
+  bool IsReuseVFStallPipeline(Value gen, Value kill);
+
+  /// Returns true if the vf call `op` allows its dst `genBuffer` to reuse its
+  /// src `killBuffer` in place: no aliased-argument risk and the vf inplace
+  /// reuse analysis permits it.
+  bool IsReuseVFCall(Operation *op, Value genBuffer, Value killBuffer);
 
   /// Determines whether the value `src` is reachable to an operand of an
   /// operation with pipe type `Pipe`.
@@ -1264,6 +1269,10 @@ private:
   /// map from operation to its gen and kill buffer.
   DenseMap<OpInfo *, GenKillEntry> genKillMap;
 
+  /// Record pairs of buffers that can be inplaced but not be inplaced due to
+  /// pipeline stalls at earlier phase.
+  SmallVector<ValuePair> inplacableBufferPairs;
+
   /// record all storage entry to be plan address.
   SmallVector<std::unique_ptr<StorageEntry>> StorageEntryVec;
 
@@ -1333,11 +1342,8 @@ private:
 
   /// Entry-scoped memo of VerifyConflictStage0 per (entry, bound) pair,
   /// keyed by memo ids. Bounds are immutable after creation and MemPlan is
-  /// rebuilt per planning attempt, so the life verdict is stable. Whether a
-  /// `WaiveAtSameBase` verdict is actually reused depends on the window start
-  /// and is not stored here.
-  DenseMap<std::pair<EntryMemoId, BoundMemoId>, Stage0Conflict>
-      stage0ConflictMemo;
+  /// rebuilt per planning attempt, so verdicts are stable.
+  DenseMap<std::pair<EntryMemoId, BoundMemoId>, bool> stage0ConflictMemo;
 
   /// First buffer storage entry corresponding to reused additional otherbuffer
   /// entries. When a single-buffer entry is expanded to use
