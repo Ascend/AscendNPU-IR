@@ -22,6 +22,7 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/Fixpipe/FixpipeCapabilityBinding.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/FixpipeCapabilityQuery.h"
 #include "bishengir/Dialect/HIVM/Transforms/FixpipeUtils.h"
@@ -450,6 +451,49 @@ bool moveFixpipeOutOfScfFor(PatternRewriter &rewriter, Location loc,
                                 newFixpipeOp.getResultTensor(), newFixpipeOp);
   LDBG("moveFixpipeOutOfScfFor");
   return true;
+}
+
+void inlineFixpipeWithCopy(PatternRewriter &rewriter, Location loc,
+                           hivm::FixpipeOp op, hivm::CopyOp copyOp) {
+  // Memref space lives on the type. tensor.empty carries it as an attribute.
+  Operation *copyOpDstOp = copyOp.getDst().getDefiningOp();
+  std::optional<AddressSpace> dstSpace =
+      getOptionalHIVMAddressSpace(copyOp.getDst().getType());
+  if (!dstSpace && copyOpDstOp)
+    dstSpace = getOptionalHIVMAddressSpace(copyOpDstOp);
+  if (!dstSpace)
+    return;
+
+  // Keep the fixpipe's element types, dma mode, and quant. Ask only whether
+  // the copy's destination address space is a native fixpipe target.
+  using bishengir::npu::FixpipeCapabilityRequestBuilder;
+  std::optional<FixpipeCapabilityRequestBuilder> builder =
+      FixpipeCapabilityRequestBuilder::from(op);
+  if (!builder)
+    return;
+  builder->srcAddressSpace(AddressSpace::L0C);
+  builder->dstAddressSpace(*dstSpace);
+  if (auto shaped = dyn_cast<ShapedType>(copyOp.getDst().getType()))
+    builder->dstElementType(shaped.getElementType());
+
+  std::optional<bishengir::npu::NPUArchitectureKind> architecture =
+      lookupModuleArchitecture(copyOp);
+  if (!architecture)
+    return;
+  auto storage = builder->build();
+  if (bishengir::npu::queryNativeSupport(*architecture, storage.getRequest()) !=
+      bishengir::npu::NativeSupport::Native)
+    return;
+  auto newFixpipeOp = op;
+  if (*dstSpace == AddressSpace::L1 &&
+      op.getDmaMode() == FixpipeDMAMode::NZ2ND) {
+    newFixpipeOp = convertNz2NdFixpipeToNz2Nz(rewriter, op);
+  }
+  rewriter.moveOpBefore(newFixpipeOp, copyOp);
+  rewriter.replaceAllUsesWith(copyOp.getResultTensor(),
+                              newFixpipeOp.getResultTensor());
+  rewriter.eraseOp(copyOp);
+  LDBG("InlineFixpipeWithCopy");
 }
 
 } // namespace mlir::hivm

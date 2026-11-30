@@ -328,9 +328,16 @@ createTileBatchMMIntoLoopPass(const TileBatchMMIntoLoopOptions &options = {});
 // Create a pass to lift zero rank
 std::unique_ptr<Pass> createLiftZeroRankPass();
 
+// Give each use of a scalar-zero vbrc its own vbrc.
+std::unique_ptr<Pass> createCloneZeroVbrcPass();
+
 // Create a pass to insert load/store op for mix cv function.
 std::unique_ptr<Pass> createInsertLoadStoreForMixCVPass(
     const InsertLoadStoreForMixCVOptions &options = {});
+
+// CSE tensor fixpipe/copy ops that share a source and a tensor.empty
+// destination, and fold UB-to-UB tensor copies.
+std::unique_ptr<Pass> createOptimizeTensorDMAPass();
 
 // Aiv substitute for hivm-insert-load-store-for-mix-cv. The mix path
 // inserts cube/vector boundary copies. Pure AIV still needs the VECTOR

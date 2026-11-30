@@ -37,6 +37,8 @@ void inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
                             Value newFixpipeSrcTensor);
 void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
                            FixpipeOp op, VReluOp reluOp);
+void inlineFixpipeWithCopy(PatternRewriter &rewriter, Location loc,
+                           FixpipeOp op, CopyOp copyOp);
 void inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
                             FixpipeOp op, StoreOp storeOp,
                             Value fixpipeSrcTensor);

@@ -4,14 +4,10 @@
 
 // CHECK-LABEL: @scope_to_mmadL1
 // CHECK: %[[SCOPE:.+]] = scope.scope
-// Operand 0 (A) goes through expand -> vtranspose -> expand -> cbuf copy:
-// CHECK: %[[EX1:.+]] = tensor.expand_shape %[[SCOPE]]
-// CHECK: %[[VT:.+]] = hivm.hir.vtranspose ins(%[[EX1]]
-// CHECK-SAME: permutation = [1, 0, 2]
-// CHECK: %[[EX2:.+]] = tensor.expand_shape %[[VT]]
-// CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<2x1x16x8xf32>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EX2]] : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>) {"hivm.inserted-copy"} -> tensor<2x1x16x8xf32>
-// CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[COPY]]
+// The scope result is consumed directly; no UB-to-L1 layout conversion.
+// CHECK-NOT: tensor.expand_shape
+// CHECK-NOT: hivm.hir.vtranspose
+// CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[SCOPE]]
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
   func.func @scope_to_mmadL1(%arg0: tensor<16x16xf32>)
       -> tensor<16x16xf32>

@@ -799,3 +799,118 @@ func.func @propagate_up_from_while_result_keeps_attrs(
 
   return %raw_user, %w_up : tensor<16x16xf16>, tensor<1x1x16x16xf16>
 }
+
+// -----
+
+// NZ2NZ fixpipe already stores fractal data into the rank-2 L1 buffer.
+// The ND->Fractal convert after to_tensor only materializes the rank-4 type,
+// so it passes through to_tensor and the buffer is retyped.
+// CHECK-LABEL: func.func @propagate_convert_layout_through_to_tensor
+// CHECK-SAME: %[[SRC:.*]]: tensor<4x4x16x16xf32>
+// CHECK-NOT: hivm.hir.convert_layout
+// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<4x4x16x16xf16, #hivm.address_space<cbuf>>
+// CHECK: %[[TENSOR:.*]] = bufferization.to_tensor %[[ALLOC]] restrict writable
+// CHECK: hivm.hir.fixpipe {{.*}}pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>{{.*}}ins(%[[SRC]] : tensor<4x4x16x16xf32>) outs(%[[ALLOC]] : memref<4x4x16x16xf16, #hivm.address_space<cbuf>>)
+// CHECK: return %[[TENSOR]] : tensor<4x4x16x16xf16>
+func.func @propagate_convert_layout_through_to_tensor(
+    %src: tensor<4x4x16x16xf32>) -> tensor<4x4x16x16xf16> {
+  %alloc = memref.alloc() : memref<64x64xf16, #hivm.address_space<cbuf>>
+  %nd = bufferization.to_tensor %alloc restrict writable
+      : memref<64x64xf16, #hivm.address_space<cbuf>>
+  %fractal = hivm.hir.convert_layout %nd output_shape [4, 4, 16, 16]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<64x64xf16>) -> tensor<4x4x16x16xf16>
+  hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>}
+      ins(%src : tensor<4x4x16x16xf32>)
+      outs(%alloc : memref<64x64xf16, #hivm.address_space<cbuf>>)
+  return %fractal : tensor<4x4x16x16xf16>
+}
+
+// -----
+
+// nz2nd really materializes ND. Do not retype that buffer as fractal.
+// CHECK-LABEL: func.func @no_propagate_nz2nd_through_to_tensor
+// CHECK: hivm.hir.convert_layout
+// CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>
+func.func @no_propagate_nz2nd_through_to_tensor(
+    %src: tensor<4x4x16x16xf32>) -> tensor<4x4x16x16xf16> {
+  %alloc = memref.alloc() : memref<64x64xf16, #hivm.address_space<cbuf>>
+  %nd = bufferization.to_tensor %alloc restrict writable
+      : memref<64x64xf16, #hivm.address_space<cbuf>>
+  %fractal = hivm.hir.convert_layout %nd output_shape [4, 4, 16, 16]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<64x64xf16>) -> tensor<4x4x16x16xf16>
+  hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>,
+                    pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>}
+      ins(%src : tensor<4x4x16x16xf32>)
+      outs(%alloc : memref<64x64xf16, #hivm.address_space<cbuf>>)
+  return %fractal : tensor<4x4x16x16xf16>
+}
+
+// -----
+
+// Two mmads share one UB->CBuf copy. Move the layout conversion before that
+// copy, retarget the copy at the fractal buffer, and materialize to_tensor
+// after the copy so both mmads read the written destination.
+// CHECK-LABEL: func.func @move_shared_cbuf_convert_before_copy
+// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<16x2x16x8xf32, #hivm.address_space<cbuf>>
+// CHECK: %[[CONV:.*]] = hivm.hir.convert_layout %arg0
+// CHECK-SAME: not_to_propagate_up
+// CHECK-SAME: (tensor<32x128xf32>) -> tensor<16x2x16x8xf32>
+// CHECK: hivm.hir.copy ins(%[[CONV]] : tensor<16x2x16x8xf32>) outs(%[[ALLOC]] : memref<16x2x16x8xf32, #hivm.address_space<cbuf>>)
+// CHECK: %[[TENSOR:.*]] = bufferization.to_tensor %[[ALLOC]] restrict writable : memref<16x2x16x8xf32, #hivm.address_space<cbuf>>
+// CHECK: hivm.hir.mmadL1 {{.*}}ins(%{{.*}}, %[[TENSOR]],
+// CHECK: hivm.hir.mmadL1 {{.*}}ins(%{{.*}}, %[[TENSOR]],
+// CHECK-NOT: memref<32x128xf32, #hivm.address_space<cbuf>>
+func.func @move_shared_cbuf_convert_before_copy(
+    %src: tensor<32x128xf32>, %a: tensor<32x32xf32>,
+    %init1: tensor<32x128xf32>, %init2: tensor<32x128xf32>)
+    -> (tensor<32x128xf32>, tensor<32x128xf32>) {
+  %true = arith.constant true
+  %c32 = arith.constant 32 : index
+  %c128 = arith.constant 128 : index
+  %alloc = memref.alloc() : memref<32x128xf32, #hivm.address_space<cbuf>>
+  %tt = bufferization.to_tensor %alloc restrict writable
+      : memref<32x128xf32, #hivm.address_space<cbuf>>
+  hivm.hir.copy ins(%src : tensor<32x128xf32>)
+      outs(%alloc : memref<32x128xf32, #hivm.address_space<cbuf>>)
+  %lhs = hivm.hir.convert_layout %a output_shape [4, 2, 16, 8]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 8]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<32x32xf32>) -> tensor<4x2x16x8xf32>
+  %rhs0 = hivm.hir.convert_layout %tt output_shape [16, 2, 16, 8]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 8]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<32x128xf32>) -> tensor<16x2x16x8xf32>
+  %out0 = hivm.hir.convert_layout %init1 output_shape [8, 2, 16, 16]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<32x128xf32>) -> tensor<8x2x16x16xf32>
+  %mm0 = hivm.hir.mmadL1
+      ins(%lhs, %rhs0, %true, %c32, %c32, %c128
+          : tensor<4x2x16x8xf32>, tensor<16x2x16x8xf32>, i1, index, index, index)
+      outs(%out0 : tensor<8x2x16x16xf32>) -> tensor<8x2x16x16xf32>
+  %rhs1 = hivm.hir.convert_layout %tt output_shape [16, 2, 16, 8]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 8]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<32x128xf32>) -> tensor<16x2x16x8xf32>
+  %out1 = hivm.hir.convert_layout %init2 output_shape [8, 2, 16, 16]
+      {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,
+       srcLayout = #hivm.data_layout<ND>}
+      : (tensor<32x128xf32>) -> tensor<8x2x16x16xf32>
+  %mm1 = hivm.hir.mmadL1
+      ins(%lhs, %rhs1, %true, %c32, %c32, %c128
+          : tensor<4x2x16x8xf32>, tensor<16x2x16x8xf32>, i1, index, index, index)
+      outs(%out1 : tensor<8x2x16x16xf32>) -> tensor<8x2x16x16xf32>
+  %nd0 = hivm.hir.convert_layout %mm0 output_shape [32, 128]
+      {dstLayout = #hivm.data_layout<ND>,
+       srcLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>}
+      : (tensor<8x2x16x16xf32>) -> tensor<32x128xf32>
+  %nd1 = hivm.hir.convert_layout %mm1 output_shape [32, 128]
+      {dstLayout = #hivm.data_layout<ND>,
+       srcLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>}
+      : (tensor<8x2x16x16xf32>) -> tensor<32x128xf32>
+  return %nd0, %nd1 : tensor<32x128xf32>, tensor<32x128xf32>
+}

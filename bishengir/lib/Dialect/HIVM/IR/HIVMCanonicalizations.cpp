@@ -17,7 +17,9 @@
 
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/Capability/DMA/Fixpipe/FixpipeCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Transforms/FixpipeCapabilityQuery.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Tensor/IR/TensorImpl.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -626,14 +628,13 @@ struct RedundantVSortOp : public OpRewritePattern<VSortOp> {
       rewriter.eraseOp(sortOp);
     }
 
-
     return success();
   }
 };
 
-static LogicalResult dropLoadZeroPadding(
-    LoadOp load, PatternRewriter &rewriter,
-    MutableOperandRange (LoadOp::*getMutablePad)()) {
+static LogicalResult
+dropLoadZeroPadding(LoadOp load, PatternRewriter &rewriter,
+                    MutableOperandRange (LoadOp::*getMutablePad)()) {
   MutableOperandRange padRange = (load.*getMutablePad)();
   if (padRange.empty())
     return failure();
@@ -651,9 +652,7 @@ static LogicalResult dropLoadZeroPadding(
   if (!intAttr || !intAttr.getValue().isZero())
     return failure();
 
-  rewriter.modifyOpInPlace(load, [&]() {
-    (load.*getMutablePad)().clear();
-  });
+  rewriter.modifyOpInPlace(load, [&]() { (load.*getMutablePad)().clear(); });
   return success();
 }
 
@@ -661,7 +660,8 @@ struct DropLoadLeftPad : public OpRewritePattern<LoadOp> {
   using OpRewritePattern<LoadOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(LoadOp load,
                                 PatternRewriter &rewriter) const final {
-    return dropLoadZeroPadding(load, rewriter, &LoadOp::getLeftPaddingNumMutable);
+    return dropLoadZeroPadding(load, rewriter,
+                               &LoadOp::getLeftPaddingNumMutable);
   }
 };
 
@@ -669,7 +669,8 @@ struct DropLoadRightPad : public OpRewritePattern<LoadOp> {
   using OpRewritePattern<LoadOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(LoadOp load,
                                 PatternRewriter &rewriter) const final {
-    return dropLoadZeroPadding(load, rewriter, &LoadOp::getRightPaddingNumMutable);
+    return dropLoadZeroPadding(load, rewriter,
+                               &LoadOp::getRightPaddingNumMutable);
   }
 };
 

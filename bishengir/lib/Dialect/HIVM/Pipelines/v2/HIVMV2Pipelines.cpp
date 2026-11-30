@@ -67,6 +67,7 @@ static void buildPreVectorizationPhase(OpPassManager &pm,
   InsertLoadStoreForMixCVOptions cvOptions;
   cvOptions.enableLegacy = false;
   cvOptions.target = options.target;
+  addFuncPass(pm, createCloneZeroVbrcPass());
   addFuncPass(pm, createInsertLoadStoreForMixCVPass(cvOptions));
 
   addFuncPass(pm, createMarkTightlyCoupledBufferPass());

@@ -30,6 +30,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -47,6 +48,7 @@
 #include "mlir/Transforms/InliningUtils.h"
 
 #include <numeric>
+#include <optional>
 
 #define DEBUG_TYPE "hivm-ops"
 
@@ -184,6 +186,17 @@ std::optional<AddressSpace> mlir::hivm::getOptionalHIVMAddressSpace(Type type) {
     return std::nullopt;
 
   return scopeAttr.getAddressSpace();
+}
+
+// operation should be alloc-like.
+std::optional<AddressSpace>
+mlir::hivm::getOptionalHIVMAddressSpace(Operation *op) {
+  auto addressSpace =
+      op->getAttrOfType<AddressSpaceAttr>(AddressSpaceAttr::name);
+  if (!addressSpace)
+    return std::nullopt;
+
+  return addressSpace.getAddressSpace();
 }
 
 //===----------------------------------------------------------------------===//
