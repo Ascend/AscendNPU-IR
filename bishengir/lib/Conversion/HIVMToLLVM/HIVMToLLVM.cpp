@@ -307,7 +307,22 @@ void mlir::hivm::populateHIVMToLLVMConversionPatterns(
   mlir::ub::populateUBToLLVMConversionPatterns(converter, patterns);
   patterns.add<PointerCastOpLowering>(converter);
   patterns.add<BitcastOpLowering>(converter);
-  populateFinalizeMemRefToLLVMConversionPatterns(converter, patterns);
+  populateFinalizeMemRefToLLVMConversionPatterns(
+      converter, patterns, [](Operation *op, unsigned space) {
+        if (space != static_cast<unsigned>(hivm::AddressSpace::UB) ||
+            !hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
+          return false;
+        // Scalar AIV stores can update individual bits by a byte
+        // read/modify/write. SIMT lanes can write adjacent bits concurrently
+        // and have a separate ABI.
+        auto func = op->getParentOfType<FunctionOpInterface>();
+        if (!func || hivm::util::isSIMTVF(func))
+          return false;
+        auto cc =
+            func->getAttr(hivm_regbaseintrins::kDavinciCallingConvAttrName);
+        return !isa_and_nonnull<hivm_regbaseintrins::SIMT_EntryAttr,
+                                hivm_regbaseintrins::SIMT_CallableAttr>(cc);
+      });
 
   // Populate Func dialect conversion patterns.
   if (isRegBased)
