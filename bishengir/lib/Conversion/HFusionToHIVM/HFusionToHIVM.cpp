@@ -118,13 +118,6 @@ public:
         }
       }
 
-      if (isa<hfusion::ElemwiseBinaryOp>(op)) {
-        hfusion::BinaryFn kind = cast<hfusion::ElemwiseBinaryOp>(op).getFun();
-        if (kind == hfusion::BinaryFn::shrui) {
-          isSigned = false;
-        }
-      }
-
       if constexpr (std::is_base_of_v<
                         mlir::hivm::detail::ExtraBufferOpInterfaceTrait<opType>,
                         opType>) {
@@ -135,9 +128,6 @@ public:
         } else if constexpr (std::is_same_v<opType, VMaxOp> ||
                              std::is_same_v<opType, VMinOp>) {
           hivmOp = b.create<opType>(loc, resultTypes, inputs, inits, isSigned);
-        } else if constexpr (std::is_same_v<opType, VShROp>) {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
-                                    /*temp_buffer=*/Value(), isSigned);
         } else {
           hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
                                     /*temp_buffer=*/Value());
@@ -153,25 +143,9 @@ public:
       }
 
     } else {
-      if constexpr (std::is_same_v<opType, VShROp>) {
-        // Propagate the logical/arithmetic right-shift semantics of hfusion
-        // shrui/shrsi through VShROp::is_signed; the template name and the
-        // scalar-loop lowering are selected from this attribute.
-        bool isSigned = true;
-        if (isa<hfusion::ElemwiseBinaryOp>(op)) {
-          isSigned = cast<hfusion::ElemwiseBinaryOp>(op).getFun() !=
-                     hfusion::BinaryFn::shrui;
-        }
-        hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
-                                  /*temp_buffer=*/Value(), isSigned);
-        // HFusion shrui/shrsi do not round. Although A3 templates already
-        // disable rounding, explicitly override HIVM's default true value
-        // so the IR preserves the source operation's semantics.
-        hivmOp->setAttr("round", b.getBoolAttr(false));
-      } else if constexpr (std::is_base_of_v<
-                               mlir::hivm::detail::ExtraBufferOpInterfaceTrait<
-                                   opType>,
-                               opType>) {
+      if constexpr (std::is_base_of_v<
+                        mlir::hivm::detail::ExtraBufferOpInterfaceTrait<opType>,
+                        opType>) {
         // don't need temp buffer, but need to pass extra operand to create op
         hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
                                   /*temp_buffer=*/Value());
@@ -453,9 +427,16 @@ Operation *convertBinaryHFusionOp(ElemwiseOpConvertor &b,
     hivmOp = b.create<hivm::VShLOp>();
     break;
   case hfusion::BinaryFn::shrsi:
-  case hfusion::BinaryFn::shrui:
-    hivmOp = b.create<hivm::VShROp>();
+  case hfusion::BinaryFn::shrui: {
+    auto shift = cast<hfusion::ElemwiseBinaryOp>(b.getOp());
+    OpBuilder &builder = b.getBuilder();
+    hivmOp = builder.create<hivm::VShROp>(
+        shift.getLoc(), shift.getResultTypes(), shift.getDpsInputs(),
+        shift.getDpsInits(),
+        builder.getBoolAttr(kind == hfusion::BinaryFn::shrsi),
+        /*round=*/builder.getBoolAttr(false));
     break;
+  }
   case hfusion::BinaryFn::divfhp: {
     auto dpsOp = cast<DestinationStyleOpInterface>(b.getOp());
     hivmOp = b.getBuilder().create<hivm::VDivOp>(
