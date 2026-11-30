@@ -135,6 +135,28 @@ inline bool atomicNeedsNewLock(Operation *atomicOp) {
          !isInsideSyncBlockCriticalRegion(atomicOp);
 }
 
+/// Software atomic lowering runs on the vector core. The scope keeps the
+/// staging copies out of a mix kernel's cube clone: an unscoped local
+/// `memref.copy` is `CUBE_OR_VECTOR`, and after the split it becomes a
+/// `cbuf` to `cbuf` copy that `CopyOp::getPipe` cannot classify.
+struct VectorAtomicScope {
+  scope::ScopeOp scopeOp;
+  OpBuilder::InsertionGuard guard;
+
+  VectorAtomicScope(OpBuilder &builder, Location loc, TypeRange resultTypes)
+      : scopeOp(builder.create<scope::ScopeOp>(loc, resultTypes)),
+        guard(builder) {
+    scopeOp->setAttr(hivm::TCoreTypeAttr::name,
+                     hivm::TCoreTypeAttr::get(builder.getContext(),
+                                              hivm::TCoreType::VECTOR));
+    // Allow FlattenOps/PropagateReshape to run despite skip-scope: collapsing
+    // multi-rank shapes in this critical section reduces padded UB usage.
+    scopeOp->setAttr(hivm::AllowFlattenAttr::name, builder.getUnitAttr());
+    builder.createBlock(&scopeOp.getRegion());
+    builder.setInsertionPointToStart(scopeOp.getBody());
+  }
+};
+
 /// Static backing allocation for a GM destination that may be a dynamic
 /// subview or expand_shape.
 ///
@@ -448,59 +470,83 @@ struct NormalizeAtomicStoreElemwise : public OpRewritePattern<StoreOpTy> {
 
     Operation *syncStart = atomicSyncStart(op, gmMemref, /*hasResult=*/false);
     const bool needLock = atomicNeedsNewLock(op);
-    std::optional<SyncBlockLockGuard> lock;
-    // A returned GM snapshot must sit inside the critical section. Staging
-    // buffers stay outside unless that snapshot forces the lock to open first.
-    if (needLock && syncStart != op.getOperation()) {
+    // A returned GM snapshot must sit inside the critical section. That lock
+    // stays outside the vector scope so it also covers the snapshot.
+    const bool lockCoversSnapshot = needLock && syncStart != op.getOperation();
+    Value outerLockVar;
+    if (lockCoversSnapshot) {
       rewriter.setInsertionPoint(syncStart);
-      lock.emplace(rewriter, loc);
+      outerLockVar = hivm::createSyncBlockLockVar(rewriter, loc).getResult();
+      hivm::createSyncBlockLock(rewriter, loc, outerLockVar,
+                                hivm::SyncBlockLockOrdering::Unordered);
+      rewriter.setInsertionPointAfter(op);
+    } else {
+      rewriter.setInsertionPointAfter(op);
     }
-    rewriter.setInsertionPointAfter(op);
 
-    StaticSizedBuffer rhsBuffer(rewriter, loc, gmMemref);
-    if (!rhsBuffer.isValid())
-      return rewriter.notifyMatchFailure(
-          op, "expected dynamic GM memref to be a static subview");
-    FailureOr<TypedValue<TensorType>> maybeRhsTensor =
-        rhsBuffer.stageInput(resolvedUbInput);
-    if (failed(maybeRhsTensor))
-      return rewriter.notifyMatchFailure(op, "expected memref or tensor input");
+    scope::ScopeOp scopeOp;
+    {
+      VectorAtomicScope atomicScope(rewriter, loc, TypeRange{});
+      scopeOp = atomicScope.scopeOp;
 
-    Value rhsTensor = castAtomicOpToF32IfFp8<Traits>(
-        rewriter, loc, *maybeRhsTensor, gmMemref.getType(), /*isForward=*/true);
-    StaticSizedBuffer lhsBuffer(rewriter, loc, gmMemref);
-    if (!lhsBuffer.isValid())
-      return rewriter.notifyMatchFailure(
-          op, "expected dynamic GM memref to be a static subview");
+      StaticSizedBuffer rhsBuffer(rewriter, loc, gmMemref);
+      if (!rhsBuffer.isValid())
+        return rewriter.notifyMatchFailure(
+            op, "expected dynamic GM memref to be a static subview");
+      FailureOr<TypedValue<TensorType>> maybeRhsTensor =
+          rhsBuffer.stageInput(resolvedUbInput);
+      if (failed(maybeRhsTensor))
+        return rewriter.notifyMatchFailure(op,
+                                           "expected memref or tensor input");
 
-    auto readModifyWrite = [&]() {
-      rewriter.create<memref::CopyOp>(loc, gmMemref, lhsBuffer.dBuffer);
-      Value lhsTensor = castAtomicOpToF32IfFp8<Traits>(
-          rewriter, loc, lhsBuffer.toStaticTensor(), gmMemref.getType(),
+      Value rhsTensor = castAtomicOpToF32IfFp8<Traits>(
+          rewriter, loc, *maybeRhsTensor, gmMemref.getType(),
           /*isForward=*/true);
-      Value binOpResultBuffer = rewriter.create<tensor::EmptyOp>(
-          loc, lhsTensor.getType(), ValueRange({}));
-      FailureOr<Value> maybeResult = Traits::createStoreBinary(
-          rewriter, loc, op, lhsTensor, rhsTensor, binOpResultBuffer);
-      if (failed(maybeResult))
-        return failure();
-      Value result = castAtomicOpToF32IfFp8<Traits>(rewriter, loc, *maybeResult,
-                                                    gmMemref.getType(),
-                                                    /*isForward=*/false);
-      auto resultTensor = dyn_cast<TypedValue<TensorType>>(result);
-      if (!resultTensor)
-        return rewriter.notifyMatchFailure(op, "expected tensor result");
-      lhsBuffer.storeBack(resultTensor);
-      return success();
-    };
+      StaticSizedBuffer lhsBuffer(rewriter, loc, gmMemref);
+      if (!lhsBuffer.isValid())
+        return rewriter.notifyMatchFailure(
+            op, "expected dynamic GM memref to be a static subview");
 
-    if (needLock && !lock) {
-      lock.emplace(rewriter, loc);
+      auto readModifyWrite = [&]() {
+        rewriter.create<memref::CopyOp>(loc, gmMemref, lhsBuffer.dBuffer);
+        Value lhsTensor = castAtomicOpToF32IfFp8<Traits>(
+            rewriter, loc, lhsBuffer.toStaticTensor(), gmMemref.getType(),
+            /*isForward=*/true);
+        Value binOpResultBuffer = rewriter.create<tensor::EmptyOp>(
+            loc, lhsTensor.getType(), ValueRange({}));
+        FailureOr<Value> maybeResult = Traits::createStoreBinary(
+            rewriter, loc, op, lhsTensor, rhsTensor, binOpResultBuffer);
+        if (failed(maybeResult))
+          return failure();
+        Value result = castAtomicOpToF32IfFp8<Traits>(
+            rewriter, loc, *maybeResult, gmMemref.getType(),
+            /*isForward=*/false);
+        auto resultTensor = dyn_cast<TypedValue<TensorType>>(result);
+        if (!resultTensor)
+          return rewriter.notifyMatchFailure(op, "expected tensor result");
+        lhsBuffer.storeBack(resultTensor);
+        return success();
+      };
+
+      {
+        // An existing critical section, or a lock opened around a preceding
+        // snapshot, already covers this update.
+        std::optional<SyncBlockLockGuard> lock;
+        if (needLock && !lockCoversSnapshot)
+          lock.emplace(rewriter, loc);
+        if (failed(readModifyWrite()))
+          return failure();
+      }
+      rewriter.create<scope::ReturnOp>(loc);
     }
-    if (failed(readModifyWrite()))
-      return failure();
+
     rewriter.eraseOp(op);
     eraseToMemrefIfUnused(ubInput, rewriter);
+    if (lockCoversSnapshot) {
+      rewriter.setInsertionPointAfter(scopeOp);
+      hivm::createSyncBlockUnlock(rewriter, loc, outerLockVar,
+                                  hivm::SyncBlockLockOrdering::Unordered);
+    }
     return success();
   }
 };
@@ -532,83 +578,110 @@ struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
     const bool hasReturn = !op->getResults().empty();
     Operation *syncStart = atomicSyncStart(op, gmMemref, hasReturn);
     const bool needLock = atomicNeedsNewLock(op);
-    std::optional<SyncBlockLockGuard> lock;
-    if (needLock && syncStart != op.getOperation()) {
+    const bool lockCoversSnapshot = needLock && syncStart != op.getOperation();
+    Value outerLockVar;
+    if (lockCoversSnapshot) {
       rewriter.setInsertionPoint(syncStart);
-      lock.emplace(rewriter, loc);
+      outerLockVar = hivm::createSyncBlockLockVar(rewriter, loc).getResult();
+      hivm::createSyncBlockLock(rewriter, loc, outerLockVar,
+                                hivm::SyncBlockLockOrdering::Unordered);
+      rewriter.setInsertionPointAfter(op);
+    } else {
+      rewriter.setInsertionPointAfter(op);
     }
-    rewriter.setInsertionPointAfter(op);
 
-    StaticSizedBuffer comparingBuffer(rewriter, loc, gmMemref);
-    StaticSizedBuffer storingBuffer(rewriter, loc, gmMemref);
-    StaticSizedBuffer gmValBuffer(rewriter, loc, gmMemref);
-    if (!comparingBuffer.isValid() || !storingBuffer.isValid() ||
-        !gmValBuffer.isValid())
-      return rewriter.notifyMatchFailure(
-          op, "expected dynamic GM memref to be a static subview");
+    scope::ScopeOp scopeOp;
+    {
+      VectorAtomicScope atomicScope(rewriter, loc,
+                                    hasReturn ? TypeRange(op->getResultTypes())
+                                              : TypeRange{});
+      scopeOp = atomicScope.scopeOp;
 
-    FailureOr<TypedValue<TensorType>> maybeComparingTensor =
-        comparingBuffer.stageInput(resolveAtomicInput(srcOperands[0]));
-    FailureOr<TypedValue<TensorType>> maybeStoringTensor =
-        storingBuffer.stageInput(resolveAtomicInput(srcOperands[1]));
-    if (failed(maybeComparingTensor) || failed(maybeStoringTensor))
-      return rewriter.notifyMatchFailure(
-          op, "expected memref or tensor CAS inputs");
+      StaticSizedBuffer comparingBuffer(rewriter, loc, gmMemref);
+      StaticSizedBuffer storingBuffer(rewriter, loc, gmMemref);
+      StaticSizedBuffer gmValBuffer(rewriter, loc, gmMemref);
+      if (!comparingBuffer.isValid() || !storingBuffer.isValid() ||
+          !gmValBuffer.isValid())
+        return rewriter.notifyMatchFailure(
+            op, "expected dynamic GM memref to be a static subview");
 
-    Value loadedValue;
-    auto compareAndSwap = [&]() -> LogicalResult {
-      rewriter.create<memref::CopyOp>(loc, gmMemref, gmValBuffer.dBuffer);
-      const TypedValue<TensorType> gmValTensor = gmValBuffer.toStaticTensor();
-      if (hasReturn) {
-        Type resultType = op->getResult(0).getType();
-        Value candidate = gmValTensor;
-        // Dynamic GM is staged in a static buffer. The returned old value
-        // follows the logical destination shape, not the padded staging tile.
-        if (candidate.getType() != resultType)
-          candidate = gmValBuffer.toLogicalTensor();
-        if (candidate.getType() != resultType)
-          return rewriter.notifyMatchFailure(
-              op, "loaded GM value type does not match CAS result");
-        loadedValue = candidate;
+      FailureOr<TypedValue<TensorType>> maybeComparingTensor =
+          comparingBuffer.stageInput(resolveAtomicInput(srcOperands[0]));
+      FailureOr<TypedValue<TensorType>> maybeStoringTensor =
+          storingBuffer.stageInput(resolveAtomicInput(srcOperands[1]));
+      if (failed(maybeComparingTensor) || failed(maybeStoringTensor))
+        return rewriter.notifyMatchFailure(
+            op, "expected memref or tensor CAS inputs");
+
+      Value loadedValue;
+      auto compareAndSwap = [&]() -> LogicalResult {
+        rewriter.create<memref::CopyOp>(loc, gmMemref, gmValBuffer.dBuffer);
+        const TypedValue<TensorType> gmValTensor = gmValBuffer.toStaticTensor();
+        if (hasReturn) {
+          Type resultType = op->getResult(0).getType();
+          Value candidate = gmValTensor;
+          // Dynamic GM is staged in a static buffer. The returned old value
+          // follows the logical destination shape, not the padded staging tile.
+          if (candidate.getType() != resultType)
+            candidate = gmValBuffer.toLogicalTensor();
+          if (candidate.getType() != resultType)
+            return rewriter.notifyMatchFailure(
+                op, "loaded GM value type does not match CAS result");
+          loadedValue = candidate;
+        }
+
+        Value cmpResult = Traits::createCmpOp(
+            rewriter, loc,
+            castAtomicOpToF32IfFp8<Traits>(rewriter, loc, gmValTensor,
+                                           gmValTensor.getType(),
+                                           /*isForward=*/true),
+            castAtomicOpToF32IfFp8<Traits>(rewriter, loc, *maybeComparingTensor,
+                                           gmValTensor.getType(),
+                                           /*isForward=*/true),
+            CompareKind::EQ);
+        // The loaded tensor is the returned old value and is inserted into the
+        // caller's accumulator. Select must not write that buffer: a later
+        // hoist of `to_tensor -> insert_slice -> yield` would make the
+        // accumulator and this outs the same memref, and one-shot would not
+        // see a read of the pre-swap value.
+        Value selectOut = rewriter.create<tensor::EmptyOp>(
+            loc, gmValTensor.getType(), ValueRange{});
+        Value selectedResult =
+            Traits::createSelectOp(rewriter, loc, cmpResult,
+                                   *maybeStoringTensor, gmValTensor, selectOut);
+        auto selectedResultTensor =
+            dyn_cast<TypedValue<TensorType>>(selectedResult);
+        if (!selectedResultTensor)
+          return rewriter.notifyMatchFailure(op,
+                                             "expected tensor select result");
+        gmValBuffer.storeBack(selectedResultTensor);
+        return success();
+      };
+
+      {
+        std::optional<SyncBlockLockGuard> lock;
+        if (needLock && !lockCoversSnapshot)
+          lock.emplace(rewriter, loc);
+        if (failed(compareAndSwap()))
+          return failure();
       }
+      if (hasReturn)
+        rewriter.create<scope::ReturnOp>(loc, loadedValue);
+      else
+        rewriter.create<scope::ReturnOp>(loc);
+    }
 
-      Value cmpResult = Traits::createCmpOp(
-          rewriter, loc,
-          castAtomicOpToF32IfFp8<Traits>(rewriter, loc, gmValTensor,
-                                         gmValTensor.getType(),
-                                         /*isForward=*/true),
-          castAtomicOpToF32IfFp8<Traits>(rewriter, loc, *maybeComparingTensor,
-                                         gmValTensor.getType(),
-                                         /*isForward=*/true),
-          CompareKind::EQ);
-      // The loaded tensor is the returned old value and is inserted into the
-      // caller's accumulator. Select must not write that buffer: a later hoist
-      // of `to_tensor -> insert_slice -> yield` would make the accumulator and
-      // this outs the same memref, and one-shot would not see a read of the
-      // pre-swap value.
-      Value selectOut = rewriter.create<tensor::EmptyOp>(
-          loc, gmValTensor.getType(), ValueRange{});
-      Value selectedResult =
-          Traits::createSelectOp(rewriter, loc, cmpResult, *maybeStoringTensor,
-                                 gmValTensor, selectOut);
-      auto selectedResultTensor =
-          dyn_cast<TypedValue<TensorType>>(selectedResult);
-      if (!selectedResultTensor)
-        return rewriter.notifyMatchFailure(op, "expected tensor select result");
-      gmValBuffer.storeBack(selectedResultTensor);
-      return success();
-    };
-
-    if (needLock && !lock)
-      lock.emplace(rewriter, loc);
-    if (failed(compareAndSwap()))
-      return failure();
     if (hasReturn)
-      rewriter.replaceOp(op, loadedValue);
+      rewriter.replaceOp(op, scopeOp.getResults());
     else
       rewriter.eraseOp(op);
     eraseToMemrefIfUnused(srcOperands[0], rewriter);
     eraseToMemrefIfUnused(srcOperands[1], rewriter);
+    if (lockCoversSnapshot) {
+      rewriter.setInsertionPointAfter(scopeOp);
+      hivm::createSyncBlockUnlock(rewriter, loc, outerLockVar,
+                                  hivm::SyncBlockLockOrdering::Unordered);
+    }
     return success();
   }
 };
@@ -658,46 +731,39 @@ struct NormalizeAtomicXCHGTemplate : public OpRewritePattern<AtomicXchgOpTy> {
     }
 
     scope::ScopeOp scopeOp;
-    if (hasReturn)
-      scopeOp = rewriter.create<scope::ScopeOp>(loc, op->getResultTypes());
-    else
-      scopeOp = rewriter.create<scope::ScopeOp>(loc, TypeRange{});
-    scopeOp->setAttr(hivm::TCoreTypeAttr::name,
-                     hivm::TCoreTypeAttr::get(rewriter.getContext(),
-                                              hivm::TCoreType::VECTOR));
-    // Allow FlattenOps/PropagateReshape to run despite skip-scope: collapsing
-    // multi-rank shapes in this critical section reduces padded UB usage.
-    scopeOp->setAttr(hivm::AllowFlattenAttr::name, rewriter.getUnitAttr());
-    rewriter.createBlock(&scopeOp.getRegion());
-    OpBuilder::InsertionGuard scopeGuard(rewriter);
-    rewriter.setInsertionPointToStart(scopeOp.getBody());
-
-    StaticSizedBuffer gmBuffer(rewriter, loc, gmMemref);
-    StaticSizedBuffer tmpBuffer(rewriter, loc, gmMemref);
-    if (!gmBuffer.isValid() || !tmpBuffer.isValid())
-      return rewriter.notifyMatchFailure(
-          op, "expected dynamic GM memref to be a static subview");
-
     {
-      // An existing critical section, or a lock opened around a preceding
-      // snapshot, already covers these copies.
-      std::optional<SyncBlockLockGuard> lock;
-      if (needLock && !lockCoversSnapshot)
-        lock.emplace(rewriter, loc);
-      rewriter.create<memref::CopyOp>(loc, gmMemref, tmpBuffer.dBuffer);
-      if (ubMemref) {
-        rewriter.create<memref::CopyOp>(loc, ubMemref, gmMemref);
-        rewriter.create<memref::CopyOp>(loc, tmpBuffer.dBuffer, ubMemref);
-      } else {
-        rewriter.create<bufferization::MaterializeInDestinationOp>(
-            loc, Type(), ubTensor, gmMemref, /*restrict=*/false,
-            /*writable=*/true);
+      VectorAtomicScope atomicScope(rewriter, loc,
+                                    hasReturn ? TypeRange(op->getResultTypes())
+                                              : TypeRange{});
+      scopeOp = atomicScope.scopeOp;
+
+      StaticSizedBuffer gmBuffer(rewriter, loc, gmMemref);
+      StaticSizedBuffer tmpBuffer(rewriter, loc, gmMemref);
+      if (!gmBuffer.isValid() || !tmpBuffer.isValid())
+        return rewriter.notifyMatchFailure(
+            op, "expected dynamic GM memref to be a static subview");
+
+      {
+        // An existing critical section, or a lock opened around a preceding
+        // snapshot, already covers these copies.
+        std::optional<SyncBlockLockGuard> lock;
+        if (needLock && !lockCoversSnapshot)
+          lock.emplace(rewriter, loc);
+        rewriter.create<memref::CopyOp>(loc, gmMemref, tmpBuffer.dBuffer);
+        if (ubMemref) {
+          rewriter.create<memref::CopyOp>(loc, ubMemref, gmMemref);
+          rewriter.create<memref::CopyOp>(loc, tmpBuffer.dBuffer, ubMemref);
+        } else {
+          rewriter.create<bufferization::MaterializeInDestinationOp>(
+              loc, Type(), ubTensor, gmMemref, /*restrict=*/false,
+              /*writable=*/true);
+        }
       }
+      if (hasReturn)
+        rewriter.create<scope::ReturnOp>(loc, tmpBuffer.toLogicalTensor());
+      else
+        rewriter.create<scope::ReturnOp>(loc);
     }
-    if (hasReturn)
-      rewriter.create<scope::ReturnOp>(loc, tmpBuffer.toLogicalTensor());
-    else
-      rewriter.create<scope::ReturnOp>(loc);
 
     if (hasReturn)
       rewriter.replaceOp(op, scopeOp.getResults());

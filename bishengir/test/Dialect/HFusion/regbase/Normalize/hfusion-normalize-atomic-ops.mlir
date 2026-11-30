@@ -21,6 +21,7 @@ func.func @test_NormalizeCumOpF16ToF32Type_cumprod_f16(%arg0: tensor<4x64xf16>, 
 // -----
 
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_Elemwise_atomic_or_i16
+// CHECK: scope.scope : () -> () {
 // CHECK: %[[LOCK:.*]] = hivm.hir.create_sync_block_lock : memref<1xi64>
 // CHECK: hivm.hir.sync_block_lock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
 // CHECK: %[[LHS:.*]] = bufferization.to_tensor %{{.*}} restrict writable : memref<256xi16>
@@ -28,6 +29,8 @@ func.func @test_NormalizeCumOpF16ToF32Type_cumprod_f16(%arg0: tensor<4x64xf16>, 
 // CHECK: %[[RES:.*]] = hfusion.elemwise_binary {fun = #hfusion.binary_fn<vor>} ins(%[[LHS]], %{{.*}} : tensor<256xi16>, tensor<256xi16>) outs(%[[DST]] : tensor<256xi16>) -> tensor<256xi16>
 // CHECK: bufferization.materialize_in_destination %[[RES]] in writable %{{.*}} : (tensor<256xi16>, memref<256xi16, strided<[1], offset: ?>>) -> ()
 // CHECK: hivm.hir.sync_block_unlock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
+// CHECK: scope.return
+// CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-NOT: bufferization.to_memref
 // CHECK-NOT: hfusion.store
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
@@ -204,6 +207,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // -----
 
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_CAS_atomic_cas_i16x4
+// CHECK: scope.scope : () -> () {
 // CHECK: %[[LOCK:.*]] = hivm.hir.create_sync_block_lock : memref<1xi64>
 // CHECK: hivm.hir.sync_block_lock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
 // CHECK: %[[CMP:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<veq>} ins(%{{.*}}, %{{.*}} : tensor<4xi16>, tensor<4xi16>) outs(%{{.*}} : tensor<4xi1>) -> tensor<4xi1>
@@ -211,6 +215,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: bufferization.materialize_in_destination %[[SEL]] in writable %{{.*}} : (tensor<4xi16>, memref<4xi16>) -> ()
 // CHECK-NOT: hfusion.cast
 // CHECK: hivm.hir.sync_block_unlock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
+// CHECK: scope.return
+// CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-NOT: bufferization.to_memref
 // CHECK-NOT: hfusion.atomic_cas
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
@@ -280,15 +286,17 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 //
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_CAS_atomic_cas_return
 // CHECK: hivm.hir.sync_block_lock {{.*}}lock_var(%[[LOCK:.*]] : memref<1xi64>)
+// CHECK: %[[OLD:.*]] = scope.scope : () -> tensor<1xi32> {
 // CHECK: memref.copy %arg2, %[[BUF:.*]] : memref<1xi32> to memref<1xi32>
 // CHECK: %[[LOADED:.*]] = bufferization.to_tensor %[[BUF]] restrict writable : memref<1xi32>
 // CHECK: hfusion.compare
 // CHECK: %[[SEL_OUT:.*]] = tensor.empty() : tensor<1xi32>
 // CHECK: hfusion.select {{.*}}%[[LOADED]]{{.*}}outs(%[[SEL_OUT]] :
 // CHECK: bufferization.materialize_in_destination
+// CHECK: scope.return %[[LOADED]] : tensor<1xi32>
+// CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK: hivm.hir.sync_block_unlock {{.*}}lock_var(%[[LOCK]] : memref<1xi64>)
-// CHECK: %[[OLD:.*]] = tensor.extract %[[LOADED]][%{{.*}}] : tensor<1xi32>
-// CHECK: return %[[OLD]] : i32
+// CHECK: tensor.extract %[[OLD]][%{{.*}}] : tensor<1xi32>
 // CHECK-NOT: hfusion.atomic_cas
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeAtomicOps_CAS_atomic_cas_return(%arg0: memref<?xi8>, %arg1: memref<?xi8>, %arg2: memref<1xi32>, %arg3: memref<1xi32>, %arg4: memref<1xi32>) -> i32 attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, global_kernel = "local", mix_mode = "aiv", parallel_mode = "simd"} {
