@@ -340,16 +340,28 @@ struct RemoveRedundantVselPattern : public OpRewritePattern<scf::ForOp> {
       finalResults.push_back(mapper.lookup(result));
     }
 
-    // remove vsel in truncated loop
-    forOp.getBody()->walk([&](Operation *op) {
-      if (op->hasAttr(REDUCTION_OP_ATTR)) {
-        Value currentInput = op->getOperand(0);
-        if (auto vselOp = currentInput.getDefiningOp<hivmave::VFSelectOp>()) {
-          Value vselInput = vselOp.getTrueValue();
-          op->setOperand(0, vselInput);
-        }
-      }
-    });
+    // Remove the now redundant tail select in the truncated loop. Only this
+    // loop's own reduction ops qualify, that is the ops defining the yielded
+    // accumulators. Tagged ops in nested regions, and the straight-line tail
+    // copies another reduction loop left behind when it was truncated, still
+    // process a partial block: dropping their select would feed out-of-range
+    // lanes into the reduction.
+    for (auto it : llvm::zip(forOp.getInitArgs(), yieldOp.getOperands())) {
+      Value init = std::get<0>(it);
+      Operation *accumulatorOp = std::get<1>(it).getDefiningOp();
+      if (!accumulatorOp || accumulatorOp->getBlock() != forOp.getBody() ||
+          !accumulatorOp->hasAttr(REDUCTION_OP_ATTR))
+        continue;
+      auto vselOp =
+          accumulatorOp->getOperand(0).getDefiningOp<hivmave::VFSelectOp>();
+      // The tail select is the one that replaces the out-of-range lanes with
+      // the reduction identity, which is this accumulator's init value. A
+      // select with any other false value, the NaN handling select for
+      // example, carries data semantics and has to be kept.
+      if (!vselOp || vselOp.getFalseValue() != init)
+        continue;
+      accumulatorOp->setOperand(0, vselOp.getTrueValue());
+    }
 
     // combine results
     for (auto it : llvm::zip(forOp.getResults(), finalResults)) {
