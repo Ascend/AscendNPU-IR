@@ -258,7 +258,9 @@ void AlignAtomicStoreSrcPass::runOnOperation() {
 
   SmallVector<hivm::StoreOp> worklist;
   funcOp.walk([&](hivm::StoreOp storeOp) {
-    if (!storeOp.getAtomicKind())
+    // `atomic = <none>` leaves the attribute present but means no atomic,
+    // so test the interface rather than attribute presence.
+    if (!storeOp.isAtomic())
       return;
     // Only buffer-semantics stores; this pass runs after bufferization.
     if (storeOp.getResultTensor())

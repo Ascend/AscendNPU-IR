@@ -121,3 +121,27 @@ func.func @static_misaligned_offset_materialized(%dst: memref<16x16xf16, #hivm.a
                  outs(%sub : memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>) atomic = <add>
   return
 }
+
+// -----
+
+// `atomic = <none>` leaves the attribute present but means no atomic, so this
+// store must be left alone just like one with no attribute at all.
+// CHECK-LABEL: func.func @explicit_atomic_none_untouched
+// CHECK-NOT: hivm.hir.copy
+func.func @explicit_atomic_none_untouched(%dst: memref<16x16xf16, #hivm.address_space<gm>>) {
+  %c0 = arith.constant 0 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %buf = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+  scf.for %s = %c0 to %c16 step %c8 {
+    %src = memref.subview %buf[0, %s] [16, 8] [1, 1]
+      : memref<16x16xf16, #hivm.address_space<ub>>
+     to memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>
+    %sub = memref.subview %dst[0, %s] [16, 8] [1, 1]
+      : memref<16x16xf16, #hivm.address_space<gm>>
+     to memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    hivm.hir.store ins(%src : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>)
+                   outs(%sub : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>) atomic = <none>
+  }
+  return
+}

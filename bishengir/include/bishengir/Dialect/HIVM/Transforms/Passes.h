@@ -194,9 +194,10 @@ std::unique_ptr<Pass> createHIVMOptSinglePointPass();
 std::unique_ptr<Pass> createConstantizeBufferSizePass(
     const ConstantizeBufferSizeOptions &options = {});
 
-/// Create a pass to allocate extra buffer
+/// Create a pass to give atomic stores a 32B-aligned UB source
 std::unique_ptr<Pass> createAlignAtomicStoreSrcPass();
 
+/// Create a pass to allocate extra buffer
 std::unique_ptr<Pass> createAllocExtraBufferPass();
 
 /// Create a pass to outline memref.alloc with static shape in VF

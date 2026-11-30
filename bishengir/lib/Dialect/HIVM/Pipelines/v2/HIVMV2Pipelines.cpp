@@ -221,6 +221,9 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   addFuncPass(pm, createHIVMAggregatedDecomposeOpPass(decomposeOptions));
   addFuncPass(pm, createReduceRankSubviewPass());
   addFuncPass(pm, createLiftLowestStridePass());
+  // Atomic stores must not reach the template's scalar fallback, which
+  // drops the atomic semantics; give them a 32B-aligned UB source.
+  addFuncPass(pm, createAlignAtomicStoreSrcPass());
   addFuncPass(pm, createAllocExtraBufferPass());
   pm.addPass(createInferHIVMMemScopePass());
   canonicalizationHIVMPipeline(pm);
