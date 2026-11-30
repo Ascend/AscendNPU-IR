@@ -709,6 +709,23 @@ def HIVMOptSinglePointOp : HIVMPass<"hivm-opt-single-point", "func::FuncOp"> {
                            "math::MathDialect", "memref::MemRefDialect"];
 }
 
+def AlignAtomicStoreSrc
+    : HIVMPass<"hivm-align-atomic-store-src", "func::FuncOp"> {
+  let summary = "materialize an aligned UB source for atomic stores";
+  let description = [{
+    The template library falls back to a scalar loop when the UB source of a
+    store does not start on a 32-byte boundary, and the scalar path drops the
+    atomic semantics. This pass copies such a source into a freshly allocated,
+    compact UB buffer so that atomic stores always reach the DMA path.
+  }];
+  let constructor = "mlir::hivm::createAlignAtomicStoreSrcPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "memref::MemRefDialect"];
+  let options = [
+    Option<"disable", "disable", "bool", /*default=*/"false",
+           "Leave atomic store sources untouched.">,
+  ];
+}
+
 def AllocExtraBuffer : HIVMPass<"hivm-alloc-extra-buffer", "func::FuncOp"> {
   let summary = "allocate additional temporary buffer for op needed";
   let constructor = "mlir::hivm::createAllocExtraBufferPass()";

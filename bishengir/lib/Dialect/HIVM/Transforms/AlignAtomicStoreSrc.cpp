@@ -1,0 +1,289 @@
+//===- AlignAtomicStoreSrc.cpp --------------------------------------------===//
+//
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+//===----------------------------------------------------------------------===//
+//
+// The template library requires the UB source of a store to start on a 32-byte
+// boundary. When it does not, store_ubuf_to_gm_{1,2,3}d_core falls back to a
+// scalar loop that issues plain st_dev writes. Scalar writes bypass the MTE3
+// atomic configuration, so an atomic store that takes the fallback silently
+// degrades from "atomically accumulate" to "overwrite".
+//
+// This pass keeps atomic stores away from that fallback: when the UB source of
+// an atomic store cannot be proven to start 32-byte aligned, the source is
+// first materialized into a freshly allocated, compact UB buffer. A new
+// allocation is aligned by memory planning, so the rewritten store always
+// reaches the DMA path that honors the atomic kind.
+//
+// Offsets are frequently dynamic (a sub-block loop induction variable, say), so
+// a purely static check would materialize almost everywhere. Instead the pass
+// reasons about divisibility: an offset derived from an induction variable with
+// step 8 is a multiple of 8 elements, which is 32-byte aligned for f32 but not
+// for f16.
+//
+//===----------------------------------------------------------------------===//
+
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Transforms/Passes.h"
+#include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/Util.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/Pass/Pass.h"
+#include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <numeric>
+
+#define DEBUG_TYPE "hivm-align-atomic-store-src"
+
+namespace mlir {
+#define GEN_PASS_DEF_ALIGNATOMICSTORESRC
+#include "bishengir/Dialect/HIVM/Transforms/Passes.h.inc"
+} // namespace mlir
+
+using namespace mlir;
+using namespace hivm;
+
+namespace {
+
+/// Lattice for "what is known to divide this value".
+/// `kDivisibilityAny` is the top element: the value is known to be zero, so
+/// every modulus divides it. `std::gcd(0, x) == x` makes gcd the natural join.
+constexpr int64_t kDivisibilityAny = 0;
+/// Bottom element: nothing is known beyond "divisible by one".
+constexpr int64_t kDivisibilityUnknown = 1;
+/// Guards against pathological def-use chains.
+constexpr int kMaxRecursionDepth = 16;
+
+static int64_t absDivisibility(int64_t c) {
+  if (c == 0)
+    return kDivisibilityAny;
+  return c < 0 ? -c : c;
+}
+
+/// Returns `d` such that `v % d == 0` is known to hold, per the lattice above.
+static int64_t getKnownDivisibility(Value v, int depth = 0) {
+  if (depth > kMaxRecursionDepth)
+    return kDivisibilityUnknown;
+
+  APInt cst;
+  if (matchPattern(v, m_ConstantInt(&cst)))
+    return absDivisibility(cst.getSExtValue());
+
+  // The only block argument we can reason about is a loop induction variable
+  // with a constant lower bound and step.
+  if (auto blockArg = dyn_cast<BlockArgument>(v)) {
+    auto forOp =
+        dyn_cast_or_null<scf::ForOp>(blockArg.getOwner()->getParentOp());
+    if (!forOp || blockArg != forOp.getInductionVar())
+      return kDivisibilityUnknown;
+    return std::gcd(getKnownDivisibility(forOp.getLowerBound(), depth + 1),
+                    getKnownDivisibility(forOp.getStep(), depth + 1));
+  }
+
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return kDivisibilityUnknown;
+
+  // Sign and width changes preserve divisibility.
+  if (isa<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp,
+          arith::ExtUIOp, arith::TruncIOp>(def))
+    return getKnownDivisibility(def->getOperand(0), depth + 1);
+
+  // Clamping and selection yield one of their inputs, so the gcd holds.
+  if (isa<arith::AddIOp, arith::SubIOp, arith::MinSIOp, arith::MaxSIOp,
+          arith::MinUIOp, arith::MaxUIOp>(def))
+    return std::gcd(getKnownDivisibility(def->getOperand(0), depth + 1),
+                    getKnownDivisibility(def->getOperand(1), depth + 1));
+
+  if (isa<arith::SelectOp>(def))
+    return std::gcd(getKnownDivisibility(def->getOperand(1), depth + 1),
+                    getKnownDivisibility(def->getOperand(2), depth + 1));
+
+  if (isa<arith::MulIOp>(def)) {
+    int64_t lhs = getKnownDivisibility(def->getOperand(0), depth + 1);
+    int64_t rhs = getKnownDivisibility(def->getOperand(1), depth + 1);
+    if (lhs == kDivisibilityAny || rhs == kDivisibilityAny)
+      return kDivisibilityAny;
+    int64_t product;
+    if (!llvm::MulOverflow(lhs, rhs, product))
+      return product;
+    // Sound but weaker than the product.
+    return std::gcd(lhs, rhs);
+  }
+
+  return kDivisibilityUnknown;
+}
+
+static int64_t getKnownDivisibilityOfr(OpFoldResult ofr) {
+  if (auto attr = dyn_cast<Attribute>(ofr)) {
+    auto intAttr = dyn_cast<IntegerAttr>(attr);
+    return intAttr ? absDivisibility(intAttr.getInt()) : kDivisibilityUnknown;
+  }
+  return getKnownDivisibility(cast<Value>(ofr));
+}
+
+/// Known divisibility, in elements, of the start offset of `memrefVal`
+/// relative to its underlying allocation. `std::nullopt` means the base is not
+/// an allocation this pass can reason about, in which case no alignment can be
+/// assumed.
+static std::optional<int64_t> getStartOffsetDivisibility(Value memrefVal,
+                                                         int depth = 0) {
+  if (depth > kMaxRecursionDepth)
+    return std::nullopt;
+
+  Operation *def = memrefVal.getDefiningOp();
+  if (!def)
+    return std::nullopt;
+
+  // A fresh allocation starts at offset 0 and is 32-byte aligned by memory
+  // planning.
+  if (utils::isAllocLikeOp(def))
+    return kDivisibilityAny;
+
+  if (auto subview = dyn_cast<memref::SubViewOp>(def)) {
+    auto base = getStartOffsetDivisibility(subview.getSource(), depth + 1);
+    if (!base)
+      return std::nullopt;
+
+    auto srcType = cast<MemRefType>(subview.getSource().getType());
+    SmallVector<int64_t> srcStrides;
+    int64_t srcOffset;
+    if (failed(
+            utils::getStridesAndOffsetCompat(srcType, srcStrides, srcOffset)))
+      return std::nullopt;
+
+    int64_t div = *base;
+    for (auto [ofr, stride] :
+         llvm::zip_equal(subview.getMixedOffsets(), srcStrides)) {
+      int64_t offDiv = getKnownDivisibilityOfr(ofr);
+      int64_t strideDiv = ShapedType::isDynamic(stride)
+                              ? kDivisibilityUnknown
+                              : absDivisibility(stride);
+      // A dimension whose contribution is known to be zero does not move the
+      // start address.
+      if (offDiv == kDivisibilityAny || strideDiv == kDivisibilityAny)
+        continue;
+      int64_t contribution;
+      if (llvm::MulOverflow(offDiv, strideDiv, contribution))
+        contribution = std::gcd(offDiv, strideDiv);
+      div = std::gcd(div, contribution);
+    }
+    return div;
+  }
+
+  // A cast only changes the type, not the start address.
+  if (isa<memref::CastOp>(def))
+    return getStartOffsetDivisibility(def->getOperand(0), depth + 1);
+
+  return std::nullopt;
+}
+
+/// Whether the UB start address of `src` is provably 32-byte aligned.
+static bool isStartProvablyUBAligned(Value src) {
+  auto srcType = dyn_cast<MemRefType>(src.getType());
+  if (!srcType)
+    return false;
+
+  Type elemType = srcType.getElementType();
+  // i1 has no settled in-memory element width here; leave those stores alone
+  // rather than guess.
+  if (elemType.isInteger(1))
+    return true;
+  if (!elemType.isIntOrFloat())
+    return false;
+  int64_t elemBits = elemType.getIntOrFloatBitWidth();
+
+  auto div = getStartOffsetDivisibility(src);
+  if (!div)
+    return false;
+  if (*div == kDivisibilityAny)
+    return true;
+  return (*div * elemBits) % utils::kUBAlignSizeInBits == 0;
+}
+
+static bool isInSpace(Value v, hivm::AddressSpace space) {
+  auto attr = GetBufferSpaceAttr(v);
+  return attr.has_value() && attr->getAddressSpace() == space;
+}
+
+/// Materializes `src` into a compact, freshly allocated UB buffer and makes
+/// `storeOp` read from it.
+static LogicalResult materializeAlignedSource(hivm::StoreOp storeOp) {
+  OpBuilder builder(storeOp);
+  Location loc = storeOp.getLoc();
+  Value src = storeOp.getSrc();
+
+  Value tmp = utils::createTmpBufferOrTensorWithTargetType(builder, loc, src);
+  if (!tmp)
+    return storeOp.emitError(
+        "failed to allocate an aligned UB buffer for an atomic store");
+  builder.create<hivm::CopyOp>(loc, TypeRange{}, src, tmp);
+  storeOp.getSrcMutable().assign(tmp);
+  return success();
+}
+
+struct AlignAtomicStoreSrcPass
+    : public mlir::impl::AlignAtomicStoreSrcBase<AlignAtomicStoreSrcPass> {
+  using AlignAtomicStoreSrcBase::AlignAtomicStoreSrcBase;
+
+  void runOnOperation() override;
+};
+
+void AlignAtomicStoreSrcPass::runOnOperation() {
+  if (disable)
+    return;
+
+  auto funcOp = getOperation();
+  if (hacc::utils::isHost(funcOp))
+    return;
+
+  SmallVector<hivm::StoreOp> worklist;
+  funcOp.walk([&](hivm::StoreOp storeOp) {
+    if (!storeOp.getAtomicKind())
+      return;
+    // Only buffer-semantics stores; this pass runs after bufferization.
+    if (storeOp.getResultTensor())
+      return;
+    Value src = storeOp.getSrc();
+    if (!isa<MemRefType>(src.getType()))
+      return;
+    if (!isInSpace(src, hivm::AddressSpace::UB) ||
+        !isInSpace(storeOp.getDst(), hivm::AddressSpace::GM))
+      return;
+    if (isStartProvablyUBAligned(src))
+      return;
+    worklist.push_back(storeOp);
+  });
+
+  for (auto storeOp : worklist) {
+    LLVM_DEBUG(llvm::dbgs()
+               << "materializing aligned source for " << storeOp << "\n");
+    if (failed(materializeAlignedSource(storeOp)))
+      return signalPassFailure();
+  }
+}
+
+} // namespace
+
+std::unique_ptr<Pass> mlir::hivm::createAlignAtomicStoreSrcPass() {
+  return std::make_unique<AlignAtomicStoreSrcPass>();
+}

@@ -453,6 +453,9 @@ static void hivmPostBufferizationOptimizationPipeline(
       bishengir::DecomposePhase::AFTER_LIFT_LOWEST_STRIDE;
   pm.nest<func::FuncOp>().addPass(
       createHIVMAggregatedDecomposeOpPass(decomposeOption));
+  // Atomic stores must not reach the template's scalar fallback, which
+  // drops the atomic semantics; give them a 32B-aligned UB source.
+  pm.nest<func::FuncOp>().addPass(createAlignAtomicStoreSrcPass());
   pm.nest<func::FuncOp>().addPass(createAllocExtraBufferPass());
   // Infer memory scope for newly allocated extra buffer
   pm.addPass(createInferHIVMMemScopePass());

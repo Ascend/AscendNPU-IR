@@ -195,6 +195,8 @@ std::unique_ptr<Pass> createConstantizeBufferSizePass(
     const ConstantizeBufferSizeOptions &options = {});
 
 /// Create a pass to allocate extra buffer
+std::unique_ptr<Pass> createAlignAtomicStoreSrcPass();
+
 std::unique_ptr<Pass> createAllocExtraBufferPass();
 
 /// Create a pass to outline memref.alloc with static shape in VF

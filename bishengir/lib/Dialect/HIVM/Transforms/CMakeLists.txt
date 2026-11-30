@@ -55,6 +55,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   ${MS_COST_MODEL_UTILS}
   ${MS_UTILS}
   AddFFTSToSyncBlockSetOp.cpp
+  AlignAtomicStoreSrc.cpp
   AllocExtraBuffer.cpp
   AllocToAlloca.cpp
   AllocToPointerCast.cpp

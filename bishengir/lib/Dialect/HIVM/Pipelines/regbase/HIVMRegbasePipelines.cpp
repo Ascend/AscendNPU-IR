@@ -796,6 +796,9 @@ static void hivmPostBufferizationOptimizationPipeline(
       createHIVMAggregatedDecomposeOpPass(decomposeOption));
   pm.nest<func::FuncOp>().addPass(createReduceRankSubviewPass());
   pm.nest<func::FuncOp>().addPass(createLiftLowestStridePass());
+  // Atomic stores must not reach the template's scalar fallback, which
+  // drops the atomic semantics; give them a 32B-aligned UB source.
+  pm.nest<func::FuncOp>().addPass(createAlignAtomicStoreSrcPass());
   pm.nest<func::FuncOp>().addPass(createAllocExtraBufferPass());
   if (hacc::utils::isRegBasedArch(hivmPipelineOptions.target)) {
     // make sure no alloc within vf and no value returned by vf,
