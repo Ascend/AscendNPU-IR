@@ -1066,8 +1066,9 @@ tl.compile_hint(pv, "hivm.tile_mix_cube_num", 2)
 
 | 编译选项 | 含义 | 取值范围 |
 | --- | --- | --- |
-| `limit_auto_multi_buffer_only_for_local_buffer` | 设置是否在GM workspace中启用CV流水并行，`False`表示启用后续会整改接口，提供更可读的选项 | `False`(默认),`True` |
-| `set_workspace_multibuffer` | 仅在`limit_auto_multi_buffer_only_for_local_buffer=false`的场景下生效。设置CV并行的并行度使用时需确保数据没有依赖若设置为`N`，则`N`个CV操作并行执行 | 2(默认),4 |
+| `multibuffer_mode` | 按层次设置多缓冲数量，取值语法与编译选项`--multibuffer-mode`一致，例如`[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]`。显式设置时覆盖下述两个旧选项 | 字符串；`N>1`开启，`N=1`关闭，`N=0`非法 |
+| `limit_auto_multi_buffer_only_for_local_buffer` | 设置是否在GM workspace中启用CV流水并行。后续将由`multibuffer_mode`替代（兼容期保留），等价写法为`multibuffer_mode`中`gm=1` | `False`(默认),`True` |
+| `set_workspace_multibuffer` | 仅在`limit_auto_multi_buffer_only_for_local_buffer=false`的场景下生效。设置CV并行的并行度，使用时需确保数据没有依赖；若设置为`N`，则`N`个CV操作并行执行。后续将由`multibuffer_mode`替代，等价写法为`multibuffer_mode`中`gm=N` | 2(默认),4 |
 | `tile_mix_vector_loop` | 仅在`limit_auto_multi_buffer_only_for_local_buffer=false`的场景下生效。设置当前`vector`的切分数量，数值可由`autotuning`得出，均可为最优 | 1(默认),2,4 |
 | `tile_mix_cube_loop` | 仅在`limit_auto_multi_buffer_only_for_local_buffer=false`的场景下生效。设置当前`cube`的切分数量，数值可由`autotuning`得出，均可为最优 | 1(默认),2,4 |
 
@@ -1082,8 +1083,9 @@ tl.compile_hint(pv, "hivm.tile_mix_cube_num", 2)
 inject_block_all = True # 开启核间同步
 inject_barrier_all = True # 开启核内同步
 # 流水选项
-limit_auto_multi_buffer_only_for_local_buffer = True # 关闭 (GM space) CV 流水
+multibuffer_mode = "[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]" # 关闭（GM workspace）CV 流水并关闭 UB 多缓冲（ub 默认为 1 的平台为无操作）
 multibuffer = False # 关闭乒乓流水
+# 兼容写法（后续将由 `multibuffer_mode` 替代）：limit_auto_multi_buffer_only_for_local_buffer = True
 ```
 
 **算子示例**：
