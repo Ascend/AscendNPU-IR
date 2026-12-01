@@ -190,3 +190,5 @@ requires 3219456 bits while 1572864 bits available! (possible reason:
 tiling basic block is too large or block number is more than what user
 expect due to multi-buffer feature is enabled and some ops need extra local buffer.)
 ```
+
+If multi-buffering is suspected to cause the overflow, set the corresponding level (for example, `ub`) to 1 through `--multibuffer-mode` and retry to locate the source of the memory usage.

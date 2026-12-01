@@ -47,10 +47,10 @@ BiShengIR编译器通过一系列命令行编译选项控制编译流程、功�
 
 | 选项名 | 描述 | 类型 | 默认值 |
 |--------|------|------|--------|
-| --enable-auto-multi-buffer | 启用自动多缓冲优化，详见[多缓冲](../developer_guide/features/multi_buffer.md) | bool | true |
-| --limit-auto-multi-buffer-only-for-local-buffer | 开启自动多缓冲后，限定该优化仅对片上本地缓冲区（UB、L1、L0C）生效，即跳过GM Workspace的多缓冲。仅对核类型为MIX的函数生效 | bool | false |
+| --enable-auto-multi-buffer | 自动多缓冲优化总开关，详见[多缓冲](../developer_guide/features/multi_buffer.md) | bool | true |
 | --enable-tuning-mode | 启用调优模式，内存规划失败时不会重试多次编译 | bool | false |
 | --block-dim=\<uint> | 指定使用的块数量 | unsigned | 1 |
+| --limit-auto-multi-buffer-only-for-local-buffer | **已废弃，将在BiShengIR 1.4.0移除**。开启自动多缓冲后，限定该优化仅对片上本地缓冲区（UB、L1、L0C）生效，即跳过GM Workspace的多缓冲；等价于将`--multibuffer-mode`的`gm`置为1。仅对核类型为MIX的函数生效 | bool | false |
 
 ## BiShengIR HFusion优化选项
 
@@ -91,9 +91,10 @@ BiShengIR编译器通过一系列命令行编译选项控制编译流程、功�
 
 | 选项名 | 描述 | 类型 | 默认值 |
 |--------|------|------|--------|
-| --limit-auto-multi-buffer-of-local-buffer=\<value> | 开启自动多缓冲后，限定本地缓冲区的多缓冲范围。`no-l0c`表示不对L0C开启多缓冲；`no-limit`表示不做限制 | enum | no-l0c |
-| --limit-auto-multi-buffer-buffer=\<value> | 开启自动多缓冲后，限定MIX算子中多缓冲的作用侧。`only-cube`表示仅Cube侧（L1、L0C）；`only-vector`表示仅Vector侧（UB）；`no-limit`表示不做限制 | enum | Ascend 950PR&950DT系列产品为`no-limit`；Atlas A3系列产品、Atlas A2系列产品为`only-cube` |
-| --set-workspace-multibuffer=\<uint> | 指定GM Workspace的多缓冲数量 | unsigned | Ascend 950PR&950DT系列产品为2；Atlas A3系列产品、Atlas A2系列产品为4 |
+| --multibuffer-mode=\<value> | 按内存层次指定多缓冲数量。语法为`[(gm, N), (l1, N), (l0c, N), (ub, N)]`：`N>1`表示该层开启多缓冲并以N为物理槽位数，`N=1`表示该层关闭多缓冲，`N=0`为非法配置、编译报错；四个层次必须齐全，层次名大小写不敏感。非空时覆盖全部三个`limit`类选项；其中`gm>1`还会覆盖`--set-workspace-multibuffer` | std::string | 空（沿用旧`limit`逻辑与平台默认值：Ascend 950PR&950DT系列产品为`[(gm, 2), (l1, 2), (l0c, 1), (ub, 2)]`；Atlas A3系列产品、Atlas A2系列产品为`[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]`） |
+| --set-workspace-multibuffer=\<uint> | 指定GM Workspace的多缓冲数量；显式指定`--multibuffer-mode`且`gm>1`时，该值被`--multibuffer-mode`的`gm`覆盖 | unsigned | Ascend 950PR&950DT系列产品为2；Atlas A3系列产品、Atlas A2系列产品为4 |
+| --limit-auto-multi-buffer-of-local-buffer=\<value> | **已废弃，将在BiShengIR 1.4.0移除**。开启自动多缓冲后，限定本地缓冲区的多缓冲范围。`no-l0c`等价于`--multibuffer-mode`的`l0c=1`；`no-limit`等价于`l0c>1` | enum | no-l0c |
+| --limit-auto-multi-buffer-buffer=\<value> | **已废弃，将在BiShengIR 1.4.0移除**。开启自动多缓冲后，限定MIX算子中多缓冲的作用侧。`only-cube`等价于`--multibuffer-mode`的`ub=1`；`only-vector`等价于`l1=1`且`l0c=1`；`no-limit`表示不做限制 | enum | Ascend 950PR&950DT系列产品为`no-limit`；Atlas A3系列产品、Atlas A2系列产品为`only-cube` |
 
 ## BiShengIR目标平台选项
 

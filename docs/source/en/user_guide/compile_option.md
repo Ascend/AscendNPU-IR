@@ -47,10 +47,10 @@ The BiShengIR compiler controls the compilation process, feature switches, optim
 
 | Option | Description | Type | Default Value |
 |--------|------|------|--------|
-| --enable-auto-multi-buffer | Enables automatic multi-buffering optimization. For details, see [Multi-buffering](../developer_guide/features/multi_buffer.md) | bool | true |
-| --limit-auto-multi-buffer-only-for-local-buffer | After enabling automatic multi-buffering, restricts this optimization to on-chip local buffers (UB, L1, L0C) only, that is, skips multi-buffering of the GM Workspace. This takes effect only for functions whose core type is MIX | bool | false |
+| --enable-auto-multi-buffer | Master switch for automatic multi-buffering optimization. For details, see [Multi-buffering](../developer_guide/features/multi_buffer.md) | bool | true |
 | --enable-tuning-mode | Enables tuning mode. When memory planning fails, compilation is not retried multiple times | bool | false |
 | --block-dim=\<uint> | Specifies the number of blocks to use | unsigned | 1 |
+| --limit-auto-multi-buffer-only-for-local-buffer | **Deprecated; will be removed in BiShengIR 1.4.0**. After enabling automatic multi-buffering, restricts this optimization to on-chip local buffers (UB, L1, L0C) only, that is, skips multi-buffering of the GM Workspace; equivalent to setting `gm` to 1 in `--multibuffer-mode`. This takes effect only for functions whose core type is MIX | bool | false |
 
 ## BiShengIR HFusion Optimization Options
 
@@ -91,9 +91,10 @@ The BiShengIR compiler controls the compilation process, feature switches, optim
 
 | Option | Description | Type | Default Value |
 |--------|------|------|--------|
-| --limit-auto-multi-buffer-of-local-buffer=\<value> | After enabling automatic multi-buffering, limits the multi-buffering scope of the local buffer. `no-l0c` means multi-buffering is not enabled for L0C; `no-limit` means no restriction | enum | no-l0c |
-| --limit-auto-multi-buffer-buffer=\<value> | After enabling automatic multi-buffering, limits the side on which multi-buffering takes effect in MIX operators. `only-cube` means only the Cube side (L1, L0C); `only-vector` means only the Vector side (UB); `no-limit` means no restriction | enum | `no-limit` for Ascend 950PR/Ascend 950DT; `only-cube` for Atlas A3 training products/Atlas A3 inference products and Atlas A2 training products/Atlas A2 inference products |
-| --set-workspace-multibuffer=\<uint> | Specifies the number of multi-buffers for the GM Workspace | unsigned | 2 for Ascend 950PR/Ascend 950DT; 4 for Atlas A3 training products/Atlas A3 inference products and Atlas A2 training products/Atlas A2 inference products |
+| --multibuffer-mode=\<value> | Specifies multi-buffer counts per memory hierarchy. Syntax: `[(gm, N), (l1, N), (l0c, N), (ub, N)]`. `N>1` enables multi-buffer for that level with N physical slots, `N=1` disables it for that level, and `N=0` is invalid and causes a compilation error. All four levels must be present, and level names are case-insensitive. When non-empty, it overrides all three `limit`-type options; `gm>1` also overrides `--set-workspace-multibuffer` | std::string | empty (preserves the legacy `limit` behavior and platform defaults: `[(gm, 2), (l1, 2), (l0c, 1), (ub, 2)]` for Ascend 950PR/Ascend 950DT; `[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]` for Atlas A3 training products/Atlas A3 inference products and Atlas A2 training products/Atlas A2 inference products) |
+| --set-workspace-multibuffer=\<uint> | Specifies the number of multi-buffers for the GM Workspace; when `--multibuffer-mode` is explicitly set and `gm>1`, this value is overridden by the `gm` of `--multibuffer-mode` | unsigned | 2 for Ascend 950PR/Ascend 950DT; 4 for Atlas A3 training products/Atlas A3 inference products and Atlas A2 training products/Atlas A2 inference products |
+| --limit-auto-multi-buffer-of-local-buffer=\<value> | **Deprecated; will be removed in BiShengIR 1.4.0**. After enabling automatic multi-buffering, limits the multi-buffering scope of the local buffer. `no-l0c` is equivalent to `l0c=1` of `--multibuffer-mode`; `no-limit` is equivalent to `l0c>1` | enum | no-l0c |
+| --limit-auto-multi-buffer-buffer=\<value> | **Deprecated; will be removed in BiShengIR 1.4.0**. After enabling automatic multi-buffering, limits the side on which multi-buffering takes effect in MIX operators. `only-cube` is equivalent to `ub=1` of `--multibuffer-mode`; `only-vector` is equivalent to `l1=1` and `l0c=1`; `no-limit` means no restriction | enum | `no-limit` for Ascend 950PR/Ascend 950DT; `only-cube` for Atlas A3 training products/Atlas A3 inference products and Atlas A2 training products/Atlas A2 inference products |
 
 ## BiShengIR Target Platform Options
 

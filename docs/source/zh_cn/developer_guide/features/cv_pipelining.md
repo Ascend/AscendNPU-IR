@@ -127,7 +127,7 @@ scf.for %i = 0 to N+max_preload_num step S {
 
 | 选项 | 默认值 | 含义 |
 |------|--------|------|
-| `set-workspace-multibuffer` | 2 (RegBase) | 软件流水的阶段数，同时也是Multi-Buffering的数量。`--cv-pipeline-mode=Off`时强制为0 |
+| `set-workspace-multibuffer` | 2 (RegBase) | 软件流水的阶段数，同时也是Multi-Buffering的数量。`--cv-pipeline-mode=Off`时强制为0。该数量也可通过`--multibuffer-mode`的`gm=N`表达（仅`N>1`时覆盖本选项，`gm=1`时关闭GM Workspace多缓冲；完全关闭CV软流水需使用`--cv-pipeline-mode=Off`）；建议迁移至`--multibuffer-mode` |
 | `--enable-lazy-loading` | false | 开启CV Pipelining中的Lazy Load功能，允许将Load、ND2NZ op克隆到多个Work Item中，以减少中间buffer扩展 |
 | `--set-depth-in-unroll-mode` | -1 | Unroll模式下指定流水深度 |
 | `--cv-pipeline-mode` | Unroll | CV流水模式：`Off`/`Unroll`/`Skew`。`Skew`对应Preload模式 |

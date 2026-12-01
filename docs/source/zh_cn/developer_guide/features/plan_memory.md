@@ -190,3 +190,5 @@ requires 3219456 bits while 1572864 bits available! (possible reason:
 tiling basic block is too large or block number is more than what user
 expect due to multi-buffer feature is enabled and some ops need extra local buffer.)
 ```
+
+若怀疑是多缓冲导致内存超出，可通过`--multibuffer-mode`将对应层次（如`ub`）设为1后重试，以便定位内存来源。
