@@ -217,3 +217,64 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
     return
   }
 }
+
+// -----
+
+// Ascend960 is 1:2, so sub-block 1 is in range and the copy is native.
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @l12ub_sub_block_in_target_ratio(
+      %src: memref<16x16xf32, #hivm.address_space<cbuf>>,
+      %dst: memref<16x16xf32, #hivm.address_space<ub>>) {
+    hivm.hir.l12ub {sub_block_idx = 1 : i64}
+      ins(%src : memref<16x16xf32, #hivm.address_space<cbuf>>)
+      outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+}
+
+// -----
+
+// The same target rejects sub-block 2. The profile row matches, so the only
+// diagnostic is the CV-ratio bound from verifyCapability().
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @l12ub_sub_block_past_target_ratio(
+      %src: memref<16x16xf32, #hivm.address_space<cbuf>>,
+      %dst: memref<16x16xf32, #hivm.address_space<ub>>) {
+    // expected-error @below {{sub_block_idx must be in [0, 2) for this function's CV ratio, got 2}}
+    hivm.hir.l12ub {sub_block_idx = 2 : i64}
+      ins(%src : memref<16x16xf32, #hivm.address_space<cbuf>>)
+      outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+}
+
+// -----
+
+// A declared ratio wins over the target default. 1:1 leaves only sub-block 0.
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @l12ub_sub_block_past_declared_ratio(
+      %src: memref<16x16xf32, #hivm.address_space<cbuf>>,
+      %dst: memref<16x16xf32, #hivm.address_space<ub>>)
+      attributes {hivm.core_ratio = #hivm.core_ratio<1, 1>} {
+    // expected-error @below {{sub_block_idx must be in [0, 1) for this function's CV ratio, got 1}}
+    hivm.hir.l12ub {sub_block_idx = 1 : i64}
+      ins(%src : memref<16x16xf32, #hivm.address_space<cbuf>>)
+      outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+}
+
+// -----
+
+// 1:0 reserves no vector core. sub-block 0 stays legal.
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @l12ub_sub_block_zero_on_cube_only(
+      %src: memref<16x16xf32, #hivm.address_space<cbuf>>,
+      %dst: memref<16x16xf32, #hivm.address_space<ub>>)
+      attributes {hivm.core_ratio = #hivm.core_ratio<1, 0>} {
+    hivm.hir.l12ub {sub_block_idx = 0 : i64}
+      ins(%src : memref<16x16xf32, #hivm.address_space<cbuf>>)
+      outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+}
