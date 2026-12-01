@@ -22,6 +22,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dialect.h"
@@ -802,8 +803,16 @@ static std::optional<int64_t> getStaticStoreMaskEnd(Value mask) {
 static void replaceWithBlockStridedStore(vector::TransferWriteOp write,
                                          Value data, Value mask, int64_t stride,
                                          PatternRewriter &rewriter) {
-  Value strideValue =
-      rewriter.create<arith::ConstantIndexOp>(write.getLoc(), stride);
+  Value strideValue;
+  if (ShapedType::isDynamic(stride)) {
+    auto metadata = rewriter.create<memref::ExtractStridedMetadataOp>(
+        write.getLoc(), write.getSource());
+    strideValue = metadata.getStrides().front();
+  } else {
+    strideValue =
+        rewriter.create<arith::ConstantIndexOp>(write.getLoc(), stride);
+  }
+  assert(strideValue && "expected a valid stride value");
   auto store = rewriter.replaceOpWithNewOp<hivmave::VFStoreWithStrideOp>(
       write, write.getSource(), write.getIndices(), strideValue, mask, data);
   LLVM_DEBUG(DBGS() << "transfer write ave op: " << store << "\n");
@@ -1870,6 +1879,7 @@ struct VectorToHIVMAVEPass
                         vector::GatherOp, vector::ScatterOp,
                         vector::ShapeCastOp, vector::ReductionOp>();
     target.addLegalOp<arith::ConstantOp>();
+    target.addLegalOp<memref::ExtractStridedMetadataOp>();
 
     moduleOp->walk([&](func::FuncOp funcOp) {
       {
