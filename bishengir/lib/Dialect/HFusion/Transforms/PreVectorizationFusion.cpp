@@ -20,6 +20,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/CastInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include <algorithm>
 
@@ -287,6 +288,55 @@ static unsigned getElementwiseFusionSize(linalg::GenericOp genericOp) {
   return std::max(1u, size);
 }
 
+static bool shouldAvoidBroadcastFusion(linalg::GenericOp producer,
+                                       linalg::GenericOp consumer,
+                                       OpOperand *operand) {
+  // Preserve broadcast/reduction payload fusion for FlattenReductionRegions;
+  // AutoVectorizeV2 currently has limited support for fusing them back.
+  if (consumer.getNumReductionLoops() != 0)
+    return false;
+
+  AffineMap map = consumer.getMatchingIndexingMap(operand);
+  if (!map.isProjectedPermutation(/*allowZeroInResults=*/true))
+    return false;
+
+  // AutoVectorizeV2 re-fuses a higher-rank producer into the consumer's tile,
+  // so breaking the fusion here keeps the repeated work and only adds store
+  // and load.
+  auto operandType = dyn_cast<RankedTensorType>(operand->get().getType());
+  if (!operandType || !operandType.hasStaticShape() ||
+      operandType.getRank() != 1)
+    return false;
+
+  // A producer narrower than one vector register fits in a single masked
+  // instruction, so few iterations it saves do not cover extra store,
+  // load and vector function.
+  Type elemType = operandType.getElementType();
+  if (!elemType.isIntOrFloat() || elemType.getIntOrFloatBitWidth() < 8 ||
+      operandType.getNumElements() <
+          mlir::utils::getVectorSizeByElementType(elemType))
+    return false;
+
+  // Refuse only where the refusal actually removes work. A payload of casts,
+  // compares and selects costs more to materialise than to recompute.
+  if (llvm::all_of(producer.getBody()->without_terminator(), [](Operation &op) {
+        return op.hasTrait<OpTrait::ConstantLike>() ||
+               isa<CastOpInterface, arith::CmpIOp, arith::CmpFOp,
+                   arith::SelectOp, linalg::IndexOp>(&op);
+      }))
+    return false;
+
+  bool repeatsComputation = false;
+  for (auto [dim, extent] : llvm::enumerate(consumer.getStaticLoopRanges())) {
+    if (map.isFunctionOfDim(dim))
+      continue;
+    if (extent <= 0)
+      return false;
+    repeatsComputation |= extent > 1;
+  }
+  return repeatsComputation;
+}
+
 // issue 1174
 static bool flowsToCubeCopy(mlir::Operation *startOp, int maxDepth = 6) {
   llvm::SmallVector<std::pair<mlir::Operation *, int>, 8> worklist;
@@ -368,6 +418,10 @@ bool ElemwiseOpFuseControlFn(OpOperand *operand, int maxFusedElementwiseOps,
   if (isYieldGeneric(producerGen, operand)) {
     return true;
   }
+  // Avoid repeating producer computations across broadcast dimensions.
+  if (shouldAvoidBroadcastFusion(producerGen, consumerGen, operand))
+    return false;
+
   // 4. consumer cannot be producer's ancestor, then if the following
   // is correct, meaning producer & consumer are not under the same for scope.
   auto consumerFor = consumerOp->getParentOfType<scf::ForOp>();
