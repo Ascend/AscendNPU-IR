@@ -154,7 +154,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
     propagateBroken();
     dumpIsConnected();
   }
-  breakSubByteI1CollapseBoundaries();
+  breakI1CollapseBoundaries();
   propagateBroken();
   dumpIsConnected();
   // Other users can introduce source boundaries after a slice was visited.
@@ -184,7 +184,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
   return success();
 }
 
-void Flattener::breakSubByteI1CollapseBoundaries() {
+void Flattener::breakI1CollapseBoundaries() {
   if (!options.registerBased)
     return;
 
@@ -200,10 +200,6 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
     if (args.size() < 2 || shape.size() != args.size())
       continue;
 
-    int64_t innerAxis = shape.back();
-    if (!ShapedType::isDynamic(innerAxis) &&
-        innerAxis % utils::kBitsToByte == 0)
-      continue;
     for (size_t j = 1; j < args.size(); ++j)
       disconnect(args[j - 1], args[j]);
   }

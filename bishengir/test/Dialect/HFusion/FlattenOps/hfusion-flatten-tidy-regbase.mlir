@@ -722,13 +722,15 @@ func.func @triton_trans_4d_3(%arg0: tensor<2x3x5x4xf32>) -> tensor<5x4x2x3xf32> 
 }
 
 // -----
+// Byte-aligned mask rows keep their rank too: flattening the mask producers
+// while the scalar select stays 2-D leaves mismatched operand types.
 // CHECK-LABEL: @test_compare_select_2D(
-// CHECK: memref.copy %[[COPY_0:.*]], %[[COPY_0:.*]] : memref<512xf32, strided<[1], offset: ?>> to memref<512xf32>
-// CHECK: %[[VAL_0:.*]] = tensor.collapse_shape [[VAL_1:.*]] {{\[\[}}0, 1]] : tensor<16x32xi1> into tensor<512xi1>
-// CHECK: %[[VAL_2:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<vgt>} ins(%[[VAL_3:.*]], %[[VAL_4:.*]] : tensor<512xf32>, tensor<512xf32>) outs(%[[VAL_0]] : tensor<512xi1>) -> tensor<512xi1>
-// CHECK: %[[VAL_5:.*]] = tensor.collapse_shape %[[VAL_6:.*]] {{\[\[}}0, 1]] : tensor<16x32xf32> into tensor<512xf32>
-// CHECK: %[[VAL_7:.*]] = hfusion.select ins(%[[VAL_8:.*]], %[[VAL_9:.*]], %[[VAL_10:.*]] : tensor<512xi1>, tensor<512xf32>, tensor<512xf32>) outs(%[[VAL_5]] : tensor<512xf32>) -> tensor<512xf32>
-// CHECK: bufferization.materialize_in_destination %[[VAL_11:.*]] in writable %[[VAL_12:.*]] : (tensor<512xf32>, memref<512xf32, strided<[1], offset: ?>>) -> ()
+// CHECK: memref.copy %{{.*}}, %{{.*}} : memref<16x32xf32, strided<[32, 1], offset: ?>> to memref<16x32xf32>
+// CHECK: memref.copy %{{.*}}, %{{.*}} : memref<16x32xf32, strided<[32, 1], offset: ?>> to memref<16x32xf32>
+// CHECK: %[[VAL_2:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<vgt>} ins(%[[VAL_3:.*]], %[[VAL_4:.*]] : tensor<16x32xf32>, tensor<16x32xf32>) outs(%{{.*}} : tensor<16x32xi1>) -> tensor<16x32xi1>
+// CHECK: %[[VAL_7:.*]] = hfusion.select ins(%[[VAL_2]], %[[VAL_3]], %[[VAL_4]] : tensor<16x32xi1>, tensor<16x32xf32>, tensor<16x32xf32>) outs(%{{.*}} : tensor<16x32xf32>) -> tensor<16x32xf32>
+// CHECK: bufferization.materialize_in_destination %[[VAL_7]] in writable %{{.*}} : (tensor<16x32xf32>, memref<16x32xf32, strided<[32, 1], offset: ?>>) -> ()
+// CHECK-NOT: tensor<512x
 func.func @test_compare_select_2D(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sync_block_lock>}, %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}, %arg2: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg3: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg4: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 1 : i32}, %arg5: i32, %arg6: i32, %arg7: i32, %arg8: i32, %arg9: i32, %arg10: i32) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
   %c32 = arith.constant 32 : index
   %c16_i32 = arith.constant 16 : i32
@@ -753,13 +755,15 @@ func.func @test_compare_select_2D(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg
 }
 
 // -----
+// Byte-aligned mask rows keep their rank too: the compare and the select
+// consuming it stay 3-D instead of collapsing to 15872 elements.
 // CHECK-LABEL: @test_compare_select_3D(
-// CHECK: memref.copy %[[COPY_0:.*]], %[[COPY_0:.*]] : memref<15872xf32, strided<[1], offset: ?>> to memref<15872xf32>
-// CHECK: %[[VAL_0:.*]] = tensor.collapse_shape [[VAL_1:.*]] {{\[\[}}0, 1, 2]] : tensor<16x31x32xi1> into tensor<15872xi1>
-// CHECK: %[[VAL_2:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<vgt>} ins(%[[VAL_3:.*]], %[[VAL_4:.*]] : tensor<15872xf32>, tensor<15872xf32>) outs(%[[VAL_0]] : tensor<15872xi1>) -> tensor<15872xi1>
-// CHECK: %[[VAL_5:.*]] = tensor.collapse_shape [[VAL_6:.*]] {{\[\[}}0, 1, 2]] : tensor<16x31x32xf32> into tensor<15872xf32>
-// CHECK: %[[VAL_7:.*]] = hfusion.select ins(%[[VAL_8:.*]], %[[VAL_9:.*]], %[[VAL_10:.*]] : tensor<15872xi1>, tensor<15872xf32>, tensor<15872xf32>) outs(%[[VAL_5]] : tensor<15872xf32>) -> tensor<15872xf32>
-// CHECK: bufferization.materialize_in_destination %[[VAL_11:.*]] in writable %[[VAL_12:.*]] : (tensor<15872xf32>, memref<15872xf32, strided<[1], offset: ?>>) -> ()
+// CHECK: memref.copy %{{.*}}, %{{.*}} : memref<16x31x32xf32, strided<[992, 32, 1], offset: ?>> to memref<16x31x32xf32>
+// CHECK: memref.copy %{{.*}}, %{{.*}} : memref<16x31x32xf32, strided<[992, 32, 1], offset: ?>> to memref<16x31x32xf32>
+// CHECK: %[[VAL_2:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<vgt>} ins(%[[VAL_3:.*]], %[[VAL_4:.*]] : tensor<16x31x32xf32>, tensor<16x31x32xf32>) outs(%{{.*}} : tensor<16x31x32xi1>) -> tensor<16x31x32xi1>
+// CHECK: %[[VAL_7:.*]] = hfusion.select ins(%[[VAL_2]], %[[VAL_3]], %[[VAL_4]] : tensor<16x31x32xi1>, tensor<16x31x32xf32>, tensor<16x31x32xf32>) outs(%{{.*}} : tensor<16x31x32xf32>) -> tensor<16x31x32xf32>
+// CHECK: bufferization.materialize_in_destination %[[VAL_7]] in writable %{{.*}} : (tensor<16x31x32xf32>, memref<16x31x32xf32, strided<[992, 32, 1], offset: ?>>) -> ()
+// CHECK-NOT: tensor<15872x
 func.func @test_compare_select_3D(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type<sync_block_lock>}, %arg1: memref<?xi8> {hacc.arg_type = #hacc.arg_type<workspace>}, %arg2: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg3: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32}, %arg4: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 1 : i32}, %arg5: i32, %arg6: i32, %arg7: i32, %arg8: i32, %arg9: i32, %arg10: i32) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, mix_mode = "aiv", parallel_mode = "simd"} {
   %c992 = arith.constant 992 : index
   %c16_i32 = arith.constant 16 : i32
@@ -1307,12 +1311,26 @@ func.func @indirect_store(%arg0: memref<?xi32>){
 
 // -----
 
-// CHECK-LABEL: test_gather_load_multi_dim_flatten
+// CHECK-LABEL: test_gather_load_unmasked_multi_dim_flatten
+// CHECK: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi64> into tensor<8xi64>
+// CHECK: %[[OUT:.*]] = hfusion.gather_load ins(%{{.*}} : memref<?xf32>, %[[IDX]] : tensor<8xi64>, %{{.*}} : i64) outs(%{{.*}} : tensor<8xf32>) -> tensor<8xf32>
+// CHECK: %[[RESTORED:.*]] = tensor.expand_shape %[[OUT]] {{.*}} : tensor<8xf32> into tensor<2x4xf32>
+// CHECK: return %[[RESTORED]] : tensor<2x4xf32>
+func.func @test_gather_load_unmasked_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor<2x4xi64>) -> tensor<2x4xf32> {
+  %c1 = arith.constant 1 : i64
+  %init = tensor.empty() : tensor<2x4xf32>
+  %res = hfusion.gather_load ins(%base : memref<?xf32>, %idx : tensor<2x4xi64>, %c1 : i64) outs(%init : tensor<2x4xf32>) -> tensor<2x4xf32>
+  return %res : tensor<2x4xf32>
+}
+
+// -----
+
+// CHECK-LABEL: test_gather_load_mask_preserves_rank
 // CHECK-DAG: %[[INIT:.*]] = tensor.empty() : tensor<2x4xf32>
 // CHECK-DAG: %[[OTHER:.*]] = tensor.splat %{{.*}} : tensor<2x4xf32>
 // CHECK: %[[OUT:.*]] = hfusion.gather_load ins(%{{.*}} : memref<?xf32>, %{{.*}} : tensor<2x4xi64>, %{{.*}} : i64, %{{.*}} : tensor<2x4xi1>, %[[OTHER]] : tensor<2x4xf32>) outs(%[[INIT]] : tensor<2x4xf32>) -> tensor<2x4xf32>
 // CHECK: return %[[OUT]] : tensor<2x4xf32>
-func.func @test_gather_load_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor<2x4xi64>, %mask: tensor<2x4xi1>) -> tensor<2x4xf32> {
+func.func @test_gather_load_mask_preserves_rank(%base: memref<?xf32>, %idx: tensor<2x4xi64>, %mask: tensor<2x4xi1>) -> tensor<2x4xf32> {
   %c1 = arith.constant 1 : i64
   %cst = arith.constant 0.000000e+00 : f32
   %other = tensor.splat %cst : tensor<2x4xf32>
@@ -1323,11 +1341,11 @@ func.func @test_gather_load_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor
 
 // -----
 
-// CHECK-LABEL: test_scatter_store_multi_dim_flatten
+// CHECK-LABEL: test_scatter_store_mask_preserves_access_rank_flattens_dst
 // CHECK-DAG: %[[BASE:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x8xf32> into tensor<16xf32>
 // CHECK: %[[OUT:.*]] = hfusion.scatter_store ins(%{{.*}} : tensor<2x4xi64>, %{{.*}} : tensor<2x4xf32>, %{{.*}} : i64, %{{.*}} : tensor<2x4xi1>) outs(%[[BASE]] : tensor<16xf32>) -> tensor<16xf32>
 // CHECK: tensor.expand_shape %[[OUT]] {{\[\[}}0, 1]] output_shape {{\[}}2, 8] : tensor<16xf32> into tensor<2x8xf32>
-func.func @test_scatter_store_multi_dim_flatten(%base: tensor<2x8xf32>, %idx: tensor<2x4xi64>, %data: tensor<2x4xf32>, %mask: tensor<2x4xi1>) -> tensor<2x8xf32> {
+func.func @test_scatter_store_mask_preserves_access_rank_flattens_dst(%base: tensor<2x8xf32>, %idx: tensor<2x4xi64>, %data: tensor<2x4xf32>, %mask: tensor<2x4xi1>) -> tensor<2x8xf32> {
   %c1 = arith.constant 1 : i64
   %res = hfusion.scatter_store ins(%idx : tensor<2x4xi64>, %data : tensor<2x4xf32>, %c1 : i64, %mask : tensor<2x4xi1>) outs(%base : tensor<2x8xf32>) -> tensor<2x8xf32>
   return %res : tensor<2x8xf32>
