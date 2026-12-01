@@ -176,6 +176,7 @@ if(BISHENGIR_BUILD_STANDALONE_IR_ONLY)
 endif()
 add_subdirectory(bishengir/tools/bishengir-options-tblgen)
 add_subdirectory(bishengir/tools/bishengir-hivm-ir-contract-tblgen)
+add_subdirectory(bishengir/tools/bishengir-python-tblgen)
 set(BISHENGIR_OPTIONS_TABLEGEN_EXE
     "${BISHENGIR_OPTIONS_TABLEGEN_EXE}"
     CACHE INTERNAL "")

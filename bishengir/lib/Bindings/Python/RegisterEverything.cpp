@@ -17,20 +17,22 @@
 
 #include "bishengir-c/RegisterEverything.h"
 #include "mlir/Bindings/Python/PybindAdaptors.h"
-#include "mlir/Pass/PassManager.h"
-
-#include "bishengir-c/Dialect/Annotation.h"
-#include "bishengir-c/Dialect/HFusion.h"
-#include "bishengir-c/Dialect/HIVM.h"
 
 PYBIND11_MODULE(_bishengirRegisterEverything, m) {
   m.doc() =
       "BiShengIR All Upstream Dialects, Extensions and Passes Registration";
 
-  // register dialects of bishengir i.e. hivm, hfusion. annotation
-  m.def("register_dialects",
+  // Register the BiShengIR dialects of a Context.  `_site_initialize_0.py`
+  // calls this through its `context_init_hook` on every Context creation.
+  m.def("_register_dialects",
         [](MlirContext context) { bishengirRegisterAllDialects(context); });
 
-  // Register all passes on load.
+  // Dialects are registered automatically on every Context via
+  // `_site_initialize_0.py`; keep `register_dialects` as a no-op for legacy
+  // callers so extensions are not applied twice to the same Context.
+  m.def("register_dialects", [](MlirContext) {});
+
+  // Register all passes on load.  The Python import machinery guarantees this
+  // runs once per process.
   bishengirRegisterAllPasses();
 }

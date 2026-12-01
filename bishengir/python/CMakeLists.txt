@@ -21,18 +21,6 @@ declare_mlir_python_sources(BiShengIRPythonSources.Dialects
   ADD_TO_PARENT BiShengIRPythonSources
 )
 
-declare_mlir_python_sources(BiShengIRPythonSources.Core
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  ADD_TO_PARENT BiShengIRPythonSources
-)
-
-declare_mlir_python_sources(BiShengIRPythonSources.Core.Python
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  ADD_TO_PARENT BiShengIRPythonSources.Core
-  SOURCES
-    helper.py
-)
-
 declare_mlir_python_sources(BiShengIRSiteInitialize
   ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
   ADD_TO_PARENT BiShengIRPythonSources
@@ -41,40 +29,152 @@ declare_mlir_python_sources(BiShengIRSiteInitialize
 )
 
 ################################################################################
+# Pass and pipeline bindings
+################################################################################
+
+declare_mlir_python_sources(BiShengIRPythonSources.Passes
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES
+    passes/__init__.py
+    passes/_core.py
+    passes/builtin.py
+)
+
+function(add_bishengir_python_pass_bindings name td_file)
+  cmake_parse_arguments(ARG "" "NAME_PREFIX" "PASSES;EXTRA_TD_FLAGS" ${ARGN})
+  set(td_flags ${ARG_EXTRA_TD_FLAGS})
+  if(ARG_NAME_PREFIX)
+    list(APPEND td_flags "-pass-name-prefix=${ARG_NAME_PREFIX}")
+  endif()
+  if(ARG_PASSES)
+    list(JOIN ARG_PASSES "," pass_filter)
+    list(APPEND td_flags "-pass-filter=${pass_filter}")
+  endif()
+  set(LLVM_TARGET_DEFINITIONS "${BISHENGIR_SRC_DIR}/include/${td_file}")
+  set(generated_file "passes/_gen_${name}.py")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/passes")
+  tablegen(BISHENGIR_PYTHON "${generated_file}"
+    -gen-python-passes
+    "-python-module-name=${name}"
+    ${td_flags}
+  )
+  add_public_tablegen_target(BiShengIRPythonPassesGen_${name})
+  declare_mlir_python_sources(BiShengIRPythonSources.Passes.${name}
+    ROOT_DIR "${CMAKE_CURRENT_BINARY_DIR}"
+    ADD_TO_PARENT BiShengIRPythonSources.Passes
+    SOURCES "${generated_file}"
+  )
+endfunction()
+
+set(_triton_td_flags)
+if(BISHENGIR_ENABLE_TRITON_COMPILE)
+  list(APPEND _triton_td_flags -DBISHENGIR_ENABLE_TRITON_COMPILE)
+endif()
+
+add_bishengir_python_pass_bindings(annotation bishengir/Dialect/Annotation/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(conversion bishengir/Conversion/Passes.td)
+add_bishengir_python_pass_bindings(hacc bishengir/Dialect/HACC/Transforms/Passes.td NAME_PREFIX hacc-)
+add_bishengir_python_pass_bindings(hfusion bishengir/Dialect/HFusion/Transforms/Passes.td NAME_PREFIX hfusion-)
+add_bishengir_python_pass_bindings(hivm bishengir/Dialect/HIVM/Transforms/Passes.td NAME_PREFIX hivm-)
+add_bishengir_python_pass_bindings(hivmave bishengir/Dialect/HIVMAVE/Transforms/Passes.td NAME_PREFIX ave-)
+add_bishengir_python_pass_bindings(scope bishengir/Dialect/Scope/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(transforms bishengir/Transforms/Passes.td)
+add_bishengir_python_pass_bindings(triton bishengir/Dialect/Triton/Transforms/Passes.td
+  EXTRA_TD_FLAGS ${_triton_td_flags}
+)
+
+declare_mlir_python_sources(BiShengIRPythonSources.Pipelines
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES
+    pipelines/__init__.py
+    pipelines/tla.py
+)
+
+################################################################################
 # Dialect bindings
 ################################################################################
 
-declare_mlir_dialect_python_bindings(
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  TD_FILE dialects/HIVMOps.td
-  SOURCES_GLOB dialects/hivm.py
-  DIALECT_NAME hivm
-)
+function(add_bishengir_dialect_python_bindings dialect module)
+  cmake_parse_arguments(ARG "" "ATTR_TD" "OPS_TDS;DEPENDS" ${ARGN})
+  set(parent BiShengIRPythonSources.Dialects)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dialects")
 
-declare_mlir_dialect_python_bindings(
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  TD_FILE dialects/HFusionOps.td
-  SOURCES_GLOB dialects/hfusion.py
-  DIALECT_NAME hfusion
+  declare_mlir_python_sources(${parent}.${dialect}
+    ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+    ADD_TO_PARENT ${parent}
+    SOURCES "dialects/${module}.py"
+  )
+
+  list(LENGTH ARG_OPS_TDS ops_count)
+  if(ops_count EQUAL 1)
+    set(LLVM_TARGET_DEFINITIONS "${BISHENGIR_SRC_DIR}/include/${ARG_OPS_TDS}")
+  else()
+    set(ops_includes "")
+    foreach(td IN LISTS ARG_OPS_TDS)
+      string(APPEND ops_includes "include \"${td}\"\n")
+    endforeach()
+    set(LLVM_TARGET_DEFINITIONS "${CMAKE_CURRENT_BINARY_DIR}/dialects/_${dialect}_ops.td")
+    file(CONFIGURE OUTPUT "${LLVM_TARGET_DEFINITIONS}" CONTENT "${ops_includes}")
+  endif()
+
+  set(generated_files "dialects/_${dialect}_ops_gen.py")
+  mlir_tablegen("${generated_files}" -gen-python-op-bindings -bind-dialect=${dialect}
+    DEPENDS ${ARG_DEPENDS})
+
+  if(ARG_ATTR_TD)
+    set(LLVM_TARGET_DEFINITIONS "${BISHENGIR_SRC_DIR}/include/${ARG_ATTR_TD}")
+    set(enum_file "dialects/_${dialect}_enum_gen.py")
+    set(attr_file "dialects/_${dialect}_attr_gen.py")
+    mlir_tablegen("${enum_file}" -gen-python-enum-bindings)
+    tablegen(BISHENGIR_PYTHON "${attr_file}" -gen-python-attrs -bind-dialect=${dialect})
+    list(APPEND generated_files "${enum_file}" "${attr_file}")
+  endif()
+
+  add_public_tablegen_target(BiShengIRPythonDialectGen_${dialect})
+  declare_mlir_python_sources(${parent}.${dialect}.gen
+    ROOT_DIR "${CMAKE_CURRENT_BINARY_DIR}"
+    ADD_TO_PARENT ${parent}.${dialect}
+    SOURCES ${generated_files}
+  )
+endfunction()
+
+add_bishengir_dialect_python_bindings(hivm hivm
+  OPS_TDS
+    bishengir/Dialect/HIVM/IR/HIVMOps.td
+    bishengir/Dialect/HIVM/IR/HIVMDMAOps.td
+    bishengir/Dialect/HIVM/IR/HIVMMacroOps.td
+    bishengir/Dialect/HIVM/IR/HIVMSynchronizationOps.td
+    bishengir/Dialect/HIVM/IR/HIVMVectorOps.td
+  ATTR_TD bishengir/Dialect/HIVM/IR/HIVMAttrs.td
+)
+add_bishengir_dialect_python_bindings(ave hivmave
+  OPS_TDS bishengir/Dialect/HIVMAVE/IR/HIVMAVEOps.td
+  ATTR_TD bishengir/Dialect/HIVMAVE/IR/HIVMAVEAttrs.td
+)
+add_bishengir_dialect_python_bindings(scope scope
+  OPS_TDS bishengir/Dialect/Scope/IR/ScopeOps.td
+)
+add_bishengir_dialect_python_bindings(hfusion hfusion
+  OPS_TDS
+    bishengir/Dialect/HFusion/IR/HFusionOps.td
+    bishengir/Dialect/HFusion/IR/HFusionStructuredOps.td
+  ATTR_TD bishengir/Dialect/HFusion/IR/HFusionAttrs.td
   DEPENDS HFusionOdsGen
 )
-
-declare_mlir_dialect_python_bindings(
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  TD_FILE dialects/AnnotationOps.td
-  SOURCES_GLOB dialects/annotation.py
-  DIALECT_NAME annotation
+add_bishengir_dialect_python_bindings(hacc hacc
+  # Point to HACCOps.td when HACC gains operations.
+  OPS_TDS bishengir/Dialect/HACC/IR/HACCAttrs.td
+  ATTR_TD bishengir/Dialect/HACC/IR/HACCAttrs.td
 )
-
-declare_mlir_dialect_python_bindings(
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects
-  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
-  TD_FILE dialects/HACCOps.td
-  SOURCES_GLOB dialects/hacc.py
-  DIALECT_NAME hacc
+add_bishengir_dialect_python_bindings(annotation annotation
+  OPS_TDS bishengir/Dialect/Annotation/IR/AnnotationOps.td
+  ATTR_TD bishengir/Dialect/Annotation/IR/AnnotationAttrs.td
+)
+add_bishengir_dialect_python_bindings(ascend_dpx ascend_dpx
+  OPS_TDS bishengir/Dialect/AscendDPX/IR/AscendDPXOps.td
+  ATTR_TD bishengir/Dialect/AscendDPX/IR/AscendDPXAttrs.td
 )
 
 ################################################################################
@@ -93,45 +193,6 @@ declare_mlir_python_extension(BiShengIRPythonExtensions.Main
     LLVMSupport
   EMBED_CAPI_LINK_LIBS
     BiShengIRCAPIRegisterEverything
-    BiShengIRCAPIHIVM
-    BiShengIRCAPIHFusion
-    BiShengIRCAPIAnnotation
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.HIVMDialectPasses
-  MODULE_NAME _bishengirHIVMPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.hivm
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    HIVMPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIHIVM
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.HFusionDialectPasses
-  MODULE_NAME _bishengirHFusionPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.hfusion
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    HFusionPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIHFusion
-)
-
-declare_mlir_python_extension(BiShengIRPythonExtensions.AnnotationDialectPasses
-  MODULE_NAME _bishengirAnnotationPasses
-  ADD_TO_PARENT BiShengIRPythonSources.Dialects.annotation
-  ROOT_DIR "${PYTHON_SOURCE_DIR}"
-  SOURCES
-    AnnotationPasses.cpp
-  PRIVATE_LINK_LIBS
-    LLVMSupport
-  EMBED_CAPI_LINK_LIBS
-  BiShengIRCAPIAnnotation
 )
 
 ################################################################################

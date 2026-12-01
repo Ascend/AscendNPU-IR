@@ -113,6 +113,7 @@ tools = [
     "bishengir-compile",
     "bishengir-opt",
     "bishengir-options-tblgen",
+    "bishengir-python-tblgen",
     "bishengir-target-spec-tblgen",
     "bishengir-capi-ir-test",
     "bishengir-capi-pass-test",
@@ -182,6 +183,12 @@ if config.enable_bindings_python:
         "PYTHONPATH",
         [
             os.path.join(config.bishengir_obj_root, "python_packages", "bishengir"),
+            os.path.join(
+                config.bishengir_obj_root,
+                "bishengir",
+                "python_packages",
+                "bishengir",
+            ),
         ],
         append_path=True,
     )
