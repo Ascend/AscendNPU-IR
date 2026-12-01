@@ -46,8 +46,8 @@ std::optional<TCoreType> queryConcreteCoreType(Operation *op);
 /// Return the `hivm.loop_core_type` attribute value of `scope` if present.
 std::optional<TCoreType> getScopeCoreType(ScopeOp scope);
 
-/// Trace `v` backward through view-like, reshape, cast, bufferization, and loop
-/// iter_arg operations to its underlying defining value.
+/// Trace `v` backward through view-like, reshape, cast, bufferization, scope,
+/// and loop iter_arg operations to its underlying defining value.
 Value traceValueDef(Value v);
 
 /// Trace `v` backward to its underlying `memref.alloc` operation if present.
@@ -55,6 +55,64 @@ memref::AllocOp traceAlloc(Value v);
 
 /// Return true if `copy` is an `hivm.hir.copy` writing to an L1 (`cbuf`) alloc.
 bool isCrossCoreCopy(Operation *copy);
+
+/// Append the `BaseMemRefType` source operands read by `op` when `op` is an
+/// HIVM load-like operation (e.g., `hivm.hir.load`, `hivm.hir.nd2nz`, etc.).
+void getLoadLikeSrcMemRefs(Operation *op, SmallVectorImpl<Value> &srcs);
+
+/// Return true if `op` is an HIVM load-like operation reading a memref source.
+bool isLoadLikeOp(Operation *op);
+
+/// Return the `BaseMemRefType` destination operand written by `op` when `op` is
+/// an HIVM store-like operation (e.g., `hivm.hir.fixpipe`, `hivm.hir.store`,
+/// etc.), or null otherwise.
+Value getStoreLikeDstMemRef(Operation *op);
+
+/// Return true if `op` is an HIVM store-like operation writing a memref
+/// destination.
+bool isStoreLikeOp(Operation *op);
+
+/// Trace memref `v` backward through view-like, cast, scope, and loop
+/// `iter_arg` operations to an enclosing `func::FuncOp` `BlockArgument` (or to
+/// `funcOp`'s entry block argument if `funcOp` is non-null).
+BlockArgument traceFuncArgMemRef(Value v, func::FuncOp funcOp = nullptr);
+
+/// Collect distinct enclosing function `BlockArgument` memrefs read by
+/// load-like ops (`loadArgs`) and written by store-like ops (`storeArgs`)
+/// anywhere within `root`.
+void collectFuncArgLoadStoreAccesses(Operation *root,
+                                     SmallVectorImpl<BlockArgument> &loadArgs,
+                                     SmallVectorImpl<BlockArgument> &storeArgs,
+                                     func::FuncOp funcOp = nullptr);
+
+/// Collect distinct enclosing function `BlockArgument` memrefs read
+/// (`readArgs`) and written (`writeArgs`) anywhere within `root` (accounting
+/// for both HIVM load-like/store-like ops and `MemoryEffectOpInterface` /
+/// `DestinationStyleOpInterface` memref effects, ignoring `annotation.mark`).
+void collectFuncArgMemEffects(Operation *root,
+                              SmallVectorImpl<BlockArgument> &readArgs,
+                              SmallVectorImpl<BlockArgument> &writeArgs,
+                              func::FuncOp funcOp = nullptr);
+
+/// Return true if `opA` and `opB` have a potential aliasing store / RAW / WAR /
+/// WAW hazard on any enclosing function `BlockArgument` memref via HIVM
+/// load-like / store-like operations.
+bool hasFuncArgLoadStoreHazard(Operation *opA, Operation *opB,
+                               func::FuncOp funcOp = nullptr);
+
+/// Return true if `opA` and `opB` have a potential aliasing store / RAW / WAR /
+/// WAW hazard on any enclosing function `BlockArgument` memref.
+bool hasFuncArgMemHazard(Operation *opA, Operation *opB,
+                         func::FuncOp funcOp = nullptr);
+
+/// Return function `BlockArgument` memrefs that have both at least one
+/// store-like writer and at least one load-like reader inside `forOp`.
+SmallVector<BlockArgument> collectLoopCarriedFuncArgs(scf::ForOp forOp);
+
+/// Return true if `op` inside `forOp` participates in a loop-carried
+/// dependency of `forOp` (either via an SSA `iter_arg`/`scf.yield` recurrence
+/// or via load-like/store-like accesses to the same function `BlockArgument`).
+bool hasLoopCarriedDep(Operation *op, scf::ForOp forOp);
 
 /// Return true if `ct1` and `ct2` can be merged into a single core scope
 /// (`CUBE` and `VECTOR` cannot be merged together; `CUBE_AND_VECTOR` and
