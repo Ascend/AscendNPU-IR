@@ -24,6 +24,7 @@
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
 #include "bishengir/Conversion/ArithToHIVMLLVM/ArithToHIVMLLVM.h"
 #include "bishengir/Conversion/AscendDPXToHIVMRegbaseIntrins/AscendDPXToHIVMRegbaseIntrins.h"
+#include "bishengir/Conversion/BMUToLLVM/BMUToLLVM.h"
 #include "bishengir/Conversion/FixCallUnknownLoc/FixCallUnknownLoc.h"
 #include "bishengir/Conversion/GPUToHFusion/GPUToHFusion.h"
 #include "bishengir/Conversion/HACCToLLVM/HACCToLLVM.h"
