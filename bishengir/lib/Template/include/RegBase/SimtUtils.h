@@ -67,6 +67,20 @@ static constexpr float NEG_ONE_OVER_3_FACT = -1.66666672e-1f; // -1/3!
 static constexpr float LN2 = 0.693147182;
 static constexpr float REC_LN2 = 1. / LN2;
 
+// Return whether the logical elements of a ranked memref are contiguous in
+// memory. Strides of extent-one dimensions do not affect the layout.
+template <int RANK, typename MemRefT>
+__aiv__ __attribute__((always_inline)) bool
+simtIsContiguous(const MemRefT *ref) {
+  int64_t expectedStride = 1;
+  for (int dim = RANK - 1; dim >= 0; --dim) {
+    if (ref->sizes[dim] != 1 && ref->strides[dim] != expectedStride)
+      return false;
+    expectedStride *= ref->sizes[dim];
+  }
+  return true;
+}
+
 #define DECLARE_SIMT_OP(name, opType, returnType)                              \
   __aicore__ __attribute__((always_inline)) returnType                         \
   _mlir_ciface_simt_##name##_##opType(opType src)

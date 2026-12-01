@@ -37,11 +37,14 @@ def ChannelSplit : BoolAttrCapabilityParameter<>;
 // numeric scale value.
 def QuantScalePresent
     : BoolAttrCapabilityParameter<"QuantScalePresent", "quant_scale_present">;
+// NO_DUAL is the single-destination mode. ROW_SPLIT and COLUMN_SPLIT are
+// target capabilities, not part of the target-independent op verifier.
+def DualDstMode : EnumAttrCapabilityParameter<HIVM_FixpipeDualDstModeAttr>;
 
 def FixpipeSchema
     : RequestSchema<[Src, Dst],
                     [DmaMode, PreQuantMode, PreRelu, ChannelSplit,
-                     QuantScalePresent]>;
+                     QuantScalePresent, DualDstMode]>;
 def Fixpipe : CapabilityKey<FixpipeSchema> {
   let DocNote = "Layout and shape are outside this schema. "
                 "A missing src or dst memory scope is Unknown until the query "

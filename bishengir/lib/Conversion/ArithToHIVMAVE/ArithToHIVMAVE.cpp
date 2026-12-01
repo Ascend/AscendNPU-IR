@@ -640,21 +640,47 @@ struct VFTypeConvertionPattern : public OpConversionPattern<OpToBeConverted> {
       } else
         newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
                                               rnd, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
-      if (inElemType.isF16() && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, nullptr, part);
-      else if (inElemType.getIntOrFloatBitWidth() ==
-               outElemType.getIntOrFloatBitWidth())
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, rewriter.getBoolAttr(true),
-                                              nullptr);
-      else
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, sat, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
-      newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
-                                            rnd, sat, part);
+    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp> ||
+                         std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
+      // arith.fptosi / arith.fptoui truncate toward zero (IEEE 754 / C
+      // semantics), e.g. (int)1.75 == 1. These ops carry no round_mode, so
+      // the shared `rnd` above would default them to ROUND and compute 1.75
+      // as 2. Derive the default for this conversion from the project cast
+      // rules (utils::selectRoundMode), which map every float->int cast to
+      // TRUNC; an explicit round_mode on the op is still honored via `rnd`.
+      // Note: this probe only recognizes an hfusion::RoundModeAttr
+      // "round_mode". An arith.fptosi/fptoui produced on the HIVM->Arith path
+      // (HIVMToArith.cpp re-attaches a vcast's round_mode as an
+      // hivm::RoundModeAttr) is therefore treated here as having no round_mode
+      // and defaults to TRUNC. That is safe on the current pipeline because
+      // HIVMToArith only feeds HIVMToTritonGPU and never reaches
+      // ArithToHIVMAVE; if the two are ever combined, honoring an
+      // hivm::RoundModeAttr here (op->hasAttr("round_mode") + generic attr
+      // conversion) must be revisited so an explicit rint/truncwithoverflow is
+      // not silently dropped.
+      hivm::RoundModeAttr fpToIntRnd = rnd;
+      if (!op->template getAttrOfType<hfusion::RoundModeAttr>("round_mode"))
+        fpToIntRnd = hivm::RoundModeAttr::get(
+            op->getContext(),
+            hfusion_conversion_utils::mapRoundModeHFusionToHiVM(
+                mlir::utils::selectRoundMode<hfusion::RoundMode>(inElemType,
+                                                                 outElemType)));
+      if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
+        if (inElemType.isF16() && outElemType.isSignlessInteger(32))
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, nullptr, part);
+        else if (inElemType.getIntOrFloatBitWidth() ==
+                 outElemType.getIntOrFloatBitWidth())
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd,
+              rewriter.getBoolAttr(true), nullptr);
+        else
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, sat, part);
+      } else {
+        newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
+                                              fpToIntRnd, sat, part);
+      }
     } else
       return failure();
 

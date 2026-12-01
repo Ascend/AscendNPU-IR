@@ -255,7 +255,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK-DAG: %[[VAL_12:.*]] = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_overflow = true, round_mode = #hfusion.round_mode<rint>} ins(%[[VAL_11:.*]] : tensor<1xf8E4M3FN>) outs(%{{.*}} : tensor<1xf32>) -> tensor<1xf32>
 // CHECK-DAG: %[[VAL_13:.*]] = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_overflow = true, round_mode = #hfusion.round_mode<rint>} ins(%{{.*}} : tensor<1xf8E4M3FN>) outs(%{{.*}} : tensor<1xf32>) -> tensor<1xf32>
 // CHECK: %[[VAL_14:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<veq>} ins(%[[VAL_12]], %[[VAL_13]] : tensor<1xf32>, tensor<1xf32>) outs(%{{.*}} : tensor<1xi1>) -> tensor<1xi1>
-// CHECK: %[[VAL_15:.*]] = hfusion.select ins(%[[VAL_14]], %{{.*}}, %[[VAL_11]] : tensor<1xi1>, tensor<1xf8E4M3FN>, tensor<1xf8E4M3FN>) outs(%[[VAL_11]] : tensor<1xf8E4M3FN>) -> tensor<1xf8E4M3FN>
+// CHECK: %[[SEL_OUT:.*]] = tensor.empty() : tensor<1xf8E4M3FN>
+// CHECK: %[[VAL_15:.*]] = hfusion.select ins(%[[VAL_14]], %{{.*}}, %[[VAL_11]] : tensor<1xi1>, tensor<1xf8E4M3FN>, tensor<1xf8E4M3FN>) outs(%[[SEL_OUT]] : tensor<1xf8E4M3FN>) -> tensor<1xf8E4M3FN>
 // CHECK: bufferization.materialize_in_destination %[[VAL_15]] in writable %{{.*}} : (tensor<1xf8E4M3FN>, memref<1xf8E4M3FN>) -> ()
 // CHECK: hivm.hir.sync_block_unlock {ordering = #hivm.ordering<unordered>} lock_var(%[[VAL_10]] : memref<1xi64>)
 // CHECK: return
@@ -282,7 +283,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: memref.copy %arg2, %[[BUF:.*]] : memref<1xi32> to memref<1xi32>
 // CHECK: %[[LOADED:.*]] = bufferization.to_tensor %[[BUF]] restrict writable : memref<1xi32>
 // CHECK: hfusion.compare
-// CHECK: hfusion.select
+// CHECK: %[[SEL_OUT:.*]] = tensor.empty() : tensor<1xi32>
+// CHECK: hfusion.select {{.*}}%[[LOADED]]{{.*}}outs(%[[SEL_OUT]] :
 // CHECK: bufferization.materialize_in_destination
 // CHECK: hivm.hir.sync_block_unlock {{.*}}lock_var(%[[LOCK]] : memref<1xi64>)
 // CHECK: %[[OLD:.*]] = tensor.extract %[[LOADED]][%{{.*}}] : tensor<1xi32>

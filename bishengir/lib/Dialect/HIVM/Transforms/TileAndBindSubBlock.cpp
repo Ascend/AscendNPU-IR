@@ -66,6 +66,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -1487,8 +1488,7 @@ TileAndBindSubBlockPass::attemptBindSubBlock(func::FuncOp func) {
                                           newFunc->getParentOfType<ModuleOp>());
 
   LogicalResult bubbleUpResult = pm2.run(newFunc);
-  if (bubbleUpResult.failed() || newFunc.verify().failed() ||
-      newFunc.verifyBody().failed() || newFunc.verifyRegions().failed()) {
+  if (failed(bubbleUpResult) || failed(mlir::verify(newFunc))) {
     llvm::errs() << "[hivm-bind-sub-block] revert " << newFunc.getSymName()
                  << ": bubble-up or verification failed\n";
     failAndRevert(newFunc);
@@ -1517,7 +1517,8 @@ TileAndBindSubBlockPass::attemptBindSubBlock(func::FuncOp func) {
   RewritePatternSet patternsPost(&getContext());
   patternsPost.add<mlir::hivm::detail::BubbleUpSubviewFromTiling>(
       &getContext());
-  if (failed(applyPatternsGreedily(newFunc, std::move(patternsPost)))) {
+  if (failed(applyPatternsGreedily(newFunc, std::move(patternsPost))) ||
+      failed(mlir::verify(newFunc))) {
     llvm::errs() << "[hivm-bind-sub-block] revert " << newFunc.getSymName()
                  << ": post tiling cleanup failed\n";
     failAndRevert(newFunc);

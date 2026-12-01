@@ -626,14 +626,13 @@ struct RedundantVSortOp : public OpRewritePattern<VSortOp> {
       rewriter.eraseOp(sortOp);
     }
 
-
     return success();
   }
 };
 
-static LogicalResult dropLoadZeroPadding(
-    LoadOp load, PatternRewriter &rewriter,
-    MutableOperandRange (LoadOp::*getMutablePad)()) {
+static LogicalResult
+dropLoadZeroPadding(LoadOp load, PatternRewriter &rewriter,
+                    MutableOperandRange (LoadOp::*getMutablePad)()) {
   MutableOperandRange padRange = (load.*getMutablePad)();
   if (padRange.empty())
     return failure();
@@ -651,9 +650,7 @@ static LogicalResult dropLoadZeroPadding(
   if (!intAttr || !intAttr.getValue().isZero())
     return failure();
 
-  rewriter.modifyOpInPlace(load, [&]() {
-    (load.*getMutablePad)().clear();
-  });
+  rewriter.modifyOpInPlace(load, [&]() { (load.*getMutablePad)().clear(); });
   return success();
 }
 
@@ -661,7 +658,8 @@ struct DropLoadLeftPad : public OpRewritePattern<LoadOp> {
   using OpRewritePattern<LoadOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(LoadOp load,
                                 PatternRewriter &rewriter) const final {
-    return dropLoadZeroPadding(load, rewriter, &LoadOp::getLeftPaddingNumMutable);
+    return dropLoadZeroPadding(load, rewriter,
+                               &LoadOp::getLeftPaddingNumMutable);
   }
 };
 
@@ -669,7 +667,8 @@ struct DropLoadRightPad : public OpRewritePattern<LoadOp> {
   using OpRewritePattern<LoadOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(LoadOp load,
                                 PatternRewriter &rewriter) const final {
-    return dropLoadZeroPadding(load, rewriter, &LoadOp::getRightPaddingNumMutable);
+    return dropLoadZeroPadding(load, rewriter,
+                               &LoadOp::getRightPaddingNumMutable);
   }
 };
 

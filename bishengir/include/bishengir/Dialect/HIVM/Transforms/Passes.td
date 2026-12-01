@@ -750,15 +750,10 @@ def ConstantizeBufferSize
     : HIVMPass<"hivm-constantize-buffer-size", "func::FuncOp"> {
   let summary = "Constantize dynamic shape buffers from index bounds";
   let description = [{
-    Try to constantize dynamic shape buffers without any size marks:
-    resolve each dynamic dimension of a memref.alloc/alloca through
-    ValueBounds analysis and affine/arith index computation chains into
-    a constant or an upper bound. If every dimension resolves, the alloc
-    is rewritten into a static i8 alloc viewed back to the original
-    dynamic shape, and its buffer_size_in_byte marks (if any) are
-    dropped. An existing buffer_size_in_byte mark acts as a sanity cap:
-    the constantized size must not exceed it. Complementary to
-    hivm-set-buffer-size, which sizes allocs from their marks directly.
+    This pass tries to constantize dyanmic shape buffers by upper-bounding
+    their original shape.
+    If successful, a new, static shaped alloc will be created and subviewed to
+    the original shape for further use.
   }];
 
   let constructor = "mlir::hivm::createConstantizeBufferSizePass()";
@@ -2137,17 +2132,20 @@ def CacheModuleTarget : HIVMPass<"hivm-cache-module-target"> {
   let dependentDialects = ["hacc::HACCDialect"];
 }
 
-// Explicit capability check. Do not add this to a default pipeline.
+// Capability check, scheduled immediately before convert-hivm-to-std.
 // The pass walks every CapabilityBinding whose Verify bit is true. A new
 // bound op is checked without a hand-written checker.
 def VerifyCapability : HIVMPass<"hivm-verify-capability"> {
   let summary = "Check HIVM ops against the selected target capability";
   let description = [{
-    Explicitly invoked capability check. It is not part of the default
-    pipeline. The pass does not replace a target-independent op verifier.
+    This is a target dependent verifier.
 
     Every generated capability binding with Verify=1 is checked. The pass
     builds the request from that binding and queries that binding's profile.
+    It then calls `verifyCapability` on that operation. Every HIVM op has
+    this method, and the default returns true. An op replaces the default
+    by declaring `bool verifyCapability()`. A false result is reported with
+    the same strict or report behavior as a profile miss.
     A binding that shares an operation with another key, such as batched
     ND2NZ, sets Verify=0 so the operation is not checked twice. A new
     catalogue namespace is one call in the pass. A new op inside an existing

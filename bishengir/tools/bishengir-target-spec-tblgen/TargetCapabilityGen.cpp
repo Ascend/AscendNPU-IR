@@ -1365,6 +1365,24 @@ static bool bindExtractor(const Record *extractor,
   out.valueType = base.getReturnType().trim().str();
   out.storageType = base.getStorageType().trim().str();
   out.convertFromStorage = base.getConvertFromStorageCall().trim().str();
+  // An enum parameter stores the enum, not an attribute wrapper. ODS attrs
+  // such as FixpipeDualDstModeAttr return the wrapper; unwrap its enum.
+  if (const Record *domain = getRequestFieldDomain(field);
+      domain && isEnumDomain(domain)) {
+    const Record *carrier = getDomainCarrierAttr(domain);
+    if (carrier && carrier->isSubClassOf("AttrDef")) {
+      mlir::tblgen::AttrDef attrDef(carrier);
+      auto parameters = attrDef.getParameters();
+      if (parameters.size() == 1) {
+        std::string enumType = parameters.front().getCppType().trim().str();
+        if (!enumType.empty() && out.valueType != enumType) {
+          out.valueType = std::move(enumType);
+          out.convertFromStorage =
+              "$_self." + parameters.front().getAccessorName() + "()";
+        }
+      }
+    }
+  }
   out.hasDefault = attr.hasDefaultValue();
   if (out.hasDefault) {
     out.constBuilderTemplate = attr.getConstBuilderTemplate().str();

@@ -19,6 +19,78 @@ func.func @drop_unused_for_iter_arg(%arg0: index, %arg1: index) -> index {
 
 // -----
 
+// A live result has no corresponding yield slot. The init/yield side is
+// shorter than the condition/result side.
+// CHECK-LABEL: func.func @while_with_extra_result
+// CHECK: scf.while {{.*}} : (index) -> (index, i1)
+// CHECK: scf.condition({{.*}}) {{.*}} : index, i1
+// CHECK: scf.yield {{.*}} : index
+func.func @while_with_extra_result(%init: index, %limit: index, %cond: i1) -> i1 {
+  %c1 = arith.constant 1 : index
+  %r:2 = scf.while (%i = %init) : (index) -> (index, i1) {
+    %flag = arith.cmpi eq, %init, %limit : index
+    scf.condition(%cond) %i, %flag : index, i1
+  } do {
+  ^bb0(%i: index, %flag: i1):
+    %step = arith.select %flag, %limit, %c1 : index
+    %next = arith.addi %i, %step : index
+    scf.yield %next : index
+  }
+  return %r#1 : i1
+}
+
+// -----
+
+// The enclosing for's backward analysis can also trace the extra result.
+// CHECK-LABEL: func.func @trace_nested_while_extra_result
+// CHECK: scf.while {{.*}} : (index) -> (index, i1)
+// CHECK: scf.yield {{.*}} : index
+func.func @trace_nested_while_extra_result(%init: index, %limit: index, %cond: i1) -> index {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %r = scf.for %iv = %c0 to %limit step %c1 iter_args(%acc = %init) -> (index) {
+    %w:2 = scf.while (%i = %acc) : (index) -> (index, i1) {
+      %flag = arith.cmpi eq, %iv, %limit : index
+      scf.condition(%cond) %i, %flag : index, i1
+    } do {
+    ^bb0(%i: index, %flag: i1):
+      %step = arith.select %flag, %limit, %c1 : index
+      %next = arith.addi %i, %step : index
+      scf.yield %next : index
+    }
+    %next = arith.select %w#1, %acc, %iv : index
+    scf.yield %next : index
+  }
+  return %r : index
+}
+
+// -----
+
+// The data slot is dead on the result side, but the corresponding init
+// does not supply it: the condition forwards a computed value instead.
+// CHECK-LABEL: func.func @keep_init_for_nonpositional_condition
+// CHECK: scf.while {{.*}} : (index, index, i1) -> index
+// CHECK: scf.condition({{.*}}) {{.*}} : index
+// CHECK: scf.yield {{.*}} : index, index, i1
+func.func @keep_init_for_nonpositional_condition(%init: index, %other: index, %limit: index) -> index {
+  %c1 = arith.constant 1 : index
+  %true = arith.constant true
+  %false = arith.constant false
+  %r:2 = scf.while (%i = %init, %j = %other, %guard = %true)
+      : (index, index, i1) -> (index, index) {
+    %cond = arith.cmpi slt, %i, %limit : index
+    %different = arith.addi %j, %c1 : index
+    scf.condition(%cond) %i, %different : index, index
+  } do {
+  ^bb0(%i: index, %dead: index):
+    %next = arith.addi %i, %c1 : index
+    scf.yield %next, %other, %false : index, index, i1
+  }
+  return %r#0 : index
+}
+
+// -----
+
 // CHECK-LABEL: func.func @drop_all_unused_pure_for_iter_args
 // CHECK-NOT: scf.for
 // CHECK: return %{{.*}} : index
@@ -827,4 +899,31 @@ func.func @canonicalize_scope_result_defined_outside(%arg0: index, %arg1: index)
   %sum = arith.addi %scope#0, %c1 : index
   %mix = arith.addi %sum, %scope#1 : index
   return %mix : index
+}
+
+// -----
+
+// Non-square while: inits/before-args/yield operands have one more slot than
+// results/condition-args/after-args, because the loop-exit predicate is a pure
+// control channel that never becomes a result. A dead data channel must still
+// be dropped, while the control channel must always survive.
+// CHECK-LABEL: func.func @drop_dead_channel_in_nonsquare_while
+// CHECK: scf.while (%{{.*}} = %arg0, %{{.*}} = %true) : (index, i1) -> index
+// CHECK-NOT: : (index, index, i1) -> (index, index)
+// CHECK: scf.condition(%{{.*}}) %{{.*}} : index
+// CHECK: scf.yield %{{.*}}, %false : index, i1
+func.func @drop_dead_channel_in_nonsquare_while(%arg0: index, %arg1: index, %ub: index) -> index {
+  %c1 = arith.constant 1 : index
+  %true = arith.constant true
+  %false = arith.constant false
+  %res:2 = scf.while (%live = %arg0, %dead = %arg1, %guard = %true)
+      : (index, index, i1) -> (index, index) {
+    %cond = arith.cmpi slt, %live, %ub : index
+    scf.condition(%cond) %live, %dead : index, index
+  } do {
+  ^bb0(%after_live: index, %after_dead: index):
+    %live_next = arith.addi %after_live, %c1 : index
+    scf.yield %live_next, %after_dead, %false : index, index, i1
+  }
+  return %res#0 : index
 }

@@ -104,8 +104,8 @@ void addNonDenseScalarLikeBroadcastPatterns(RewritePatternSet &patterns) {
 
 void populateNormalizeScalarLikeHIVMPatterns(RewritePatternSet &patterns) {
   addScalarLikeTensorPatterns<hivm::VAddOp, hivm::VMulOp, hivm::VMaxOp,
-                              hivm::VMinOp, hivm::VShROp, hivm::VCmpOp,
-                              hivm::VSelOp>(patterns);
+                              hivm::VMinOp, hivm::VShLOp, hivm::VShROp,
+                              hivm::VCmpOp, hivm::VSelOp>(patterns);
   addScalarLikeBroadcastPatterns<hivm::VBrcOp>(patterns);
 }
 

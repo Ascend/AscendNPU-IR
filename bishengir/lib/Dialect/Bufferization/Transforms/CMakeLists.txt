@@ -1,6 +1,7 @@
 add_bishengir_dialect_library(BiShengIRBufferizationTransforms
   BufferizationTilingInterfaceImpl.cpp
   BufferizeModuleOp.cpp
+  EmptyTensorElimination.cpp
   FuncBufferizableOpInterfaceImpl.cpp
   InsertLoopInitCopies.cpp
   NormalizeToTensorOp.cpp
@@ -19,5 +20,6 @@ add_bishengir_dialect_library(BiShengIRBufferizationTransforms
   MLIRBufferizationTransforms
   MLIRFuncDialect
   MLIRMemRefDialect
+  MLIRTensorDialect
   MLIRTilingInterface
 )

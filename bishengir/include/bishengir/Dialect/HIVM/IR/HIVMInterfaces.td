@@ -34,6 +34,29 @@ include "bishengir/Dialect/HIVM/Interfaces/OpPipeInterface.td"
 include "bishengir/Dialect/HIVM/Interfaces/VectorizableOpInterface.td"
 include "bishengir/Dialect/HIVM/Interfaces/LocalMatmulLikeOpInterface.td"
 
+// Every HIVM op implements this. The default accepts the op. An op replaces
+// that default by declaring `bool verifyCapability()` in its C++ class.
+def VerifyCapabilityOpInterface : OpInterface<"VerifyCapabilityOpInterface"> {
+  let description = [{
+    Extra target check invoked by `hivm-verify-capability` after the profile
+    query. The default returns true. Declare `bool verifyCapability()` on an
+    op to replace it. Return false to make strict mode fail the pass.
+  }];
+  let cppNamespace = "::mlir::hivm";
+  let methods = [
+    InterfaceMethod<
+      /*desc=*/"Return true when this op passes its extra capability check.",
+      /*retTy=*/"bool",
+      /*methodName=*/"verifyCapability",
+      /*args=*/(ins),
+      /*methodBody=*/"",
+      /*defaultImplementation=*/[{
+        return true;
+      }]
+    >,
+  ];
+}
+
 def HIVMCoreTypeInterface : OpInterface<"CoreTypeInterface"> {
   let description = [{
      Interface to query the core type of HIVM Ops.

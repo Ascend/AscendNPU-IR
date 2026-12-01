@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/Cube/Mmad/MmadCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/CubeLoad/CubeLoadCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/Fixpipe/FixpipeCapabilityBinding.h"
@@ -189,14 +190,19 @@ void checkCatalogue(Operation *root, hivm::ModuleTargetAnalysis &targets,
         }
         typename Catalogue::Support result =
             Catalogue::query(target->architecture, request->getRequest());
-        if (pass.isStrict() && result == Catalogue::Support::Native)
-          return;
-        std::string message =
-            formatCheck<Catalogue>(target->device, target->architecture,
-                                   request->getRequest(), result);
-        if (!pass.isStrict())
-          message += "; report mode does not prove that the operation is legal";
-        pass.emit(op, message);
+        if (!(pass.isStrict() && result == Catalogue::Support::Native)) {
+          std::string message =
+              formatCheck<Catalogue>(target->device, target->architecture,
+                                     request->getRequest(), result);
+          if (!pass.isStrict())
+            message +=
+                "; report mode does not prove that the operation is legal";
+          pass.emit(op, message);
+        }
+        if (auto checker = dyn_cast<hivm::VerifyCapabilityOpInterface>(op)) {
+          if (!checker.verifyCapability())
+            pass.emit(op, "verifyCapability returned false");
+        }
       });
 }
 
