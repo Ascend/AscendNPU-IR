@@ -145,3 +145,54 @@ func.func @explicit_atomic_none_untouched(%dst: memref<16x16xf16, #hivm.address_
   }
   return
 }
+
+// -----
+
+// Memory planning requires static allocation shapes, so a dynamically shaped
+// source is rewritten onto a clone of its underlying allocation plus a
+// zero-offset subview carrying the dynamic extents.
+// CHECK-LABEL: func.func @dynamic_shape_materialized_via_root_alloc
+// CHECK: %[[BUF:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+// CHECK: %[[SRC:.*]] = memref.subview %[[BUF]][0, %{{.*}}]
+// The clone keeps the root's static shape, so planning can size it, and the
+// zero offset is what makes the result aligned.
+// CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+// CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0, 0]
+// CHECK: hivm.hir.copy ins(%[[SRC]] : {{.*}}) outs(%[[TMP]]
+// CHECK: hivm.hir.store ins(%[[TMP]]
+func.func @dynamic_shape_materialized_via_root_alloc(%dst: memref<16x16xf16, #hivm.address_space<gm>>, %n: index) {
+  %c0 = arith.constant 0 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %buf = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+  scf.for %s = %c0 to %c16 step %c8 {
+    %src = memref.subview %buf[0, %s] [16, %n] [1, 1]
+      : memref<16x16xf16, #hivm.address_space<ub>>
+     to memref<16x?xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>
+    %sub = memref.subview %dst[0, %s] [16, %n] [1, 1]
+      : memref<16x16xf16, #hivm.address_space<gm>>
+     to memref<16x?xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    hivm.hir.store ins(%src : memref<16x?xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>)
+                   outs(%sub : memref<16x?xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>) atomic = <add>
+  }
+  return
+}
+
+// -----
+
+// A dynamically shaped source with no reachable allocation cannot be given a
+// statically sized clone, so it keeps the pre-existing behaviour instead of
+// failing the compilation.
+// CHECK-LABEL: func.func @dynamic_shape_without_root_alloc_left_alone
+// CHECK-NOT: hivm.hir.copy
+func.func @dynamic_shape_without_root_alloc_left_alone(%ub: memref<16x16xf16, #hivm.address_space<ub>>, %dst: memref<16x16xf16, #hivm.address_space<gm>>, %n: index) {
+  %src = memref.subview %ub[0, 8] [16, %n] [1, 1]
+    : memref<16x16xf16, #hivm.address_space<ub>>
+   to memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>
+  %sub = memref.subview %dst[0, 8] [16, %n] [1, 1]
+    : memref<16x16xf16, #hivm.address_space<gm>>
+   to memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>
+  hivm.hir.store ins(%src : memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>)
+                 outs(%sub : memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>) atomic = <add>
+  return
+}

@@ -227,15 +227,47 @@ static bool isInSpace(Value v, hivm::AddressSpace space) {
 
 /// Materializes `src` into a compact, freshly allocated UB buffer and makes
 /// `storeOp` read from it.
+/// Builds the aligned replacement for `src`.
+///
+/// Memory planning requires every allocation to have a static shape, so a
+/// dynamically shaped source cannot simply be copied into an allocation of its
+/// own shape. Instead the underlying allocation, which is static, is cloned and
+/// a zero-offset subview of it carries the dynamic extents. Offset zero is what
+/// makes the result aligned; the row stride comes from the clone and is
+/// therefore static as well.
+static Value buildAlignedBuffer(OpBuilder &builder, Location loc, Value src) {
+  auto srcType = cast<MemRefType>(src.getType());
+
+  // A statically shaped source gets a compact allocation of exactly its shape,
+  // which also lets the template take its compact DMA path.
+  if (srcType.hasStaticShape())
+    return utils::createTmpBufferOrTensorWithTargetType(builder, loc, src);
+
+  auto rootAlloc = utils::tracebackMemRefToAlloc(src);
+  if (!rootAlloc.has_value())
+    return nullptr;
+  auto rootType = cast<MemRefType>(rootAlloc->getMemref().getType());
+  // Rank-reducing views would need the extents remapped onto the root's
+  // dimensions; leave those alone rather than guess.
+  if (!rootType.hasStaticShape() || rootType.getRank() != srcType.getRank())
+    return nullptr;
+
+  auto tmpRoot = builder.create<memref::AllocOp>(loc, rootType);
+  SmallVector<OpFoldResult> offsets(srcType.getRank(), builder.getIndexAttr(0));
+  SmallVector<OpFoldResult> strides(srcType.getRank(), builder.getIndexAttr(1));
+  SmallVector<OpFoldResult> sizes = memref::getMixedSizes(builder, loc, src);
+  return builder.create<memref::SubViewOp>(loc, tmpRoot.getResult(), offsets,
+                                           sizes, strides);
+}
+
 static LogicalResult materializeAlignedSource(hivm::StoreOp storeOp) {
   OpBuilder builder(storeOp);
   Location loc = storeOp.getLoc();
   Value src = storeOp.getSrc();
 
-  Value tmp = utils::createTmpBufferOrTensorWithTargetType(builder, loc, src);
+  Value tmp = buildAlignedBuffer(builder, loc, src);
   if (!tmp)
-    return storeOp.emitError(
-        "failed to allocate an aligned UB buffer for an atomic store");
+    return failure();
   builder.create<hivm::CopyOp>(loc, TypeRange{}, src, tmp);
   storeOp.getSrcMutable().assign(tmp);
   return success();
@@ -279,8 +311,12 @@ void AlignAtomicStoreSrcPass::runOnOperation() {
   for (auto storeOp : worklist) {
     LLVM_DEBUG(llvm::dbgs()
                << "materializing aligned source for " << storeOp << "\n");
+    // A source this pass cannot rewrite keeps the pre-existing behaviour
+    // rather than failing the compilation.
     if (failed(materializeAlignedSource(storeOp)))
-      return signalPassFailure();
+      LLVM_DEBUG(llvm::dbgs()
+                 << "leaving atomic store with an unhandled source: " << storeOp
+                 << "\n");
   }
 }
 
