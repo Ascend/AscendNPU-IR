@@ -25,6 +25,8 @@
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "llvm/Support/CheckedArithmetic.h"
+
 namespace mlir {
 #define GEN_PASS_DEF_CONSTANTIZEBUFFERSIZE
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h.inc"
@@ -35,6 +37,52 @@ using namespace mlir;
 using namespace mlir::hivm;
 
 namespace {
+/// Query the constant upper bound of a dynamic size. Unlike the community
+/// helper, a bound that does not fit into int64_t is not converted (the
+/// conversion asserts or truncates); `tooLarge` reports it instead.
+class CheckedUpperBound : public ValueBoundsConstraintSet {
+public:
+  explicit CheckedUpperBound(MLIRContext *ctx)
+      : ValueBoundsConstraintSet(ctx, [](Value, std::optional<int64_t>,
+                                        ValueBoundsConstraintSet &) {
+          return false;
+        }) {}
+
+  FailureOr<int64_t> compute(Value value, bool &tooLarge) {
+    int64_t pos = insert(Variable(value), /*isSymbol=*/false);
+    assert(pos == 0 && "expected first column");
+    processWorklist();
+    std::optional<llvm::DynamicAPInt> bound =
+        cstr.getConstantBound(presburger::BoundType::UB, pos);
+    if (!bound)
+      return failure();
+    if (*bound < llvm::DynamicAPInt(INT64_MIN) ||
+        *bound > llvm::DynamicAPInt(INT64_MAX)) {
+      tooLarge = true;
+      return failure();
+    }
+    return static_cast<int64_t>(*bound);
+  }
+};
+
+/// Return the exact size of a buffer with `shape` and `elemType` in bits, or
+/// std::nullopt if it does not fit into int64_t.
+///
+/// The int64 helper (utils::getStaticTotalSizeInBits) silently wraps for large
+/// shapes, which would materialize a zero or too small buffer.
+static std::optional<int64_t> getBufferSizeInBits(ArrayRef<int64_t> shape,
+                                                  Type elemType) {
+  int64_t totalBits = 1;
+  for (int64_t size : shape) {
+    std::optional<int64_t> product = llvm::checkedMul(totalBits, size);
+    if (!product)
+      return std::nullopt;
+    totalBits = *product;
+  }
+  return llvm::checkedMul(
+      totalBits, static_cast<int64_t>(elemType.getIntOrFloatBitWidth()));
+}
+
 struct ConstantizeBufferPass
     : public impl::ConstantizeBufferSizeBase<ConstantizeBufferPass> {
   using Base = impl::ConstantizeBufferSizeBase<ConstantizeBufferPass>;
@@ -45,8 +93,9 @@ struct ConstantizeBufferPass
 template <typename AllocLikeOp>
 struct ConstantizeAllocLikeOp : public OpRewritePattern<AllocLikeOp> {
 public:
-  explicit ConstantizeAllocLikeOp(MLIRContext *ctx)
-      : OpRewritePattern<AllocLikeOp>(ctx) {}
+  ConstantizeAllocLikeOp(MLIRContext *ctx, bool *sawSizeError)
+      : OpRewritePattern<AllocLikeOp>(ctx),
+        sawSizeError(sawSizeError) {}
 
   LogicalResult matchAndRewrite(AllocLikeOp op,
                                 PatternRewriter &rewriter) const override {
@@ -54,6 +103,13 @@ public:
     // No change if alloc is already fully static.
     if (dynSizes.empty())
       return failure();
+
+    // memref.view can only produce identity-layout memrefs. Rewriting an alloc
+    // with a non-identity layout would create invalid IR (the view verifier
+    // rejects it), so conservatively keep such allocs as they are.
+    if (!op.getType().getLayout().isIdentity())
+      return rewriter.notifyMatchFailure(
+          op, " alloc with non-identity layout cannot be constantized");
 
     SmallVector<Value> newDynSizes;
     SmallVector<int64_t> newStaticSizes;
@@ -67,10 +123,17 @@ public:
       }
       auto dynSize = dynSizes[dynSizeIdx];
       dynSizeIdx++;
-      FailureOr<int64_t> upperBound =
-          ValueBoundsConstraintSet::computeConstantBound(
-              presburger::BoundType::UB, dynSize,
-              /*stopCondition=*/nullptr, /*closedUB=*/true);
+      CheckedUpperBound query(op.getContext());
+      bool tooLarge = false;
+      FailureOr<int64_t> upperBound = query.compute(dynSize, tooLarge);
+      if (tooLarge) {
+        op.emitError() << "cannot constantize the buffer size: the dynamic size "
+                          "has a constant upper bound that does not fit into "
+                          "int64_t";
+        if (sawSizeError)
+          *sawSizeError = true;
+        return failure();
+      }
       // If failed to compute constant upper bound, do nothing.
       if (failed(upperBound)) {
         newStaticSizes.push_back(size);
@@ -82,16 +145,27 @@ public:
     if (newStaticSizes == currentSizes)
       return rewriter.notifyMatchFailure(op, " already constantized");
 
-    // Construct new alloc with all dimensions constantized.
-    auto totalBits = utils::getStaticTotalSizeInBits(
-        newStaticSizes, currentMemRefType.getElementType());
-    if (!totalBits.has_value()) {
+    // Compute the required size in APInt: the int64 helper
+    // (utils::getStaticTotalSizeInBits) silently wraps for large shapes, which
+    // would materialize a zero or too small buffer.
+    if (llvm::any_of(newStaticSizes, [](int64_t size) {
+          return ShapedType::isDynamic(size);
+        }))
       return rewriter.notifyMatchFailure(
           op, " all dynamic dimensions should be constantized");
+
+    std::optional<int64_t> totalBits = getBufferSizeInBits(
+        newStaticSizes, currentMemRefType.getElementType());
+    if (!totalBits) {
+      op.emitError() << "cannot constantize the buffer size: the buffer size "
+                        "does not fit into int64_t";
+      if (sawSizeError)
+        *sawSizeError = true;
+      return failure();
     }
 
     int64_t totalBytes = static_cast<int64_t>(
-        llvm::divideCeil(totalBits.value(), utils::kBitsToByte));
+        llvm::divideCeil(*totalBits, utils::kBitsToByte));
     auto bufferSizeInBytes = getAnnotatedBufferSizeInBytes(op.getResult());
     if (bufferSizeInBytes.has_value()) {
       if (totalBytes > bufferSizeInBytes.value())
@@ -112,11 +186,14 @@ public:
     rewriter.replaceOpWithNewOp<memref::ViewOp>(
         op, /*resultType=*/currentMemRefType, /*source=*/newAlloc.getResult(),
         /*byte_shift=*/startOffset,
-        /*sizes=*/op->getOperands());
+        /*sizes=*/op.getDynamicSizes());
     return success();
   }
 
 private:
+  /// Set when a constant bound exists but does not fit into int64_t; the pass
+  /// reports an error and fails instead of silently keeping the alloc dynamic.
+  bool *sawSizeError = nullptr;
   std::optional<int64_t> getAnnotatedBufferSizeInBytes(Value value) const {
     std::optional<Operation *> markMaybe =
         utils::getAnnotateOpWithAttr(value, utils::kBufferSizeInByteAttr);
@@ -149,9 +226,13 @@ void ConstantizeBufferPass::runOnOperation() {
     return;
 
   RewritePatternSet patterns(&getContext());
+  bool sawSizeError = false;
   patterns.add<ConstantizeAllocLikeOp<memref::AllocOp>,
-               ConstantizeAllocLikeOp<memref::AllocaOp>>(patterns.getContext());
+               ConstantizeAllocLikeOp<memref::AllocaOp>>(patterns.getContext(),
+                                                         &sawSizeError);
   (void)applyPatternsGreedily(funcOp, std::move(patterns));
+  if (sawSizeError)
+    signalPassFailure();
 }
 
 std::unique_ptr<Pass> mlir::hivm::createConstantizeBufferSizePass(
