@@ -204,7 +204,6 @@ def EnableBinRelocation : FeatureControlOptions<
   "bool",
   "true"
 > {
-  let emitGetterSetter = 0;
   bit isSharedWithDownstreamToolchain = 1;
 }
 

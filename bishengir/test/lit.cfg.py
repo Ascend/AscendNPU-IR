@@ -60,6 +60,10 @@ config.substitutions.append(("%mlir_src_root", config.mlir_src_root))
 config.substitutions.append(("%llvm_src_root", config.llvm_src_root))
 config.substitutions.append(("%bishengir_lib_dir", config.llvm_shlib_dir))
 config.substitutions.append(("%bisheng_compiler", config.bisheng_compiler_executable))
+config.substitutions.append((
+    "%bisheng_llvm_link",
+    os.path.join(os.path.dirname(os.path.realpath(config.bisheng_compiler_executable)), "llvm-link"),
+))
 config.substitutions.append(("%shmem_rdma_backend", config.shmem_rdma_backend))
 config.substitutions.append(("%shmem_relay_support", config.shmem_relay_support))
 
