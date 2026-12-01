@@ -37,9 +37,6 @@ namespace hivm {
 constexpr llvm::StringLiteral kPropagateUpAttr = "propagate_up";
 constexpr llvm::StringLiteral kPropagateDownAttr = "propagate_down";
 
-constexpr llvm::StringLiteral fixpipeDoNotMoveOutOfScfFor =
-    "do_not_move_out_of_scffor";
-
 bool isConstZero(Value v);
 bool isCubeAndVectorBroadcast(VBrcOp vbrcOp);
 
@@ -264,9 +261,6 @@ SmallVector<AddressSpace, 2> getAddressSpace(UnrealizedConversionCastOp op);
 /// Return the up-propagator attached to an operand, if present.
 UnrealizedConversionCastOp getUpPropagator(OpOperand *operand);
 
-/// Return the up-propagator attached to an operand, if present.
-UnrealizedConversionCastOp getUpPropagator(OpResult result);
-
 /// Return the down-propagator attached to a result, if present.
 UnrealizedConversionCastOp getDownPropagator(OpResult result);
 
@@ -307,8 +301,7 @@ std::tuple<AllocationResult, bufferization::ToTensorOp>
 insertTightCoupledBufferToUB(Value value, Location loc,
                              PatternRewriter &rewriter);
 
-/// Insert a fixpipe that rematerializes `value`. L1 destinations are tagged
-/// NZ2NZ; the fractal rewrite runs after mix-CV propagation resolves.
+/// Insert a fixpipe that rematerializes `value` with matching element type.
 hivm::FixpipeOp insertFixpipe(Value value, Location loc,
                               PatternRewriter &rewriter,
                               hivm::AddressSpace addressSpace,

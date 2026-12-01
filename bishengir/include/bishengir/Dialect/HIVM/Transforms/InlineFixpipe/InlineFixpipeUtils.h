@@ -46,10 +46,6 @@ bool isUserTransposeStructurallyInlinable(FixpipeOp op, Operation *user);
 /// (dst = transpose result type, dma_mode = NZ2DN).
 bool isUserTransposeInlinable(FixpipeOp op, Operation *user);
 
-/// Structural checks plus Native on the candidate Fixpipe
-/// (dst = copy destination type).
-bool isUserCopyInlinable(hivm::FixpipeOp op, Operation *user);
-
 template <typename OpType>
 std::optional<FixpipePreReluMode> getReluMode(OpType op) {
   if constexpr (std::is_same_v<OpType, hivm::VReluOp>)

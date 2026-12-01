@@ -182,9 +182,6 @@ private:
         inlineFixpipeWithStore(rewriter, loc, op, storeOp,
                                op.getDpsInputOperand(0)->get());
       }
-    } else if (isUserCopyInlinable(op, curOp)) {
-      matched = true;
-      inlineFixpipeWithCopy(rewriter, loc, op, cast<hivm::CopyOp>(curOp));
     } else if (auto vMulOp = dyn_cast<hivm::VMulOp>(curOp);
                vMulOp &&
                (inlineQuantScale || hasQuantScaleCompileHint(vMulOp)) &&
@@ -239,67 +236,7 @@ void populateInlineFixpipePatterns(RewritePatternSet &patterns,
   patterns.add<InlineFixpipeOpPattern>(patterns.getContext(), inlineQuantScale);
 }
 
-/// Move fixpipe from after scf.for into the scf.if branch that yields the loop
-/// result.
-///
-/// Before:
-///   %res = scf.for ... { scf.yield %mmad }
-///   %fix = hivm.hir.fixpipe ins(%res) ...
-///   %if = scf.if ... {
-///     ...
-///   } else {
-///     scf.yield %res
-///   }
-///
-/// After:
-///   %res = scf.for ... { scf.yield %mmad }
-///   %if = scf.if ... {
-///     ...
-///   } else {
-///     %fix = hivm.hir.fixpipe ins(%res) ...
-///     scf.yield %fix
-///   }
-struct MoveFixpipeIntoScfIfBranchPattern : public OpRewritePattern<FixpipeOp> {
-  using OpRewritePattern<FixpipeOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(FixpipeOp fixpipe,
-                                PatternRewriter &rewriter) const override {
-    auto fixpipeResTensor = fixpipe.getResultTensor();
-    if (!fixpipeResTensor)
-      return rewriter.notifyMatchFailure(fixpipe,
-                                         "fixpipe has no result tensor");
-
-    if (!fixpipeResTensor.hasOneUse())
-      return rewriter.notifyMatchFailure(fixpipe,
-                                         "fixpipe result has multiple uses");
-
-    scf::YieldOp yieldOp =
-        dyn_cast<scf::YieldOp>(*fixpipeResTensor.user_begin());
-    if (!yieldOp)
-      return rewriter.notifyMatchFailure(
-          fixpipe, "fixpipe result is not yielded by an scf.yield");
-
-    if (fixpipe->getParentRegion() == yieldOp->getParentRegion())
-      return rewriter.notifyMatchFailure(
-          fixpipe, "fixpipe is already in the same region as the yield");
-
-    auto ifOp = dyn_cast<scf::IfOp>(yieldOp->getParentOp());
-    if (!ifOp)
-      return rewriter.notifyMatchFailure(yieldOp,
-                                         "fixpipe yield parent is not scf.if");
-
-    LDBG("MoveFixpipeIntoScfIfBranch for " << fixpipe);
-    rewriter.moveOpBefore(fixpipe, yieldOp);
-    return success();
-  }
-};
-
-static void populateMoveFixpipePatterns(RewritePatternSet &patterns) {
-  MLIRContext *ctx = patterns.getContext();
-  patterns.add<MoveFixpipeIntoScfIfBranchPattern>(ctx);
-}
-
-static void eraseInlinableQuantScaleMarkOps(Operation *op) {
+void eraseInlinableQuantScaleMarkOps(Operation *op) {
   SmallVector<annotation::MarkOp> inlinableQuantScaleMarkOps;
   op->walk([&](annotation::MarkOp markOp) {
     if (markOp->hasAttrOfType<UnitAttr>(utils::kInlinableQuantScaleAttr))
@@ -312,14 +249,6 @@ static void eraseInlinableQuantScaleMarkOps(Operation *op) {
 void InlineFixpipe::runOnOperation() {
   ModuleTargetAnalysis &targets = getAnalysis<ModuleTargetAnalysis>();
   ModuleTargetAnalysisScope targetScope(targets);
-  RewritePatternSet moveFixpipePatterns(&getContext());
-  mlir::hivm::populateMoveFixpipePatterns(moveFixpipePatterns);
-  if (failed(applyPatternsGreedily(getOperation(),
-                                   std::move(moveFixpipePatterns)))) {
-    signalPassFailure();
-    return;
-  }
-
   RewritePatternSet patterns(&getContext());
   populateInlineFixpipePatterns(patterns, inlineQuantScale);
   if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {

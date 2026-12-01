@@ -1,13 +1,13 @@
 // RUN: bishengir-opt %s --hivm-insert-load-store-for-mix-cv="enable-legacy=false" | FileCheck %s
 
-// A vector prologue feeding matmul is copied to L1 in an export too.
+// A vector prologue feeding matmul needs UB -> L1 conversion in an export too.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @exported
   // CHECK-SAME: export_device
   // CHECK-NOT: hacc.entry
   // CHECK: hivm.hir.vexp
   // CHECK: hivm.hir.vcast
-  // CHECK-NOT: hivm.hir.vtranspose
+  // CHECK: hivm.hir.vtranspose
   // CHECK: %[[L1:.*]] = tensor.empty() {{.*}}hivm.address_space = #hivm.address_space<cbuf>
   // CHECK: %[[COPY:.*]] = hivm.hir.copy {{.*}}outs(%[[L1]]
   // CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[COPY]],

@@ -302,17 +302,6 @@ def CloneTensorEmpty : HIVMPass<"hivm-clone-tensor-empty", "func::FuncOp"> {
   let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
 }
 
-def CloneZeroVbrc : HIVMPass<"hivm-clone-zero-vbrc", "func::FuncOp"> {
-  let summary = "Give each use of a scalar-zero vbrc its own vbrc";
-  let description = [{
-    A scalar-zero hivm.hir.vbrc is pure. Cloning it per use keeps each user's
-    address space off the other users. One shared result would otherwise be
-    marked for every consumer.
-  }];
-  let constructor = "mlir::hivm::createCloneZeroVbrcPass()";
-  let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
-}
-
 def InferHIVMDataLayout : HIVMPass<"hivm-infer-data-layout", "func::FuncOp"> {
   let summary = "Infer data layout for HIVM Ops";
   let constructor = "mlir::hivm::createInferHIVMDataLayoutPass()";
@@ -1325,25 +1314,7 @@ def InsertLoadStoreForMixCV
                  Option<"inferFixpipeDmaMode", "infer-fixpipe-dma-mode", "bool",
                         /*default=*/"false",
                         "Infer fixpipe dma_mode from source/destination shape "
-                        "compatibility.">,
-                 Option<"enableInsertConvertLayoutInsertion",
-                        "enable-convert-layout-insertion", "bool",
-                        /*default=*/"false",
-                        "Legacy code of convert layout insertion for ub to l1,"
-                        "remove this options when convert layout passes can"
-                        "handle all cases"
                         "compatibility.">];
-}
-
-def OptimizeTensorDMA : HIVMPass<"hivm-optimize-tensor-dma", "func::FuncOp"> {
-  let summary = "CSE tensor fixpipe and copy into tensor.empty";
-  let description = [{
-    Collapse hivm.hir.fixpipe and hivm.hir.copy ops that read the same source
-    and write equivalent tensor.empty destinations. Also fold a tensor copy of
-    a vector result into a UB empty.
-  }];
-  let constructor = "mlir::hivm::createOptimizeTensorDMAPass()";
-  let dependentDialects = ["hivm::HIVMDialect", "tensor::TensorDialect"];
 }
 
 def InsertCVTightCoupledBuffer

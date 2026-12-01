@@ -143,8 +143,7 @@ isCVPipeliningDisabled(const HIVMPipelineOptions &hivmPipelineOptions) {
 }
 
 static void hivmAutoInsertLdStForMixCVPipeline(
-    OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions,
-    bool enableInsertConvertLayoutInsertion) {
+    OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions) {
   InsertLoadStoreForMixCVOptions options;
   options.enableLegacy =
       hivmPipelineOptions.enableLegacyInsertLoadStoreForMixCV;
@@ -153,25 +152,19 @@ static void hivmAutoInsertLdStForMixCVPipeline(
           .str();
   options.disableTightCoupledBuffer =
       hivmPipelineOptions.disableTightCoupledBuffer;
-  options.enableInsertConvertLayoutInsertion =
-      enableInsertConvertLayoutInsertion;
-  pm.nest<func::FuncOp>().addPass(createCloneZeroVbrcPass());
   pm.nest<func::FuncOp>().addPass(
       mlir::hivm::createInsertLoadStoreForMixCVPass(options));
 }
 
 static void
 hivmCVCommunicationPipeline(OpPassManager &pm,
-                            const HIVMPipelineOptions &hivmPipelineOptions,
-                            bool enableInsertConvertLayoutInsertion) {
+                            const HIVMPipelineOptions &hivmPipelineOptions) {
   // TODO: Implement the transformation that splits a to_tensor on a
   // space-specific memref into a pure to_tensor + memory_space_cast. It is
   // recommended to do this in canonicalization pass
 
   if (hivmPipelineOptions.enableTritonKernelCompile) {
-    hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions,
-                                       enableInsertConvertLayoutInsertion);
-    pm.nest<func::FuncOp>().addPass(createOptimizeTensorDMAPass());
+    hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions);
   } else if (hacc::utils::isAscend950(hivmPipelineOptions.target)) {
     // New A5 convert layout pipeline
     // TODO: move the infer&set buffer size passes right before plan-memory
@@ -181,9 +174,9 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
     pm.nest<func::FuncOp>().addPass(
         mlir::hivm::createInsertLoadStoreForScalarPass());
   } else {
-    hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions,
-                                       enableInsertConvertLayoutInsertion);
-    pm.nest<func::FuncOp>().addPass(createOptimizeTensorDMAPass());
+    hivmAutoInsertLdStForMixCVPipeline(pm, hivmPipelineOptions);
+    pm.nest<func::FuncOp>().addPass(
+        mlir::hivm::createInsertLoadStoreForScalarPass());
   }
 }
 
@@ -478,12 +471,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   pm.addPass(mlir::hivm::createNormalizeMatmulPass());
   pm.addPass(mlir::hivm::createNormalizeConvOpsPass());
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
-  /*
-  TODO: remove the enableInsertConvertLayoutInsertion option when convert layout
-  passes can handle all cases considering case of
-  mmad -> fixpipe -> vcast -> vtranspose -> copy -> mmad
-  */
-  hivmCVCommunicationPipeline(pm, hivmPipelineOptions, false);
+  pm.addPass(mlir::hivm::createInsertFixpipePass());
   // Sink vtranspose[1,0] onto an nz2nd fixpipe so the next pass can fold it.
   pm.addPass(mlir::hivm::createOptimizeTransposePlacementPass());
   {
@@ -493,7 +481,7 @@ static void hivmPreBufferizationOptimizationPipeline(
     pm.addPass(mlir::hivm::createInlineFixpipePass(inlineFixpipeOpts));
   }
   pm.nest<func::FuncOp>().addPass(createPromoteL1GatherPass());
-  hivmCVCommunicationPipeline(pm, hivmPipelineOptions, true);
+  hivmCVCommunicationPipeline(pm, hivmPipelineOptions);
   convertTensorToTightCoupledBuffer(pm);
   if (hivmPipelineOptions.enableLayoutOptimization) {
     // Combine optimized folds:
@@ -518,7 +506,7 @@ static void hivmPreBufferizationOptimizationPipeline(
     pm.addPass(createInsertNZ2NDForDebugPass());
   }
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
-  hivmCVCommunicationPipeline(pm, hivmPipelineOptions, true);
+  pm.addPass(mlir::hivm::createInsertFixpipePass());
   // Sink vtranspose[1,0] onto an nz2nd fixpipe so the next pass can fold it.
   pm.addPass(mlir::hivm::createOptimizeTransposePlacementPass());
   {
@@ -527,7 +515,7 @@ static void hivmPreBufferizationOptimizationPipeline(
         hivmPipelineOptions.inlineQuantScaleInFixpipe;
     pm.addPass(mlir::hivm::createInlineFixpipePass(inlineFixpipeOpts));
   }
-  hivmCVCommunicationPipeline(pm, hivmPipelineOptions, true);
+  hivmCVCommunicationPipeline(pm, hivmPipelineOptions);
   convertTensorToTightCoupledBuffer(pm);
   // must run CloneTensorEmpty to resotre merged&hoisted tensor.empty caused by
   // CSE

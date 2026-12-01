@@ -287,27 +287,6 @@ PropagateDownPattern::matchAndRewrite(UnrealizedConversionCastOp propagateOp,
               return PropagatorUtil::propagateDownForCustomLikeOp(
                   op, use, propagateOp, rewriter);
             })
-            .Case<tensor::InsertSliceOp, tensor::ExtractSliceOp>(
-                [&](auto sliceOp) {
-                  if (step == PropagationStep::L0C)
-                    return failure();
-                  PropagatorUtil::createPropagatorsUp(sliceOp, propagateOp,
-                                                      rewriter);
-                  PropagatorUtil::createPropagatorsDown(sliceOp, propagateOp,
-                                                        rewriter);
-                  return success();
-                })
-            .Case<tensor::ExpandShapeOp>(
-                [&](tensor::ExpandShapeOp expandShapeOp) {
-                  // dimension changes will affect data layout inferrence
-                  if (step == PropagationStep::L0C)
-                    return failure();
-                  PropagatorUtil::createPropagatorsUp(expandShapeOp,
-                                                      propagateOp, rewriter);
-                  PropagatorUtil::createPropagatorsDown(expandShapeOp,
-                                                        propagateOp, rewriter);
-                  return success();
-                })
             .Default([&](Operation *op) {
               PropagatorUtil::createPropagatorsUp(op, propagateOp, rewriter);
               PropagatorUtil::createPropagatorsDown(op, propagateOp, rewriter);
@@ -406,15 +385,6 @@ PropagateUpPattern::matchAndRewrite(UnrealizedConversionCastOp propagateOp,
           return failure();
         return PropagatorUtil::propagateUpForCustomLikeOp(op, propagateOp,
                                                           rewriter);
-      })
-      .Case<tensor::InsertSliceOp>([&](tensor::InsertSliceOp insertSliceOp) {
-        if (step == PropagationStep::L0C)
-          return failure();
-        PropagatorUtil::createPropagatorsUp(insertSliceOp, propagateOp,
-                                            rewriter);
-        PropagatorUtil::createPropagatorsDown(insertSliceOp, propagateOp,
-                                              rewriter);
-        return success();
       })
       .Case([&](tensor::EmptyOp emptyOp) { return failure(); })
       .Default([&](Operation *op) {
