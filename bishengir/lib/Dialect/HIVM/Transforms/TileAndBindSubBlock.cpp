@@ -461,17 +461,6 @@ public:
           return failure();
         }
       }
-      if (storeOp->hasAttr(kSyncAfterTiledGMStore)) {
-        rewriter.setInsertionPointAfter(storeOp);
-        rewriter.create<hivm::SyncBlockOp>(
-            storeOp.getLoc(),
-            rewriter.getAttr<hivm::SyncBlockModeAttr>(
-                hivm::SyncBlockMode::ALL_SUB_VECTOR),
-            rewriter.getI64IntegerAttr(kInterSubBlockRawSyncFlagId), Value{},
-            hivm::PipeAttr{}, hivm::PipeAttr{},
-            rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE3),
-            rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE2));
-      }
     } else {
       /// Handle CopyOp and MaterializeInDestinationOp, neither of which has a
       /// mask.
@@ -1593,11 +1582,8 @@ static bool shouldLimitAllAivToSubBlock0(ArrayRef<func::FuncOp> aivFunctions,
 void TileAndBindSubBlockPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
   // Ensure temporary tiling-dim mapping marks are removed on every exit path.
-  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit([moduleOp]() {
-    removeTilingDimMappingMarksFromModule(moduleOp);
-    moduleOp->walk(
-        [](hivm::StoreOp store) { store->removeAttr(kSyncAfterTiledGMStore); });
-  });
+  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit(
+      [moduleOp]() { removeTilingDimMappingMarksFromModule(moduleOp); });
 
   if (moduleOp->hasAttr("hivm.disable_auto_tile_and_bind_subblock")) {
     return;
@@ -1632,7 +1618,10 @@ void TileAndBindSubBlockPass::runOnOperation() {
     return;
   }
 
-  // Mark forward GM hazards for a post-store sync; reject unsupported pairs.
+  // Different GM views at the same offset may choose incompatible sub-block
+  // partitions for a load and store.
+  // Intra-core synchronization cannot order those cross-sub-block accesses.
+  // Preserve the membase guard and reject these view hazards on regbase.
   if (areLoadAndStoreSameAddress(
           aivFunctions,
           /*checkRegbaseHazards=*/hacc::utils::isRegBasedArch(moduleOp))) {
