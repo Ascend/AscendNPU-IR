@@ -46,6 +46,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
@@ -190,10 +191,26 @@ static std::optional<int64_t> getStartOffsetDivisibility(Value memrefVal,
     return div;
   }
 
-  // A cast only changes the type, not the start address.
-  if (isa<memref::CastOp>(def))
+  // These only re-describe the buffer and keep the start address, so the
+  // divisibility carries over unchanged. FlattenOps inserts a collapse_shape
+  // on every memref operand of a store, so this is the common case.
+  if (isa<memref::CastOp, memref::CollapseShapeOp, memref::ExpandShapeOp,
+          memref::MemorySpaceCastOp>(def))
     return getStartOffsetDivisibility(def->getOperand(0), depth + 1);
 
+  // A view re-types an allocation at a byte offset. Only a zero shift keeps
+  // the allocation's start; that is what the buffer-size passes emit, and
+  // anything else is left to the conservative path rather than converted from
+  // bytes to elements here.
+  if (auto view = dyn_cast<memref::ViewOp>(def)) {
+    if (!matchPattern(view.getByteShift(), m_Zero()))
+      return std::nullopt;
+    return getStartOffsetDivisibility(view.getSource(), depth + 1);
+  }
+
+  // reinterpret_cast and extract_strided_metadata reset descriptor metadata,
+  // so an offset relative to the allocation cannot be recovered. Matches the
+  // rejection list in utils::traceStaticMemRefAccess.
   return std::nullopt;
 }
 
@@ -210,6 +227,11 @@ static bool isStartProvablyUBAligned(Value src) {
     return true;
   if (!elemType.isIntOrFloat())
     return false;
+  // A fully static offset is already answered by the helper memory planning
+  // uses, so defer to it and keep both judgements on the same footing.
+  if (auto access = utils::traceStaticMemRefAccess(src))
+    return access->second % utils::kUBAlignSizeInBits == 0;
+
   int64_t elemBits = elemType.getIntOrFloatBitWidth();
 
   auto div = getStartOffsetDivisibility(src);
@@ -225,15 +247,35 @@ static bool isInSpace(Value v, hivm::AddressSpace space) {
   return attr.has_value() && attr->getAddressSpace() == space;
 }
 
-/// Materializes `src` into a compact, freshly allocated UB buffer and makes
-/// `storeOp` read from it.
+/// Walks up the view chain for a type that can back a temporary allocation
+/// for `src`: a static shape, plus the same element type and rank so the copy
+/// and the store both verify. Returns nothing when no such ancestor exists.
+static std::optional<MemRefType> findStaticTemplateType(Value src) {
+  auto srcType = cast<MemRefType>(src.getType());
+  Value current = src;
+  for (int depth = 0; depth <= kMaxRecursionDepth; ++depth) {
+    auto type = dyn_cast<MemRefType>(current.getType());
+    if (!type)
+      return std::nullopt;
+    if (type.hasStaticShape() &&
+        type.getElementType() == srcType.getElementType() &&
+        type.getRank() == srcType.getRank())
+      return type;
+    auto view = current.getDefiningOp<ViewLikeOpInterface>();
+    if (!view)
+      return std::nullopt;
+    current = view.getViewSource();
+  }
+  return std::nullopt;
+}
+
 /// Builds the aligned replacement for `src`.
 ///
 /// Memory planning requires every allocation to have a static shape, so a
 /// dynamically shaped source cannot simply be copied into an allocation of its
-/// own shape. Instead the underlying allocation, which is static, is cloned and
-/// a zero-offset subview of it carries the dynamic extents. Offset zero is what
-/// makes the result aligned; the row stride comes from the clone and is
+/// own shape. Instead the nearest statically shaped ancestor is cloned and a
+/// zero-offset subview of the clone carries the dynamic extents. Offset zero is
+/// what makes the result aligned; the row stride comes from the clone and is
 /// therefore static as well.
 static Value buildAlignedBuffer(OpBuilder &builder, Location loc, Value src) {
   auto srcType = cast<MemRefType>(src.getType());
@@ -243,16 +285,15 @@ static Value buildAlignedBuffer(OpBuilder &builder, Location loc, Value src) {
   if (srcType.hasStaticShape())
     return utils::createTmpBufferOrTensorWithTargetType(builder, loc, src);
 
-  auto rootAlloc = utils::tracebackMemRefToAlloc(src);
-  if (!rootAlloc.has_value())
-    return nullptr;
-  auto rootType = cast<MemRefType>(rootAlloc->getMemref().getType());
-  // Rank-reducing views would need the extents remapped onto the root's
-  // dimensions; leave those alone rather than guess.
-  if (!rootType.hasStaticShape() || rootType.getRank() != srcType.getRank())
+  // The allocation itself is not a usable template: the buffer-size passes
+  // turn a dynamically shaped allocation into a byte array plus a view, so
+  // tracing all the way down yields memref<Nxi8> and the copy would not
+  // verify. Stop at the nearest ancestor whose type can back the temporary.
+  auto rootType = findStaticTemplateType(src);
+  if (!rootType)
     return nullptr;
 
-  auto tmpRoot = builder.create<memref::AllocOp>(loc, rootType);
+  auto tmpRoot = builder.create<memref::AllocOp>(loc, *rootType);
   SmallVector<OpFoldResult> offsets(srcType.getRank(), builder.getIndexAttr(0));
   SmallVector<OpFoldResult> strides(srcType.getRank(), builder.getIndexAttr(1));
   SmallVector<OpFoldResult> sizes = memref::getMixedSizes(builder, loc, src);
@@ -260,6 +301,7 @@ static Value buildAlignedBuffer(OpBuilder &builder, Location loc, Value src) {
                                            sizes, strides);
 }
 
+/// Points `storeOp` at an aligned copy of its source.
 static LogicalResult materializeAlignedSource(hivm::StoreOp storeOp) {
   OpBuilder builder(storeOp);
   Location loc = storeOp.getLoc();

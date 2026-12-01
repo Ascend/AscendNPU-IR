@@ -180,12 +180,13 @@ func.func @dynamic_shape_materialized_via_root_alloc(%dst: memref<16x16xf16, #hi
 
 // -----
 
-// A dynamically shaped source with no reachable allocation cannot be given a
-// statically sized clone, so it keeps the pre-existing behaviour instead of
-// failing the compilation.
-// CHECK-LABEL: func.func @dynamic_shape_without_root_alloc_left_alone
-// CHECK-NOT: hivm.hir.copy
-func.func @dynamic_shape_without_root_alloc_left_alone(%ub: memref<16x16xf16, #hivm.address_space<ub>>, %dst: memref<16x16xf16, #hivm.address_space<gm>>, %n: index) {
+// The block argument is statically shaped, so it can back a clone even though
+// it is not an allocation. Its own alignment is unknown, so the misaligned
+// offset is materialized onto the clone, which is aligned.
+// CHECK-LABEL: func.func @static_block_arg_backs_the_clone
+// CHECK: memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy
+func.func @static_block_arg_backs_the_clone(%ub: memref<16x16xf16, #hivm.address_space<ub>>, %dst: memref<16x16xf16, #hivm.address_space<gm>>, %n: index) {
   %src = memref.subview %ub[0, 8] [16, %n] [1, 1]
     : memref<16x16xf16, #hivm.address_space<ub>>
    to memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>
@@ -194,5 +195,104 @@ func.func @dynamic_shape_without_root_alloc_left_alone(%ub: memref<16x16xf16, #h
    to memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>
   hivm.hir.store ins(%src : memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>)
                  outs(%sub : memref<16x?xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// FlattenOps inserts a collapse_shape on every memref operand of a store, so
+// this is the common shape of a real atomic store. Collapsing a whole
+// allocation keeps the allocation's start, so nothing needs materializing.
+// CHECK-LABEL: func.func @collapse_shape_whole_alloc_is_aligned
+// CHECK-NOT: hivm.hir.copy
+func.func @collapse_shape_whole_alloc_is_aligned(%dst: memref<256xf16, #hivm.address_space<gm>>) {
+  %buf = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+  %flat = memref.collapse_shape %buf [[0, 1]]
+    : memref<16x16xf16, #hivm.address_space<ub>>
+   into memref<256xf16, #hivm.address_space<ub>>
+  hivm.hir.store ins(%flat : memref<256xf16, #hivm.address_space<ub>>)
+                 outs(%dst : memref<256xf16, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// The buffer-size passes rewrite a dynamically shaped allocation into a byte
+// array plus a zero-shift view. The view keeps the allocation's start, so this
+// is aligned.
+// CHECK-LABEL: func.func @view_zero_shift_is_aligned
+// CHECK-NOT: hivm.hir.copy
+func.func @view_zero_shift_is_aligned(%dst: memref<64xf32, #hivm.address_space<gm>>) {
+  %c0 = arith.constant 0 : index
+  %a = memref.alloc() : memref<256xi8, #hivm.address_space<ub>>
+  %v = memref.view %a[%c0][] : memref<256xi8, #hivm.address_space<ub>>
+                            to memref<64xf32, #hivm.address_space<ub>>
+  hivm.hir.store ins(%v : memref<64xf32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<64xf32, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// Same byte-array chain, but the subview starts 4 f32 elements in, which is
+// 128 bit and not a multiple of 32 bytes. The temporary must be cloned from
+// the f32 view, not from the i8 allocation underneath it, or the copy would
+// not verify.
+// CHECK-LABEL: func.func @view_then_misaligned_subview_clones_f32
+func.func @view_then_misaligned_subview_clones_f32(%dst: memref<64xf32, #hivm.address_space<gm>>, %n: index) {
+  %c0 = arith.constant 0 : index
+  %a = memref.alloc() : memref<256xi8, #hivm.address_space<ub>>
+  %v = memref.view %a[%c0][] : memref<256xi8, #hivm.address_space<ub>>
+                            to memref<64xf32, #hivm.address_space<ub>>
+  %src = memref.subview %v[4] [%n] [1]
+    : memref<64xf32, #hivm.address_space<ub>>
+   to memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>
+  %sub = memref.subview %dst[4] [%n] [1]
+    : memref<64xf32, #hivm.address_space<gm>>
+   to memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<gm>>
+  // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0]
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>) outs(%[[TMP]]
+  // CHECK: hivm.hir.store ins(%[[TMP]]
+  hivm.hir.store ins(%src : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>)
+                 outs(%sub : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// reinterpret_cast resets descriptor metadata, so an offset relative to the
+// allocation cannot be recovered and the source is materialized conservatively.
+// CHECK-LABEL: func.func @reinterpret_cast_src_conservative
+func.func @reinterpret_cast_src_conservative(%dst: memref<64xf32, #hivm.address_space<gm>>, %off: index) {
+  %buf = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
+  %rc = memref.reinterpret_cast %buf to offset: [%off], sizes: [32], strides: [1]
+    : memref<64xf32, #hivm.address_space<ub>>
+   to memref<32xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>
+  %sub = memref.subview %dst[0] [32] [1]
+    : memref<64xf32, #hivm.address_space<gm>>
+   to memref<32xf32, strided<[1]>, #hivm.address_space<gm>>
+  // CHECK: hivm.hir.copy
+  hivm.hir.store ins(%rc : memref<32xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
+                 outs(%sub : memref<32xf32, strided<[1]>, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// Nothing on this chain has a static shape, so no clone can be sized and the
+// store keeps the pre-existing behaviour instead of failing the pass.
+// CHECK-LABEL: func.func @fully_dynamic_chain_left_alone
+// CHECK-NOT: hivm.hir.copy
+func.func @fully_dynamic_chain_left_alone(%ub: memref<?x?xf16, #hivm.address_space<ub>>, %dst: memref<?x?xf16, #hivm.address_space<gm>>, %n: index) {
+  %c8 = arith.constant 8 : index
+  %src = memref.subview %ub[0, %c8] [16, %n] [1, 1]
+    : memref<?x?xf16, #hivm.address_space<ub>>
+   to memref<16x?xf16, strided<[?, 1], offset: ?>, #hivm.address_space<ub>>
+  %sub = memref.subview %dst[0, %c8] [16, %n] [1, 1]
+    : memref<?x?xf16, #hivm.address_space<gm>>
+   to memref<16x?xf16, strided<[?, 1], offset: ?>, #hivm.address_space<gm>>
+  hivm.hir.store ins(%src : memref<16x?xf16, strided<[?, 1], offset: ?>, #hivm.address_space<ub>>)
+                 outs(%sub : memref<16x?xf16, strided<[?, 1], offset: ?>, #hivm.address_space<gm>>) atomic = <add>
   return
 }
