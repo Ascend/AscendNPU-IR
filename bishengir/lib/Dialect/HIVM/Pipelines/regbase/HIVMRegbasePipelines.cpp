@@ -818,6 +818,9 @@ static void hivmPostBufferizationOptimizationPipeline(
   }
   // Infer memory scope for newly allocated extra buffer
   pm.addPass(createInferHIVMMemScopePass());
+  // Must run before sync passes: rewrites 1-element vector/DMA ops to scalar
+  // memref load/store (PIPE_S), which changes their pipe type.
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   canonicalizationHIVMPipeline(pm);
 
   MarkMultiBufferOptions multiBufferOptions;
