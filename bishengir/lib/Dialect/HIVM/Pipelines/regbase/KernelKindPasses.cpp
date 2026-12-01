@@ -97,8 +97,8 @@ void registerKernelKindPassesForRegbase() {
     //   - hivm-infer-func-core-type: still does the AIV-side work when the
     //     module core type is AIV.
     // hivm-insert-load-store-for-mix-cv lists Mix and pure AIC. Its Aiv
-    // substitute runs hivm-clone-zero-vbrc and stamps VECTOR instead of
-    // inserting the cube/vector boundary.
+    // substitute calls setOperationsCoreType with VECTOR instead of inserting
+    // the cube/vector boundary.
     // hivm-mark-real-core-type lists Mix and pure AIC. Its Aiv substitute
     // stamps VECTOR on scalar-pipe ops instead of cloning and splitting, and
     // still honors remove-core-type-attrs on the cleanup invocation.

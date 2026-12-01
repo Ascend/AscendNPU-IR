@@ -32,8 +32,7 @@ namespace mlir::hivm {
 /// NZ fractal dest type for L1 fixpipe: [N1, M1, 16, C0].
 /// Use ceilDiv so M/N below the fractal tile (e.g. M=1) pad instead of
 /// producing a zero-sized dimension (M1 = M/16 == 0).
-static RankedTensorType
-computeNz2NzL1DstTypeChannelSplit(RankedTensorType ndType) {
+RankedTensorType computeNz2NzL1DstTypeChannelSplit(RankedTensorType ndType) {
   assert(ndType.getElementType().isF32() && "only support f32");
   auto rank = ndType.getRank();
   int64_t M = ndType.getDimSize(rank - 2);
@@ -56,8 +55,7 @@ computeNz2NzL1DstTypeChannelSplit(RankedTensorType ndType) {
 /// NZ fractal dest type for L1 fixpipe: [N1, M1, 16, C0].
 /// Use ceilDiv so M/N below the fractal tile (e.g. M=1) pad instead of
 /// producing a zero-sized dimension (M1 = M/16 == 0).
-static RankedTensorType
-computeNz2NzL1DstTypeChannelMerge(RankedTensorType ndType) {
+RankedTensorType computeNz2NzL1DstTypeChannelMerge(RankedTensorType ndType) {
   auto rank = ndType.getRank();
   int64_t M = ndType.getDimSize(rank - 2);
   int64_t N = ndType.getDimSize(rank - 1);
@@ -76,6 +74,10 @@ computeNz2NzL1DstTypeChannelMerge(RankedTensorType ndType) {
   return RankedTensorType::get(shape, ndType.getElementType());
 }
 
+/// Convert an NZ2ND Fixpipe to NZ2NZ. Applies channel_split or channel_merge
+/// (and a fractal L1 dest type) when the dest type requires it; otherwise only
+/// updates dma_mode in place. Returns the (possibly replaced) FixpipeOp.
+///
 /// channel_split=true is only applied when that candidate is Native. Plain
 /// NZ2NZ / channel_merge still use the historical rewrite: those L1 paths are
 /// not fully modeled until address-space joins the schema (W5.b).
@@ -101,9 +103,6 @@ static bool nz2nzRequestIsNative(FixpipeOp op, AddressSpace dstSpace,
          bishengir::npu::NativeSupport::Native;
 }
 
-/// Convert an NZ2ND Fixpipe to NZ2NZ. Applies channel_split or channel_merge
-/// (and a fractal L1 dest type) when the dest type requires it; otherwise only
-/// updates dma_mode in place. Returns the (possibly replaced) FixpipeOp.
 FixpipeOp convertNz2NdFixpipeToNz2Nz(PatternRewriter &rewriter, FixpipeOp op) {
   auto tensorType = cast<RankedTensorType>(op.getDstOperandType());
   bool channelSplit = shouldEnableChannelSplit(tensorType);
@@ -128,20 +127,8 @@ FixpipeOp convertNz2NdFixpipeToNz2Nz(PatternRewriter &rewriter, FixpipeOp op) {
   Location loc = op.getLoc();
 
   rewriter.setInsertionPoint(op);
-  auto fixpipeInit =
+  Value fixpipeInit =
       rewriter.create<mlir::tensor::EmptyOp>(loc, dstTy, mlir::ValueRange{});
-  // The replacement init is a new empty. Carry the source destination's
-  // inserted-tensor and address-space markers onto it. After propagation the
-  // destination may be a propagator cast in front of that empty.
-  Operation *dstDef = op.getDst().getDefiningOp();
-  while (auto castOp = dyn_cast_or_null<UnrealizedConversionCastOp>(dstDef))
-    dstDef = castOp.getInputs().front().getDefiningOp();
-  if (dstDef) {
-    if (Attribute inserted = dstDef->getAttr(kInsertedTensorAttr::name))
-      fixpipeInit->setAttr(kInsertedTensorAttr::name, inserted);
-    if (Attribute space = dstDef->getAttr(AddressSpaceAttr::name))
-      fixpipeInit->setAttr(AddressSpaceAttr::name, space);
-  }
   auto newOp = FixpipeOp::clone(
       rewriter, op, op.getSrc(), fixpipeInit,
       {rewriter.getNamedAttr(op.getDmaModeAttrName(),

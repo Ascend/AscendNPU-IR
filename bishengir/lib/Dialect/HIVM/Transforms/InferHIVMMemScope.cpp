@@ -361,6 +361,7 @@ MemScopeInferAndPropagateHelper::propagateMemScopeToUsers(Value val) {
           // For non-distributed CustomOps, infer each output's memory scope
           // from arg_attrs. Outputs occupy positions [inputs.size(), ...).
           unsigned numInputs = op.getInputs().size();
+          bool inferredAny = false;
           for (auto result : op->getResults()) {
             auto memrefType = dyn_cast<BaseMemRefType>(result.getType());
             if (!memrefType || memrefType.getMemorySpace())
@@ -371,6 +372,7 @@ MemScopeInferAndPropagateHelper::propagateMemScopeToUsers(Value val) {
             if (!addrSpace)
               continue;
 
+            inferredAny = true;
             auto addrSpaceAttr =
                 AddressSpaceAttr::get(op->getContext(), *addrSpace);
             if (failed(Run(result, addrSpaceAttr))) {

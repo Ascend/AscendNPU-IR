@@ -29,6 +29,8 @@ inline constexpr llvm::StringLiteral fixpipeDoNotMoveOutOfScfFor =
 
 bool isOnRegBasedArch(Operation *op);
 
+FixpipeOp convertNz2NdFixpipeToNz2Nz(PatternRewriter &rewriter, FixpipeOp op);
+
 } // namespace mlir::hivm
 
 #endif // BISHENGIR_DIALECT_HIVM_TRANSFORMS_FIXPIPEUTILS_H
