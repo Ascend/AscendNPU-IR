@@ -124,3 +124,59 @@ func.func @test_unregistered_byte_compare(%arg0 : index) {
   annotation.mark %alloc {buffer_size_in_byte = 2048 : i64} : memref<?x16xi32>
   "some_use"(%alloc) : (memref<?x16xi32>) -> ()
 }
+
+// -----
+
+// Keep unrelated static annotations. test.keep is a synthetic test attribute.
+#map = affine_map<(d0) -> (d0, 32)>
+// CHECK-LABEL: func.func @preserve_mark_attributes(
+func.func @preserve_mark_attributes(%arg0 : index) {
+  %size = affine.min #map(%arg0)
+  %alloc = memref.alloc(%size) : memref<?x16xi32>
+  // CHECK: %[[VIEW:.*]] = memref.view
+  // CHECK-NEXT: annotation.mark %[[VIEW]] {test.keep = 1 : i64} : memref<?x16xi32>
+  // CHECK-NEXT: "some_use"(%[[VIEW]])
+  annotation.mark %alloc {buffer_size_in_byte = 16384 : i64, test.keep = 1 : i64} : memref<?x16xi32>
+  "some_use"(%alloc) : (memref<?x16xi32>) -> ()
+  return
+}
+
+// -----
+
+// Keep dynamic annotations when the buffer size hint is removed.
+#map = affine_map<(d0) -> (d0, 32)>
+// CHECK-LABEL: func.func @preserve_dynamic_mark(
+// CHECK-SAME: %[[ARG:.*]]: index)
+func.func @preserve_dynamic_mark(%arg0 : index) {
+  %size = affine.min #map(%arg0)
+  %alloc = memref.alloc(%size) : memref<?x16xi32>
+  // CHECK: %[[VIEW:.*]] = memref.view
+  // CHECK-NEXT: annotation.mark %[[VIEW]] keys = ["test.dynamic"] values = [%[[ARG]] : index] : memref<?x16xi32>
+  // CHECK-NEXT: "some_use"(%[[VIEW]])
+  annotation.mark %alloc {buffer_size_in_byte = 16384 : i64} keys = ["test.dynamic"] values = [%arg0 : index] : memref<?x16xi32>
+  "some_use"(%alloc) : (memref<?x16xi32>) -> ()
+  return
+}
+
+// -----
+
+// Preserve alignment and discardable attributes on both allocation kinds.
+// test.keep is a synthetic test attribute.
+#map = affine_map<(d0) -> (d0, 32)>
+// CHECK-LABEL: func.func @preserve_allocation_attributes(
+func.func @preserve_allocation_attributes(%arg0 : index) {
+  %size = affine.min #map(%arg0)
+  // CHECK: %[[ALLOC:.*]] = memref.alloc() {alignment = 64 : i64, test.keep = 1 : i64} : memref<2048xi8>
+  // CHECK: %[[VIEW:.*]] = memref.view %[[ALLOC]]
+  // CHECK-NEXT: "some_use"(%[[VIEW]])
+  %alloc = memref.alloc(%size) {alignment = 64 : i64, test.keep = 1 : i64} : memref<?x16xi32>
+  annotation.mark %alloc {buffer_size_in_byte = 16384 : i64} : memref<?x16xi32>
+  "some_use"(%alloc) : (memref<?x16xi32>) -> ()
+  // CHECK: %[[ALLOCA:.*]] = memref.alloca() {alignment = 128 : i64, test.keep = 2 : i64} : memref<2048xi8>
+  // CHECK: %[[STACK_VIEW:.*]] = memref.view %[[ALLOCA]]
+  // CHECK-NEXT: "some_use"(%[[STACK_VIEW]])
+  %alloca = memref.alloca(%size) {alignment = 128 : i64, test.keep = 2 : i64} : memref<?x16xi32>
+  annotation.mark %alloca {buffer_size_in_byte = 16384 : i64} : memref<?x16xi32>
+  "some_use"(%alloca) : (memref<?x16xi32>) -> ()
+  return
+}
