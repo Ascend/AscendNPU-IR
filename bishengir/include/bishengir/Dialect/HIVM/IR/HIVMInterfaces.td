@@ -35,23 +35,27 @@ include "bishengir/Dialect/HIVM/Interfaces/VectorizableOpInterface.td"
 include "bishengir/Dialect/HIVM/Interfaces/LocalMatmulLikeOpInterface.td"
 
 // Every HIVM op implements this. The default accepts the op. An op replaces
-// that default by declaring `bool verifyCapability()` in its C++ class.
+// that default by declaring `LogicalResult verifyCapability(emit)` in its
+// C++ class.
 def VerifyCapabilityOpInterface : OpInterface<"VerifyCapabilityOpInterface"> {
   let description = [{
     Extra target check invoked by `hivm-verify-capability` after the profile
-    query. The default returns true. Declare `bool verifyCapability()` on an
-    op to replace it. Return false to make strict mode fail the pass.
+    query. The default returns success(). Declare
+    `LogicalResult verifyCapability(emit)` on an op to replace it. `emit` is
+    supplied by the pass: an error in strict mode, a remark in report mode.
+    Write the diagnostic through `emit` and return failure().
   }];
   let cppNamespace = "::mlir::hivm";
   let methods = [
     InterfaceMethod<
-      /*desc=*/"Return true when this op passes its extra capability check.",
-      /*retTy=*/"bool",
+      /*desc=*/"Write a diagnostic through emit and return failure when the extra capability check fails.",
+      /*retTy=*/"::mlir::LogicalResult",
       /*methodName=*/"verifyCapability",
-      /*args=*/(ins),
+      /*args=*/(ins "::llvm::function_ref<::mlir::InFlightDiagnostic()>":$emit),
       /*methodBody=*/"",
       /*defaultImplementation=*/[{
-        return true;
+        (void)emit;
+        return ::mlir::success();
       }]
     >,
   ];
