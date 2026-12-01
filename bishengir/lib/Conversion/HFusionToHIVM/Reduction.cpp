@@ -26,6 +26,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "llvm/Support/Casting.h"
@@ -153,6 +154,56 @@ namespace {
 // Linalg/HFusion Reduce-like Op To HIVM Reduce Op
 //===----------------------------------------------------------------------===//
 
+// HIVM value reductions start from their operation's identity. A scalar
+// linalg.reduce can instead start from any value supplied by its caller.
+static Operation *getScalarI64Extremum(linalg::ReduceOp op) {
+  if (!isRegBasedArch || !op.hasPureTensorSemantics() ||
+      op.getNumResults() != 1)
+    return nullptr;
+  auto type = cast<RankedTensorType>(op.getResult(0).getType());
+  if (type.getRank() != 0 || !type.getElementType().isInteger(64))
+    return nullptr;
+  Block &body = op.getCombiner().front();
+  if (body.getNumArguments() != 2 || !body.getArgument(0).hasOneUse() ||
+      !body.getArgument(1).hasOneUse() ||
+      !llvm::hasSingleElement(body.without_terminator()))
+    return nullptr;
+  Operation *combiner = &body.front();
+  if (!isa<arith::MinSIOp, arith::MinUIOp, arith::MaxSIOp, arith::MaxUIOp>(
+          combiner) ||
+      body.getTerminator()->getOperand(0) != combiner->getResult(0))
+    return nullptr;
+  return combiner;
+}
+
+static Value combineScalarInit(PatternRewriter &rewriter, Location loc,
+                               Value reduced, Value init, Operation *combiner) {
+  Value seed;
+  if (auto fill = init.getDefiningOp<linalg::FillOp>())
+    seed = fill.getInputs().front();
+  else if (auto brc = init.getDefiningOp<hivm::VBrcOp>();
+           brc && brc.getSrc().getType().isInteger(64))
+    seed = brc.getSrc();
+  else
+    seed = rewriter.createOrFold<tensor::ExtractOp>(loc, init, ValueRange{});
+  APInt constant;
+  if (matchPattern(seed, m_ConstantInt(&constant))) {
+    const APInt &identity =
+        cast<IntegerAttr>(*arith::getNeutralElement(combiner)).getValue();
+    if (constant == identity)
+      return reduced;
+    // The opposite integer extremum absorbs every input.
+    if (constant == ~identity)
+      return init;
+  }
+  Value element =
+      rewriter.createOrFold<tensor::ExtractOp>(loc, reduced, ValueRange{});
+  IRMapping values;
+  values.map(combiner->getBlock()->getArguments(), ValueRange{element, seed});
+  Value combined = rewriter.clone(*combiner, values)->getResult(0);
+  return rewriter.create<tensor::FromElementsOp>(loc, init.getType(), combined);
+}
+
 template <typename ReduceOpTy>
 struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
   using OpRewritePattern<ReduceOpTy>::OpRewritePattern;
@@ -171,6 +222,16 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
       llvm::report_fatal_error("unsupport variadic reduce");
 #endif
 
+    Operation *scalarExtremum = nullptr;
+    if constexpr (std::is_same_v<ReduceOpTy, linalg::ReduceOp>) {
+      scalarExtremum = getScalarI64Extremum(reduceOp);
+      if (scalarExtremum &&
+          llvm::is_contained(
+              cast<ShapedType>(reduceOpInputs[0].getType()).getShape(), 0)) {
+        rewriter.replaceOp(reduceOp, reduceOpInits[0]);
+        return success();
+      }
+    }
     const bool hasPureTensor = reduceOp.hasPureTensorSemantics();
 
     SmallVector<Value> expandShapeOps;
@@ -233,6 +294,10 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
     }
 
     if (hasPureTensor) {
+      if (scalarExtremum)
+        collapseShapeOps[0] =
+            combineScalarInit(rewriter, reduceOp.getLoc(), collapseShapeOps[0],
+                              reduceOpInits[0], scalarExtremum);
       rewriter.replaceOp(reduceOp, ArrayRef<Value>{collapseShapeOps});
     } else {
       rewriter.eraseOp(reduceOp);
