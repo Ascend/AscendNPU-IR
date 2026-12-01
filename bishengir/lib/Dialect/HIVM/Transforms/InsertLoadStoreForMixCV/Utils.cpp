@@ -609,15 +609,6 @@ UnrealizedConversionCastOp getUpPropagator(OpOperand *operand) {
   return nullptr;
 }
 
-UnrealizedConversionCastOp getUpPropagator(OpResult result) {
-  if (!result.hasOneUse())
-    return nullptr;
-  auto propagateOp = dyn_cast<UnrealizedConversionCastOp>(*result.user_begin());
-  if (propagateOp && propagateOp->hasAttr(kPropagateUpAttr))
-    return propagateOp;
-  return nullptr;
-}
-
 UnrealizedConversionCastOp getDownPropagator(OpResult result) {
   if (!result.hasOneUse())
     return nullptr;
@@ -695,36 +686,6 @@ hivm::LoadOp insertLoad(Value value, Location loc, PatternRewriter &rewriter) {
   return loadOp;
 }
 
-static bool insertedFixpipeIsNative(FixpipeOp fixpipeOp, FixpipeDMAMode dmaMode,
-                                    AddressSpace addressSpace) {
-  std::optional<FixpipeCapabilityRequestBuilder> builder =
-      FixpipeCapabilityRequestBuilder::from(fixpipeOp);
-  if (!builder)
-    return false;
-  builder->dmaMode(dmaMode);
-  builder->srcAddressSpace(AddressSpace::L0C);
-  builder->dstAddressSpace(addressSpace);
-  const ModuleTargetAnalysis *targets = ModuleTargetAnalysisScope::current();
-  std::optional<CachedModuleTarget> cached =
-      targets ? targets->lookup(fixpipeOp) : std::nullopt;
-  if (!cached)
-    return false;
-  auto storage = builder->build();
-  return bishengir::npu::queryNativeSupport(cached->architecture,
-                                            storage.getRequest()) ==
-         bishengir::npu::NativeSupport::Native;
-}
-
-static void requireInsertedFixpipeNative(FixpipeOp fixpipeOp,
-                                         FixpipeDMAMode dmaMode,
-                                         AddressSpace addressSpace) {
-  if (insertedFixpipeIsNative(fixpipeOp, dmaMode, addressSpace))
-    return;
-  fixpipeOp.emitError("inserted fixpipe is not Native for dma_mode ")
-      << stringifyFixpipeDMAMode(dmaMode);
-  llvm::report_fatal_error("inserted fixpipe is not Native");
-}
-
 static FixpipeDMAMode getInsertedFixpipeDmaMode(Value src, Value dst,
                                                 bool inferFixpipeDmaMode) {
   if (!inferFixpipeDmaMode)
@@ -757,22 +718,34 @@ hivm::FixpipeOp insertFixpipe(Value value, Location loc,
   auto emptyOp =
       insertTensor(value, loc, rewriter, tensorType.getShape(), addressSpace);
 
-  // Keep the rank-2 tensor through propagation. An L1 destination is tagged
-  // NZ2NZ so the later rewrite can select it by DMA mode alone.
-  auto dmaMode =
-      addressSpace == hivm::AddressSpace::L1
-          ? FixpipeDMAMode::NZ2NZ
-          : getInsertedFixpipeDmaMode(value, emptyOp, inferFixpipeDmaMode);
-  auto dmaModeAttr = FixpipeDMAModeAttr::get(rewriter.getContext(), dmaMode);
-  auto fixpipeOp = rewriter.create<hivm::FixpipeOp>(
-      loc, TypeRange(tensorType), value, emptyOp, dmaModeAttr,
-      /*dual_dst_mode=*/nullptr, /*sub_block_idx=*/nullptr,
-      /*pre_quant=*/nullptr, /*pre_relu=*/nullptr, /*channel_split=*/nullptr);
-  requireInsertedFixpipeNative(fixpipeOp, dmaMode, addressSpace);
-  fixpipeOp->setAttr(hivm::kInsertedFixpipeAttr::name, rewriter.getUnitAttr());
-  if (fixpipeOp->getParentOfType<scf::ForOp>()) {
-    fixpipeOp->setAttr(fixpipeDoNotMoveOutOfScfFor, rewriter.getBoolAttr(true));
+  auto fixpipeOp = rewriter.create<hivm::FixpipeOp>(loc, TypeRange(tensorType),
+                                                    value, emptyOp);
+  auto dmaMode = getInsertedFixpipeDmaMode(value, emptyOp, inferFixpipeDmaMode);
+  std::optional<FixpipeCapabilityRequestBuilder> builder =
+      FixpipeCapabilityRequestBuilder::from(fixpipeOp);
+  bool native = false;
+  if (builder) {
+    builder->dmaMode(dmaMode);
+    builder->srcAddressSpace(AddressSpace::L0C);
+    builder->dstAddressSpace(addressSpace);
+    const ModuleTargetAnalysis *targets = ModuleTargetAnalysisScope::current();
+    std::optional<CachedModuleTarget> cached =
+        targets ? targets->lookup(fixpipeOp) : std::nullopt;
+    if (cached) {
+      auto storage = builder->build();
+      native = bishengir::npu::queryNativeSupport(cached->architecture,
+                                                  storage.getRequest()) ==
+               bishengir::npu::NativeSupport::Native;
+    }
   }
+  if (!native) {
+    fixpipeOp.emitError("inserted fixpipe is not Native for dma_mode ")
+        << stringifyFixpipeDMAMode(dmaMode);
+    llvm::report_fatal_error("inserted fixpipe is not Native");
+  }
+  auto dmaModeAttr = FixpipeDMAModeAttr::get(rewriter.getContext(), dmaMode);
+  fixpipeOp.setDmaModeAttr(dmaModeAttr);
+  fixpipeOp->setAttr(hivm::kInsertedFixpipeAttr::name, rewriter.getUnitAttr());
   return fixpipeOp;
 }
 

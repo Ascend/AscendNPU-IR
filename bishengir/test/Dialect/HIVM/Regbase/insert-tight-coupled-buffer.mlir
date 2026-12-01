@@ -59,8 +59,13 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
     %vf_res = func.call @vf_mm_func(%a) {hivm.vector_function}
               : (tensor<16x16xf16>) -> tensor<16x16xf16>
-    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-    // CHECK: hivm.hir.copy ins(%{{.*}} : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>)
+    // CHECK: %[[EXPAND:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 1, 16\]}} : tensor<16x16xf16> into tensor<16x1x16xf16>
+    // CHECK: %[[EMPTY_TENSOR:.*]] = tensor.empty() : tensor<1x16x16xf16>
+    // CHECK: %[[TRANSPOSE:.*]] =  hivm.hir.vtranspose ins(%[[EXPAND]] : {{.*}}) outs(%[[EMPTY_TENSOR]]
+    // CHECK: %[[EXPAND0:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[1, 1, 16, 16\]}} : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+
+    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+    // CHECK: hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR:.*]] : tensor<1x1x16x16xf16>)
     %mm = hivm.hir.mmadL1
             ins(%vf_res, %b, %true, %c16, %c16, %c16
                 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
@@ -92,16 +97,20 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %mm : tensor<16x16xf32>
   }
 
-  // CHECK-DAG:   %[[TRUE:.*]] = arith.constant true
-  // CHECK-DAG:   %[[C16:.*]] = arith.constant 16 : index
-  // Each use of %arg0 gets its own inserted load. The slice chain stays on
-  // the first load; mmadL1 consumes the second.
-  // CHECK:   %[[LOAD_SLICE:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
-  // CHECK:   %[[LOAD_MM:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
-  // CHECK:   %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(%{{.*}} : f16) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
-  // CHECK:   %[[EXTRACT:.*]] = tensor.extract_slice %[[LOAD_SLICE]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<16x16xf16> to tensor<?x?xf16>
+  // CHECK:   %[[TRUE:.*]] = arith.constant true
+  // CHECK:   %[[C16:.*]] = arith.constant 16 : index
+  // CHECK:   %[[ARG0_LOAD0:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} core_type = <VECTOR> -> tensor<16x16xf16>
+  // CHECK:   %[[ARG0_LOAD1:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%2 : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
+  // CHECK:   %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>} ins(%[[CST:.*]] : f16) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
+  // CHECK:   %[[EXTRACT:.*]] = tensor.extract_slice %[[ARG0_LOAD0]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<16x16xf16> to tensor<?x?xf16>
   // CHECK:   %[[INSERT:.*]] = tensor.insert_slice %[[EXTRACT]] into %[[VBRC]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<?x?xf16> into tensor<16x16xf16>
-  // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[LOAD_MM]], %[[INSERT]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
+  // CHECK:   %[[EXPAND:.*]] = tensor.expand_shape %[[INSERT]] {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 1, 16\]}} : tensor<16x16xf16> into tensor<16x1x16xf16>
+  // CHECK:   %[[EMPTY_T:.*]] = tensor.empty() : tensor<1x16x16xf16>
+  // CHECK:   %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND]] : tensor<16x1x16xf16>) outs(%[[EMPTY_T]] : tensor<1x16x16xf16>) permutation = [1, 0, 2] -> tensor<1x16x16xf16>
+  // CHECK:   %[[EXPAND0:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[1, 1, 16, 16\]}} : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+  // CHECK:   %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+  // CHECK:   %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>)
+  // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[ARG0_LOAD1]], %[[COPY:.*]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
 
   // CHECK:   return %[[MM]] : tensor<16x16xf32>
 }
@@ -139,16 +148,22 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-DAG:   %[[TRUE:.*]] = arith.constant true
   // CHECK-DAG:   %[[C0:.*]] = arith.constant 0 : index
   // CHECK-DAG:   %[[C1:.*]] = arith.constant 1 : index
-  // CHECK:   %[[LOAD_SLICE:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
-  // CHECK:   %[[LOAD_MM:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
+  // CHECK:   %[[LOAD0:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} core_type = <VECTOR> -> tensor<16x16xf16>
+  // CHECK:   %[[LOAD1:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
   // CHECK:   %[[FOR_RES:.*]] = scf.for %{{.*}} = %[[C0]] to %[[C16]] step %[[C1]]
+
+  // CHECK:     %{{.*}} = tensor.empty() : tensor<16x16xf16>
   // CHECK:     scf.yield %{{.*}} : tensor<16x16xf16>
   // CHECK:   } {ExtractedLoadOrStore}
-  // CHECK:   %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-  // CHECK:   %[[COPY:.*]] = hivm.hir.copy ins(%[[FOR_RES]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {arg_attrs = [{hivm.address_space = #hivm.address_space<ub>}, {hivm.address_space = #hivm.address_space<cbuf>}], "hivm.inserted-copy"} -> tensor<16x16xf16>
-  // CHECK:   %[[EXTRACT:.*]] = tensor.extract_slice %[[LOAD_SLICE]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<16x16xf16> to tensor<?x?xf16>
-  // CHECK:   %[[INSERT:.*]] = tensor.insert_slice %[[EXTRACT]] into %[[COPY]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<?x?xf16> into tensor<16x16xf16>
-  // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[LOAD_MM]], %[[INSERT]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+  // CHECK:   %[[EXTRACT:.*]] = tensor.extract_slice %[[LOAD0]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<16x16xf16> to tensor<?x?xf16>
+  // CHECK:   %[[INSERT:.*]] = tensor.insert_slice %[[EXTRACT]] into %[[FOR_RES]][0, 0] [%[[ARG2]], %[[ARG2]]] [1, 1] : tensor<?x?xf16> into tensor<16x16xf16>
+  // CHECK:   %[[EXPAND:.*]] = tensor.expand_shape %[[INSERT]] {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 1, 16\]}} : tensor<16x16xf16> into tensor<16x1x16xf16>
+  // CHECK:   %[[EMPTY_T:.*]] = tensor.empty() : tensor<1x16x16xf16>
+  // CHECK:   %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND]] : tensor<16x1x16xf16>) outs(%[[EMPTY_T]] : tensor<1x16x16xf16>) permutation = [1, 0, 2] -> tensor<1x16x16xf16>
+  // CHECK:   %[[EXPAND0:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[1, 1, 16, 16\]}} : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+  // CHECK:   %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+  // CHECK:   %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR:.*]] : tensor<1x1x16x16xf16>)
+  // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[LOAD1]], %[[COPY]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index)
   // CHECK:   return %[[MM]] : tensor<16x16xf32>
 }
 
@@ -156,8 +171,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_vector_mm(
   // CHECK: %[[VMUL:.*]] = hivm.hir.vmul ins({{.*}} : tensor<16x16xf32>, f32) outs({{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
-  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf32>
-  // CHECK: hivm.hir.copy ins(%[[VMUL]] : tensor<16x16xf32>) outs(%[[TENSOR]] : tensor<16x16xf32>)
+  // CHECK: %[[EXPAND:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 2, 8\]}} : tensor<16x16xf32> into tensor<16x2x8xf32>
+  // CHECK: %[[EMPTY_TENSOR:.*]] = tensor.empty() : tensor<2x16x8xf32>
+  // CHECK: %[[TRANSPOSE:.*]] =  hivm.hir.vtranspose ins(%[[EXPAND]] : {{.*}}) outs(%[[EMPTY_TENSOR]]
+  // CHECK: %[[EXPAND0:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[2, 1, 16, 8\]}} : tensor<2x16x8xf32> into tensor<2x1x16x8xf32>
+  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<2x1x16x8xf32>
+  // CHECK: hivm.hir.copy ins(%[[EXPAND0]] : tensor<2x1x16x8xf32>) outs(%[[TENSOR:.*]] : tensor<2x1x16x8xf32>)
   func.func @test_vector_mm(%arg0 : memref<?xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %cst_1 = arith.constant 2.000000e+00 : f32
     %c16 = arith.constant 16 : index
@@ -319,15 +338,17 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %c16 = arith.constant 16 : index
     %init = arith.constant false
     %dst = tensor.empty() : tensor<16x16xf32>
+    // CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+    // CHECK: %[[MEMSPACECAST:.*]] = memref.memory_space_cast %[[ALLOC:.*]] : memref<16x16xf16, #hivm.address_space<ub>> to memref<16x16xf16>
     %alloc_ub = memref.alloc() : memref<16x16xf16>
     %1 = bufferization.to_tensor %alloc_ub restrict writable : memref<16x16xf16>
     %2, %3 = scf.for %arg1 = %c0_i32 to %c8_i32 step %c1_i32 iter_args(%arg2 = %1, %arg3 = %dst) -> (tensor<16x16xf16>, tensor<16x16xf32>) : i32 {
-// Each mmadL1 operand is copied into its own L1 tensor.
-// CHECK:             %[[TENSOR_1:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-// CHECK:             %[[COPY_1:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<16x16xf16>) outs(%[[TENSOR_1]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"
-// CHECK:             %[[TENSOR_2:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-// CHECK:             %[[COPY_2:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<16x16xf16>) outs(%[[TENSOR_2]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"
-// CHECK:             hivm.hir.mmadL1 ins(%[[COPY_1]], %[[COPY_2]], {{.*}} : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
+// CHECK:             %[[VAL_16:.*]] = tensor.expand_shape %{{.*}} {{\[\[}}0], [1, 2], [3]] output_shape [1, 1, 16, 16] : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+// CHECK:             %[[TENSOR_1:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+// CHECK:             %[[COPY_1:.*]] = hivm.hir.copy ins(%[[VAL_16]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR_1]] : tensor<1x1x16x16xf16>) {"hivm.inserted-copy"}
+// CHECK:             %[[TENSOR_2:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+// CHECK:             %[[COPY_2:.*]] = hivm.hir.copy ins(%[[VAL_16]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR_2]] : tensor<1x1x16x16xf16>) {"hivm.inserted-copy"}
+// CHECK:             %[[VAL_23:.*]] = hivm.hir.mmadL1 ins(%[[COPY_2]], %[[COPY_1]], {{.*}} : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
       %4 = hivm.hir.mmadL1 ins(%arg2, %arg2, %init, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
       %empty = tensor.empty() : tensor<16x16xf16>
       %5 = hivm.hir.vadd ins(%arg2, %arg2: tensor<16x16xf16>, tensor<16x16xf16>) outs(%empty : tensor<16x16xf16>) -> tensor<16x16xf16>
@@ -380,12 +401,21 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
     // CHECK: %[[MMAD_OUT:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[ARG1_LOAD]], %[[ARG2_LOAD]]
     %0 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%arg1, %arg2, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%arg3 : tensor<16x16xf32>) -> tensor<16x16xf32>
-    // CHECK: %[[L1:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf32>
-    // CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%[[MMAD_OUT]] : tensor<16x16xf32>) outs(%[[L1]] : tensor<16x16xf32>) -> tensor<16x16xf32>
+    // CHECK-NEXT: %[[UB_ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: %[[UB_CAST:.*]] = memref.memory_space_cast %[[UB_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+    // CHECK-NEXT: %[[UB_TENSOR:.*]] = bufferization.to_tensor %[[UB_CAST]] restrict writable : memref<16x16xf32>
+    // CHECK-NEXT: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%[[MMAD_OUT]] : tensor<16x16xf32>) outs(%[[UB_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>>)
     %empty_fixpipe = tensor.empty() : tensor<16x16xf32>
     %1 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%0 : tensor<16x16xf32>) outs(%empty_fixpipe : tensor<16x16xf32>) -> tensor<16x16xf32>
 
-    // CHECK: %[[FINAL_MMAD:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[FIX]], %[[ARG0_LOAD]]
+    // CHECK: %[[EXPAND1:.*]] = tensor.expand_shape %[[UB_TENSOR]] {{\[\[}}0], [1, 2]] output_shape [16, 2, 8]
+    // CHECK: %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND1]] : tensor<16x2x8xf32>) {{.*}} permutation = [1, 0, 2]
+    // CHECK: %[[EXPAND2:.*]] = tensor.expand_shape %[[TRANSPOSE]] {{\[\[}}0], [1, 2], [3]] output_shape [2, 1, 16, 8]
+
+    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<2x1x16x8xf32>
+    // CHECK-NEXT: %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND2]] : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>)
+
+    // CHECK: %[[FINAL_MMAD:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[COPY]], %[[ARG0_LOAD]]
     %empty_mmad = tensor.empty() : tensor<16x16xf32>
     %2 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%1, %arg0, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%empty_mmad : tensor<16x16xf32>) -> tensor<16x16xf32>
     return %2 : tensor<16x16xf32>
@@ -434,6 +464,9 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         %5 = hivm.hir.vadd ins(%arg1, %arg1 : tensor<16x16xf16>, tensor<16x16xf16>) outs(%3 : tensor<16x16xf16>) -> tensor<16x16xf16>
         scf.yield %5 : tensor<16x16xf16>
       }
+      // CHECK: tensor.expand_shape
+      // CHECK: tensor.empty
+      // CHECK: hivm.hir.vtranspose
       // CHECK: hivm.hir.copy
       // CHECK: hivm.hir.mmadL1
       %5 = hivm.hir.mmadL1 {fixpipe_already_inserted = true} ins(%4, %4, %false, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%0 : tensor<16x16xf32>) -> tensor<16x16xf32>
@@ -462,10 +495,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: %[[ARG0_LOAD:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf16>) outs(%{{.*}} : tensor<16x16xf16>) {"hivm.inserted-load"} -> tensor<16x16xf16>
 
   // CHECK: %[[B_TENSOR:.*]] = bufferization.to_tensor %[[B_MEM:.*]] restrict writable : memref<16x64xf16>
-  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x64xf16>
-  // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[B_TENSOR]] : tensor<16x64xf16>) outs(%[[TENSOR]] : tensor<16x64xf16>) {{.*}}"hivm.inserted-copy"} -> tensor<16x64xf16>
   // CHECK: annotation.mark %[[B_TENSOR]] {MayImplicitTransposeWithLastAxis} : tensor<16x64xf16>
-  // CHECK: hivm.hir.mmadL1 ins(%[[ARG0_LOAD]], %[[COPY]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : tensor<16x16xf16>, tensor<16x64xf16>, i1, index, index, index)
+  // CHECK: %[[EXPAND:.*]] = tensor.expand_shape %[[B_TENSOR]] {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 4, 16\]}} : tensor<16x64xf16> into tensor<16x4x16xf16>
+  // CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x16x16xf16>
+  // CHECK: %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND]] : tensor<16x4x16xf16>) outs(%[[EMPTY]] : tensor<4x16x16xf16>) permutation = [1, 0, 2] -> tensor<4x16x16xf16>
+  // CHECK: %[[EXPAND0:.*]] = tensor.expand_shape %[[TRANSPOSE]] {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[4, 1, 16, 16\]}} : tensor<4x16x16xf16> into tensor<4x1x16x16xf16>
+  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<4x1x16x16xf16>
+  // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<4x1x16x16xf16>) outs(%[[TENSOR]] : tensor<4x1x16x16xf16>)
+  // CHECK: hivm.hir.mmadL1 ins(%[[ARG0_LOAD]], %[[COPY]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : tensor<16x16xf16>, tensor<4x1x16x16xf16>, i1, index, index, index)
   func.func @test_marked_to_tensor_b_operand(%arg0 : tensor<16x16xf16>,
                                             %arg1 : memref<16x64xf16>)
       -> tensor<16x64xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
@@ -491,9 +528,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %c16 = arith.constant 16 : index
     %c64 = arith.constant 64 : index
     %b = bufferization.to_tensor %arg1 restrict writable : memref<4x4x16xf16>
-    // CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape
-    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-    // CHECK: hivm.hir.copy ins(%[[COLLAPSED]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"} -> tensor<16x16xf16>
+    // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape {{.*}} {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 1, 16\]}} : tensor<16x16xf16> into tensor<16x1x16xf16>
+    // CHECK: %[[EMPTY_T:.*]] = tensor.empty() : tensor<1x16x16xf16>
+    // CHECK: %[[TRANSPOSED:.*]] = hivm.hir.vtranspose ins(%[[EXPANDED]] : tensor<16x1x16xf16>) outs(%[[EMPTY_T]] : tensor<1x16x16xf16>) permutation = [1, 0, 2] -> tensor<1x16x16xf16>
+    // CHECK: %[[EXPANDED_0:.*]] = tensor.expand_shape %[[TRANSPOSED]] {{\[\[0\], \[1, 2\], \[3\]\]}} output_shape {{\[1, 1, 16, 16\]}} : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+    // CHECK: hivm.hir.copy ins(%[[EXPANDED_0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>)
     %collapsed = tensor.collapse_shape %b [[0, 1], [2]] : tensor<4x4x16xf16> into tensor<16x16xf16>
     annotation.mark %collapsed {maybeUnCollapsibleReshape} : tensor<16x16xf16>
     %out = tensor.empty() : tensor<16x64xf32>
@@ -526,10 +566,15 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %5 = hivm.hir.vadd ins(%2, %3 : tensor<16x16xi8>, tensor<16x16xi8>) outs(%4 : tensor<16x16xi8>) -> tensor<16x16xi8>
     %6 = tensor.empty() : tensor<16x16xi32>
 
-    // CHECK: %[[VADD:.*]] = hivm.hir.vadd
-    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xi8>
-    // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VADD]] : tensor<16x16xi8>) outs(%[[TENSOR]] : tensor<16x16xi8>) {{.*}}"hivm.inserted-copy"} -> tensor<16x16xi8>
-    // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPY]],
+    // CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16x32xi8>
+    // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>} ins(%{{.*}} : i8) outs(%[[EMPTY]] : tensor<16x32xi8>) -> tensor<16x32xi8>
+    // CHECK: %[[INSERTED:.*]] = tensor.insert_slice %{{.*}} into %[[VBRC]][0, 0] [16, 16] [1, 1] : tensor<16x16xi8> into tensor<16x32xi8>
+    // CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[INSERTED]] {{\[\[}}0], [1, 2]] output_shape [16, 1, 32] : tensor<16x32xi8> into tensor<16x1x32xi8>
+    // CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<1x16x32xi8>
+    // CHECK: %[[VTRANS:.*]] = hivm.hir.vtranspose ins(%[[EXPANDED]] : tensor<16x1x32xi8>) outs(%[[EMPTY_1]] : tensor<1x16x32xi8>) permutation = [1, 0, 2] -> tensor<1x16x32xi8>
+    // CHECK: %[[EXPANDED_2:.*]] = tensor.expand_shape %[[VTRANS]] {{\[\[}}0], [1, 2], [3]] output_shape [1, 1, 16, 32] : tensor<1x16x32xi8> into tensor<1x1x16x32xi8>
+    // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x32xi8>
+    // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPANDED_2]] : tensor<1x1x16x32xi8>) outs(%[[TENSOR]] : tensor<1x1x16x32xi8>)
 
 
     %7 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%5, %3, %true, %c16, %c16, %c16 : tensor<16x16xi8>, tensor<16x16xi8>, i1, index, index, index) outs(%6 : tensor<16x16xi32>) -> tensor<16x16xi32>
@@ -578,10 +623,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_indirect_load_mmad(
-  // CHECK: %[[INDIRECT:.*]] = hivm.hir.indirect_load ins(%{{.*}} : memref<?xf16>, %{{.*}} : tensor<16x16xi64>) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
-  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-  // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[INDIRECT]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"} -> tensor<16x16xf16>
-  // CHECK: hivm.hir.mmadL1 ins(%[[COPY]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+  // CHECK: %[[INDIRECT:.*]] = hivm.hir.indirect_load ins(%[[BASE:.*]] : memref<?xf16>, %[[IDX:.*]] : tensor<16x16xi64>) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
+  // CHECK: %[[EXPAND:.*]] = tensor.expand_shape %[[INDIRECT]] {{\[\[0\], \[1, 2\]\]}} output_shape {{\[16, 1, 16\]}} : tensor<16x16xf16> into tensor<16x1x16xf16>
+  // CHECK: %[[EMPTY_TRANSPOSE:.*]] = tensor.empty() : tensor<1x16x16xf16>
+  // CHECK: %[[TRANSPOSE:.*]] = hivm.hir.vtranspose ins(%[[EXPAND]] : tensor<16x1x16xf16>) outs(%[[EMPTY_TRANSPOSE]] : tensor<1x16x16xf16>) permutation = [1, 0, 2] -> tensor<1x16x16xf16>
+  // CHECK: %[[EXPAND0:.*]] = tensor.expand_shape %[[TRANSPOSE]] {{\[\[0\], \[1, 2\], \[3]\]}} output_shape {{\[1, 1, 16, 16\]}} : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+  // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
+  // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>)
+  // CHECK: hivm.hir.mmadL1 ins(%[[COPY]], %[[B:.*]], %[[TRUE:.*]], %[[C16:.*]], %[[C16]], %[[C16]] : tensor<1x1x16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
   func.func @test_indirect_load_mmad(%base : memref<?xf16>,
                                      %idx : tensor<16x16xi64>,
                                      %b : tensor<16x16xf16>)
@@ -769,7 +818,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @test_scalar_vbrc_mmad_lhs_not_cube
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>} ins(%{{.*}} : f16) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {"hivm.inserted-copy"}
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPY]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @test_scalar_vbrc_mmad_lhs_not_cube(%b : tensor<16x16xf16>, %dst : tensor<16x16xf32>)
@@ -796,7 +845,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @test_scalar_vbrc_mmad_rhs_not_cube
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>} ins(%{{.*}} : f16) outs(%{{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
 // CHECK: %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xf16>
-// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {{.*}}"hivm.inserted-copy"
+// CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {"hivm.inserted-copy"}
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%{{.*}}, %[[COPY]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @test_scalar_vbrc_mmad_rhs_not_cube(%a : tensor<16x16xf16>, %dst : tensor<16x16xf32>)
@@ -970,108 +1019,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       hivm.hir.store ins(%fix : tensor<16x16xf32>) outs(%out : memref<16x16xf32>)
       scope.return
     } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-    return
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @cse_shared_padding_and_layout(
-// CHECK-SAME: %[[Q:.*]]: memref<16x16xbf16>, %[[V:.*]]: memref<16x16xbf16>, %[[K:.*]]: memref<16x16xbf16>, %[[PAD:.*]]: index
-// Each padded load keeps its own remui. The vector chain reuses one empty,
-// and each mmadL1 operand is copied into its own L1 tensor.
-// CHECK: %[[REMUI_Q:.*]] = arith.remui %[[PAD]], %{{.*}} : index
-// CHECK: hivm.hir.load ins(%[[Q]] : memref<16x16xbf16>)
-// CHECK-SAME: left_padding_num = %[[REMUI_Q]]
-// CHECK: %[[REMUI_V:.*]] = arith.remui %[[PAD]], %{{.*}} : index
-// CHECK: hivm.hir.load ins(%[[V]] : memref<16x16xbf16>)
-// CHECK-SAME: left_padding_num = %[[REMUI_V]]
-// CHECK: %[[REMUI_K:.*]] = arith.remui %[[PAD]], %{{.*}} : index
-// CHECK: hivm.hir.load ins(%[[K]] : memref<16x16xbf16>)
-// CHECK-SAME: left_padding_num = %[[REMUI_K]]
-// CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%{{.*}} : tensor<16x16xf32>) outs(%{{.*}} : memref<16x16xf32, #hivm.address_space<ub>>)
-// CHECK-NEXT: %[[SHARED:.*]] = tensor.empty() : tensor<16x16xf32>
-// CHECK-NEXT: hivm.hir.vmul {{.*}} outs(%[[SHARED]] : tensor<16x16xf32>)
-// CHECK-NEXT: hivm.hir.vsub {{.*}} outs(%[[SHARED]] : tensor<16x16xf32>)
-// CHECK-NEXT: hivm.hir.vmul {{.*}} outs(%[[SHARED]] : tensor<16x16xf32>)
-// CHECK-NOT: tensor.expand_shape
-// CHECK-NOT: hivm.hir.vtranspose
-// CHECK: %[[CBUF0:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xbf16>
-// CHECK: %[[COPY0:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<16x16xbf16>) outs(%[[CBUF0]] : tensor<16x16xbf16>) {{.*}}"hivm.inserted-copy"
-// CHECK: %[[CBUF1:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<16x16xbf16>
-// CHECK: %[[COPY1:.*]] = hivm.hir.copy ins(%{{.*}} : tensor<16x16xbf16>) outs(%[[CBUF1]] : tensor<16x16xbf16>) {{.*}}"hivm.inserted-copy"
-// CHECK-NEXT: %[[MMAD_EMPTY0:.*]] = tensor.empty() : tensor<16x16xf32>
-// CHECK-NEXT: hivm.hir.mmadL1 {{.*}} ins(%[[COPY0]], {{.*}} outs(%[[MMAD_EMPTY0]] : tensor<16x16xf32>)
-// CHECK-NEXT: hivm.hir.mmadL1 {{.*}} ins(%[[COPY1]], {{.*}} outs(%{{.*}} : tensor<16x16xf32>)
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @cse_shared_padding_and_layout(
-      %q: memref<16x16xbf16>, %v: memref<16x16xbf16>,
-      %k: memref<16x16xbf16>, %pad_base: index,
-      %out0: memref<16x16xf32>, %out1: memref<16x16xf32>)
-      attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
-    %c16 = arith.constant 16 : index
-    %true = arith.constant true
-    %cst_bf16 = arith.constant 0.000000e+00 : bf16
-    %cst = arith.constant 0.0883883461 : f32
-    %init = arith.constant true
-
-    %alloc_q = memref.alloc() : memref<16x16xbf16>
-    %pad_q = arith.remui %pad_base, %c16 : index
-    hivm.hir.load ins(%q : memref<16x16xbf16>) outs(%alloc_q : memref<16x16xbf16>)
-        pad_mode = <PadValue> pad_value = %cst_bf16 : bf16
-        left_padding_num = %pad_q : index init_out_buffer = true
-        init_condition = %init : i1 eviction_policy = <EvictFirst>
-    %q_t = bufferization.to_tensor %alloc_q restrict writable : memref<16x16xbf16>
-
-    %alloc_v = memref.alloc() : memref<16x16xbf16>
-    %pad_v = arith.remui %pad_base, %c16 : index
-    hivm.hir.load ins(%v : memref<16x16xbf16>) outs(%alloc_v : memref<16x16xbf16>)
-        pad_mode = <PadValue> pad_value = %cst_bf16 : bf16
-        left_padding_num = %pad_v : index init_out_buffer = true
-        init_condition = %init : i1 eviction_policy = <EvictFirst>
-    %v_t = bufferization.to_tensor %alloc_v restrict writable : memref<16x16xbf16>
-
-    %alloc_k = memref.alloc() : memref<16x16xbf16>
-    %pad_k = arith.remui %pad_base, %c16 : index
-    hivm.hir.load ins(%k : memref<16x16xbf16>) outs(%alloc_k : memref<16x16xbf16>)
-        pad_mode = <PadValue> pad_value = %cst_bf16 : bf16
-        left_padding_num = %pad_k : index init_out_buffer = true
-        init_condition = %init : i1 eviction_policy = <EvictFirst>
-    %k_t = bufferization.to_tensor %alloc_k restrict writable : memref<16x16xbf16>
-
-    %acc = tensor.empty() : tensor<16x16xf32>
-    %mm0 = hivm.hir.mmadL1 {already_set_real_mkn, b_transpose, fixpipe_for_result_already_inserted = true, normalized_in_L0C}
-        ins(%q_t, %k_t, %true, %c16, %c16, %c16
-            : tensor<16x16xbf16>, tensor<16x16xbf16>, i1, index, index, index)
-        outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
-    %ub = tensor.empty() {hivm.address_space = #hivm.address_space<ub>, "hivm.inserted-tensor"} : tensor<16x16xf32>
-    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
-        ins(%mm0 : tensor<16x16xf32>) outs(%ub : tensor<16x16xf32>) -> tensor<16x16xf32>
-
-    %shared = tensor.empty() : tensor<16x16xf32>
-    %scaled = hivm.hir.vmul ins(%fix, %cst : tensor<16x16xf32>, f32)
-        outs(%shared : tensor<16x16xf32>) -> tensor<16x16xf32>
-    %centered = hivm.hir.vsub ins(%scaled, %scaled : tensor<16x16xf32>, tensor<16x16xf32>)
-        outs(%shared : tensor<16x16xf32>) -> tensor<16x16xf32>
-    %masked = hivm.hir.vmul ins(%centered, %cst : tensor<16x16xf32>, f32)
-        outs(%shared : tensor<16x16xf32>) -> tensor<16x16xf32>
-    %cast_empty = tensor.empty() : tensor<16x16xbf16>
-    %cast = hivm.hir.vcast {enable_overflow = true, enable_saturate = false, hivm.unsigned_mode = #hivm.unsigned_mode<si2si>}
-        ins(%masked : tensor<16x16xf32>) outs(%cast_empty : tensor<16x16xbf16>) -> tensor<16x16xbf16>
-
-    %acc1 = tensor.empty() : tensor<16x16xf32>
-    %mm1 = hivm.hir.mmadL1 {a_transpose, already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C}
-        ins(%cast, %v_t, %true, %c16, %c16, %c16
-            : tensor<16x16xbf16>, tensor<16x16xbf16>, i1, index, index, index)
-        outs(%acc1 : tensor<16x16xf32>) -> tensor<16x16xf32>
-    %mm2 = hivm.hir.mmadL1 {a_transpose, already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C}
-        ins(%cast, %q_t, %true, %c16, %c16, %c16
-            : tensor<16x16xbf16>, tensor<16x16xbf16>, i1, index, index, index)
-        outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
-    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
-        ins(%mm1 : tensor<16x16xf32>) outs(%out0 : memref<16x16xf32>)
-    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
-        ins(%mm2 : tensor<16x16xf32>) outs(%out1 : memref<16x16xf32>)
     return
   }
 }

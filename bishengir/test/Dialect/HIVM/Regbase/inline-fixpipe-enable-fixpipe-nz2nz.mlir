@@ -392,38 +392,3 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %10 : tensor<16x16xf32>
   }
 }
-
-// -----
-
-// Pre-inserted NZ2ND fixpipe on fractal L0C with an mmadL1 macro consumer:
-// inline retargets to NZ2NZ L1 (channel split on M=2).
-// CHECK-LABEL: func.func @fixpipe_macro_consumer_sets_nz2nz
-// CHECK: %[[MMAD0:.*]] = hivm.hir.mmadL1
-// CHECK: %[[FP:.*]] = hivm.hir.fixpipe {channel_split = true} ins(%[[MMAD0]] : tensor<2x1x16x8xf32>) outs(%{{.*}} : tensor<2x1x2x1x16x8xf32>) -> tensor<2x1x2x1x16x8xf32>
-// CHECK-NOT: dma_mode = #hivm.dma_mode<nz2nd>
-// CHECK: hivm.hir.mmadL1 {{.*}}ins(%{{.*}}, %[[FP]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @fixpipe_macro_consumer_sets_nz2nz(
-      %a: tensor<2x1x16x8xf16>, %b: tensor<2x1x16x8xf16>,
-      %lhs: tensor<2x1x16x8xf32>) -> tensor<1x1x16x16xf32> {
-    %c16 = arith.constant 16 : index
-    %true = arith.constant true
-    %src_init = tensor.empty() : tensor<2x1x16x8xf32>
-    %src = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C}
-        ins(%a, %b, %true, %c16, %c16, %c16
-            : tensor<2x1x16x8xf16>, tensor<2x1x16x8xf16>, i1, index, index, index)
-        outs(%src_init : tensor<2x1x16x8xf32>) -> tensor<2x1x16x8xf32>
-    %dst = tensor.empty()
-        {hivm.address_space = #hivm.address_space<cbuf>}
-        : tensor<2x1x16x8xf32>
-    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
-        ins(%src : tensor<2x1x16x8xf32>) outs(%dst : tensor<2x1x16x8xf32>)
-        -> tensor<2x1x16x8xf32>
-    %out = tensor.empty() : tensor<1x1x16x16xf32>
-    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C}
-        ins(%lhs, %fp, %true, %c16, %c16, %c16
-            : tensor<2x1x16x8xf32>, tensor<2x1x16x8xf32>, i1, index, index, index)
-        outs(%out : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
-    return %mmad : tensor<1x1x16x16xf32>
-  }
-}

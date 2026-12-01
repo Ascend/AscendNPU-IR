@@ -163,9 +163,6 @@ AddressSpace getHIVMAddressSpace(Type type);
 /// Judge whether input type has HIVM Address Space.
 std::optional<AddressSpace> getOptionalHIVMAddressSpace(Type type);
 
-/// Judge whether operations has HIVM Address Space.
-std::optional<AddressSpace> getOptionalHIVMAddressSpace(Operation *op);
-
 /// Infer TCoreType based on pipes
 std::optional<TCoreType> inferCoreTypeBasedOnPipes(ArrayRef<hivm::PIPE> pipes);
 

@@ -7,11 +7,11 @@
 // CHECK:       ^bb0(%[[ITER:.*]]: tensor<1024xf32>):
 // CHECK-NOT:   memref<1024xf32, #hivm.address_space<cbuf>>
 // CHECK:       %[[L1:.*]] = memref.alloc() : memref<4x2x16x8xf32, #hivm.address_space<cbuf>>
+// CHECK:       %[[TENSOR:.*]] = bufferization.to_tensor %[[L1]]
 // CHECK:       %[[VIEW:.*]] = tensor.expand_shape %[[ITER]]
 // CHECK:       %[[CONVERTED:.*]] = hivm.hir.convert_layout %[[VIEW]]
 // CHECK:       hivm.hir.copy ins(%[[CONVERTED]] : tensor<4x2x16x8xf32>) outs(%[[L1]] : memref<4x2x16x8xf32, #hivm.address_space<cbuf>>)
 // CHECK-NOT:   hivm.hir.copy
-// CHECK:       %[[TENSOR:.*]] = bufferization.to_tensor %[[L1]]
 // CHECK:       hivm.hir.mmadL1 ins(%[[TENSOR]],
 // LOWER-LABEL: func.func @while_copy_reshape(
 // LOWER:       ^bb0(%[[ITER:.*]]: tensor<1024xf32>):

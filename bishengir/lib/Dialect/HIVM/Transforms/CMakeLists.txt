@@ -66,7 +66,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   BindWorkSpaceArg.cpp
   BufferizableOpInterfaceImpl.cpp
   CloneTensorEmpty.cpp
-  CloneZeroVbrc.cpp
   ComposeCollapseExpand.cpp
   ComposeMemRefViews.cpp
   ConstantizeBufferSize.cpp
@@ -166,7 +165,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   NormalizeMatmul.cpp
   NormalizeTmpBufferInVf.cpp
   OptMemPlanForPipeline.cpp
-  OptimizeTensorDMA.cpp
   OptimizeTransposePlacement/OptimizeTransposePlacement.cpp
   OptimizeTransposePlacement/RootReachability.cpp
   OptimizeTransposePlacement/Utils.cpp
