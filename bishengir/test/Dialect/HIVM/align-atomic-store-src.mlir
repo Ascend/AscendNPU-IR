@@ -296,3 +296,63 @@ func.func @fully_dynamic_chain_left_alone(%ub: memref<?x?xf16, #hivm.address_spa
                  outs(%sub : memref<16x?xf16, strided<[?, 1], offset: ?>, #hivm.address_space<gm>>) atomic = <add>
   return
 }
+
+// -----
+
+// The real embedding backward kernel reaches its store through a
+// reinterpret_cast whose type is statically shaped but carries a dynamic
+// offset. The temporary must drop that layout, or the allocation would need
+// symbol operands it cannot supply:
+//   'memref.alloc' op symbol operand count does not equal memref symbol count
+// CHECK-LABEL: func.func @static_shape_with_dynamic_offset_layout
+func.func @static_shape_with_dynamic_offset_layout(%dst: memref<1x64xf32, #hivm.address_space<gm>>, %off: index, %m: index, %n: index) {
+  %buf = memref.alloc() : memref<128xf32, #hivm.address_space<ub>>
+  %rc = memref.reinterpret_cast %buf to offset: [%off], sizes: [1, 64], strides: [64, 1]
+    : memref<128xf32, #hivm.address_space<ub>>
+   to memref<1x64xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>
+  %src = memref.subview %rc[0, 0] [%m, %n] [1, 1]
+    : memref<1x64xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>
+   to memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>
+  %sub = memref.subview %dst[0, 0] [%m, %n] [1, 1]
+    : memref<1x64xf32, #hivm.address_space<gm>>
+   to memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<gm>>
+  // The clone is compact: no layout, so no symbol operands are required.
+  // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<1x64xf32, #hivm.address_space<ub>>
+  // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0, 0]
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]]
+  // CHECK: hivm.hir.store ins(%[[TMP]]
+  hivm.hir.store ins(%src : memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>)
+                 outs(%sub : memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<gm>>) atomic = <add>
+  return
+}
+
+// -----
+
+// ArithToAffineConversion runs just before this pass, so the offset of a real
+// store arrives as an affine.apply. This shape is taken from the embedding
+// backward kernel: the offset is a multiple of 64 f32 elements, i.e. 256
+// bytes, so the source is already aligned and must not be materialized.
+// Materializing it would clone the whole 16384-element buffer and overflow UB.
+// CHECK-LABEL: func.func @affine_apply_offset_is_aligned
+// CHECK-NOT: hivm.hir.copy
+func.func @affine_apply_offset_is_aligned(%gm: memref<?xf32, #hivm.address_space<gm>>, %ub: index, %n: index) {
+  %c0 = arith.constant 0 : index
+  %c256 = arith.constant 256 : index
+  %c1 = arith.constant 1 : index
+  %alloc = memref.alloc() : memref<16384xf32, #hivm.address_space<ub>>
+  scf.for %i = %c0 to %c256 step %c1 {
+    %off = affine.apply affine_map<()[s0] -> (s0 * 64)>()[%i]
+    %rc = memref.reinterpret_cast %gm to offset: [%ub], sizes: [64], strides: [1]
+      : memref<?xf32, #hivm.address_space<gm>>
+     to memref<64xf32, strided<[1], offset: ?>, #hivm.address_space<gm>>
+    %dst = memref.subview %rc[0] [%n] [1]
+      : memref<64xf32, strided<[1], offset: ?>, #hivm.address_space<gm>>
+     to memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<gm>>
+    %src = memref.subview %alloc[%off] [%n] [1]
+      : memref<16384xf32, #hivm.address_space<ub>>
+     to memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
+                   outs(%dst : memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<gm>>) atomic = <add>
+  }
+  return
+}

@@ -719,7 +719,8 @@ def AlignAtomicStoreSrc
     compact UB buffer so that atomic stores always reach the DMA path.
   }];
   let constructor = "mlir::hivm::createAlignAtomicStoreSrcPass()";
-  let dependentDialects = ["hivm::HIVMDialect", "memref::MemRefDialect"];
+  let dependentDialects = ["affine::AffineDialect", "hivm::HIVMDialect",
+                           "memref::MemRefDialect"];
   let options = [
     Option<"disable", "disable", "bool", /*default=*/"false",
            "Leave atomic store sources untouched.">,

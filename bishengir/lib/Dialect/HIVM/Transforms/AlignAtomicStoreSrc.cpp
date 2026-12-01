@@ -41,6 +41,7 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -118,6 +119,17 @@ static int64_t getKnownDivisibility(Value v, int depth = 0) {
   if (isa<arith::SelectOp>(def))
     return std::gcd(getKnownDivisibility(def->getOperand(1), depth + 1),
                     getKnownDivisibility(def->getOperand(2), depth + 1));
+
+  // ArithToAffineConversion runs just before this pass, so an offset
+  // computation routinely arrives as an affine.apply rather than arith ops.
+  // The map itself carries the divisibility, e.g. `()[s0] -> (s0 * 64)`.
+  if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
+    AffineMap map = apply.getAffineMap();
+    if (map.getNumResults() != 1)
+      return kDivisibilityUnknown;
+    int64_t divisor = map.getResult(0).getLargestKnownDivisor();
+    return divisor > 0 ? divisor : kDivisibilityUnknown;
+  }
 
   if (isa<arith::MulIOp>(def)) {
     int64_t lhs = getKnownDivisibility(def->getOperand(0), depth + 1);
@@ -260,7 +272,13 @@ static std::optional<MemRefType> findStaticTemplateType(Value src) {
     if (type.hasStaticShape() &&
         type.getElementType() == srcType.getElementType() &&
         type.getRank() == srcType.getRank())
-      return type;
+      // Drop the layout. The temporary is a fresh compact buffer, and a
+      // non-identity layout would oblige the allocation to carry symbol
+      // operands for it, which it cannot. Being compact is also what lets
+      // the template take its compact DMA path.
+      return MemRefType::get(type.getShape(), type.getElementType(),
+                             MemRefLayoutAttrInterface{},
+                             type.getMemorySpace());
     auto view = current.getDefiningOp<ViewLikeOpInterface>();
     if (!view)
       return std::nullopt;
