@@ -21,8 +21,8 @@
 #if BISHENG_TPL_REGBASE
 // reciprocal : 1 / x
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_recip(TYPE srcX) {
-    return (TYPE)(1.0f / (float)srcX);
+__simt_callee__ __attribute__((always_inline)) TYPE simt_recip(TYPE srcX) {
+  return (TYPE)(1.0f / (float)srcX);
 }
 
 extern "C" {

@@ -20,7 +20,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_relu(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_relu(TYPE src) {
   return (TYPE)(max((TYPE)0, src));
 }
 

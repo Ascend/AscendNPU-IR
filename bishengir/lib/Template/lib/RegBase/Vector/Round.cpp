@@ -20,7 +20,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_round(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_round(TYPE src) {
   return (TYPE)(__roundf(src));
 }
 

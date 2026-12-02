@@ -25,7 +25,7 @@
 /// where x' = clip(x, [-8.8, 8.8])
 /// Reference: HFusion/Transforms/Normalize.cpp NormalizeTanhOp
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_tanh(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_tanh(TYPE src) {
   float x = src;
   // When x's value is too large, exp(2x) will be overflow.
   // So clip it to [-8.8, 8.8], the epison is ie-8.

@@ -22,7 +22,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
   float x = src;
   x = __fma(x, 0.0f, x);
   int quadrant = 0;
