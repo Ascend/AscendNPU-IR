@@ -919,6 +919,79 @@ module {
 //   }
 
 // -----
+// Collect the split-only condition inside the outer interval. A condition at
+// either boundary has its branch accesses collected by the branch's intervals.
+module {
+  func.func @if_boundary_backup(%cond: i1) attributes {hivm.backup_function, hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    hivm.hir.anchor {id = 0 : i64}
+    scf.if %cond {
+      hivm.hir.anchor {id = 1 : i64}
+    }
+    hivm.hir.anchor {id = 2 : i64}
+    return
+  }
+  func.func @if_boundary_mix_aic(%cond: i1) attributes {hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix} {
+    hivm.hir.anchor {id = 0 : i64}
+    scf.if %cond {
+      hivm.hir.anchor {id = 1 : i64}
+    }
+    hivm.hir.anchor {id = 2 : i64}
+    return
+  }
+  func.func @if_boundary_mix_aiv(%cond: i1, %extra: i1, %src: memref<?xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix} {
+    %c0_i64 = arith.constant 0 : i64
+    %c64_i64 = arith.constant 64 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c192_i64 = arith.constant 192 : i64
+    hivm.hir.anchor {id = 0 : i64}
+    scf.if %extra {
+      %outer = hivm.hir.pointer_cast(%c64_i64) : memref<16xf32, #hivm.address_space<ub>>
+      hivm.hir.load ins(%src : memref<?xf32, #hivm.address_space<gm>>) outs(%outer : memref<16xf32, #hivm.address_space<ub>>)
+    }
+    scf.if %cond {
+      %inner = hivm.hir.pointer_cast(%c0_i64) : memref<16xf32, #hivm.address_space<ub>>
+      hivm.hir.load ins(%src : memref<?xf32, #hivm.address_space<gm>>) outs(%inner : memref<16xf32, #hivm.address_space<ub>>)
+      hivm.hir.anchor {id = 1 : i64}
+      %inner_tail = hivm.hir.pointer_cast(%c128_i64) : memref<16xf32, #hivm.address_space<ub>>
+      hivm.hir.load ins(%src : memref<?xf32, #hivm.address_space<gm>>) outs(%inner_tail : memref<16xf32, #hivm.address_space<ub>>)
+    }
+    %outer_tail = hivm.hir.pointer_cast(%c192_i64) : memref<16xf32, #hivm.address_space<ub>>
+    hivm.hir.load ins(%src : memref<?xf32, #hivm.address_space<gm>>) outs(%outer_tail : memref<16xf32, #hivm.address_space<ub>>)
+    hivm.hir.anchor {id = 2 : i64}
+    return
+  }
+}
+// CHECK-LABEL: before:
+// CHECK:      Anchor (anchor-id=0)
+// CHECK-NEXT: RWOperation [<VECTOR>] [<PIPE_MTE2>]
+// CHECK-NEXT: read: MemInfo<VECTOR, PIPE_MTE2>({{.*}}FuncArgInfo(if_boundary_mix_aiv, 2))
+// CHECK-NEXT: write: MemInfo<VECTOR, PIPE_MTE2>({{.*}}hivm.hir.pointer_cast(%c64_i64)
+// CHECK-NEXT: Condition {
+// CHECK-NEXT:   (trueScope)
+// CHECK-NEXT:   Scope {
+// CHECK-NEXT:     PlaceHolder
+// CHECK-NEXT:     RWOperation [<VECTOR>] [<PIPE_MTE2>]
+// CHECK-NEXT:       read: MemInfo<VECTOR, PIPE_MTE2>({{.*}}FuncArgInfo(if_boundary_mix_aiv, 2))
+// CHECK-NEXT:       write: MemInfo<VECTOR, PIPE_MTE2>({{.*}}hivm.hir.pointer_cast(%c0_i64)
+// CHECK-NEXT:     Anchor (anchor-id=1)
+// CHECK-NEXT:     RWOperation [<VECTOR>] [<PIPE_MTE2>]
+// CHECK-NEXT:       read: MemInfo<VECTOR, PIPE_MTE2>({{.*}}FuncArgInfo(if_boundary_mix_aiv, 2))
+// CHECK-NEXT:       write: MemInfo<VECTOR, PIPE_MTE2>({{.*}}hivm.hir.pointer_cast(%c128_i64)
+// CHECK-NEXT:     PlaceHolder
+// CHECK-NEXT:   }
+// CHECK-NEXT:   (falseScope)
+// CHECK-NEXT:   Scope {
+// CHECK-NEXT:     PlaceHolder
+// CHECK-NEXT:     PlaceHolder
+// CHECK-NEXT:   }
+// CHECK-NEXT: }
+// CHECK-NEXT: RWOperation [<VECTOR>] [<PIPE_MTE2>]
+// CHECK-NEXT: read: MemInfo<VECTOR, PIPE_MTE2>({{.*}}FuncArgInfo(if_boundary_mix_aiv, 2))
+// CHECK-NEXT: write: MemInfo<VECTOR, PIPE_MTE2>({{.*}}hivm.hir.pointer_cast(%c192_i64)
+// CHECK-NEXT: Anchor (anchor-id=2)
+// CHECK-LABEL: after-mix:
+
+// -----
 // A backup function without its split cube/vector kernels is skipped with a
 // warning instead of failing the pipeline.
 module {

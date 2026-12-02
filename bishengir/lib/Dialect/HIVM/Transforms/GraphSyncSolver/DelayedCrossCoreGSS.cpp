@@ -400,8 +400,10 @@ DelayedCrossCoreIRTranslator::buildDelayedFuncIr() {
           assert(curOp != nullptr);
           auto *nxtOp = getNextOperation(curOp);
           assert(curOp->parentOp == nxtOp->parentOp);
-          auto rwOps = getAllRWOperationsBetweenAnchors(curOp, nxtOp,
-                                                        /*includeOpEnd=*/true);
+          // Intermediate ops belong to the interval, which ends at anchorAfter.
+          bool includeOpEnd = nxtOp != selectedAnchorInfo.anchorAfter;
+          auto rwOps =
+              getAllRWOperationsBetweenAnchors(curOp, nxtOp, includeOpEnd);
           if (rwOps.empty()) {
             curOp = nxtOp;
             continue;
