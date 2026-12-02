@@ -2580,28 +2580,31 @@ set_atomic_kind(AtomicKind atomic_kind) {
 }
 
 /// Packs an `atomic_type_t` / `atomic_op_t` pair into the single configuration
-/// word that `set_st_atomic_cfg` consumes. Both arguments are compile-time
-/// constants at every call site, so this folds away entirely; it needs no
-/// `[aicore]` attribute and `static constexpr` keeps it out of the linker's
-/// way.
+/// word that `set_st_atomic_cfg` consumes. Every call site passes compile-time
+/// constants, so this folds away entirely; `static` keeps it from reaching the
+/// linker. It is `__aicore__` rather than `__aiv__` because the enclosing
+/// header is shared with the cube core, whose translation units semantically
+/// check the (non-dependent) call below even though they never instantiate it.
 ///
 /// `set_st_atomic_cfg` is declared variadic
 /// (`cce_aicore_intrinsics.h`: `void set_st_atomic_cfg(...)`), but it lowers to
-/// the one-operand `@llvm.hivm.SET.ST.ATOMIC.CFG(i64)`. Passing the type and
-/// the op as two arguments therefore compiles cleanly while silently dropping
-/// the op, which leaves the register holding the bare type value. The caller
-/// must pack the fields itself; this mirrors CANN's own
-/// `asc_set_store_atomic_config_v2_impl` for npu_arch_3510.
+/// the one-operand `@llvm.hivm.SET.ST.ATOMIC.CFG(i64)`, so a `(type, op)` call
+/// silently drops the op. Packing the fields here mirrors CANN's own
+/// `asc_set_store_atomic_config_v2_impl`.
 ///
-/// The op field starts at bit 4, so the type field occupies bits [3:0] — wide
-/// enough for the whole `atomic_type_t` range, whose largest value is
-/// ATOMIC_BF16 (6). Note that the CANN helper masks the type with 0x15 rather
-/// than 0xf; that mask maps ATOMIC_F16 (2) to 0, i.e. it would encode "atomic
-/// disabled" for a caller explicitly asking for f16 accumulation, and it is
-/// taken here to be a typo rather than a discontiguous hardware field.
-static constexpr int64_t pack_scalar_store_atomic_cfg(int64_t atomic_type,
-                                                      int64_t atomic_op) {
-  constexpr int64_t kTypeMask = 0xf;
+/// Note that this is currently a no-op numerically: `ATOMIC_SUM` is 0, the only
+/// value `atomic_op_t` defines, so the packed word always equals the bare type.
+/// It is kept because the op field is where a future `atomic_op_t` value would
+/// land, and because relying on the drop would be relying on a bug.
+///
+/// The type field is bits [2:0] (`typeMask = 0x7` in every CANN arch backend);
+/// the op field starts at bit 3 on c220 and bit 4 on the 3510/m300/m510
+/// backends. Since the only op value is 0, that divergence does not affect the
+/// encoding here, and bit 3 is left clear so the word is valid under both
+/// layouts.
+__aicore__ static constexpr int64_t
+pack_scalar_store_atomic_cfg(int64_t atomic_type, int64_t atomic_op) {
+  constexpr int64_t kTypeMask = 0x7;
   constexpr int64_t kOpMask = 0x3;
   constexpr int64_t kOpShift = 4;
   return (atomic_type & kTypeMask) | ((atomic_op & kOpMask) << kOpShift);
