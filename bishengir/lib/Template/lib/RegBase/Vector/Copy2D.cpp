@@ -626,7 +626,15 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
+    // The scalar path writes through `st_dev`, which the MTE3 atomic mode set
+    // above does not reach, so an atomic store taking this exit used to
+    // overwrite instead of accumulate. Configure the scalar store's own
+    // atomic mode; when the hardware cannot express the request the helper
+    // reports so and the behaviour is unchanged.
+    bool scalar_atomic = set_scalar_store_atomic<T>(atomic_kind);
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    if (scalar_atomic)
+      reset_scalar_store_atomic();
     return;
   }
 

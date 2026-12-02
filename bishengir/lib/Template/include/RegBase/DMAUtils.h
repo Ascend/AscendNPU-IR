@@ -2579,6 +2579,43 @@ set_atomic_kind(AtomicKind atomic_kind) {
   }
 }
 
+/// Configures the atomic mode of the *scalar* store path (`st_dev`), which is
+/// a different hardware facility from the MTE3 atomic mode that
+/// `set_atomic_kind` drives. Returns false when the hardware cannot express
+/// the request, in which case the caller must keep its previous behaviour:
+/// `atomic_op_t` only offers ATOMIC_SUM, and `atomic_type_t` tops out at 32
+/// bits, so Max/Min and the 64-bit and FP8 element types have no encoding.
+template <typename T>
+__aiv__ __attribute__((always_inline)) bool
+set_scalar_store_atomic(AtomicKind atomic_kind) {
+  if (atomic_kind != AtomicKind::Add)
+    return false;
+  if constexpr (std::is_same<T, float>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_F32, ATOMIC_SUM);
+  } else if constexpr (std::is_same<T, half>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_F16, ATOMIC_SUM);
+  } else if constexpr (std::is_same<T, bfloat16_t>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_BF16, ATOMIC_SUM);
+  } else if constexpr (std::is_same<T, int8_t>::value ||
+                       std::is_same<T, uint8_t>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_S8, ATOMIC_SUM);
+  } else if constexpr (std::is_same<T, int16_t>::value ||
+                       std::is_same<T, uint16_t>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_S16, ATOMIC_SUM);
+  } else if constexpr (std::is_same<T, int32_t>::value ||
+                       std::is_same<T, uint32_t>::value) {
+    INTRINSIC(set_st_atomic_cfg, ATOMIC_S32, ATOMIC_SUM);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+/// Restores the scalar store path to plain, non-atomic writes.
+__aiv__ __attribute__((always_inline)) void reset_scalar_store_atomic() {
+  INTRINSIC(set_st_atomic_cfg, ATOMIC_NONE, ATOMIC_SUM);
+}
+
 __aiv__ __attribute__((always_inline)) void
 set_store_atomic_none(AtomicKind atomic_kind);
 
