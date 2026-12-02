@@ -356,3 +356,36 @@ func.func @affine_apply_offset_is_aligned(%gm: memref<?xf32, #hivm.address_space
   }
   return
 }
+
+// -----
+
+// A rank-reducing subview of a 2D allocation: the store is 1D while the
+// allocation is 2D, so matching ranks would never find a template. The extents
+// the subview keeps are static in the source, so the clone is sized from them.
+// The column offset steps by 2 i32 elements, i.e. 8 bytes, so it is unaligned.
+// CHECK-LABEL: func.func @rank_reducing_subview_src
+func.func @rank_reducing_subview_src(%gm: memref<16x16xi32, #hivm.address_space<gm>>, %row: index, %n: index) {
+  %c0_i32 = arith.constant 0 : i32
+  %c16_i32 = arith.constant 16 : i32
+  %c2_i32 = arith.constant 2 : i32
+  %c0 = arith.constant 0 : index
+  %alloc = memref.alloc() : memref<16x16xi32, #hivm.address_space<ub>>
+  scf.for %s0 = %c0_i32 to %c16_i32 step %c2_i32 : i32 {
+    %c = arith.index_cast %s0 : i32 to index
+    %col = arith.maxsi %c, %c0 : index
+    %src = memref.subview %alloc[%row, %col] [1, %n] [1, 1]
+      : memref<16x16xi32, #hivm.address_space<ub>>
+     to memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>
+    %dst = memref.subview %gm[%row, %col] [1, %n] [1, 1]
+      : memref<16x16xi32, #hivm.address_space<gm>>
+     to memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<gm>>
+    // The clone takes the kept dimension's static size, 16, and is 1D.
+    // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<16xi32, #hivm.address_space<ub>>
+    // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0]
+    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]]
+    // CHECK: hivm.hir.store ins(%[[TMP]]
+    hivm.hir.store ins(%src : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
+                   outs(%dst : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<gm>>) atomic = <add>
+  }
+  return
+}

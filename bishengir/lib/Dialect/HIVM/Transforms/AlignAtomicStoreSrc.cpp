@@ -49,6 +49,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -264,6 +265,27 @@ static bool isInSpace(Value v, hivm::AddressSpace space) {
 /// and the store both verify. Returns nothing when no such ancestor exists.
 static std::optional<MemRefType> findStaticTemplateType(Value src) {
   auto srcType = cast<MemRefType>(src.getType());
+
+  // A rank-reducing subview never matches its source's rank, so the walk below
+  // would give up on it. The extents it keeps are static in the source, so read
+  // them off the dimensions the subview did not drop.
+  if (auto subview = src.getDefiningOp<memref::SubViewOp>()) {
+    auto sourceType = cast<MemRefType>(subview.getSource().getType());
+    if (sourceType.getRank() > srcType.getRank() &&
+        sourceType.hasStaticShape() &&
+        sourceType.getElementType() == srcType.getElementType()) {
+      llvm::SmallBitVector dropped = subview.getDroppedDims();
+      SmallVector<int64_t> shape;
+      for (int64_t i = 0, e = sourceType.getRank(); i < e; ++i)
+        if (!dropped.test(i))
+          shape.push_back(sourceType.getDimSize(i));
+      if (static_cast<int64_t>(shape.size()) == srcType.getRank())
+        return MemRefType::get(shape, srcType.getElementType(),
+                               MemRefLayoutAttrInterface{},
+                               sourceType.getMemorySpace());
+    }
+  }
+
   Value current = src;
   for (int depth = 0; depth <= kMaxRecursionDepth; ++depth) {
     auto type = dyn_cast<MemRefType>(current.getType());
