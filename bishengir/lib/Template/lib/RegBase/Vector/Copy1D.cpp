@@ -25,6 +25,12 @@ set_store_atomic_none(AtomicKind atomic_kind) {
   }
 }
 
+__aiv__ __attribute__((always_inline)) void reset_scalar_store_atomic() {
+#if BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC
+  INTRINSIC(set_st_atomic_cfg, ATOMIC_NONE, ATOMIC_SUM);
+#endif
+}
+
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 check_inputs_of_load_gm_to_ubuf_1d_core(memref_t<__gm__ T, 1> *src,

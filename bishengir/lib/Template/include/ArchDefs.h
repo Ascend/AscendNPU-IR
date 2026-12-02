@@ -115,9 +115,10 @@
 #define BISHENG_TPL_HAS_FIXPIPE_EXPANDED_OVERLOAD 0
 #endif
 
-// The scalar store's atomic configuration (`set_st_atomic_cfg`) is a vector
-// core facility; it is not available when compiling for the cube core.
-#if defined(__DAV_CUBE__)
+// The scalar store's atomic configuration (`set_st_atomic_cfg`). Measured per
+// target: c310 and c220 provide it on both the vector and the cube core,
+// 920r1 provides it on neither.
+#if BISHENG_TPL_920R1
 #define BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC 0
 #else
 #define BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC 1

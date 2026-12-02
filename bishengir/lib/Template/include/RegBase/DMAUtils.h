@@ -2617,12 +2617,8 @@ set_scalar_store_atomic(AtomicKind atomic_kind) {
 
 /// Restores the scalar store path to plain, non-atomic writes. Only ever
 /// called when `set_scalar_store_atomic` reported success, which cannot happen
-/// on the cube core.
-__aiv__ __attribute__((always_inline)) void reset_scalar_store_atomic() {
-#if BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC
-  INTRINSIC(set_st_atomic_cfg, ATOMIC_NONE, ATOMIC_SUM);
-#endif
-}
+/// on targets without `set_st_atomic_cfg`.
+__aiv__ __attribute__((always_inline)) void reset_scalar_store_atomic();
 
 __aiv__ __attribute__((always_inline)) void
 set_store_atomic_none(AtomicKind atomic_kind);
