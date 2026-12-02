@@ -635,6 +635,9 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
     if (scalar_atomic)
       reset_scalar_store_atomic();
+    // The MTE3 mode is unused on this exit but still armed, so clear it;
+    // otherwise it leaks into whatever runs next on this core.
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -644,7 +647,11 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   const int64_t stride1_ub = src->strides[1];
   if (stride0_ub < stride1_ub || stride0_gm < stride1_gm) {
     // Implicit transposition scenarios need to be moved through scalar
+    bool scalar_atomic = set_scalar_store_atomic<T>(atomic_kind);
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    if (scalar_atomic)
+      reset_scalar_store_atomic();
+    set_store_atomic_none(atomic_kind);
     return;
   }
   if (stride1_gm == 1 && stride1_ub == 1) [[likely]] {
@@ -652,7 +659,10 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
     // Compact mode allows byte-aligned UB row strides when rows are packed.
     const bool is_compact_mode = stride0_ub == src->sizes[1];
     if (!isStrideAligned<T>(stride0_ub) && !is_compact_mode) {
+      bool scalar_atomic = set_scalar_store_atomic<T>(atomic_kind);
       store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+      if (scalar_atomic)
+        reset_scalar_store_atomic();
       set_store_atomic_none(atomic_kind);
       return;
     }
@@ -665,7 +675,11 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   if (stride1_ub != 1 && !isStrideAligned<T>(stride1_ub)) {
     // UB stride1 is not 1 thus compact mode is unavailable.
     // UB stride1 is not 32B aligned thus normal mode is unavailable.
+    bool scalar_atomic = set_scalar_store_atomic<T>(atomic_kind);
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    if (scalar_atomic)
+      reset_scalar_store_atomic();
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -690,7 +704,11 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
 
   // axis 0 is non-contiguous.
   if (!isStrideAligned<T>(stride0_ub)) {
+    bool scalar_atomic = set_scalar_store_atomic<T>(atomic_kind);
     store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    if (scalar_atomic)
+      reset_scalar_store_atomic();
+    set_store_atomic_none(atomic_kind);
     return;
   }
   // UB stride0 is 32B aligned thus we can DMA to move each row.

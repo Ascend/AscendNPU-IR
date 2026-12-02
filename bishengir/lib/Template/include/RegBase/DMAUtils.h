@@ -2579,6 +2579,34 @@ set_atomic_kind(AtomicKind atomic_kind) {
   }
 }
 
+/// Packs an `atomic_type_t` / `atomic_op_t` pair into the single configuration
+/// word that `set_st_atomic_cfg` consumes. Both arguments are compile-time
+/// constants at every call site, so this folds away entirely; it needs no
+/// `[aicore]` attribute and `static constexpr` keeps it out of the linker's
+/// way.
+///
+/// `set_st_atomic_cfg` is declared variadic
+/// (`cce_aicore_intrinsics.h`: `void set_st_atomic_cfg(...)`), but it lowers to
+/// the one-operand `@llvm.hivm.SET.ST.ATOMIC.CFG(i64)`. Passing the type and
+/// the op as two arguments therefore compiles cleanly while silently dropping
+/// the op, which leaves the register holding the bare type value. The caller
+/// must pack the fields itself; this mirrors CANN's own
+/// `asc_set_store_atomic_config_v2_impl` for npu_arch_3510.
+///
+/// The op field starts at bit 4, so the type field occupies bits [3:0] — wide
+/// enough for the whole `atomic_type_t` range, whose largest value is
+/// ATOMIC_BF16 (6). Note that the CANN helper masks the type with 0x15 rather
+/// than 0xf; that mask maps ATOMIC_F16 (2) to 0, i.e. it would encode "atomic
+/// disabled" for a caller explicitly asking for f16 accumulation, and it is
+/// taken here to be a typo rather than a discontiguous hardware field.
+static constexpr int64_t pack_scalar_store_atomic_cfg(int64_t atomic_type,
+                                                      int64_t atomic_op) {
+  constexpr int64_t kTypeMask = 0xf;
+  constexpr int64_t kOpMask = 0x3;
+  constexpr int64_t kOpShift = 4;
+  return (atomic_type & kTypeMask) | ((atomic_op & kOpMask) << kOpShift);
+}
+
 /// Configures the atomic mode of the *scalar* store path (`st_dev`), which is
 /// a different hardware facility from the MTE3 atomic mode that
 /// `set_atomic_kind` drives. Returns false when the hardware cannot express
@@ -2594,20 +2622,26 @@ set_scalar_store_atomic(AtomicKind atomic_kind) {
   if (atomic_kind != AtomicKind::Add)
     return false;
   if constexpr (std::is_same<T, float>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_F32, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_F32, ATOMIC_SUM));
   } else if constexpr (std::is_same<T, half>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_F16, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_F16, ATOMIC_SUM));
   } else if constexpr (std::is_same<T, bfloat16_t>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_BF16, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_BF16, ATOMIC_SUM));
   } else if constexpr (std::is_same<T, int8_t>::value ||
                        std::is_same<T, uint8_t>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_S8, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_S8, ATOMIC_SUM));
   } else if constexpr (std::is_same<T, int16_t>::value ||
                        std::is_same<T, uint16_t>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_S16, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_S16, ATOMIC_SUM));
   } else if constexpr (std::is_same<T, int32_t>::value ||
                        std::is_same<T, uint32_t>::value) {
-    INTRINSIC(set_st_atomic_cfg, ATOMIC_S32, ATOMIC_SUM);
+    INTRINSIC(set_st_atomic_cfg,
+              pack_scalar_store_atomic_cfg(ATOMIC_S32, ATOMIC_SUM));
   } else {
     return false;
   }

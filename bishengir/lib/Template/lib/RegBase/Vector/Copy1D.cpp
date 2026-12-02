@@ -27,7 +27,8 @@ set_store_atomic_none(AtomicKind atomic_kind) {
 
 __aiv__ __attribute__((always_inline)) void reset_scalar_store_atomic() {
 #if BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC
-  INTRINSIC(set_st_atomic_cfg, ATOMIC_NONE, ATOMIC_SUM);
+  INTRINSIC(set_st_atomic_cfg,
+            pack_scalar_store_atomic_cfg(ATOMIC_NONE, ATOMIC_SUM));
 #endif
 }
 
