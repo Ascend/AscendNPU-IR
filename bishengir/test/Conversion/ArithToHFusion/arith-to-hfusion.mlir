@@ -122,12 +122,15 @@ func.func @test_divsi(%arg0 : tensor<6x6xi32>, %arg1 : tensor<6x6xi32>) -> tenso
 
 // -----
 
+// Unsigned division is only converted on targets that support the datatype.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @test_divui
 func.func @test_divui(%arg0 : tensor<6x6xi32>, %arg1 : tensor<6x6xi32>) -> tensor<6x6xi32> {
   // CHECK:       %[[EMPTY:.*]] = tensor.empty()
   // CHECK:       %[[RET:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<div_unsigned>}
   %ret = arith.divui %arg0, %arg1 : tensor<6x6xi32>
   return %ret : tensor<6x6xi32>
+}
 }
 
 // -----

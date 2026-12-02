@@ -26,6 +26,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -46,6 +47,25 @@ static thread_local bool isRegBasedArch{false};
 static bool operateOnTensors(Operation *op) {
   return llvm::all_of(op->getOperandTypes(),
                       [](Type type) { return isa<RankedTensorType>(type); });
+}
+
+/// Unsigned 16/32/64-bit div/rem are out of spec on memory-based targets
+/// (A2/A3).
+static bool rejectUnsupportedUnsignedInt(Operation *op) {
+  if (isRegBasedArch || !isa<arith::DivUIOp, arith::RemUIOp>(op))
+    return false;
+  auto intType =
+      dyn_cast<IntegerType>(getElementTypeOrSelf(op->getResult(0).getType()));
+  if (!intType)
+    return false;
+  unsigned width = intType.getWidth();
+  if (width != 16 && width != 32 && width != 64)
+    return false;
+  op->emitError() << "unsigned " << intType.getWidth()
+                  << "-bit integer division/remainder is not supported on this "
+                     "target; only 8-bit unsigned operands are supported for "
+                     "memory-based targets";
+  return true;
 }
 
 template <typename UnaryOp, linalg::UnaryFn linalgFn>
@@ -76,6 +96,8 @@ struct ElementwiseOpToLinalgBinary : public OpRewritePattern<BinaryOp> {
   LogicalResult matchAndRewrite(BinaryOp op,
                                 PatternRewriter &rewriter) const final {
     if (!operateOnTensors(op))
+      return failure();
+    if (rejectUnsupportedUnsignedInt(op))
       return failure();
     Value lhs = op.getLhs();
     Value rhs = op.getRhs();
@@ -119,6 +141,8 @@ struct ElementwiseOpToHFusionBinary : public OpRewritePattern<BinaryOp> {
   LogicalResult matchAndRewrite(BinaryOp op,
                                 PatternRewriter &rewriter) const final {
     if (!operateOnTensors(op))
+      return failure();
+    if (rejectUnsupportedUnsignedInt(op))
       return failure();
     Value lhs = op.getLhs();
     Value rhs = op.getRhs();
