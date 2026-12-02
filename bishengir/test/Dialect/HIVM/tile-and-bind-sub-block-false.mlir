@@ -147,3 +147,29 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
     return
   }
 }
+
+// -----
+
+// With tiling disabled there is no CV1:2 split, so a mismatched-layout GM
+// load/store pair must NOT gain a cross-sub-block barrier. The store is still
+// restricted to sub-block 0 and the marker must not leak into the output.
+// CHECK-LABEL: func.func @no_hazard_sync_without_tiling
+// CHECK: } {limit_sub_block_id0}
+// CHECK-NOT: hivm.hir.sync_block
+// CHECK: return
+// CHECK-NOT: hivm.sync_after_tiled_gm_store
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 32 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 32 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 64 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend910_9589">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @no_hazard_sync_without_tiling(%value: tensor<1x1xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+    // Same offset, different geometry: layouts differ and the alias query
+    // cannot prove them disjoint.
+    %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [1, 1], strides: [64, 1] : memref<?xf32> to memref<1x1xf32, strided<[64, 1], offset: ?>>
+    %load_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
+    %ub = memref.alloc() : memref<16x16xf32>
+    hivm.hir.store ins(%value : tensor<1x1xf32>) outs(%store_view : memref<1x1xf32, strided<[64, 1], offset: ?>>)
+    hivm.hir.load ins(%load_view : memref<16x16xf32, strided<[64, 1], offset: ?>>) outs(%ub : memref<16x16xf32>)
+    %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
+    %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+    return
+  }
+}

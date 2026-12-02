@@ -43,6 +43,8 @@ DimensionAnalyzer::DimensionAnalyzer(Operation *op, int64_t tilingSize)
 }
 
 LogicalResult DimensionAnalyzer::initialize() {
+  loadViews.clear();
+  storeViews.clear();
   if (failed(DimensionAnalyzerBase::initialize()))
     return failure();
   isRegbased = hacc::utils::isRegBasedArch(op_->getParentOfType<ModuleOp>());

@@ -1597,9 +1597,9 @@ func.func @load_and_store_same_GM(%arg0: tensor<64xf32>, %arg1: memref<?xf32>, %
 // sharing the same source and offset, without rejecting every shared root.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @regbase_different_sizes
-// CHECK-NOT: scf.for
 // CHECK: hivm.hir.store
-// CHECK: limit_sub_block_id0
+// CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
 // CHECK: hivm.hir.load
 // CHECK: return
 func.func @regbase_different_sizes(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
@@ -1619,9 +1619,9 @@ func.func @regbase_different_sizes(%value: tensor<64x64xf32>, %scratch: memref<?
 // sharing the same source and offset, without rejecting every shared root.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @regbase_different_strides
-// CHECK-NOT: scf.for
 // CHECK: hivm.hir.store
-// CHECK: limit_sub_block_id0
+// CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
 // CHECK: hivm.hir.load
 // CHECK: return
 func.func @regbase_different_strides(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
@@ -1644,6 +1644,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: scf.for
 // CHECK: hivm.hir.store
 // CHECK-SAME: tiled_op
+// CHECK-NOT: hivm.hir.sync_block
 // CHECK: return
 func.func @regbase_identical_views(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
   %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
@@ -1658,14 +1659,40 @@ func.func @regbase_identical_views(%value: tensor<64x64xf32>, %scratch: memref<?
 }
 }
 // -----
+// The dynamic column offset selects either the stored tile or its neighbor.
+// Both tiles fit in each row and use the same row partition.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @regbase_column_tiles
+// CHECK: hivm.hir.store
+// CHECK-SAME: tiled_op
+// CHECK-NOT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64]
+// CHECK: hivm.hir.load
+func.func @regbase_column_tiles(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %next_tile: i1) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [128, 1] : memref<?xf32> to memref<64x64xf32, strided<[128, 1], offset: ?>>
+  %width = arith.constant 64 : index
+  %neighbor = arith.addi %offset, %width : index
+  %shifted = arith.select %next_tile, %neighbor, %offset : index
+  %load_view = memref.reinterpret_cast %scratch to offset: [%shifted], sizes: [64, 64], strides: [128, 1] : memref<?xf32> to memref<64x64xf32, strided<[128, 1], offset: ?>>
+  %ub = memref.alloc() : memref<64x64xf32>
+  hivm.hir.store ins(%value : tensor<64x64xf32>) outs(%store_view : memref<64x64xf32, strided<[128, 1], offset: ?>>)
+  hivm.hir.load ins(%load_view : memref<64x64xf32, strided<[128, 1], offset: ?>>) outs(%ub : memref<64x64xf32>)
+  %result = bufferization.to_tensor %ub restrict writable : memref<64x64xf32>
+  %dst = memref.reinterpret_cast %out to offset: [0], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32>
+  hivm.hir.store ins(%result : tensor<64x64xf32>) outs(%dst : memref<64x64xf32>)
+  return
+}
+}
+// -----
 // Regbase guards differently shaped or strided views
 // sharing the same source and offset, without rejecting every shared root.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @regbase_read_before_write
-// CHECK-NOT: scf.for
 // CHECK: hivm.hir.load
 // CHECK: hivm.hir.store
-// CHECK: limit_sub_block_id0
+// CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
+// CHECK: hivm.hir.store
+// CHECK-NOT: hivm.hir.sync_block
 // CHECK: return
 func.func @regbase_read_before_write(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
   %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
@@ -1680,15 +1707,15 @@ func.func @regbase_read_before_write(%value: tensor<64x64xf32>, %scratch: memref
 }
 }
 // -----
-// Regbase guards differently shaped or strided views
-// sharing the same source and offset, without rejecting every shared root.
+// A dynamic offset can point into the tile written through the larger view.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-// CHECK-LABEL: func.func @regbase_different_offsets
-// CHECK: scf.for
+// CHECK-LABEL: func.func @regbase_unknown_overlap
 // CHECK: hivm.hir.store
 // CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
+// CHECK: hivm.hir.load
 // CHECK: return
-func.func @regbase_different_offsets(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+func.func @regbase_unknown_overlap(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
   %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
   %load_view = memref.reinterpret_cast %scratch to offset: [%other_offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
   %ub = memref.alloc() : memref<16x16xf32>
@@ -1697,6 +1724,117 @@ func.func @regbase_different_offsets(%value: tensor<64x64xf32>, %scratch: memref
   %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
   %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
   hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+  return
+}
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @regbase_disjoint_views
+// CHECK: scf.for
+// CHECK: hivm.hir.store
+// CHECK-SAME: tiled_op
+// CHECK-NOT: hivm.hir.sync_block
+// CHECK: return
+func.func @regbase_disjoint_views(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %tile_size = arith.constant 4096 : index
+  %other_offset = arith.addi %offset, %tile_size : index
+  %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
+  %load_view = memref.reinterpret_cast %scratch to offset: [%other_offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
+  %ub = memref.alloc() : memref<16x16xf32>
+  hivm.hir.store ins(%value : tensor<64x64xf32>) outs(%store_view : memref<64x64xf32, strided<[64, 1], offset: ?>>)
+  hivm.hir.load ins(%load_view : memref<16x16xf32, strided<[64, 1], offset: ?>>) outs(%ub : memref<16x16xf32>)
+  %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
+  %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
+  hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+  return
+}
+}
+
+// -----
+// A marked hazard store that the slice patterns cannot split keeps 1:2
+// sub-blocks, but the store itself is restricted to sub-block 0. Since the
+// aliasing load still runs on every sub-block, the limit path must emit the
+// cross-sub-block barrier after the guard, otherwise the load races the store.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @regbase_unsliceable_hazard_store
+// CHECK: } {limit_sub_block_id0}
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
+// CHECK-NEXT: hivm.hir.load
+// CHECK-NOT: hivm.sync_after_tiled_gm_store
+func.func @regbase_unsliceable_hazard_store(%value: tensor<1x1xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %n: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  // Same offset, different view geometry: the layouts differ and the alias
+  // query cannot prove them disjoint, so the store is marked for a barrier.
+  %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [1, 1], strides: [64, 1] : memref<?xf32> to memref<1x1xf32, strided<[64, 1], offset: ?>>
+  %load_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
+  %ub = memref.alloc() : memref<16x16xf32>
+  // A single element cannot be split across two sub-blocks.
+  hivm.hir.store ins(%value : tensor<1x1xf32>) outs(%store_view : memref<1x1xf32, strided<[64, 1], offset: ?>>)
+  hivm.hir.load ins(%load_view : memref<16x16xf32, strided<[64, 1], offset: ?>>) outs(%ub : memref<16x16xf32>)
+  // An unrelated tillable store so "no store was tiled" is not the reason.
+  scf.for %i = %c0 to %n step %c1 {
+    %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
+    %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+  }
+  return
+}
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @regbase_post_store_sync
+// CHECK: hivm.hir.store
+// CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
+// CHECK: scf.for
+// CHECK: hivm.hir.load
+// CHECK-NOT: hivm.hir.sync_block
+// CHECK: return
+func.func @regbase_post_store_sync(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
+  %load_view = memref.reinterpret_cast %scratch to offset: [%other_offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
+  %ub = memref.alloc() : memref<16x16xf32>
+  hivm.hir.store ins(%value : tensor<64x64xf32>) outs(%store_view : memref<64x64xf32, strided<[64, 1], offset: ?>>)
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %i = %c0 to %other_offset step %c1 {
+    hivm.hir.load ins(%load_view : memref<16x16xf32, strided<[64, 1], offset: ?>>) outs(%ub : memref<16x16xf32>)
+    %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
+    %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+  }
+  return
+}
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @regbase_same_loop_overlap
+// CHECK: scf.for
+// CHECK: scf.for
+// CHECK: hivm.hir.store
+// CHECK-SAME: tiled_op
+// CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
+// CHECK: hivm.hir.load
+// CHECK: hivm.hir.store
+// CHECK-NOT: hivm.hir.sync_block
+// CHECK: return
+func.func @regbase_same_loop_overlap(%value: tensor<64x64xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %other_offset: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
+  %store_view = memref.reinterpret_cast %scratch to offset: [%offset], sizes: [64, 64], strides: [64, 1] : memref<?xf32> to memref<64x64xf32, strided<[64, 1], offset: ?>>
+  %load_view = memref.reinterpret_cast %scratch to offset: [%other_offset], sizes: [16, 16], strides: [64, 1] : memref<?xf32> to memref<16x16xf32, strided<[64, 1], offset: ?>>
+  %ub = memref.alloc() : memref<16x16xf32>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %i = %c0 to %other_offset step %c1 {
+    hivm.hir.store ins(%value : tensor<64x64xf32>) outs(%store_view : memref<64x64xf32, strided<[64, 1], offset: ?>>)
+    hivm.hir.load ins(%load_view : memref<16x16xf32, strided<[64, 1], offset: ?>>) outs(%ub : memref<16x16xf32>)
+    %result = bufferization.to_tensor %ub restrict writable : memref<16x16xf32>
+    %dst = memref.reinterpret_cast %out to offset: [0], sizes: [16, 16], strides: [16, 1] : memref<?xf32> to memref<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+  }
   return
 }
 }

@@ -21,8 +21,10 @@
 #include "bishengir/Dialect/Analysis/DimensionAnalyzer.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Utils/HIVMAliasAnalysis.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include <map>
 #include <utility>
 
 namespace mlir {
@@ -92,6 +94,12 @@ protected:
   //===--------------------------------------------------------------------===//
   // Functions for initialization
   //===--------------------------------------------------------------------===//
+
+  using GMViewMap = std::map<mlir::utils::GMViewLayout, Value>;
+  GMViewMap loadViews;
+  GMViewMap storeViews;
+
+  void bindGMView(Value gm, GMViewMap &views, const GMViewMap &peers);
 
   void initializeStructures() override;
   void processBFS() override;
