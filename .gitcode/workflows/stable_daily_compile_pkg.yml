@@ -1,3 +1,5 @@
+# 说明：本流水线用于 AscendNPU-IR（npuir）stable 分支的每日出包，
+# 并与 triton-ascend（ta）main 分支组合构建 triton-ascend wheel 包。
 name: Stable Daily PKG Compile
 
 on:
@@ -9,15 +11,66 @@ env:
   CANN_URL_ARM: 'https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/Triton_Innersource/npu-ir-dependence/CANN_9.3.0-1103/Ascend-cann-toolkit_9.3.0_linux-aarch64.run'
   IMAGE_X86: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ascendnpuir_build_ubuntu20.04_x86:20260509'
   IMAGE_ARM: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR'
-  IMAGE_TA_X86: 'swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/triton:9.1.0-950-ubuntu22.04-py3.12-latest'
-  IMAGE_TA_ARM: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR'
+  IMAGE_TA_X86: 'swr.cn-north-4.myhuaweicloud.com/triton-build/triton:x86-v1'
+  IMAGE_TA_ARM: 'swr.cn-north-4.myhuaweicloud.com/triton-build/triton:arm64-v1'
 
 jobs:
-  build_x86_64:
-    name: build stable (x86_64)
+  # 统一解析一次 triton-ascend main 与 AscendNPU-IR stable 的提交，供所有 build / ta_build 复用：
+  # 并行 job 各自 fetch 时上游可能在两次 fetch 之间前进，
+  # 导致 cp311/cp312/cp313、x86/arm 的产物来自不同提交。
+  resolve_commits:
+    name: Resolve triton/npuir commits
+    runs-on:
+      - self-hosted
+      - os=ubuntu
+      - arch=x86
+    outputs:
+      triton_commit: ${{ steps.resolve.outputs.triton_commit }}
+      npuir_commit: ${{ steps.npuir.outputs.npuir_commit }}
+    steps:
+      - name: Resolve triton-ascend main
+        id: resolve
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SHA=""
+          for attempt in 1 2 3; do
+            SHA=$(git ls-remote https://github.com/triton-lang/triton-ascend.git refs/heads/main | cut -f1 || true)
+            if [ -n "${SHA}" ]; then break; fi
+            if [ "${attempt}" -ge 3 ]; then
+              echo "ERROR: 无法解析 triton-ascend main" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "triton-ascend main -> ${SHA}"
+          echo "triton_commit=${SHA}" >> "$ATOMGIT_OUTPUT"
+
+      - name: Resolve npuir stable
+        id: npuir
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SHA=""
+          for attempt in 1 2 3; do
+            SHA=$(git ls-remote https://gitcode.com/Ascend/AscendNPU-IR.git refs/heads/stable | cut -f1 || true)
+            if [ -n "${SHA}" ]; then break; fi
+            if [ "${attempt}" -ge 3 ]; then
+              echo "ERROR: 无法解析 AscendNPU-IR stable" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "AscendNPU-IR stable -> ${SHA}"
+          echo "npuir_commit=${SHA}" >> "$ATOMGIT_OUTPUT"
+
+  npuir_build_x86_64:
+    name: build npuir stable (x86_64)
+    needs: [resolve_commits]
     uses: ./.gitcode/workflows/pkg_builder.yml
     with:
       branch: stable
+      commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
       arch: x86_64
       runner_os: ubuntu
       runner_arch: x86
@@ -32,11 +85,13 @@ jobs:
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
 
-  build_aarch64:
-    name: build stable (aarch64)
+  npuir_build_aarch64:
+    name: build npuir stable (aarch64)
+    needs: [resolve_commits]
     uses: ./.gitcode/workflows/pkg_builder.yml
     with:
       branch: stable
+      commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
       arch: aarch64
       runner_os: euler
       runner_arch: aarch64
@@ -51,32 +106,106 @@ jobs:
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
 
-  ta_build_x86_64:
-    name: TA build x86_64
-    needs: build_x86_64
+  # x86_64：cp311 / cp312 / cp313 三套 wheel 并行构建（展开写法，不使用 matrix）
+  ta_build_x86_64_cp311:
+    name: TA build x86_64 (cp311)
+    needs: [npuir_build_x86_64, resolve_commits]
     uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
     with:
-      pkg_artifact_name: ${{ jobs.build_x86_64.outputs.pkg_name }}
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_x86_64.outputs.pkg_name }}
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_X86 }}
-      python_version: python3.10
+      python_version: cp311
       runner_os: ubuntu
       runner_arch: x86
       image: ${{ env.IMAGE_TA_X86 }}
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
 
-  # ta_build_aarch64:
-  #   name: TA build aarch64
-  #   needs: build_aarch64
-  #   uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
-  #   with:
-  #     pkg_artifact_name: ${{ jobs.build_aarch64.outputs.pkg_name }}
-  #     npuir_branch: stable
-  #     cann_toolkit_url: ${{ env.CANN_URL_ARM }}
-  #     python_version: python3.10
-  #     runner_os: euler
-  #     runner_arch: aarch64
-  #     image: ${{ env.IMAGE_TA_ARM }}
-  #     HUAWEICLOUD_OBS_PREFIX: triton-ascend
-  #     upload_obs: 'true'
+  ta_build_x86_64_cp312:
+    name: TA build x86_64 (cp312)
+    needs: [npuir_build_x86_64, resolve_commits]
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_x86_64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_X86 }}
+      python_version: cp312
+      runner_os: ubuntu
+      runner_arch: x86
+      image: ${{ env.IMAGE_TA_X86 }}
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      upload_obs: 'true'
+
+  ta_build_x86_64_cp313:
+    name: TA build x86_64 (cp313)
+    needs: [npuir_build_x86_64, resolve_commits]
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_x86_64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_X86 }}
+      python_version: cp313
+      runner_os: ubuntu
+      runner_arch: x86
+      image: ${{ env.IMAGE_TA_X86 }}
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      upload_obs: 'true'
+
+  # aarch64：cp311 / cp312 / cp313 三套 wheel 并行构建（展开写法，不使用 matrix）
+  ta_build_aarch64_cp311:
+    name: TA build aarch64 (cp311)
+    needs: [npuir_build_aarch64, resolve_commits]
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_aarch64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_ARM }}
+      python_version: cp311
+      runner_os: euler
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_TA_ARM }}
+      HUAWEICLOUD_OBS_PREFIX: triton-ascend
+      upload_obs: 'true'
+
+  ta_build_aarch64_cp312:
+    name: TA build aarch64 (cp312)
+    needs: [npuir_build_aarch64, resolve_commits]
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_aarch64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_ARM }}
+      python_version: cp312
+      runner_os: euler
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_TA_ARM }}
+      HUAWEICLOUD_OBS_PREFIX: triton-ascend
+      upload_obs: 'true'
+
+  ta_build_aarch64_cp313:
+    name: TA build aarch64 (cp313)
+    needs: [npuir_build_aarch64, resolve_commits]
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      triton_commit: ${{ needs.resolve_commits.outputs.triton_commit }}
+      npuir_commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
+      pkg_artifact_name: ${{ jobs.npuir_build_aarch64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_ARM }}
+      python_version: cp313
+      runner_os: euler
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_TA_ARM }}
+      HUAWEICLOUD_OBS_PREFIX: triton-ascend
+      upload_obs: 'true'
