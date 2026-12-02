@@ -222,6 +222,9 @@ private:
   LogicalResult sortPopulatedWorkItems();
   void computeHoistedOps(WorkItem *item);
   void populateWorkItemIO(Operation *origLoopTerminator);
+  void collectFuncArgHazardEdges(
+      llvm::function_ref<WorkItem *(Operation *)> getOwner,
+      SmallVectorImpl<std::pair<WorkItem *, WorkItem *>> &edges) const;
 
   // IR rewriting steps
   LogicalResult rewriteForOp(scf::ForOp origForOp);
@@ -243,6 +246,7 @@ private:
   SetVector<Value> loopYieldSelectedIfResults;
   DenseMap<Operation *, Value> cubeIfConditions;
   SmallVector<Value> nestedCounters;
+  SmallPtrSet<Value, 4> writtenFuncArgs;
   Operation *checkpointClone = nullptr;
   unsigned nextWorkItemId = 0;
   unsigned nextIfId = 0;
@@ -558,6 +562,11 @@ bool CVScopeOutliner::canCloneOpInWorkItem(Operation *op,
     return false;
   if (auto loadOp = dyn_cast<memref::LoadOp>(op)) {
     Operation *memrefDef = loadOp.getMemRef().getDefiningOp();
+    if (BlockArgument funcArg = traceFuncArgMemRef(
+            loadOp.getMemRef(), loopOp->getParentOfType<func::FuncOp>())) {
+      if (writtenFuncArgs.contains(funcArg))
+        return false;
+    }
     return !(memrefDef && memrefDef->hasAttr(kNormalizeMatmulCounterAttr)) &&
            !getRootAlloc(loadOp.getMemRef());
   }
@@ -984,6 +993,13 @@ void CVScopeOutliner::collectLocalOutputs() {
       getOrAssignIfId(ifOp);
   });
 
+  {
+    SmallVector<BlockArgument, 4> readArgs;
+    SmallVector<BlockArgument, 4> writeArgs;
+    collectFuncArgMemEffects(loopOp, readArgs, writeArgs);
+    writtenFuncArgs.insert(writeArgs.begin(), writeArgs.end());
+  }
+
   loopOp->walk([&](Operation *op) {
     if (auto toTensor = dyn_cast<bufferization::ToTensorOp>(op)) {
       Operation *rootAlloc = getRootAlloc(toTensor.getOperand());
@@ -1322,6 +1338,86 @@ LogicalResult CVScopeOutliner::buildWorkItems() {
   return failedLoop ? failure() : success();
 }
 
+static bool areInMutuallyExclusiveIfBranches(Operation *opA, Operation *opB,
+                                             Operation *loopOp) {
+  for (Operation *p = opA ? opA->getParentOp() : nullptr; p && p != loopOp;
+       p = p->getParentOp()) {
+    if (auto ifOp = dyn_cast<scf::IfOp>(p)) {
+      if (ifOp.elseBlock()) {
+        bool aInThen = ifOp.getThenRegion().isAncestor(opA->getParentRegion());
+        bool bInThen = ifOp.getThenRegion().isAncestor(opB->getParentRegion());
+        bool aInElse = ifOp.getElseRegion().isAncestor(opA->getParentRegion());
+        bool bInElse = ifOp.getElseRegion().isAncestor(opB->getParentRegion());
+        if ((aInThen && bInElse) || (aInElse && bInThen))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+void CVScopeOutliner::collectFuncArgHazardEdges(
+    llvm::function_ref<WorkItem *(Operation *)> getOwner,
+    SmallVectorImpl<std::pair<WorkItem *, WorkItem *>> &edges) const {
+  if (writtenFuncArgs.empty())
+    return;
+  auto funcOp = loopOp->getParentOfType<func::FuncOp>();
+  if (!funcOp)
+    return;
+
+  struct FuncArgAccess {
+    Operation *op;
+    unsigned order;
+    WorkItem *owner;
+    bool isWrite;
+  };
+  DenseMap<Value, SmallVector<FuncArgAccess, 4>> accessesByArg;
+
+  loopOp->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (op == loopOp || isa<scf::IfOp>(op))
+      return WalkResult::advance();
+    if (op->hasTrait<OpTrait::IsTerminator>() || isa<annotation::MarkOp>(op))
+      return WalkResult::skip();
+
+    WorkItem *owner = getOwner(op);
+    if (!owner)
+      return WalkResult::skip();
+
+    SmallVector<BlockArgument, 2> opReads;
+    SmallVector<BlockArgument, 2> opWrites;
+    collectFuncArgMemEffects(op, opReads, opWrites, funcOp);
+    unsigned order = opOrder.lookup(op);
+    for (BlockArgument r : opReads) {
+      if (writtenFuncArgs.contains(r))
+        accessesByArg[r].push_back({op, order, owner, /*isWrite=*/false});
+    }
+    for (BlockArgument w : opWrites) {
+      if (writtenFuncArgs.contains(w))
+        accessesByArg[w].push_back({op, order, owner, /*isWrite=*/true});
+    }
+    return WalkResult::skip();
+  });
+
+  DenseSet<std::pair<WorkItem *, WorkItem *>> seenEdges;
+  for (auto &[_, list] : accessesByArg) {
+    llvm::stable_sort(list, [](const FuncArgAccess &a, const FuncArgAccess &b) {
+      return a.order < b.order;
+    });
+    for (size_t i = 0; i < list.size(); ++i) {
+      for (size_t j = i + 1; j < list.size(); ++j) {
+        if (list[i].owner == list[j].owner)
+          continue;
+        if (!list[i].isWrite && !list[j].isWrite)
+          continue;
+        if (areInMutuallyExclusiveIfBranches(list[i].op, list[j].op, loopOp))
+          continue;
+        if (seenEdges.insert({list[i].owner, list[j].owner}).second)
+          edges.emplace_back(list[i].owner, list[j].owner);
+      }
+    }
+  }
+}
+
 LogicalResult CVScopeOutliner::sortWorkItems() {
   auto getOutputOrder = [&](const WorkItem &w) -> unsigned {
     if (Value out = w.output) {
@@ -1350,6 +1446,13 @@ LogicalResult CVScopeOutliner::sortWorkItems() {
   unsigned n = workItems.size();
   DenseMap<WorkItem *, unsigned> inDegree;
   DenseMap<WorkItem *, SmallVector<WorkItem *>> adj;
+  DenseSet<std::pair<WorkItem *, WorkItem *>> addedEdges;
+  auto addEdge = [&](WorkItem *u, WorkItem *v) {
+    if (u && v && u != v && addedEdges.insert({u, v}).second) {
+      adj[u].push_back(v);
+      inDegree[v]++;
+    }
+  };
 
   for (const auto &item : workItems)
     inDegree[item.get()] = 0;
@@ -1357,11 +1460,22 @@ LogicalResult CVScopeOutliner::sortWorkItems() {
   for (size_t i = 0; i < n; ++i) {
     for (size_t j = 0; j < n; ++j) {
       if (i != j && workItems[i]->output &&
-          workItems[j]->inputs.contains(workItems[i]->output)) {
-        adj[workItems[i].get()].push_back(workItems[j].get());
-        inDegree[workItems[j].get()]++;
-      }
+          workItems[j]->inputs.contains(workItems[i]->output))
+        addEdge(workItems[i].get(), workItems[j].get());
     }
+  }
+
+  if (!writtenFuncArgs.empty()) {
+    DenseMap<Operation *, WorkItem *> tentativeOwner;
+    for (const auto &w : workItems) {
+      for (Operation *op : w->orderedOps)
+        tentativeOwner.try_emplace(op, w.get());
+    }
+    SmallVector<std::pair<WorkItem *, WorkItem *>, 8> hazardEdges;
+    collectFuncArgHazardEdges(
+        [&](Operation *op) { return tentativeOwner.lookup(op); }, hazardEdges);
+    for (auto [u, v] : hazardEdges)
+      addEdge(u, v);
   }
 
   SmallVector<WorkItem *> q;
@@ -2147,6 +2261,13 @@ LogicalResult CVScopeOutliner::sortPopulatedWorkItems() {
       }
     }
   }
+  if (!writtenFuncArgs.empty()) {
+    SmallVector<std::pair<WorkItem *, WorkItem *>, 8> hazardEdges;
+    collectFuncArgHazardEdges(
+        [&](Operation *op) { return opToWorkItemMap.lookup(op); }, hazardEdges);
+    for (auto [u, v] : hazardEdges)
+      predecessors[v].insert(u);
+  }
   SmallVector<WorkItem *> pending(sortedWorkItems);
   sortedWorkItems.clear();
   while (!pending.empty()) {
@@ -2510,7 +2631,8 @@ LogicalResult CVScopeOutliner::rewriteForOp(scf::ForOp origForOp) {
   Operation *origLoopTerminator = origBody->getTerminator();
   populateWorkItemIO(origLoopTerminator);
   if ((!decomposedIfResults.empty() || !separatedMixedIfResults.empty() ||
-       !nestedCounters.empty() || didSplitVectorItems) &&
+       !nestedCounters.empty() || !writtenFuncArgs.empty() ||
+       didSplitVectorItems) &&
       failed(sortPopulatedWorkItems())) {
     origForOp.emitWarning(
         "[OutlineCVScopes] cyclic conditional merge; skipping loop");

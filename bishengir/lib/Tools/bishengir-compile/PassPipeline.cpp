@@ -131,6 +131,7 @@ public:
     // Use generated metadata from Options.td to map pass options back to the
     // compile config.
     config.setOutputFile(outputFile);
+    config.setEnableBinRelocation(enableBinRelocation);
 
     SmallVector<Pass::Option<bool> *> sharedWithHIVMCompileBool = {
         &enableAutoBindSubBlock,

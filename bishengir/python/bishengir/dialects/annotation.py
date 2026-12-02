@@ -12,3 +12,5 @@
 # limitations under the License.
 
 from ._annotation_ops_gen import *
+from ._annotation_enum_gen import *
+from ._annotation_attr_gen import *

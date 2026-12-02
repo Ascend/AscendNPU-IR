@@ -1066,8 +1066,9 @@ tl.compile_hint(pv, "hivm.tile_mix_cube_num", 2)
 
 | Compilation Option | Meaning | Value Range |
 | --- | --- | --- |
-| `limit_auto_multi_buffer_only_for_local_buffer` | Sets whether to enable CV pipeline parallelism in the GM workspace. `False` means it is enabled; the interface will be rectified later to provide a more readable option | `False`(default),`True` |
-| `set_workspace_multibuffer` | Takes effect only when `limit_auto_multi_buffer_only_for_local_buffer=false`. Sets the CV parallelism. When using it, ensure that the data has no dependencies. If set to `N`, then `N` CV operations are executed in parallel | 2(default),4 |
+| `multibuffer_mode` | Sets multi-buffer counts per level. The value syntax is the same as that of the `--multibuffer-mode` compilation option, for example `[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]`. When explicitly set, it overrides the two legacy options below | String; `N>1` enables, `N=1` disables, and `N=0` is invalid |
+| `limit_auto_multi_buffer_only_for_local_buffer` | Sets whether to enable CV pipeline parallelism in the GM workspace. It will be replaced by `multibuffer_mode` (kept for compatibility); the equivalent is `gm=1` in `multibuffer_mode` | `False`(default),`True` |
+| `set_workspace_multibuffer` | Takes effect only when `limit_auto_multi_buffer_only_for_local_buffer=false`. Sets the CV parallelism. When using it, ensure that the data has no dependencies. If set to `N`, then `N` CV operations are executed in parallel. It will be replaced by `multibuffer_mode`; the equivalent is `gm=N` in `multibuffer_mode` | 2(default),4 |
 | `tile_mix_vector_loop` | Takes effect only when `limit_auto_multi_buffer_only_for_local_buffer=false`. Sets the number of splits for the current `vector`. The value can be obtained by `autotuning`, and all can be optimal | 1(default),2,4 |
 | `tile_mix_cube_loop` | Takes effect only when `limit_auto_multi_buffer_only_for_local_buffer=false`. Sets the number of splits for the current `cube`. The value can be obtained by `autotuning`, and all can be optimal | 1(default),2,4 |
 
@@ -1082,8 +1083,9 @@ Some causes of operator hang are related to hardware synchronization, which may 
 inject_block_all = True # Enable inter-core synchronization.
 inject_barrier_all = True # Enable intra-core synchronization.
 # Pipeline options
-limit_auto_multi_buffer_only_for_local_buffer = True # Disable (GM space) CV pipeline.
+multibuffer_mode = "[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]" # Disable (GM workspace) CV pipeline and UB multi-buffering (no-op where ub defaults to 1).
 multibuffer = False # Disable ping-pong pipeline.
+# Compatible form (to be replaced by `multibuffer_mode`): limit_auto_multi_buffer_only_for_local_buffer = True
 ```
 
 **Operator example**:

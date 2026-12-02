@@ -127,7 +127,7 @@ scf.for %i = 0 to N+max_preload_num step S {
 
 | Option | Default Value | Meaning |
 |------|--------|------|
-| `set-workspace-multibuffer` | 2 (RegBase) | The number of software pipelining stages, which is also the number of Multi-Buffering. It is forced to 0 when `--cv-pipeline-mode=Off` |
+| `set-workspace-multibuffer` | 2 (RegBase) | The number of software pipelining stages, which is also the number of Multi-Buffering. It is forced to 0 when `--cv-pipeline-mode=Off`. This number can also be expressed as `gm=N` in `--multibuffer-mode`; when `--multibuffer-mode` is explicitly set with `gm>1` it overrides this option (`gm=1` disables GM Workspace multi-buffering; use `--cv-pipeline-mode=Off` to disable CV software pipelining entirely), so migrating to `--multibuffer-mode` is recommended |
 | `--enable-lazy-loading` | false | Enables the Lazy Load feature in CV Pipelining, allowing Load and ND2NZ ops to be cloned into multiple Work Items to reduce intermediate buffer expansion |
 | `--set-depth-in-unroll-mode` | -1 | Specifies the pipelining depth in Unroll mode |
 | `--cv-pipeline-mode` | Unroll | CV pipelining mode: `Off`/`Unroll`/`Skew`. `Skew` corresponds to the Preload mode |

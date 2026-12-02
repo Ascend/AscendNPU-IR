@@ -83,7 +83,7 @@ iter 2:                                 [MTE2 load buf0][ V compute buf0 ]...
 
 多缓冲的使能分为四步，分别由不同的Pass承担：
 
-1. **标记**：`-hivm-mark-multi-buffer`按内存层次识别候选Buffer，在其分配点上生成`annotation.mark {hivm.multi_buffer = N}`。本地Buffer的N固定为2，GM Workspace的N由`--set-workspace-multibuffer`指定。
+1. **标记**：`-hivm-mark-multi-buffer`按内存层次识别候选Buffer，在其分配点上生成`annotation.mark {hivm.multi_buffer = N}`。各层次的N由`--multibuffer-mode`按gm/l1/l0c/ub逐层指定，未显式指定时取平台默认值；`--set-workspace-multibuffer`仅作为GM层的旧入口/兼容配置。
 2. **分配地址**：PlanMemory为带标记的Buffer分配N份地址，生成携带多个偏移的`hivm.hir.pointer_cast`。
 3. **插入同步**：自动同步按槽位轮转分配flag ID与event ID，保证同一槽位的生产者与消费者成对匹配。
 4. **选择槽位**：`-hivm-enable-multi-buffer`引入迭代计数器`hivm.hir.multi_buffer_counter`，对N取模选出当次迭代实际使用的地址。
@@ -110,45 +110,65 @@ annotation.mark %p {hivm.multi_buffer = 2 : i32} : memref<1024xf16, #hivm.addres
 
 | 选项名 | 描述 | 类型 | 默认值 |
 |--------|------|------|--------|
-| --enable-auto-multi-buffer | 自动多缓冲总开关。关闭时下述三个选项均不生效 | bool | true |
-| --limit-auto-multi-buffer-only-for-local-buffer | 限定多缓冲仅对片上本地Buffer（UB、L1、L0C）生效。置为`true`时跳过GM Workspace的多缓冲标记，即关闭CV跨核流水 | bool | false |
-| --limit-auto-multi-buffer-of-local-buffer=\<value> | 限定本地Buffer的多缓冲范围。`no-l0c`表示不对L0C开启多缓冲；`no-limit`表示不做限制 | enum | no-l0c |
-| --limit-auto-multi-buffer-buffer=\<value> | 限定MIX算子中多缓冲的作用侧。`only-cube`表示仅Cube侧（L1、L0C）；`only-vector`表示仅Vector侧（UB）；`no-limit`表示不做限制 | enum | 见下方说明 |
+| --multibuffer-mode=\<value> | 按内存层次指定多缓冲数量。语法为`[(gm, N), (l1, N), (l0c, N), (ub, N)]`：`N>1`表示该层开启多缓冲并以N为物理槽位数，`N=1`表示该层关闭多缓冲，`N=0`为非法配置、编译报错。四个层次必须全部给出，层次名大小写不敏感。非空时覆盖下述三个`limit`类选项；`gm>1`时还会把`--set-workspace-multibuffer`（CV软流水深度）设为`gm`，`gm=1`时关闭GM Workspace多缓冲（等价于`--limit-auto-multi-buffer-only-for-local-buffer=true`） | std::string | 空（沿用旧`limit`逻辑与平台默认值） |
+| --enable-auto-multi-buffer | 自动多缓冲总开关。关闭时自动标记整体不生效（仅preload标记例外） | bool | true |
+| --limit-auto-multi-buffer-only-for-local-buffer | **已废弃，将在BiShengIR 1.4.0移除**。限定多缓冲仅对片上本地Buffer（UB、L1、L0C）生效；等价写法为将`--multibuffer-mode`的`gm`置为1 | bool | false |
+| --limit-auto-multi-buffer-of-local-buffer=\<value> | **已废弃，将在BiShengIR 1.4.0移除**。`no-l0c`等价于`--multibuffer-mode`的`l0c=1`；`no-limit`等价于`l0c>1` | enum | no-l0c |
+| --limit-auto-multi-buffer-buffer=\<value> | **已废弃，将在BiShengIR 1.4.0移除**。`only-cube`等价于`--multibuffer-mode`的`ub=1`；`only-vector`等价于`l1=1`且`l0c=1`；`no-limit`表示不做限制 | enum | 见下方说明 |
+
+`--multibuffer-mode`为空时，各层次的默认数量随目标硬件不同：
+
+<!-- npu="950" id1 -->
+- <term>Ascend 950PR&950DT系列产品</term>（RegBase 架构）：`[(gm, 2), (l1, 2), (l0c, 1), (ub, 2)]`
+<!-- end id1 -->
+<!-- npu="A3,910b" id2 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>（MemBase 架构）：`[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]`
+<!-- end id2 -->
 
 `--limit-auto-multi-buffer-buffer`的默认值与目标硬件相关：
 
-<!-- npu="950" id1 -->
+<!-- npu="950" id3 -->
 - <term>Ascend 950PR&950DT系列产品</term>：`no-limit`
-<!-- end id1 -->
-<!-- npu="A3,910b" id2 -->
+<!-- end id3 -->
+<!-- npu="A3,910b" id4 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`only-cube`
-<!-- end id2 -->
+<!-- end id4 -->
 
 显式传入该选项时以用户取值为准。
 
-相关的多缓冲数量选项：`--set-workspace-multibuffer`指定GM Workspace的多缓冲数量，在Ascend 950PR&950DT系列产品上默认为2，在Atlas A3系列产品与Atlas A2系列产品上默认为4。
+选项优先级（从高到低）：
+
+1. `-hivm-mark-multi-buffer`的`disable-multi-buffer-on-l1`、`disable-multi-buffer-on-l0c`、`disable-multi-buffer-on-ub`选项最后生效，强制对应层次数量为1。
+2. `-hivm-mark-multi-buffer`的`gm-multi-buffer-num`、`l1-multi-buffer-num`、`l0c-multi-buffer-num`、`ub-multi-buffer-num`选项逐层覆盖`--multibuffer-mode`。
+3. 显式`--multibuffer-mode`覆盖三个`limit`类旧选项；`gm>1`时还会把`--set-workspace-multibuffer`（CV软流水深度）设为`gm`，`gm=1`时关闭GM Workspace多缓冲。
+4. `--enable-auto-multi-buffer=false`时自动标记整体不生效（仅preload标记例外）。
+
+相关的多缓冲数量选项：`--set-workspace-multibuffer`指定GM Workspace的多缓冲数量，在Ascend 950PR&950DT系列产品上默认为2，在Atlas A3系列产品与Atlas A2系列产品上默认为4；显式指定`--multibuffer-mode`且`gm>1`时，该值被`gm`覆盖；`gm=1`时GM Workspace多缓冲关闭。
 
 配置示例：
 
 ```bash
+# 逐层指定：仅L1开启3缓冲，GM、L0C、UB关闭
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 1), (l1, 3), (l0c, 1), (ub, 1)]"
+
 # 关闭全部多缓冲，用于性能对比或问题定位
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 1), (l1, 1), (l0c, 1), (ub, 1)]"
+
+# 片上全开（含L0C），GM保持2缓冲
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 2), (ub, 2)]"
+
+# 也可直接关闭自动多缓冲总开关（仍为正式选项）
 bishengir-compile input.mlir --enable-auto-multi-buffer=false
 
-# 仅保留片上多缓冲，关闭GM Workspace上的CV跨核流水
+# 以下为已废弃旧选项的兼容写法（BiShengIR 1.4.0移除），等价关系见下方迁移表
 bishengir-compile input.mlir --limit-auto-multi-buffer-only-for-local-buffer=true
-
-# 片上全开，包含L0C
 bishengir-compile input.mlir --limit-auto-multi-buffer-of-local-buffer=no-limit
-
-# MIX算子仅对Vector侧的UB开启多缓冲
 bishengir-compile input.mlir --limit-auto-multi-buffer-buffer=only-vector
 ```
 
-## 后续演进
+## 旧选项迁移
 
-上述三个`limit`类选项各自约束一部分内存层次，语义相互交叠且都以“限制”方式表达，可读性较差：既无法直接表达“只对L1开启多缓冲”，也无法为不同层次指定不同的缓冲数量。
-
-后续计划废弃`--limit-auto-multi-buffer-only-for-local-buffer`、`--limit-auto-multi-buffer-of-local-buffer`、`--limit-auto-multi-buffer-buffer`三个选项，合并为一个正向表达的`--multibuffer-mode`选项，直接指定GM、L1、L0C、UB四个内存层次各自开启的多缓冲数量：
+`--multibuffer-mode`已正式提供，用于替代`--limit-auto-multi-buffer-only-for-local-buffer`、`--limit-auto-multi-buffer-of-local-buffer`、`--limit-auto-multi-buffer-buffer`三个`limit`类选项。后者各自约束一部分内存层次，语义相互交叠且都以“限制”方式表达：既无法直接表达“只对L1开启多缓冲”，也无法为不同层次指定不同的缓冲数量。`--multibuffer-mode`用正向表达直接指定GM、L1、L0C、UB四个内存层次各自开启的多缓冲数量：
 
 ```bash
 --multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 2), (ub, 2)]"
@@ -156,17 +176,18 @@ bishengir-compile input.mlir --limit-auto-multi-buffer-buffer=only-vector
 
 取值约定：
 
-- 数量大于1：该内存层次开启多缓冲，数量即为物理槽位数。
+- 数量大于1：该内存层次开启多缓冲，数量即为物理槽位数，可为任意大于1的整数。
 - 数量等于1：该内存层次关闭多缓冲（只有一份Buffer）。
 - 数量等于0：非法配置，编译报错。
+- 四个层次gm、l1、l0c、ub必须全部给出；层次名大小写不敏感；重复、未知层次、负数或超出int32范围的取值均会报错。
 
 例如只对L1开启多缓冲：
 
 ```bash
---multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 1), (ub, 1)]"
+--multibuffer-mode="[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]"
 ```
 
-新旧选项的等价关系如下，可用于迁移现有配置。下表以Ascend 950PR&950DT系列产品为基准，即目标为MIX算子、其余选项保持默认（GM数量取`--set-workspace-multibuffer`的默认值2）：
+新旧选项的等价关系如下，可用于迁移现有配置。下表以Ascend 950PR&950DT系列产品（RegBase 架构，默认`gm=2`、`ub=2`）为基准；Atlas A3系列产品与Atlas A2系列产品（MemBase 架构）的默认值为`[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]`。显式指定`--multibuffer-mode`时，三个`limit`类旧选项会被忽略并打印告警。
 
 | 现有配置 | 等价的`--multibuffer-mode` |
 |-----|-----|
@@ -177,11 +198,9 @@ bishengir-compile input.mlir --limit-auto-multi-buffer-buffer=only-vector
 | `--limit-auto-multi-buffer-buffer=only-cube` | `[(gm, 2), (l1, 2), (l0c, 1), (ub, 1)]` |
 | `--limit-auto-multi-buffer-buffer=only-vector` | `[(gm, 2), (l1, 1), (l0c, 1), (ub, 2)]` |
 
-> 说明：`--multibuffer-mode`尚未提供，本节仅用于说明演进方向。选项切换时会保留一个版本的兼容期，届时在版本说明中同步。
-
 ## 使用约束
 
-- `--limit-auto-multi-buffer-only-for-local-buffer`与`--limit-auto-multi-buffer-buffer`仅对核类型为MIX的函数生效。纯Cube或纯Vector算子不存在GM Workspace交接，也不存在Cube侧与Vector侧的划分，配置这两个选项不会改变行为。
+- GM Workspace的多缓冲（`--multibuffer-mode`的`gm`层，或旧的`--limit-auto-multi-buffer-only-for-local-buffer`与`--limit-auto-multi-buffer-buffer`）仅对核类型为MIX的函数生效。纯Cube或纯Vector算子不存在GM Workspace交接，也不存在Cube侧与Vector侧的划分，相关配置不会改变行为。
 - 多缓冲候选必须位于循环内，且从Buffer分配点到最外层的所有祖先循环都必须是`scf.for`或`scf.while`。位于`scf.parallel`、`scf.forall`等循环内的Buffer不满足“每次迭代轮转一个槽位”的前提，不会被标记。
-- 本地Buffer的多缓冲数量固定为2，不可通过编译选项调整；仅GM Workspace的数量可通过`--set-workspace-multibuffer`配置。
+- 本地Buffer的多缓冲数量不再固定：GM、L1、L0C、UB四个层次均可通过`--multibuffer-mode`分别配置，N可为任意大于等于1的整数。N越大，内存占用按N倍线性增长。
 - 用户需保证N倍Buffer占用不超过对应内存空间的容量上限，否则PlanMemory会上报overflow。报错形式与规避方式见[内存管理-使用约束](./plan_memory.md#使用约束)。

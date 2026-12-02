@@ -1,6 +1,6 @@
-//===-- HFusionOps.td - Entry point for HFusion bind ---------------------------*- tablegen -*-===//
+//===- bishengir-python-tblgen.cpp -----------------------------*- C++ -*-===//
 //
-// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -13,12 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-//===------------------------------------------------------------------------------------------===//
 
-#ifndef PYTHON_BINDINGS_HFUSION_OPS
-#define PYTHON_BINDINGS_HFUSION_OPS
+#include "mlir/Tools/mlir-tblgen/MlirTblgenMain.h"
 
-include "bishengir/Dialect/HFusion/IR/HFusionOps.td"
-include "bishengir/Dialect/HFusion/IR/HFusionStructuredOps.td"
-
-#endif
+int main(int argc, char **argv) { return mlir::MlirTblgenMain(argc, argv); }

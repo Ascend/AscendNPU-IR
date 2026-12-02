@@ -519,10 +519,14 @@ class L12UBOpToLibraryCallPattern : public OpRewritePattern<hivm::L12UBOp> {
   LogicalResult matchAndRewrite(hivm::L12UBOp op,
                                 PatternRewriter &rewriter) const final {
     // TODO: merge this with L12UBOpToLibraryCallPattern
+    SmallVector<Value> libCallOperands = op->getOperands();
+    // The template receives the target AIV sub-block as its last argument.
+    libCallOperands.push_back(rewriter.create<arith::ConstantIntOp>(
+        op->getLoc(), op.getSubBlockIdx(), 64));
     replaceWithLibCall(rewriter, op,
                        cast<OpWithLibraryFunction>(op.getOperation())
                            .getOpLibraryCallName(/*isOpsAligned=*/std::nullopt),
-                       op->getOperands(), {});
+                       libCallOperands, {});
     return success();
   }
 };
@@ -910,8 +914,8 @@ public:
             op.getPadModeAttr().getPadmode() != PadMode::PadNull) ||
            op.getPadValue() || op.getLeftPaddingNum() ||
            op.getRightPaddingNum()))
-        return op.emitOpError(
-            "broadcast_axes cannot be combined with padding in the legacy load form");
+        return op.emitOpError("broadcast_axes cannot be combined with padding "
+                              "in the legacy load form");
     }
     MemRefType srcType = dyn_cast<MemRefType>(op.getSrcOperandType());
 

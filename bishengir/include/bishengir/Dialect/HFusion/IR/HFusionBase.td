@@ -47,21 +47,27 @@ def HFusion_Dialect : Dialect {
 }
 
 // Define the function attribute enums matching the OpDSL functions.
-def UnaryFnAttr : EnumAttr<HFusion_Dialect, UnaryFn, "unary_fn"> {
+def HFusion_UnaryFnAttr : EnumAttr<HFusion_Dialect, HFusion_UnaryFn, "unary_fn"> {
   let assemblyFormat = "`<` $value `>`";
 }
-def BinaryFnAttr : EnumAttr<HFusion_Dialect, BinaryFn, "binary_fn"> {
+def HFusion_BinaryFnAttr : EnumAttr<HFusion_Dialect, HFusion_BinaryFn, "binary_fn"> {
   let assemblyFormat = "`<` $value `>`";
 }
 def CompareFnAttr : EnumAttr<HFusion_Dialect, CompareFn, "compare_fn"> {
   let assemblyFormat = "`<` $value `>`";
 }
-def TernaryFnAttr : EnumAttr<HFusion_Dialect, TernaryFn, "ternary_fn"> {
+def HFusion_TernaryFnAttr : EnumAttr<HFusion_Dialect, HFusion_TernaryFn, "ternary_fn"> {
   let assemblyFormat = "`<` $value `>`";
 }
-def TypeFnAttr : EnumAttr<HFusion_Dialect, TypeFn, "type_fn"> {
+def HFusion_TypeFnAttr : EnumAttr<HFusion_Dialect, HFusion_TypeFn, "type_fn"> {
   let assemblyFormat = "`<` $value `>`";
 }
+// Preserve the attribute names emitted by the HFusion YAML generator.
+defvar UnaryFnAttr = HFusion_UnaryFnAttr;
+defvar BinaryFnAttr = HFusion_BinaryFnAttr;
+defvar TernaryFnAttr = HFusion_TernaryFnAttr;
+defvar TypeFnAttr = HFusion_TypeFnAttr;
+
 def RoundModeAttr : EnumAttr<HFusion_Dialect, RoundMode, "round_mode"> {
   let assemblyFormat = "`<` $value `>`";
 }

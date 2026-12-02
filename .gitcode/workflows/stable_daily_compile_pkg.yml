@@ -4,6 +4,14 @@ on:
   schedule:
     - cron: '0 05 * * *'
 
+env:
+  CANN_URL_X86: 'https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/Triton_Innersource/npu-ir-dependence/CANN_9.3.0-1103/Ascend-cann-toolkit_9.3.0_linux-x86_64.run'
+  CANN_URL_ARM: 'https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/Triton_Innersource/npu-ir-dependence/CANN_9.3.0-1103/Ascend-cann-toolkit_9.3.0_linux-aarch64.run'
+  IMAGE_X86: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ascendnpuir_build_ubuntu20.04_x86:20260509'
+  IMAGE_ARM: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR'
+  IMAGE_TA_X86: 'swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/triton:9.1.0-950-ubuntu22.04-py3.12-latest'
+  IMAGE_TA_ARM: 'swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR'
+
 jobs:
   build_x86_64:
     name: build stable (x86_64)
@@ -13,15 +21,16 @@ jobs:
       arch: x86_64
       runner_os: ubuntu
       runner_arch: x86
-      image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ascendnpuir_build_ubuntu20.04_x86:20260509
+      image: ${{ env.IMAGE_X86 }}
       cmake_path: /opt/buildtools/CMake/bin
       ninja_path: /opt/buildtools/ninja
       llvm_path: /opt/buildtools/llvm15/build/bin
-      CANN_RUN_URL: https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/Triton_Innersource/npu-ir-dependence/CANN_9.3.0-1103/Ascend-cann-toolkit_9.3.0_linux-x86_64.run
+      CANN_RUN_URL: ${{ env.CANN_URL_X86 }}
       cann_path: /Ascend
       cann_version: "9.3.0"
       package_version: "2.0.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      upload_obs: 'true'
 
   build_aarch64:
     name: build stable (aarch64)
@@ -31,13 +40,43 @@ jobs:
       arch: aarch64
       runner_os: euler
       runner_arch: aarch64
-      image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR
-      # ARM 镜像内工具路径若与 x86 不同，在这里按实际调整
+      image: ${{ env.IMAGE_ARM }}
       cmake_path: /opt/buildtools/CMake/bin
       ninja_path: /opt/buildtools/ninja/ninja
       llvm_path: /opt/buildtools/llvm15/build/bin
-      CANN_RUN_URL: https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/Triton_Innersource/npu-ir-dependence/CANN_9.3.0-1103/Ascend-cann-toolkit_9.3.0_linux-aarch64.run
+      CANN_RUN_URL: ${{ env.CANN_URL_ARM }}
       cann_path: /Ascend
       cann_version: "9.3.0"
       package_version: "2.0.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      upload_obs: 'true'
+
+  ta_build_x86_64:
+    name: TA build x86_64
+    needs: build_x86_64
+    uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+    with:
+      pkg_artifact_name: ${{ jobs.build_x86_64.outputs.pkg_name }}
+      npuir_branch: stable
+      cann_toolkit_url: ${{ env.CANN_URL_X86 }}
+      python_version: python3.10
+      runner_os: ubuntu
+      runner_arch: x86
+      image: ${{ env.IMAGE_TA_X86 }}
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      upload_obs: 'true'
+
+  # ta_build_aarch64:
+  #   name: TA build aarch64
+  #   needs: build_aarch64
+  #   uses: ./.gitcode/workflows/workflow_call/ta_builder.yml
+  #   with:
+  #     pkg_artifact_name: ${{ jobs.build_aarch64.outputs.pkg_name }}
+  #     npuir_branch: stable
+  #     cann_toolkit_url: ${{ env.CANN_URL_ARM }}
+  #     python_version: python3.10
+  #     runner_os: euler
+  #     runner_arch: aarch64
+  #     image: ${{ env.IMAGE_TA_ARM }}
+  #     HUAWEICLOUD_OBS_PREFIX: triton-ascend
+  #     upload_obs: 'true'
