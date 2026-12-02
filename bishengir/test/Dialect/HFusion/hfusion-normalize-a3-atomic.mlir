@@ -5,15 +5,18 @@
 // store, so a returned GM snapshot is locked by the store patterns.
 
 // CHECK-LABEL: func.func @a3_atomic_cas_result
+// CHECK: %[[OLD:.*]] = scope.scope : () -> tensor<1xi32> {
 // CHECK: %[[LOCK:.*]] = hivm.hir.create_sync_block_lock : memref<1xi64>
 // CHECK: hivm.hir.sync_block_lock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
 // CHECK: memref.copy %arg0, %[[BUF:.*]] : memref<1xi32> to memref<1xi32>
 // CHECK: %[[LOADED:.*]] = bufferization.to_tensor %[[BUF]] restrict writable : memref<1xi32>
 // CHECK: %[[SEL_OUT:.*]] = tensor.empty() : tensor<1xi32>
 // CHECK: hfusion.select {{.*}}%[[LOADED]]{{.*}}outs(%[[SEL_OUT]] :
-// CHECK-NOT: hfusion.atomic_cas
 // CHECK: hivm.hir.sync_block_unlock {ordering = #hivm.ordering<unordered>} lock_var(%[[LOCK]] : memref<1xi64>)
-// CHECK: tensor.extract %[[LOADED]]
+// CHECK: scope.return %[[LOADED]] : tensor<1xi32>
+// CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+// CHECK-NOT: hfusion.atomic_cas
+// CHECK: tensor.extract %[[OLD]]
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
   func.func @a3_atomic_cas_result(
       %gm: memref<1xi32>, %cmp: memref<1xi32>, %new: memref<1xi32>) -> i32 {
