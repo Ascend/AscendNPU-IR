@@ -187,3 +187,23 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
     return %187 : tensor<16x64xi1>
   }
 }
+
+// -----
+
+// CHECK-LABEL: func.func @gather_i1_as_i16(
+// CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : i16
+// CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i16
+// CHECK: %[[WIDE:.*]] = hfusion.select ins(%arg0, %[[ONE]], %[[ZERO]] : tensor<32xi1>, i16, i16)
+// CHECK: %[[GATHERED:.*]] = hfusion.gather
+// CHECK-SAME: test.keep
+// CHECK-SAME: ins(%[[WIDE]], %arg1 : tensor<32xi16>, tensor<32xi32>)
+// CHECK-SAME: axis = 0 -> tensor<32xi16>
+// CHECK: %[[PRED:.*]] = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%[[GATHERED]], %[[ZERO]] : tensor<32xi16>, i16)
+// CHECK: return %[[PRED]] : tensor<32xi1>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @gather_i1_as_i16(%src: tensor<32xi1>, %idx: tensor<32xi32>) -> tensor<32xi1> {
+    %init = tensor.empty() : tensor<32xi1>
+    %gathered = hfusion.gather {test.keep} ins(%src, %idx : tensor<32xi1>, tensor<32xi32>) outs(%init : tensor<32xi1>) axis = 0 -> tensor<32xi1>
+    return %gathered : tensor<32xi1>
+  }
+}

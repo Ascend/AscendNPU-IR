@@ -453,6 +453,130 @@ struct BoolBinaryFnToLogicOp
   }
 };
 
+static bool isI1Value(Value value) {
+  return getElementTypeOrSelf(value).isSignlessInteger(1);
+}
+
+static Value createZero(OpBuilder &builder, Location loc, Type type,
+                        Value shapeOf) {
+  auto tensorType = dyn_cast<RankedTensorType>(type);
+  if (!tensorType)
+    return builder.create<arith::ConstantOp>(loc, builder.getZeroAttr(type));
+  Type elemType = tensorType.getElementType();
+  Value scalar =
+      builder.create<arith::ConstantOp>(loc, builder.getZeroAttr(elemType));
+  Value init = builder.create<tensor::EmptyOp>(
+      loc, tensor::getMixedSizes(builder, loc, shapeOf), elemType,
+      tensorType.getEncoding());
+  return builder.create<linalg::FillOp>(loc, scalar, init).getResult(0);
+}
+
+// Triton specifies that integer arithmetic wraps around on overflow
+//   a + b == a - b == a ^ b
+template <typename OpTy>
+struct BoolAddSubToXor : public OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    if (!isI1Value(op.getResult()))
+      return failure();
+    // The xor(x, x) folder cannot materialize a dense zero of dynamic shape.
+    auto type = dyn_cast<RankedTensorType>(op.getType());
+    if (type && !type.hasStaticShape() && op.getLhs() == op.getRhs()) {
+      rewriter.replaceOp(op,
+                         createZero(rewriter, op.getLoc(), type, op.getLhs()));
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<arith::XOrIOp>(op, op.getLhs(), op.getRhs());
+    return success();
+  }
+};
+
+// For i1 operands, every defined quotient equals the dividend and every
+// defined remainder is zero.
+template <typename OpTy> struct FoldI1DivRem : public OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    if (!isI1Value(op.getRhs()))
+      return failure();
+
+    if constexpr (std::is_same_v<OpTy, arith::RemUIOp> ||
+                  std::is_same_v<OpTy, arith::RemSIOp>)
+      rewriter.replaceOp(
+          op, createZero(rewriter, op.getLoc(), op.getType(), op.getLhs()));
+    else
+      rewriter.replaceOp(op, op.getLhs());
+    return success();
+  }
+};
+
+// For unsigned i1 operands, min is AND and max is OR.
+template <typename OpTy, typename LogicOpTy>
+struct BoolMinMaxToLogic : public OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    if (!isI1Value(op.getResult()))
+      return failure();
+    rewriter.replaceOpWithNewOp<LogicOpTy>(op, op.getLhs(), op.getRhs());
+    return success();
+  }
+};
+
+static void populateI1ArithmeticPatterns(RewritePatternSet &patterns) {
+  MLIRContext *context = patterns.getContext();
+  patterns.add<BoolAddSubToXor<arith::AddIOp>, BoolAddSubToXor<arith::SubIOp>,
+               FoldI1DivRem<arith::DivUIOp>, FoldI1DivRem<arith::DivSIOp>,
+               FoldI1DivRem<arith::RemUIOp>, FoldI1DivRem<arith::RemSIOp>,
+               BoolMinMaxToLogic<arith::MinUIOp, arith::AndIOp>,
+               BoolMinMaxToLogic<arith::MaxUIOp, arith::OrIOp>>(context);
+}
+
+// Gather i1 predicates as i16 values, then compare the result with zero.
+struct LegalizeI1Gather : OpRewritePattern<hfusion::GatherOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hfusion::GatherOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.hasPureTensorSemantics() || !isI1Value(op.getSrc()))
+      return failure();
+
+    Location loc = op.getLoc();
+    Type i16 = rewriter.getI16Type();
+    Value zero =
+        rewriter.create<arith::ConstantOp>(loc, rewriter.getI16IntegerAttr(0));
+    Value one =
+        rewriter.create<arith::ConstantOp>(loc, rewriter.getI16IntegerAttr(1));
+    auto widen = [&](Value value) -> Value {
+      auto type = cast<RankedTensorType>(value.getType());
+      Value dest = rewriter.create<tensor::EmptyOp>(
+          loc, tensor::getMixedSizes(rewriter, loc, value), i16,
+          type.getEncoding());
+      if (value.getDefiningOp<tensor::EmptyOp>())
+        return dest;
+      return rewriter
+          .create<hfusion::SelectOp>(loc, TypeRange{dest.getType()},
+                                     ValueRange{value, one, zero},
+                                     ValueRange{dest})
+          .getResult(0);
+    };
+    Value src = widen(op.getSrc());
+    Value init = widen(op.getInit());
+    auto gather = rewriter.create<hfusion::GatherOp>(loc, src, op.getIndex(),
+                                                     init, op.getAxis());
+    gather->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+    auto ne = rewriter.getAttr<hfusion::CompareFnAttr>(hfusion::CompareFn::vne);
+    rewriter.replaceOpWithNewOp<hfusion::CompareOp>(
+        op, op->getResultTypes(), ValueRange{gather->getResult(0), zero},
+        ValueRange{op.getInit()}, ne);
+    return success();
+  }
+};
+
 void populateLegalizeBoolFoldPatterns(RewritePatternSet &patterns) {
   patterns.add<CastOpFold>(patterns.getContext());
 }
@@ -686,25 +810,25 @@ void LegalizeBoolPass::runOnOperation() {
   OpBuilder builder(context);
 
   ModuleOp mod = getOperation();
-
   const bool isRegBased = hacc::utils::isRegBasedArch(mod);
-  if (isRegBased) {
-    // Conditional Execution Branch
-    if (this->enableClamp) {
-      RewritePatternSet clampPatterns(context);
+
+  if (this->enableClamp) {
+    RewritePatternSet clampPatterns(context);
+    if (isRegBased) {
       clampPatterns.add<ClampPseudoBoolArithOp<arith::AddIOp>,
                         ClampPseudoBoolArithOp<arith::SubIOp>,
                         FoldPseudoBoolRemOp<arith::RemSIOp>,
                         FoldPseudoBoolRemOp<arith::RemUIOp>>(context);
-
-      if (failed(applyPatternsGreedily(mod, std::move(clampPatterns)))) {
-        LLVM_DEBUG(llvm::dbgs() << "Legalize Bool Arithmetic Clamp Failed\n");
-      }
-
-      // Exit early if only clamp is requested
-      return;
     }
+    populateI1ArithmeticPatterns(clampPatterns);
 
+    if (failed(applyPatternsGreedily(mod, std::move(clampPatterns)))) {
+      LLVM_DEBUG(llvm::dbgs() << "Legalize Bool Arithmetic Clamp Failed\n");
+    }
+    return;
+  }
+
+  if (isRegBased) {
     // Standard LegalizeBool logic executes when enableClamp is false
 
     // Convert i1->fXX hfusion.cast to select(cond, 1.0, 0.0)
@@ -715,7 +839,7 @@ void LegalizeBoolPass::runOnOperation() {
     }
   }
 
-  if (!enableClamp && (isRegBased || hacc::utils::isMemBasedArch(mod))) {
+  if (isRegBased || hacc::utils::isMemBasedArch(mod)) {
     RewritePatternSet logicPatterns(context);
     logicPatterns.add<
         BoolBinaryFnToLogicOp<linalg::BinaryFn::add, hfusion::BinaryFn::vor>>(
@@ -752,6 +876,7 @@ void LegalizeBoolPass::runOnOperation() {
     }
   }
   RewritePatternSet patterns(&getContext());
+  patterns.add<LegalizeI1Gather>(context);
   populateLegalizeBoolFoldPatterns(patterns);
   if (failed(applyPatternsGreedily(mod, std::move(patterns)))) {
     LLVM_DEBUG(llvm::dbgs() << "Legalize Bool Cast Fold Failed");
