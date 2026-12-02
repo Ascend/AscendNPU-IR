@@ -1187,20 +1187,12 @@ struct VecGatherOpPattern : public OpRewritePattern<vector::GatherOp> {
     auto base = op.getBase();
     auto indices = op.getIndices();
     Value indexVec = op.getIndexVec();
+    // The gather mask controls memory accesses, including lanes unused by
+    // consumers.
     Value mask = op.getMask();
     auto loc = op.getLoc();
     VectorType resultType = op.getType();
     Type resultElementType = resultType.getElementType();
-
-    if (!mask) {
-      // If the TransferWrite op does not have a mask, create one
-      mask = hivmave::createMaskByPGE(resultType, rewriter, loc);
-    } else {
-      if (!op->hasAttr("secondary_index") &&
-          utils::getAnnotateOpWithAttr(mask, utils::maskOpIdx)) {
-        mask = hivmave::findReuseableMaskOrCreateOne(op, resultType, rewriter);
-      }
-    }
 
     // handle passthrough; if it is constant zero, do nothing
     // otherwise, we need a select between gathered value and passthrough
