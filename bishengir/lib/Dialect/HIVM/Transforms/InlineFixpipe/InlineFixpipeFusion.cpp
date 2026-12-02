@@ -104,7 +104,8 @@ Type getInitType(Value v, hivm::FixpipePreQuantMode quant,
   if (quant == FixpipePreQuantMode ::F322F16 ||
       quant == FixpipePreQuantMode::QF322F16_PRE)
     return rewriter.getF16Type();
-  if (quant == FixpipePreQuantMode ::F322BF16)
+  if (quant == FixpipePreQuantMode::F322BF16 ||
+      quant == FixpipePreQuantMode::QF322BF16_PRE)
     return rewriter.getBF16Type();
   if (quant == FixpipePreQuantMode::S322I8)
     return rewriter.getI8Type();

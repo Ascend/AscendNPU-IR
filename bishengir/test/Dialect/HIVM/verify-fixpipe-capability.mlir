@@ -224,3 +224,28 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
     }
   }
 }
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @native_c310_scaled_bf16_gm(%src: memref<2x1x16x16xf32, #hivm.address_space<cc>>,
+      %dst: memref<16x32xbf16, #hivm.address_space<gm>>, %scale: f32) {
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<QF322BF16_PRE>}
+      ins(%src : memref<2x1x16x16xf32, #hivm.address_space<cc>>)
+      outs(%dst : memref<16x32xbf16, #hivm.address_space<gm>>) quant_scale = %scale : f32
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @unknown_920r1_scaled_bf16_gm(%src: memref<2x1x16x16xf32, #hivm.address_space<cc>>,
+      %dst: memref<16x32xbf16, #hivm.address_space<gm>>, %scale: f32) {
+    // expected-error @below {{result is unknown; target is Ascend960 (dav-920r1); coverage is partial}}
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<QF322BF16_PRE>}
+      ins(%src : memref<2x1x16x16xf32, #hivm.address_space<cc>>)
+      outs(%dst : memref<16x32xbf16, #hivm.address_space<gm>>) quant_scale = %scale : f32
+    return
+  }
+}

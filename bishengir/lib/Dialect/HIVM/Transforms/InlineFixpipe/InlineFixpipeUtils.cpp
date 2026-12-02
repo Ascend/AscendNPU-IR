@@ -175,6 +175,7 @@ getQuantModeForTypes(Type inputType, Type outputType) {
   // fusion choice.
   llvm::erase(candidates, FixpipePreQuantMode::NO_QUANT);
   llvm::erase(candidates, FixpipePreQuantMode::QF322F16_PRE);
+  llvm::erase(candidates, FixpipePreQuantMode::QF322BF16_PRE);
   if (candidates.size() != 1)
     return std::nullopt;
   FixpipePreQuantMode mode = candidates.front();
