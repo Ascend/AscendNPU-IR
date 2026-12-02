@@ -514,29 +514,6 @@ void hivmave::VFPregTypeCastOp::getCanonicalizationPatterns(
 // VFAddsOp canonicalization
 //===----------------------------------------------------------------------===//
 
-// Return true when the predicate is provably all-true, so a zero-scalar
-// vadds can be folded to its vector operand without changing masked lanes.
-static bool isAllTrueMask(Value mask) {
-  if (auto pge = mask.getDefiningOp<VFPgeOp>()) {
-    auto maskTy = dyn_cast<VectorType>(pge.getType());
-    if (!maskTy)
-      return false;
-    if (pge.getPattern() == PgePattern::ALL)
-      return true;
-    // Only plain VLn patterns prove a lane count without extra attributes.
-    StringRef pattern = stringifyPgePattern(pge.getPattern());
-    int64_t lanes;
-    return pattern.consume_front("VL") && !pattern.getAsInteger(10, lanes) &&
-           lanes == maskTy.getNumElements();
-  }
-  if (auto cst = mask.getDefiningOp<arith::ConstantOp>()) {
-    auto dense = dyn_cast<DenseElementsAttr>(cst.getValue());
-    return dense && dense.getType().getElementType().isInteger(1) &&
-           dense.isSplat() && dense.getSplatValue<bool>();
-  }
-  return false;
-}
-
 // Fold identity vadds where scalar is 0 and the mask is all-true:
 //   ave.hir.vadds %vec, %cst_0, %all_true_mask -> %vec
 // With a partial mask the inactive lanes must still be zeroed, so the op

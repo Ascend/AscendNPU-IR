@@ -22,9 +22,11 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/AffineExpr.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Debug.h"
 #include <cassert>
 #include <climits>
@@ -798,4 +800,25 @@ Value hivmave::constrainVectorLayout(Value src, VecMemType targetLayout,
       src.getLoc(), vecType.cloneWith({}), castToLayout.getResult());
 
   return castToNone.getResult();
+}
+
+bool hivmave::isAllTrueMask(Value mask) {
+  if (auto pge = mask.getDefiningOp<VFPgeOp>()) {
+    auto maskTy = dyn_cast<VectorType>(pge.getType());
+    if (!maskTy)
+      return false;
+    if (pge.getPattern() == PgePattern::ALL)
+      return true;
+    // Only plain VLn patterns prove a lane count without extra attributes.
+    StringRef pattern = stringifyPgePattern(pge.getPattern());
+    int64_t lanes;
+    return pattern.consume_front("VL") && !pattern.getAsInteger(10, lanes) &&
+           lanes == maskTy.getNumElements();
+  }
+  if (auto cst = mask.getDefiningOp<arith::ConstantOp>()) {
+    auto dense = dyn_cast<DenseElementsAttr>(cst.getValue());
+    return dense && dense.getType().getElementType().isInteger(1) &&
+           dense.isSplat() && dense.getSplatValue<bool>();
+  }
+  return false;
 }
