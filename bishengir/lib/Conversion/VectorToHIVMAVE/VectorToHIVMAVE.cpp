@@ -1187,12 +1187,21 @@ struct VecGatherOpPattern : public OpRewritePattern<vector::GatherOp> {
     auto base = op.getBase();
     auto indices = op.getIndices();
     Value indexVec = op.getIndexVec();
-    // The gather mask controls memory accesses, including lanes unused by
-    // consumers.
     Value mask = op.getMask();
     auto loc = op.getLoc();
     VectorType resultType = op.getType();
     Type resultElementType = resultType.getElementType();
+
+    if (!mask) {
+      mask = hivmave::createMaskByPGE(resultType, rewriter, loc);
+    } else if (!op->hasAttr("secondary_index") &&
+               utils::getAnnotateOpWithAttr(mask, utils::maskOpIdx)) {
+      Value inferredMask =
+          hivmave::findReuseableMaskOrCreateOne(op, resultType, rewriter);
+      // An all-true predicate must not widen the gather's explicit reads.
+      if (inferredMask != mask && !isAllTrueGatherMask(inferredMask))
+        mask = inferredMask;
+    }
 
     // handle passthrough; if it is constant zero, do nothing
     // otherwise, we need a select between gathered value and passthrough
@@ -1237,6 +1246,14 @@ struct VecGatherOpPattern : public OpRewritePattern<vector::GatherOp> {
   }
 
 private:
+  static bool isAllTrueGatherMask(Value mask) {
+    if (auto pge = mask.getDefiningOp<hivmave::VFPgeOp>())
+      return pge.getPattern() == hivmave::PgePattern::ALL;
+    if (auto constant = mask.getDefiningOp<vector::ConstantMaskOp>())
+      return constant.isAllOnesMask();
+    return matchPattern(mask, m_One());
+  }
+
   static FailureOr<ConstantMaskInfo> getPgeMaskInfo(Value mask,
                                                     int64_t numLanes) {
     auto pge = mask.getDefiningOp<hivmave::VFPgeOp>();
