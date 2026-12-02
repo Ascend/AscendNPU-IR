@@ -809,3 +809,55 @@ func.func @test_dist_all_gm(
   hivm.hir.custom {commScope = 2 : i32, hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, hivm.vf_mode = #hivm.vf_mode<SIMD>, sigOp = 1 : i32, symbol = "aclshmem_int64_p"} "dist.aclshmem_int64_p" ins(%arg0, %c1_i64, %c0_i32 : memref<64x64xi64, #hivm.address_space<gm>>, i64, i32)
   return
 }
+
+// -----
+
+// `13x1x4x1 / permutation = [2, 1, 0, 3]` flattens to a last-axis `13x4 -> 4x13`
+// transpose, so hivm-align-alloc-size already padded the alloc sizes and this
+// pass must leave it alone rather than adding stride-align marks on top.
+// CHECK-LABEL: @test_transpose_trailing_unit_dim_no_stride_align
+func.func @test_transpose_trailing_unit_dim_no_stride_align() {
+// CHECK-NOT: annotation.mark
+// CHECK: hivm.hir.vtranspose
+  %src = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+
+// -----
+
+// Same, with an explicit regbase target.
+// CHECK-LABEL: @test_transpose_trailing_unit_dim_no_stride_align_regbase
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @test_transpose_trailing_unit_dim_no_stride_align_regbase() {
+// CHECK-NOT: annotation.mark
+// CHECK: hivm.hir.vtranspose
+  %src = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+}
+
+// -----
+
+// Non-unit innermost dim: not a last-axis transpose, so stride alignment is
+// still the mechanism that makes this op legal.
+// CHECK-LABEL: @test_transpose_non_unit_last_dim_stride_align
+func.func @test_transpose_non_unit_last_dim_stride_align() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<13x1x4x2xf32
+// CHECK: annotation.mark %[[SRC]] {hivm.stride_align_dims = array<i32: 2>, hivm.stride_align_value_in_byte = array<i32: 32>}
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<4x1x13x2xf32
+// CHECK: annotation.mark %[[DST]] {hivm.stride_align_dims = array<i32: 2>, hivm.stride_align_value_in_byte = array<i32: 32>}
+  %src = memref.alloc() : memref<13x1x4x2xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x2xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x2xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x2xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
