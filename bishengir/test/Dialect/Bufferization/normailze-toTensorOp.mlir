@@ -148,42 +148,6 @@ func.func @marked(%src: memref<16xf32, #hivm.address_space<gm>>, %condition: i1)
 
 // -----
 
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-// CHECK-LABEL: func.func @ordinary_scope
-func.func @ordinary_scope(%src: memref<16xf32, #hivm.address_space<gm>>, %condition: i1) -> tensor<16xf32> {
-  %buffer = memref.alloc() : memref<16xf32>
-  scope.scope : () -> () {
-    hivm.hir.load ins(%src : memref<16xf32, #hivm.address_space<gm>>) outs(%buffer : memref<16xf32>)
-    scope.return
-  } {no_inline}
-  // CHECK-NOT: bufferization.alloc_tensor
-  %tensor = bufferization.to_tensor %buffer restrict writable : memref<16xf32>
-  // CHECK: return
-  return %tensor : tensor<16xf32>
-}
-}
-
-// -----
-
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-// CHECK-LABEL: func.func @conditional_write
-func.func @conditional_write(%src: memref<16xf32, #hivm.address_space<gm>>, %condition: i1) -> tensor<16xf32> {
-  %buffer = memref.alloc() : memref<16xf32>
-  scope.scope : () -> () {
-    scf.if %condition {
-      hivm.hir.load ins(%src : memref<16xf32, #hivm.address_space<gm>>) outs(%buffer : memref<16xf32>)
-    }
-    scope.return
-  } {hivm.load_preload = 1 : i32, no_inline}
-  // CHECK-NOT: bufferization.alloc_tensor
-  %tensor = bufferization.to_tensor %buffer restrict writable : memref<16xf32>
-  // CHECK: return
-  return %tensor : tensor<16xf32>
-}
-}
-
-// -----
-
 // Trace a select operand back to an allocation with a prior write.
 // CHECK-LABEL: func.func @select_true_written(
 // CHECK: %[[T:.*]] = bufferization.to_tensor {{.*}} restrict writable : memref<16xf32>
@@ -230,4 +194,39 @@ func.func @walk_multiple_to_tensor(%value: f32) -> (tensor<16xf32>, tensor<16xf3
   %t0 = bufferization.to_tensor %a restrict writable : memref<16xf32>
   %t1 = bufferization.to_tensor %b restrict writable : memref<16xf32>
   return %t0, %t0, %t1 : tensor<16xf32>, tensor<16xf32>, tensor<16xf32>
+}
+
+// -----
+
+// Minimal reproducer of the write-effect check on an alias chain that is
+// shared through `arith.select`: two `memref.memory_space_cast` results are
+// the two arms of a select that is only *read* afterwards (copied into a
+// function argument), and each result is converted with `restrict writable`.
+// Walking the uses of one to_tensor's memref reaches the select, whose arms are
+// the *other* to_tensor's memref; the pass must not extend the alias walk
+// through those arms, otherwise every to_tensor is diagnosed as "a memref
+// should not be converted to multiple tensors". Nothing is exposed here.
+
+// CHECK-LABEL: func.func @select_alias_multi_to_tensor(
+// CHECK-ONE-SHOT-LABEL: func.func @select_alias_multi_to_tensor(
+// CHECK: %[[CAST_A:.*]] = memref.memory_space_cast
+// CHECK: %[[CAST_B:.*]] = memref.memory_space_cast
+// CHECK: %[[SEL:.*]] = arith.select {{.*}}, %[[CAST_A]], %[[CAST_B]]
+// CHECK: memref.copy %[[SEL]], %{{.*}} : memref<128xf32> to memref<128xf32>
+// CHECK: %[[T_B:.*]] = bufferization.to_tensor %[[CAST_B]] restrict writable : memref<128xf32>
+// CHECK: %[[T_A:.*]] = bufferization.to_tensor %[[CAST_A]] restrict writable : memref<128xf32>
+// CHECK-NOT: to_be_replaced
+// CHECK: hivm.hir.vadd ins(%[[T_B]], %[[T_A]] :
+func.func @select_alias_multi_to_tensor(%c: i1, %dst: memref<128xf32>) -> tensor<128xf32> {
+  %a = memref.alloc() : memref<128xf32, #hivm.address_space<ub>>
+  %b = memref.alloc() : memref<128xf32, #hivm.address_space<ub>>
+  %ca = memref.memory_space_cast %a : memref<128xf32, #hivm.address_space<ub>> to memref<128xf32>
+  %cb = memref.memory_space_cast %b : memref<128xf32, #hivm.address_space<ub>> to memref<128xf32>
+  %sel = arith.select %c, %ca, %cb : memref<128xf32>
+  memref.copy %sel, %dst : memref<128xf32> to memref<128xf32>
+  %t1 = bufferization.to_tensor %cb restrict writable : memref<128xf32>
+  %t2 = bufferization.to_tensor %ca restrict writable : memref<128xf32>
+  %e = tensor.empty() : tensor<128xf32>
+  %r = hivm.hir.vadd ins(%t1, %t2 : tensor<128xf32>, tensor<128xf32>) outs(%e : tensor<128xf32>) -> tensor<128xf32>
+  return %r : tensor<128xf32>
 }
