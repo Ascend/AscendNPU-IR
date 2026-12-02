@@ -73,6 +73,12 @@ namespace hivm {
 std::unique_ptr<Pass>
 createOptimizeRowLoadsPass(const OptimizeRowLoadsOptions &options = {});
 
+/// Create a pass to hoist loop-invariant code. Admission is upstream
+/// `loop-invariant-code-motion`'s rule, with one restriction: an operation
+/// whose result is consumed inside the loop as an `inplace_outs` operand stays
+/// in the loop, because that consumer writes the operand's storage.
+std::unique_ptr<Pass> createLoopInvariantCodeMotionPass();
+
 /// Create a pass to infer the core type of each function.
 std::unique_ptr<Pass>
 createInferFuncCoreTypePass(const InferFuncCoreTypeOptions &options = {});
