@@ -27,7 +27,7 @@
 
 针对昇腾片上内存，输入IR中`memref.alloc`的Buffer仅包含变量名称、所需内存空间大小，不包含地址信息。因此AscendNPU IR内存管理模块（PlanMemory）需要根据Buffer的生命区间分配合适的内存地址，避免运算过程中出现内存覆写，引发计算精度问题。
 
-为了在有限的内存空间内分配完所有的Buffer，PlanMemory会基于IR语义和硬件约束进行内存复用。同时为了避免不必要的数据依赖影响性能，PlanMemory提供了三级分配内存算法，在尽量保障性能的前提下提升内存利用率。
+为了在有限的内存空间内分配完所有的Buffer，PlanMemory会基于IR语义和硬件约束进行内存复用。同时为了避免不必要的数据依赖影响性能，PlanMemory提供了多级内存分配算法，在尽量保障性能的前提下提升内存利用率。
 
 片上内存分配覆盖Cube与Vector两类计算单元对应的存储资源（包括UB、L1、L0C等）：
 
@@ -66,7 +66,7 @@
 
 内存分配包含两种模式：顺序分配和可复用分配。当所有Buffer内存占用之和能够容纳在对应的Memory Scope（内存空间，如UB、L1等）范围内时，采用简单的顺序分配即可。当总占用超出对应内存空间大小时，需通过算法分析可复用内存的Buffer，在保证无内存冲突、不影响计算精度的前提下完成内存复用。
 
-可复用分配包括Inplace复用与三级分配复用两类。
+可复用分配包括Inplace复用与多级分配复用两类。
 
 **Inplace复用**：
 
@@ -76,15 +76,24 @@
 - 满足依赖关系：例如`A = B + C`场景下，A的kill节点是C的gen节点。
 - 符合硬件层面的约束要求。
 
-**三级分配复用**：
+**多级分配复用**：
 
-三级分配策略按优先级从高到低依次尝试，高优先级分配失败时自动降级回滚并重试。
+多级分配策略按Level 3、Level 2、Level 1、Level 0的优先级依次尝试。针对当前Buffer，PlanMemory从当前指定层级开始逐级尝试；所有可用层级均无法完成分配时，才回滚受影响的历史分配，降低重试的起始层级。回滚位置追赶到原分配进度后，后续Buffer恢复从最高层级开始尝试。各层级采用不同的冲突约束，并非简单地逐级删除同一组约束。
 
-- **Level 2：同流水优先复用策略**
+实际分配时，PlanMemory首先判断所有Buffer能否在不复用内存的情况下顺序放入当前Memory Scope。空间不足时，先使用Level 3对全部Buffer执行一次固定层级分配；如果结果仍然超过硬件空间，再进入多级混合分配流程，允许不同Buffer根据分配结果逐级降级。
+
+| 分配层级 | 核心约束 | 性能与内存取舍 |
+|-----|-----|-----|
+| Level 3 | 存在DMA或Scalar流水冲突的Buffer不复用 | 优先避免已识别的硬件流水冲突 |
+| Level 2 | 同一父循环内的Buffer不复用，不同父循环的Buffer优先复用 | 保护循环内流水，尽量减少同循环DMA复用导致的PIPE阻塞 |
+| Level 1 | Single Buffer复用Multi-buffer时，同时为关联Buffer分配对应地址 | 保护Multi-buffer并行，可能增加内存占用 |
+| Level 0 | 仅根据生命周期和Inplace合法性判断复用 | 复用能力最强，可能引入流水等待 |
+
+- **Level 3：流水冲突规避策略**
 
   昇腾硬件采用多流水单元架构，PIPE并行起来是关键。不同流水间的内存复用会引入额外数据依赖，造成流水冲突，降低流水执行效率。
 
-  Level2策略优先在同类型流水内部进行内存复用，会使非DMA的相同流水优先复用（例如Vector指令的Buffer优先与其他Vector指令的Buffer复用）。
+  Level 3通过`BufferPipeConflict`检查待分配Buffer与已占用相同地址区间的Buffer是否存在流水冲突。涉及MTE2、MTE3或FIX等DMA流水的Buffer不会与冲突Buffer复用；Scalar Buffer与非Scalar Buffer也不会复用。不存在上述冲突的Buffer仍可复用，例如普通Vector指令的Buffer可优先与其他Vector指令的Buffer复用。该检查不局限于同一循环，因此也会保护不同流水化循环之间的并行关系。
 
   举例：
 
@@ -101,21 +110,71 @@
     op4(D0, D1) // DMA OP, Double Buffer
   ```
 
-  开启Double Buffer后，A/D为DMA PIPE涉及的内存，各自申请了2片内存。当共享内存资源有限时，若让C与A复用内存，会在`op1`(DMA PIPE) 和`op4` (Vector PIPE) 之间引入额外依赖，导致`MTE_PIPE`与`V_PIPE`无法并行计算，影响流水性能。
+  开启Double Buffer后，A/D为DMA PIPE涉及的内存，各自申请了2片内存。当共享内存资源有限时，若让C与A复用内存，会在`op1`（DMA PIPE）和`op3`（Vector PIPE）之间引入额外依赖，导致`MTE_PIPE`与`V_PIPE`无法并行计算，影响流水性能。
 
-  采用Level2的内存分配策略后，C与B复用内存，两者同为Vector指令，而`V_PIPE`本就只能串行执行，因此Vector指令之间复用不会对流水效率造成额外影响。
+  采用Level 3的内存分配策略后，C与B复用内存，两者同为Vector指令，而`V_PIPE`本就只能串行执行，因此Vector指令之间复用不会对流水效率造成额外影响。
 
-  Level2策略的流水效果对比：
-  ![image](../../../images/developer_guide/plan_memory_level2.png)
+  Level 3策略的流水效果对比：
+  ![Level 3流水冲突规避策略](../../../images/developer_guide/plan_memory_level3.png)
 
     - 优势：同流水内的复用不会引入PIPE间额外依赖，整体算子性能更优。
-    - 劣势：可复用的解空间小，内存复用成功的概率相对更低。
+    - 劣势：DMA或Scalar相关Buffer的复用空间受限，内存复用成功的概率相对更低。
 
-- **Level 1：Double Buffer保护策略**
+- **Level 2：不同循环优先复用策略**
 
-  DoubleBuffer通过并行化数据加载与计算，大幅提升计算性能、减少等待时间，是算子性能优化的核心手段。复杂场景下内存资源紧张时，若Single Buffer复用了Double Buffer，会导致Double Buffer无法并行，算子流水被打断，造成算子性能下降。
+  Level 3按照Buffer涉及的硬件流水判断冲突，即使两个Buffer分别位于不同循环，只要复用可能引入DMA或Scalar流水冲突，仍会放弃该地址。内存空间不足时，Level 2进一步放宽跨循环的流水约束，但保留对循环内流水的保护。
 
-  Level1策略规定：同一循环内，如果SingleBuffer复用DoubleBuffer，则SingleBuffer自动转DoubleBuffer。
+  Level 2通过`GetBufferParentLoop`获取Buffer所属的父循环：如果待分配Buffer与已占用相同地址区间的Buffer属于同一父循环，则禁止二者复用；如果二者属于不同父循环，并且生命周期不重叠，则允许复用。因此，当同循环与跨循环的复用机会同时存在时，同循环候选会被过滤，不同循环的Buffer会优先复用。这里的“不同循环”或“远距离”描述的是父循环之间的控制流关系，而不是内存地址之间的物理距离。
+
+  相同`for`循环内的DMA Buffer复用，例如MTE3复用MTE2，可能在循环迭代间引入额外依赖，仍会造成DMA PIPE流水阻塞。优先复用不同循环的Buffer，可以减少同循环内的DMA依赖，尽量降低PIPE阻塞次数。
+
+  **场景1：前后两个循环**
+
+  ```text
+  Shared A [A0, A1]
+  Shared B [B]
+  Shared C [C0, C1]
+  Shared D [D]
+  Shared E [E0, E1]
+  Loop1 i:
+    op1(A0, A1) // DMA OP, Double Buffer
+    op2(B)      // Vector OP
+    op3(C0, C1) // DMA OP, Double Buffer
+
+  Loop2 i:
+    op4(D)      // Vector OP
+    op5(E0, E1) // DMA OP, Double Buffer
+  ```
+
+  A和C属于`Loop1`，E属于`Loop2`。即使从生命周期看C可以复用A，Level 2也会过滤该同循环候选，优先让C和E分配到同一片内存，从而降低`Loop1`内部出现DMA PIPE阻塞的风险。
+
+  **场景2：嵌套循环**
+
+  ```text
+  Shared A [A0, A1]
+  Shared B [B]
+  Shared C [C0, C1]
+  Shared D [D]
+  Shared E [E0, E1]
+  Outer Loop i:
+    op1(A0, A1) // DMA OP, Double Buffer
+    op2(B)      // Vector OP
+    Inner Loop j:
+      op3(C0, C1) // DMA OP, Double Buffer
+      op4(D)      // Vector OP
+      op5(E0, E1) // DMA OP, Double Buffer
+  ```
+
+  C和E都属于内层循环，A属于外层循环。为E选择复用对象时，Level 2会拒绝同父循环的C，优先让E复用A的内存。该规则同样适用于嵌套循环：复用关系取决于Buffer的直接父循环是否相同，而不是它们在IR文本中的距离。
+
+    - 优势：优先复用不同循环的Buffer，保护同一循环内的迭代流水，并减少同循环DMA复用造成的PIPE阻塞。
+    - 劣势：同一循环内即使不存在实际流水冲突也不会复用，且跨循环复用可能放宽Level 3提供的全局流水冲突保护。
+
+- **Level 1：Multi-buffer保护策略**
+
+  Multi-buffer通过多槽位轮换并行化数据加载与计算，可以减少流水等待，是算子性能优化的核心手段。复杂场景下内存资源紧张时，如果Single Buffer只复用Multi-buffer的一个槽位，该槽位会在被重新使用前等待Single Buffer释放，导致Multi-buffer无法按预期并行，造成算子性能下降。
+
+  Level 1要求复用双方属于同一父循环。当Single Buffer复用Multi-buffer的首槽位时，PlanMemory会同时为该Single Buffer规划与其余槽位对应的关联地址；Multi-buffer复用Multi-buffer时，则要求历史分配中存在足够数量的关联槽位。Double Buffer是Multi-buffer数量为2时的特例。
 
   举例：
 
@@ -134,9 +193,9 @@
 
   开启Double Buffer后，A/D为DMA PIPE涉及的内存，各自申请了两片内存空间。当共享内存资源有限时，C的Single Buffer与A的一个Buffer复用，会导致`op1`使用A0内存时，必须等待`op3`释放C(A0) 内存，因此会导致流水打断，最终降低算子性能。
 
-  采用Level1策略后，C复用Double Buffer空间时自动开启Double Buffer，`op1`使用A0内存时，`op3`使用的是C1（即A1）内存，因此`op1`无需等待`op3`，依然可以流水并行。
+  采用Level 1策略后，C复用Double Buffer空间时会同时获得C0和C1两个关联地址。`op1`使用A0内存时，`op3`使用C1（即A1）内存，因此`op1`无需等待`op3`，依然可以流水并行。
 
-  Level1策略的流水效果对比：
+  Level 1策略的流水效果对比：
   ![image](../../../images/developer_guide/plan_memory_level1.png)
 
     - 优势：避免Double Buffer场景下流水被打断，保障流水性能。
@@ -144,9 +203,9 @@
 
 - **Level 0：全量生命周期复用策略**
 
-  Level0策略不考虑流水并行约束，只要两个Buffer的生命区间不重叠，即可直接复用内存。
+  Level 0策略不考虑流水并行约束，只要两个Buffer的生命区间不重叠，即可直接复用内存。
 
-  Level0策略的内存使用效果对比：
+  Level 0策略的内存使用效果对比：
   ![image](../../../images/developer_guide/plan_memory_level0.png)
 
     - 优势：能够尽可能地复用内存，复用成功率最高。
