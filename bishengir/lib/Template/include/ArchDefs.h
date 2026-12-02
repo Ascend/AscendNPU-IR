@@ -115,6 +115,14 @@
 #define BISHENG_TPL_HAS_FIXPIPE_EXPANDED_OVERLOAD 0
 #endif
 
+// The scalar store's atomic configuration (`set_st_atomic_cfg`) is a vector
+// core facility; it is not available when compiling for the cube core.
+#if defined(__DAV_CUBE__)
+#define BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC 0
+#else
+#define BISHENG_TPL_HAS_SCALAR_STORE_ATOMIC 1
+#endif
+
 // The AVE shift-amount operand accepts a vector type (vector_u32).
 #if BISHENG_TPL_920R1
 #define BISHENG_TPL_AVE_SHIFT_AMOUNT_IS_VECTOR 1
