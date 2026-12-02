@@ -34,7 +34,7 @@ _DEDUP_L1_SKIP_PAYLOAD = "PstihynUBKVVwUqgFVSdNi/NcoUd4gG1Rv8itBl+mDgCyHOIHe0YpW
 
 # Kernels that stay on the legacy CV pipeline. Keep this out of _PAYLOAD so
 # matching names do not run PipelineV2 preload.
-_LEGACY_CV_PIPELINE_PAYLOAD = "LcJliC7nCq1r8Fu2Lm2BNwLIcpss7gM="
+_LEGACY_CV_PIPELINE_PAYLOAD = "LcJliC7nCq1r8Fu2Lm2BNwLIcpss7gPLWfxB50E8qTEy1nmNI/kWngD1Sg=="
 
 _KEY = bytes((0x5d, 0xa3, 0x17, 0xe9, 0x42, 0x8b, 0x6f, 0xc1,
               0x34, 0x9e, 0x28, 0xd7, 0x71, 0x0b, 0xf6, 0x53))
