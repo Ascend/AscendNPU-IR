@@ -353,10 +353,13 @@ def TreeReduceRAOp : Op<Transform_Dialect, "structured.tree_reduce_ra",
     column chunks); this op is emitted after those tiles and consumes the
     tiled reduce op, replacing it with the tree inside the enclosing loops.
 
-    `vector_length` is the column chunk width in input elements (64 =
-    the f32-equivalent vector length for every float candidate, so the
-    upcast f32 compute vector stays within the AVE width limit).  The fold
-    schedule keeps the f32 association order stable across candidates.
+    `vector_length` is the upper bound of the column chunk width in input
+    elements (64 = the f32-equivalent vector length for every float candidate,
+    so the upcast f32 compute vector stays within the AVE width limit).  The
+    materializer caps it at the static column extent of the tiled slice, so a
+    narrow row (for example an inner extent of 13) folds with `vector<13xf32>`
+    instead of a wider masked vector that would read across row boundaries.
+    The fold schedule keeps the f32 association order stable across candidates.
 
     #### Return modes
 

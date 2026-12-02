@@ -187,3 +187,34 @@ module attributes {transform.with_named_sequence} {
     transform.yield
   }
 }
+
+// -----
+
+// `vector_length` is an upper bound: the emitted lane width is capped at the
+// static column extent of the tiled slice.  A 7-wide row must fold with
+// vector<7xf32>; a 64-lane vector would cover several rows and rely on the
+// mask alone.
+#id7 = affine_map<(r, c) -> (r, c)>
+#out7 = affine_map<(r, c) -> (c)>
+module attributes {transform.with_named_sequence} {
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %target = transform.structured.match ops{["linalg.generic"]} in %root : (!transform.any_op) -> !transform.any_op
+    transform.structured.tree_reduce_ra %target vector_length = 64 : !transform.any_op
+    transform.yield
+  }
+
+  // CHECK-LABEL: func.func @ra_narrow_lane
+  // CHECK-NOT: vector<64xf32>
+  // CHECK: vector<7xf32>
+  func.func @ra_narrow_lane(%input: tensor<5x7xf32>, %init: tensor<7xf32>) -> tensor<7xf32> {
+    %0 = linalg.generic {
+        indexing_maps = [#id7, #out7],
+        iterator_types = ["reduction", "parallel"]
+      } ins(%input : tensor<5x7xf32>) outs(%init : tensor<7xf32>) {
+    ^bb0(%in: f32, %acc: f32):
+      %sum = arith.addf %in, %acc : f32
+      linalg.yield %sum : f32
+    } -> tensor<7xf32>
+    return %0 : tensor<7xf32>
+  }
+}

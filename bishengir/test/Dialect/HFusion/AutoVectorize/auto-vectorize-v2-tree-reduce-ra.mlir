@@ -101,7 +101,7 @@ module {
 // OUTLINE-NOT: AutoVectorizeV2 failed
 // OUTLINE-NOT: unexpected vector operation outside vector function
 // OUTLINE: scf.for {{.*}} to %{{.*}} step %{{.*}} iter_args({{.*}}) -> (tensor<16x6xf32>) {
-// OUTLINE: vector.transfer_read {{.*}} tensor<1x128x6xf32>, vector<64xf32>
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x128x6xf32>, vector<6xf32>
 // OUTLINE: arith.addf {{.*}} vector<64xf32>
 module {
   func.func @ra_batched_small_inner_compiles(
@@ -547,13 +547,13 @@ module attributes {hfusion.regular_tree_reduction_scope} {
 // TRANSFORM: transform.hfusion.eliminate_single_iteration_scf_for
 // CHECK-LABEL: func.func @ra_unit_short_with_ar_producer(
 // CHECK: scf.for {{.*}} -> (tensor<1x6xf32>) {
-// CHECK: vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// CHECK: vector.transfer_write {{.*}} vector<6xf32>, tensor<1x6xf32>
 // OUTLINE-LABEL: func.func @ra_unit_short_with_ar_producer_outlined_vf_0(
 // OUTLINE-SAME: -> tensor<1x6xf32> attributes {hivm.vector_function
-// OUTLINE: %[[RA_MASK:[^ ]+]] = vector.constant_mask [6] : vector<64xi1>
-// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_read {{.*}} tensor<1x24x6xf32>, vector<64xf32>
-// OUTLINE: vector.transfer_write {{.*}} vector<64xf32>, tensor<16x64xf32>
-// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// The 6-wide column folds with vector<6xf32>; the mask is trivially full here.
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x24x6xf32>, vector<6xf32>
+// OUTLINE: vector.transfer_write {{.*}} vector<6xf32>, tensor<16x6xf32>
+// OUTLINE: vector.transfer_write {{.*}} vector<6xf32>, tensor<1x6xf32>
 // OUTLINE-LABEL: func.func @ra_unit_short_with_ar_producer(
 // OUTLINE: func.call @ra_unit_short_with_ar_producer_outlined_vf_0({{.*}} -> tensor<1x6xf32>
 module {
@@ -594,8 +594,7 @@ module {
 // TRANSFORM: transform.loop.fuse_sibling
 // TRANSFORM: transform.loop.merge_producer_extract_uses
 // OUTLINE-LABEL: func.func @ra_short_shared_input_outlined_vf_1(
-// OUTLINE: %[[MASK:[^ ]+]] = vector.constant_mask [32] : vector<64xi1>
-// OUTLINE: vector.mask %[[MASK]] { vector.transfer_read {{.*}} tensor<1x32x32xf32>, vector<64xf32>
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x32x32xf32>, vector<32xf32>
 module {
   func.func @ra_short_shared_input(%input: tensor<1x32x32xf32>,
                                    %bias: tensor<1x32xf32>)

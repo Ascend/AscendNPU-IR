@@ -12,12 +12,12 @@
 // TRANSFORM: transform.structured.tree_reduce_ra {{.*}} {in_place = true}
 // TRANSFORM: annotate %[[RA_LOOPS]]#0 "outlined-loop-target-{{[0-9]+}}"
 // CHECK-LABEL: func.func @ra_unit_short_inplace_producer(
-// CHECK: vector.transfer_write {{.*}} vector<64xf32>, tensor<1x24x6xf32>
-// CHECK: vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// The lane width is capped at the 6-wide column, so no mask survives here.
+// CHECK: vector.transfer_write {{.*}} vector<6xf32>, tensor<1x24x6xf32>
+// CHECK: vector.transfer_write {{.*}} vector<6xf32>, tensor<1x6xf32>
 // OUTLINE-LABEL: func.func @ra_unit_short_inplace_producer_outlined_vf_
-// OUTLINE: %[[RA_MASK:[^ ]+]] = vector.constant_mask [6] : vector<64xi1>
-// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_read {{.*}} tensor<1x24x6xf32>, vector<64xf32>
-// OUTLINE: vector.mask %[[RA_MASK]] { vector.transfer_write {{.*}} vector<64xf32>, tensor<1x6xf32>
+// OUTLINE: vector.transfer_read {{.*}} tensor<1x24x6xf32>, vector<6xf32>
+// OUTLINE: vector.transfer_write {{.*}} vector<6xf32>, tensor<1x6xf32>
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @ra_unit_short_inplace_producer(%ra_init: tensor<1x6xf32>,
       %ar_input: tensor<4x128x64xf32>, %ar_init: tensor<4x128xf32>,

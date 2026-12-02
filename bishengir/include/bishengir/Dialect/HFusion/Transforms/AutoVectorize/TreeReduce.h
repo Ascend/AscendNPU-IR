@@ -116,6 +116,9 @@ scf::ForOp emitCarryLoop(RewriterBase &rewriter, Location loc, Value lb,
 /// loops around it and the innermost parallel dim split into vector-length
 /// column chunks) into the masked vector tree over its reduction axis.  The
 /// tree is emitted in place of the reduce op, inside the enclosing loops.
+/// `vectorLength` is an upper bound: the emitted vectors are capped at the
+/// static column extent of the tiled slice, so a narrow row folds with its own
+/// width instead of a wider mask-only vector that reads across row boundaries.
 /// Fails when the payload shape does not match what the plan layer emits.
 LogicalResult emitTreeReduceRA(RewriterBase &rewriter,
                                linalg::LinalgOp reduceOp, unsigned vectorLength,

@@ -363,8 +363,18 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
   }
 
   // vectorLength arrives in input elements (the plan's column chunk width);
-  // no element-size division here.
-  const int64_t VL = vectorLength;
+  // no element-size division here.  Cap it at the static column extent of the
+  // tiled slice: a narrow row must be folded with its own width, because a
+  // wider vector would read across row boundaries and rely on the mask alone.
+  int64_t laneWidth = static_cast<int64_t>(vectorLength);
+  if (input) {
+    if (auto inputType = dyn_cast<RankedTensorType>(input.getType())) {
+      int64_t inner = inputType.getDimSize(inputType.getRank() - 1);
+      if (!ShapedType::isDynamic(inner) && inner > 0)
+        laneWidth = std::min<int64_t>(laneWidth, inner);
+    }
+  }
+  const int64_t VL = laneWidth;
   RAFoldPlan fold = computeRAFoldPlan(R);
 
   bool stagesMaterialized = false;
