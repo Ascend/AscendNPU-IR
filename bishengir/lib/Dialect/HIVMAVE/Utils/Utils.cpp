@@ -740,6 +740,28 @@ Operation *hivmave::getBroadcastOp(Value scalar, VectorType tileType,
   return broadcastmaskOp;
 }
 
+Operation *hivmave::createSignedWrapTruncToI8(
+    PatternRewriter &rewriter, Location loc, Value src, Value mask,
+    VectorType outVecType, BoolAttr sat, VCVT_PartTypeAttr part,
+    VCVT_PPTypeAttr pp, hivm::UnsignedModeAttr s2uAttr, Value lowByteSplat,
+    Value andMask) {
+  auto srcVecTy = cast<VectorType>(src.getType());
+  if (!lowByteSplat) {
+    Value scalar = rewriter.create<arith::ConstantOp>(
+        loc, rewriter.getIntegerAttr(srcVecTy.getElementType(), 0xFF));
+    lowByteSplat =
+        hivmave::getBroadcastOp(scalar, srcVecTy, rewriter, loc)->getResult(0);
+  }
+  if (!andMask)
+    andMask = hivmave::createMaskByPGE(srcVecTy, rewriter, loc);
+  Value masked =
+      rewriter
+          .create<hivmave::VFAndOp>(loc, srcVecTy, src, lowByteSplat, andMask)
+          .getResult();
+  return rewriter.create<hivmave::VFTruncIOp>(loc, outVecType, masked, mask,
+                                              sat, part, pp, s2uAttr);
+}
+
 Value hivmave::sparseByIntlv(Value src, RewriterBase &rewriter,
                              const Location &loc) {
   hivmave::VFInterleaveOp interOp = rewriter.create<hivmave::VFInterleaveOp>(

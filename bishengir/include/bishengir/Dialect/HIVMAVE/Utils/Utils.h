@@ -82,6 +82,23 @@ void tagConstantArguments(ModuleOp module);
 Operation *getBroadcastOp(Value scalar, VectorType tileType,
                           PatternRewriter &rewriter, const Location &loc);
 
+/// Hardware has no s322s8 / s162s8. Direct s322u8 / s162u8 (and their
+/// u32/u16 counterparts) saturate outside the destination range even with
+/// the sat flag cleared. For a wrapping narrow, keep the low 8 bits first
+/// so the narrow is exact for signed and unsigned destinations alike; the
+/// stored i8 bit pattern matches two's-complement wrap.
+///
+/// `lowByteSplat` and `andMask` are created when not supplied. Pass them to
+/// share one splat and one predicate across several narrowing sequences: the
+/// intrinsics these lower to are not common-subexpression eliminated.
+Operation *createSignedWrapTruncToI8(PatternRewriter &rewriter, Location loc,
+                                     Value src, Value mask,
+                                     VectorType outVecType, BoolAttr sat,
+                                     VCVT_PartTypeAttr part, VCVT_PPTypeAttr pp,
+                                     hivm::UnsignedModeAttr s2uAttr,
+                                     Value lowByteSplat = {},
+                                     Value andMask = {});
+
 /// Sparse vector by interleave
 Value sparseByIntlv(Value src, RewriterBase &rewriter, const Location &loc);
 
