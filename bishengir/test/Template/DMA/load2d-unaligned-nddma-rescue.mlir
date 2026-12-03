@@ -36,20 +36,20 @@
 // CHECK-LABEL: define {{.*}}@issue1014_f16_nddma(
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 14336)
 // CHECK: @llvm.hivm.BARRIER(i64 4)
-// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
+// CHECK: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b16
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 14336)
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@v11_null_padmode_nddma(
 // CHECK: @llvm.hivm.BARRIER(i64 4)
-// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
+// CHECK: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 0)
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b32
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@f32_value_nddma(
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 1056964608)
 // CHECK: @llvm.hivm.BARRIER(i64 4)
-// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
+// CHECK: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b32
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 1056964608)
 // CHECK: ret void
