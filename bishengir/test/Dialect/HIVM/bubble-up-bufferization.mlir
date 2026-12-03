@@ -285,13 +285,16 @@ func.func @bubble_up_multi_memspace_cast_users(
       : memref<64x32xf32, #hivm.address_space<ub>> to memref<64x32xf32>
   annotation.mark %cast {hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
       : memref<64x32xf32>
+  %src_alloc = memref.alloc() : memref<64x32xf32, #hivm.address_space<ub>>
+  %src_cast = memref.memory_space_cast %src_alloc
+      : memref<64x32xf32, #hivm.address_space<ub>> to memref<64x32xf32>
   %dst0 = memref.subview %cast[%offset, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1], offset: ?>>
   %dst1 = memref.subview %cast[0, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1]>>
-  %src0 = memref.subview %arg0[%offset, 0] [32, 32] [1, 1]
+  %src0 = memref.subview %src_cast[%offset, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1], offset: ?>>
-  %src1 = memref.subview %arg1[0, 0] [32, 32] [1, 1]
+  %src1 = memref.subview %src_cast[0, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1]>>
   hivm.hir.load ins(%src0 : memref<32x32xf32, strided<[32, 1], offset: ?>>) outs(%dst0 : memref<32x32xf32, strided<[32, 1], offset: ?>>)
   hivm.hir.load ins(%src1 : memref<32x32xf32, strided<[32, 1]>>) outs(%dst1 : memref<32x32xf32, strided<[32, 1]>>)

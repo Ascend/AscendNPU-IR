@@ -164,7 +164,9 @@ protected:
   void processYieldOp(scf::YieldOp op);
   void processForOp(scf::ForOp op);
   void processWhileOp(scf::WhileOp op);
-  void processExpandShapeOpLeftmostNonUnit(tensor::ExpandShapeOp op);
+  bool
+  processExpandShapeLeftmostNonUnit(Value input, Value output,
+                                    ArrayRef<ReassociationIndices> reassoc);
   void processCollapseShapeOpLeftmostNonUnit(tensor::CollapseShapeOp op);
   template <typename T, typename = std::enable_if_t<
                             std::is_same_v<T, tensor::ExpandShapeOp> ||

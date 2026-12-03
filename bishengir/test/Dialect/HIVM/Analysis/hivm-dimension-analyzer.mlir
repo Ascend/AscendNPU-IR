@@ -550,3 +550,16 @@ func.func @elementwise_preserves_reshaped_inner(%input: tensor<16384xf32>, %outp
   hivm.hir.store ins(%reduced : tensor<1x512xf32>) outs(%output : memref<1x512xf32>)
   return
 }
+
+// -----
+
+// Reducing the row axis leaves only the inner axis of the flat byte view.
+// CHECK: Tiling dim for hivm.hir.store {{.*}} is -1
+func.func @view_inner_axis(%storage: memref<4096xi8>, %offset: index, %output: memref<1x32xi8>) {
+  %view = memref.view %storage[%offset][] : memref<4096xi8> to memref<128x32xi8>
+  %rows = bufferization.to_tensor %view restrict : memref<128x32xi8>
+  %empty = tensor.empty() : tensor<1x32xi8>
+  %sum = hivm.hir.vreduce <sum> ins(%rows : tensor<128x32xi8>) outs(%empty : tensor<1x32xi8>) reduce_dims = [0] -> tensor<1x32xi8>
+  hivm.hir.store ins(%sum : tensor<1x32xi8>) outs(%output : memref<1x32xi8>)
+  return
+}

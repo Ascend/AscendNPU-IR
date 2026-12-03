@@ -262,6 +262,8 @@ createSlicedAllocLike(UnrealizedConversionCastOp propagateOp,
                                              newAllocOp.getResult(), tilingDim,
                                              rewriter)))
     return failure();
+  if (auto alignment = oldAllocOp.getAlignmentAttr())
+    newAllocOp.setAlignmentAttr(alignment);
   return newAllocOp;
 }
 

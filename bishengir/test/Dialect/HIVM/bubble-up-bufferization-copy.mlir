@@ -1,11 +1,10 @@
 // RUN: bishengir-opt -test-bubble-up-bufferization %s | FileCheck %s
 
-// A full tile uses local coordinates even when its original offset is dynamic.
+// A subview selecting the full tile aliases the tiled allocation directly.
 // CHECK-LABEL: func.func @rebased_view_dynamic_offset(
 // CHECK: %[[RING:.*]] = memref.alloc() : memref<32xf32>
 // CHECK: hivm.hir.copy ins(%{{.*}} : tensor<32xf32>) outs(%[[RING]] : memref<32xf32>)
-// CHECK: %[[VIEW:.*]] = memref.subview %[[RING]][0] [32] [1]
-// CHECK: annotation.mark %[[VIEW]] : memref<32xf32, strided<[1]>>
+// CHECK: annotation.mark %[[RING]] : memref<32xf32>
 // CHECK: return
 func.func @rebased_view_dynamic_offset(%input: tensor<32xf32>, %offset: index) {
   %ring = memref.alloc() : memref<64xf32>

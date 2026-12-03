@@ -47,6 +47,8 @@ inline constexpr llvm::StringLiteral kTileAndBindSubBlockRevertedAttrName =
 static constexpr int kSubBlockDim = 2;
 static constexpr int kMaxIterations = 50;
 
+bool hasSameStaticBitSize(memref::ViewOp view);
+
 // Mark this op, so it will be considered as candidate to be bubbled up.
 void markCreatedExtractSliceOp(RewriterBase &rewriter, Operation *op,
                                int64_t tilingDim);

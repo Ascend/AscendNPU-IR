@@ -32,6 +32,7 @@
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -59,6 +60,20 @@ AffineExpr getTileBoundary(AffineExpr i, int64_t size, int64_t count) {
   return i * (size / count) + (i * (size % count)).ceilDiv(count);
 }
 } // namespace
+
+bool hasSameStaticBitSize(memref::ViewOp view) {
+  auto source = view.getSource().getType();
+  auto result = view.getType();
+  if (!source.hasStaticShape() || !result.hasStaticShape())
+    return false;
+
+  auto layout = mlir::DataLayout::closest(view);
+  auto totalBits = [&layout](MemRefType type) {
+    return layout.getTypeSizeInBits(type.getElementType()) *
+           static_cast<uint64_t>(type.getNumElements());
+  };
+  return totalBits(source) == totalBits(result);
+}
 
 void markCreatedExtractSliceOp(RewriterBase &rewriter, Operation *op,
                                int64_t tilingDim) {
