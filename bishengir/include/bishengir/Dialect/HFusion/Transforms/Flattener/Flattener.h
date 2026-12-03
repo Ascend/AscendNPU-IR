@@ -50,9 +50,7 @@ private:
   bool isValueFromHead(Value val) const {
     return llvm::count(argumentList_, val) > 0;
   }
-  // Breaks collapse boundaries for i1 values whose innermost dimension size is
-  // not a multiple of 8
-  void breakSubByteI1CollapseBoundaries();
+  void breakI1CollapseBoundaries();
   /// Marks broken connections in dimensions.
   void markBroken(const DimensionIndex &args);
 
