@@ -1037,6 +1037,25 @@ def MergeSamePreloadScopes : HIVMPass<"hivm-merge-same-preload-scopes",
            "Workspace multibuffer depth; heuristics require a non-zero value">];
 }
 
+def PrefetchMmadInputs
+    : HIVMPass<"hivm-prefetch-mmad-inputs", "ModuleOp",
+               [MixKernel, PureAicKernel]> {
+  let summary = "Prefetch MMAD operand preparation outside pipeline scopes";
+  let description = [{
+    Hoist independent MMAD operand preparation after its producer and any
+    intervening fixpipe, before unrelated result processing. Applies outside
+    scope.scope operations for both legacy CVPipelining and PipelineV2. Run on
+    the unsplit MIX module before buffer-count marking; split modules are left
+    unchanged.
+  }];
+  let constructor = "mlir::hivm::createPrefetchMmadInputsPass()";
+  let dependentDialects = ["annotation::AnnotationDialect",
+                           "bufferization::BufferizationDialect",
+                           "func::FuncDialect", "hivm::HIVMDialect",
+                           "memref::MemRefDialect", "scope::ScopeDialect",
+                           "tensor::TensorDialect"];
+}
+
 def RepositionPreloadWork
     : HIVMPass<"hivm-reposition-preload-work", "ModuleOp",
                [MixKernel, PureAicKernel]> {

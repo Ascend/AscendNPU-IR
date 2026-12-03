@@ -1,24 +1,35 @@
-// RUN: sed 's/@prefetch_mmad_input(/@kernel_sdpa_bwd_q_prefetch_mmad_input(/g' %s | bishengir-opt -split-input-file -hivm-reposition-preload-work="enable-preload=true" | FileCheck %s
-// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true bypass-shape-registry=true" | FileCheck %s
-// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true set-workspace-multibuffer=2" | FileCheck %s
-// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true" | FileCheck %s --check-prefix=HOIST
+// RUN: bishengir-opt %s -split-input-file -hivm-prefetch-mmad-inputs | FileCheck %s --check-prefixes=CHECK,HOIST
+// RUN: bishengir-opt %s -split-input-file -hivm-prefetch-mmad-inputs -hivm-prefetch-mmad-inputs | FileCheck %s --check-prefixes=CHECK,HOIST
+// RUN: sed 's/{hivm.cv_pipelined_loop}/{hivm.cv_pipelined_loop, "hivm.legacy-cv-pipeline"}/' %s | bishengir-opt -split-input-file -hivm-prefetch-mmad-inputs | FileCheck %s --check-prefixes=CHECK,HOIST
 
-// CHECK-LABEL: func.func @{{.*}}prefetch_mmad_input(
-// CHECK: hivm.hir.vtranspose
-// CHECK-SAME: permutation = [1, 0, 2]
-// CHECK: hivm.hir.copy
-// CHECK-SAME: "hivm.inserted-copy"
-// CHECK: hivm.hir.vtranspose
-// CHECK-SAME: permutation = [1, 0, 2]
-// CHECK: hivm.hir.copy
-// CHECK-SAME: "hivm.inserted-copy"
+// The unrelated v2 loop must not suppress prefetch outside pipeline scopes.
+// Both preparation chains for the second MMAD move ahead of the first MMAD's
+// vector postprocessing, but remain after its fixpipe.
+// CHECK-LABEL: func.func @prefetch_mmad_input(
 // CHECK-COUNT-2: hivm.hir.copy {{.*}}"hivm.inserted-copy"
+// CHECK: hivm.hir.mmadL1
+// CHECK: hivm.hir.fixpipe
+// CHECK: hivm.hir.vtranspose
+// CHECK-SAME: permutation = [1, 0, 2]
+// CHECK: hivm.hir.copy
+// CHECK-SAME: "hivm.inserted-copy"
+// CHECK: hivm.hir.vtranspose
+// CHECK-SAME: permutation = [1, 0, 2]
+// CHECK: hivm.hir.copy
+// CHECK-SAME: "hivm.inserted-copy"
 // CHECK: hivm.hir.vadd
+// CHECK-NOT: {{(memref|hivm[.]hir)[.]copy}}
+// CHECK: hivm.hir.mmadL1
 // CHECK-NOT: {{(memref|hivm[.]hir)[.]copy}}
 // CHECK: return
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, ssbuffer.inter_core_buf_count = 2 : i32, ssbuffer.intra_buf_count = 3 : i32, ssbuffer.load_store_buf_count = 1 : i32} {
   func.func @prefetch_mmad_input(%arg0: memref<512x512xf32>, %arg1: memref<512x512xf32>, %arg2: memref<512x512xf32>, %arg3: memref<512x512xf32>, %arg4: tensor<32x128xf32>) -> tensor<32x128xf32> {
     %true = arith.constant true
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %c1 step %c1 {
+      scf.yield
+    } {hivm.cv_pipelined_loop}
     %c32 = arith.constant 32 : index
     %c128 = arith.constant 128 : index
     %0 = tensor.empty() : tensor<4x32x8xf32>

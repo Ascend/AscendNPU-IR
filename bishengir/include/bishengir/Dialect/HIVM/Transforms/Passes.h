@@ -250,6 +250,9 @@ std::unique_ptr<Pass> createMergeSamePreloadScopesPass(
 std::unique_ptr<Pass> createSinkExclusivePreloadWorkPass(
     const SinkExclusivePreloadWorkOptions &options = {});
 
+// Prefetch MMAD operand preparation outside pipeline scopes before SplitMix.
+std::unique_ptr<Pass> createPrefetchMmadInputsPass();
+
 // After CVPipelining and before MarkMultiBuffer: reposition ops between
 // preload scopes and inside a scope. Does not sink mb=1 allocs. Registered
 // kernels only unless bypassed.
