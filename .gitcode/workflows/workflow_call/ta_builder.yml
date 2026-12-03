@@ -20,8 +20,7 @@ name: TA Builder
 #   bisheng_ir_install_path  bisheng-ir 安装根目录
 #   python_version           构建用 python 版本，如 cp312（对应 /opt/python/cp312-cp312）
 #   cache_version            构建缓存 key 版本前缀
-#   runner_os                runner 标签 os 的值，如 ubuntu
-#   runner_arch              runner 标签 arch 的值，如 x86
+#   runner_arch              runner 标签 cpu_arch 的值，如 x86_64 / aarch64
 #   image                    构建容器镜像
 #   HUAWEICLOUD_OBS_PREFIX   OBS 对象前缀根目录，如 triton-ascend
 #   upload_obs               是否上传制品到 OBS（obs-upload），取值 true / false
@@ -89,16 +88,11 @@ on:
         required: false
         type: string
         default: 'v1'
-      runner_os:
-        description: 'runner 标签 os 的值，如 ubuntu'
-        required: false
-        type: string
-        default: 'ubuntu'
       runner_arch:
-        description: 'runner 标签 arch 的值，如 x86'
+        description: 'runner 标签 cpu_arch 的值，如 x86_64 或 aarch64'
         required: false
         type: string
-        default: 'x86'
+        default: 'x86_64'
       image:
         description: '构建容器镜像'
         required: true
@@ -129,8 +123,8 @@ jobs:
       wheel_artifact: ${{ steps.archive.outputs.wheel_artifact }}
     runs-on:
       - self-hosted
-      - os=${{ inputs.runner_os }}
-      - arch=${{ inputs.runner_arch }}
+      - role=build
+      - cpu_arch=${{ inputs.runner_arch }}
     container:
       image: ${{ inputs.image }}
       options: --user root
@@ -165,7 +159,6 @@ jobs:
           echo "pkg_artifact_name=[${{ inputs.pkg_artifact_name }}]"
           echo "npuir_branch=[${{ inputs.npuir_branch }}]"
           echo "python_version=[${{ inputs.python_version }}]"
-          echo "runner_os=[${{ inputs.runner_os }}]"
           echo "runner_arch=[${{ inputs.runner_arch }}]"
           echo "image=[${{ inputs.image }}]"
           echo "upload_obs=[${{ inputs.upload_obs }}]"
