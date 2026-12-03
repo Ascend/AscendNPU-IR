@@ -836,15 +836,12 @@ void getEffectsForCustomOps(
   // rather than only read. Attach the effects to the operand so consumers such
   // as canonicalization and dead-store elimination see the write.
   for (OpOperand &operand : op->getOpOperands()) {
-    if (!isa<MemRefType>(operand.get().getType()))
-      continue;
-    if (!isInplaceInputOperand(op, operand))
-      continue;
-
-    effects.emplace_back(MemoryEffects::Read::get(), &operand,
-                         SideEffects::DefaultResource::get());
-    effects.emplace_back(MemoryEffects::Write::get(), &operand,
-                         SideEffects::DefaultResource::get());
+    if (isInplaceInputOperand(op, operand)) {
+      effects.emplace_back(MemoryEffects::Read::get(), &operand,
+                           SideEffects::DefaultResource::get());
+      effects.emplace_back(MemoryEffects::Write::get(), &operand,
+                           SideEffects::DefaultResource::get());
+    }
   }
 }
 
@@ -915,6 +912,14 @@ CustomOp::getInplaceInputIndexForOutput(int64_t outputIndex) {
 std::optional<int32_t>
 CustomMacroOp::getInplaceInputIndexForOutput(int64_t outputIndex) {
   return ::getInplaceInputIndexForOutput(*this, outputIndex);
+}
+
+bool CustomOp::isInplaceInputOperand(OpOperand &operand) {
+  return ::isInplaceInputOperand(*this, operand);
+}
+
+bool CustomMacroOp::isInplaceInputOperand(OpOperand &operand) {
+  return ::isInplaceInputOperand(*this, operand);
 }
 
 void CustomOp::getEffects(

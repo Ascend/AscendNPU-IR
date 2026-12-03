@@ -284,3 +284,35 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return
   }
 }
+
+// -----
+
+// CHECK-LABEL: func.func @i1_arithmetic(
+// CHECK: %[[SUM:.*]] = arith.xori %arg0, %arg1 : tensor<32xi1>
+// CHECK: %[[MIN:.*]] = arith.andi %arg0, %arg1 : tensor<32xi1>
+// CHECK: %[[MAX:.*]] = arith.ori %arg0, %arg1 : tensor<32xi1>
+// CHECK: return %[[SUM]], %[[MIN]], %[[MAX]] : tensor<32xi1>, tensor<32xi1>, tensor<32xi1>
+func.func @i1_arithmetic(%lhs: tensor<32xi1>, %rhs: tensor<32xi1>) -> (tensor<32xi1>, tensor<32xi1>, tensor<32xi1>) {
+  %sum = arith.addi %lhs, %rhs : tensor<32xi1>
+  %min = arith.minui %lhs, %rhs : tensor<32xi1>
+  %max = arith.maxui %lhs, %rhs : tensor<32xi1>
+  return %sum, %min, %max : tensor<32xi1>, tensor<32xi1>, tensor<32xi1>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @divrem_i1(
+// CHECK: %[[ZERO:.*]] = arith.constant false
+// CHECK: %[[REM:.*]] = linalg.fill ins(%[[ZERO]] : i1) {{.*}} -> tensor<32xi1>
+// CHECK: %[[DENOM:.*]] = arith.extui %arg1 : tensor<32xi1> to tensor<32xi8>
+// CHECK: %[[WIDE_Q:.*]] = arith.divui %arg2, %[[DENOM]] : tensor<32xi8>
+// CHECK: %[[WIDE_R:.*]] = arith.remui %arg2, %[[DENOM]] : tensor<32xi8>
+// CHECK: return %arg0, %[[REM]], %[[WIDE_Q]], %[[WIDE_R]]
+func.func @divrem_i1(%lhs: tensor<32xi1>, %rhs: tensor<32xi1>, %wide: tensor<32xi8>) -> (tensor<32xi1>, tensor<32xi1>, tensor<32xi8>, tensor<32xi8>) {
+  %quotient = arith.divui %lhs, %rhs : tensor<32xi1>
+  %remainder = arith.remui %lhs, %rhs : tensor<32xi1>
+  %denom = arith.extui %rhs : tensor<32xi1> to tensor<32xi8>
+  %wide_q = arith.divui %wide, %denom : tensor<32xi8>
+  %wide_r = arith.remui %wide, %denom : tensor<32xi8>
+  return %quotient, %remainder, %wide_q, %wide_r : tensor<32xi1>, tensor<32xi1>, tensor<32xi8>, tensor<32xi8>
+}

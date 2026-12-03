@@ -18,13 +18,12 @@ on:
     comments:
       - '/openlibing-verify'
 
-permissions:
-  repository: read
-  pr: write # 回写 PR 标签的必要权限
-  id-token: write # OIDC 免密换证的必要权限
-
 jobs:
   sync:
+    permissions:
+      repository: read
+      pr: write # 回写 PR 标签的必要权限
+      id-token: write # OIDC 免密换证的必要权限
     name: 同步结果
     runs-on: ["ubuntu-latest", "x64", "small"]
     steps:

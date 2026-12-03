@@ -2523,9 +2523,34 @@ private:
     };
     Type v64i32Ty =
         hivm_regbaseintrins::createVLVectorType(rewriter.getI32Type());
+    Type v128i16Ty =
+        hivm_regbaseintrins::createVLVectorType(rewriter.getI16Type());
+    auto createAllTrueMask = [&](auto opTag) -> Value {
+      using OpTy = typename decltype(opTag)::type;
+      return rewriter.create<OpTy>(loc, mask.getType(), cstValue(0),
+                                   cstValue(0));
+    };
+    // V121 has no 8-bit vcgaddv2. Extend both parts to 16 bits first; the
+    // conversion zeros masked-off lanes, so they can be combined under an
+    // all-true B16 predicate and reduced through the native 16-bit path.
     if (elementType.isUnsignedInteger(8)) {
+      Value even = rewriter
+                       .create<VcvtiiU82U16InstrOp>(
+                           loc, v128i16Ty, src, mask,
+                           cstValue(hivmave::VCVT_PartType::PART_EVEN))
+                       ->getResult(0);
+      Value odd = rewriter
+                      .create<VcvtiiU82U16InstrOp>(
+                          loc, v128i16Ty, src, mask,
+                          cstValue(hivmave::VCVT_PartType::PART_ODD))
+                      ->getResult(0);
+      Value b16Mask = createAllTrueMask(OpTag<PgeB16>{});
+      Value widened =
+          rewriter.create<VaddUXInstrOp>(loc, v128i16Ty, even, odd, b16Mask)
+              ->getResult(0);
       Value group =
-          rewriter.create<VcgaddV2V256U8XInstrOp>(loc, v64i32Ty, src, mask)
+          rewriter
+              .create<VcgaddV2V128U16XInstrOp>(loc, v64i32Ty, widened, b16Mask)
               ->getResult(0);
       Value folded =
           rewriter.create<VcaddV2V64U32XInstrOp>(loc, v64i32Ty, group)
@@ -2538,8 +2563,23 @@ private:
           ->getResult(0);
     }
     if (elementType.isSignedInteger(8) || elementType.isSignlessInteger(8)) {
+      Value even = rewriter
+                       .create<VcvtiiS82S16InstrOp>(
+                           loc, v128i16Ty, src, mask,
+                           cstValue(hivmave::VCVT_PartType::PART_EVEN))
+                       ->getResult(0);
+      Value odd = rewriter
+                      .create<VcvtiiS82S16InstrOp>(
+                          loc, v128i16Ty, src, mask,
+                          cstValue(hivmave::VCVT_PartType::PART_ODD))
+                      ->getResult(0);
+      Value b16Mask = createAllTrueMask(OpTag<PgeB16>{});
+      Value widened =
+          rewriter.create<VaddSXInstrOp>(loc, v128i16Ty, even, odd, b16Mask)
+              ->getResult(0);
       Value group =
-          rewriter.create<VcgaddV2V256S8XInstrOp>(loc, v64i32Ty, src, mask)
+          rewriter
+              .create<VcgaddV2V128S16XInstrOp>(loc, v64i32Ty, widened, b16Mask)
               ->getResult(0);
       Value folded =
           rewriter.create<VcaddV2V64S32XInstrOp>(loc, v64i32Ty, group)

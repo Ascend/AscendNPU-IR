@@ -33,6 +33,11 @@ on:
         required: false
         type: string
         default: ''
+      commit:
+        description: 'AscendNPU-IR 检出的完整 commit SHA，非空时优先于 branch，用于与上游解析的提交严格绑定'
+        required: false
+        type: string
+        default: ''
       runner_os:
         description: 'runner 标签 os 的值，如 ubuntu 或 euler'
         required: false
@@ -142,17 +147,35 @@ jobs:
           echo "build_time: ${BUILD_TIME}"
 
       - name: Checkout code
-        if: ${{ inputs.branch == '' }}
+        if: ${{ inputs.commit == '' && inputs.branch == '' }}
         uses: checkout
 
       - name: Checkout code (target branch)
-        if: ${{ inputs.branch != '' }}
+        if: ${{ inputs.commit == '' && inputs.branch != '' }}
         uses: checkout
         with:
           ref: ${{ inputs.branch }}
 
+      - name: Checkout code (specific commit)
+        if: ${{ inputs.commit != '' }}
+        uses: checkout
+        with:
+          ref: ${{ inputs.commit }}
+
       - name: Configure git safe directory
         run: git config --global --add safe.directory '*'
+
+      - name: Verify checkout commit
+        if: ${{ inputs.commit != '' }}
+        run: |
+          set -euxo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          EXPECTED="${{ inputs.commit }}"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "ERROR: 期望检出 ${EXPECTED}，实际 ${ACTUAL}" >&2
+            exit 1
+          fi
+          echo "checkout commit: ${ACTUAL}"
 
       - name: Download and install CANN toolkit
         run: |
@@ -223,9 +246,18 @@ jobs:
           bash cicd/CI/make-run.sh -a "$ARCH" -v "$PACKAGE_VERSION"
           
           EVENT_NAME="${{ atomgit.event_name }}"
-          # Note(PR 评论) 事件使用 PR 源分支最新提交，push / schedule 使用触发提交
-          COMMIT_ID="${{ atomgit.event_name == 'Note' && atomgit.event.pull_request.head.sha || atomgit.sha }}"
-          SHA="$(printf '%s' "$COMMIT_ID" | cut -c1-13)"
+          # 提交标识优先级：
+          # 1) 传了 commit 入参（如定时构建 stable）：取实际检出的提交，与构建源码一致
+          # 2) Note(PR 评论) 事件：取 PR 源分支最新提交
+          # 3) 其余（push / schedule 等）：取触发提交
+          if [ -n "${{ inputs.commit }}" ]; then
+            COMMIT_ID="$(git rev-parse HEAD)"
+          elif [ "$EVENT_NAME" = "Note" ]; then
+            COMMIT_ID="${{ atomgit.event.pull_request.head.sha }}"
+          else
+            COMMIT_ID="${{ atomgit.sha }}"
+          fi
+          SHA="$(printf '%s' "$COMMIT_ID" | cut -c1-8)"
           # 归档目录使用的分支名：优先用入参 branch，否则取触发 ref 的短名
           BRANCH_NAME="${{ inputs.branch || atomgit.ref_name }}"
           OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
