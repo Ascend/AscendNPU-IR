@@ -57,6 +57,10 @@ struct MarkRealCoreTypePass
 // Ops that execute on a core get a real core-type stamp. Ops that do not
 // identify a core keep their inferred type.
 static bool isOpTypeToBeMarked(Operation *op) {
+  // Annotations model memory effects for analysis without executing on a core.
+  if (isa<annotation::MarkOp>(op))
+    return false;
+
   // Excluded even when they touch memory. Their inferred type stays.
   if (isa<hivm::CustomOp, hivm::CustomMacroOp>(op))
     return false;
@@ -80,9 +84,21 @@ static bool isOpTypeToBeMarked(Operation *op) {
   return false;
 }
 
+static bool canClearCoreTypeAttr(Operation *op) {
+  // A tensor broadcast can be assigned to CUBE before its destination has an
+  // address space. Clearing that placement makes kernel splitting infer VECTOR.
+  if (isa<hivm::VBrcOp>(op))
+    return false;
+
+  if (!isOpTypeToBeMarked(op))
+    return false;
+
+  return true;
+}
+
 static void removeMarkedCoreTypeAttrs(ModuleOp module) {
   module.walk([](Operation *op) {
-    if (isOpTypeToBeMarked(op) && op->hasAttr(hivm::TCoreTypeAttr::name))
+    if (canClearCoreTypeAttr(op) && op->hasAttr(hivm::TCoreTypeAttr::name))
       op->removeAttr(hivm::TCoreTypeAttr::name);
   });
 }

@@ -32,20 +32,31 @@ func.func @vector_branch(%cond: i1, %buf: memref<16xf32>, %out: memref<16xf32>)
 }
 
 // Destination-style ops are marked and lifetime-only ops remain neutral.
-// Cleanup preserves the placement supplied by custom ops.
+// Cleanup preserves the core types on broadcasts and custom ops.
 // MARK-LABEL: func.func @mark_ops(
 // CLEAN-LABEL: func.func @mark_ops(
 func.func @mark_ops(%value: f32, %src: memref<16xf32>, %out: memref<16xf32>)
     attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
   // MARK: memref.alloc() : memref<16xf32>
   %tmp = memref.alloc() : memref<16xf32>
+  // Metadata with default or explicit effects stays unmarked. Cleanup
+  // preserves a pre-existing core attribute.
+  // MARK-NEXT: annotation.mark %{{[^ ]+}} {test_default_effect} : f32
+  // CLEAN: annotation.mark %{{[^ ]+}} {test_default_effect} : f32
+  annotation.mark %value {test_default_effect} : f32
+  // MARK-NEXT: annotation.mark %{{[^ ]+}} {effects = ["write", "read"], test_explicit_effect} : memref<16xf32>
+  // CLEAN-NEXT: annotation.mark %{{[^ ]+}} {effects = ["write", "read"], test_explicit_effect} : memref<16xf32>
+  annotation.mark %src {effects = ["write", "read"], test_explicit_effect} : memref<16xf32>
+  // MARK-NEXT: annotation.mark %{{[^ ]+}} {hivm.tcore_type = #hivm.tcore_type<VECTOR>, test_existing_core} : memref<16xf32>
+  // CLEAN-NEXT: annotation.mark %{{[^ ]+}} {hivm.tcore_type = #hivm.tcore_type<VECTOR>, test_existing_core} : memref<16xf32>
+  annotation.mark %out {hivm.tcore_type = #hivm.tcore_type<VECTOR>, test_existing_core} : memref<16xf32>
   %empty = tensor.empty() : tensor<16xf32>
   // MARK: linalg.fill {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
   // CLEAN: linalg.fill ins(
   %filled = linalg.fill ins(%value : f32) outs(%empty : tensor<16xf32>) -> tensor<16xf32>
   hivm.hir.store ins(%filled : tensor<16xf32>) outs(%tmp : memref<16xf32>)
   // MARK: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-  // CLEAN: hivm.hir.vbrc ins(
+  // CLEAN: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
   hivm.hir.vbrc ins(%value : f32) outs(%out : memref<16xf32>)
   // MARK: hivm.hir.custom {{.*}}hivm.tcore_type = #hivm.tcore_type<CUBE_OR_VECTOR>
   // CLEAN: hivm.hir.custom {{.*}}hivm.tcore_type = #hivm.tcore_type<CUBE_OR_VECTOR>
@@ -60,5 +71,17 @@ func.func @mark_ops(%value: f32, %src: memref<16xf32>, %out: memref<16xf32>)
       "user.macro" ins(%tmp : memref<16xf32>) outs(%out : memref<16xf32>)
   // MARK: memref.dealloc %{{[^ ]+}} : memref<16xf32>
   memref.dealloc %tmp : memref<16xf32>
+  return
+}
+
+// An existing cube placement survives both invocations of the pass.
+// MARK-LABEL: func.func @explicit_cube_broadcast(
+// CLEAN-LABEL: func.func @explicit_cube_broadcast(
+func.func @explicit_cube_broadcast(%value: f32, %out: memref<16xf32>)
+    attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  // MARK-NEXT: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(
+  // CLEAN-NEXT: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(
+  hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>}
+      ins(%value : f32) outs(%out : memref<16xf32>)
   return
 }

@@ -1,7 +1,8 @@
 // RUN: bishengir-opt --allow-unregistered-dialect --hivm-insert-anchors-and-backup %s | FileCheck %s
 // RUN: bishengir-opt --allow-unregistered-dialect --hivm-insert-anchors-and-backup="insert-anchor-ops-before-mem-effect-ops" %s | FileCheck %s --check-prefix=EFFECT
 
-// Neutral ops leave the loop cube-only, with anchors only at its boundaries.
+// Neutral ops leave the loop cube-only. The exit anchor precedes even neutral
+// operations between the loop and the next vector access.
 // CHECK-LABEL: func.func @pure_loop(
 func.func @pure_loop(%lb: index, %ub: index, %step: index, %input: tensor<16xf32>, %out: memref<16xi32>)
     attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
@@ -19,6 +20,30 @@ func.func @pure_loop(%lb: index, %ub: index, %step: index, %input: tensor<16xf32
   // CHECK: } {hivm.keep_control_flow}
   }
   // CHECK-NEXT: hivm.hir.anchor
+  // CHECK-NEXT: memref.alloc
+  %buffer = memref.alloc() : memref<i32>
+  // CHECK-NEXT: memref.load
+  %vector = memref.load %buffer[] {hivm.tcore_type = #hivm.tcore_type<VECTOR>} : memref<i32>
+  // CHECK-NEXT: hivm.hir.anchor
+  // CHECK-NEXT: return
+  return
+}
+
+// A pure scope also needs an exit anchor before subsequent outer operations.
+// CHECK-LABEL: func.func @pure_scope(
+func.func @pure_scope(%buf: memref<i32>, %marker: i1)
+    attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  // CHECK: scope.scope
+  scope.scope : () -> () {
+    // CHECK-NEXT: memref.load
+    %cube = memref.load %buf[] {hivm.tcore_type = #hivm.tcore_type<CUBE>} : memref<i32>
+    // CHECK-NEXT: scope.return
+    scope.return
+  // CHECK-NEXT: {{^ *[}]}}
+  }
+  // CHECK-NEXT: hivm.hir.anchor
+  // CHECK-NEXT: annotation.mark
+  annotation.mark %marker {test_marker} : i1
   // CHECK-NEXT: return
   return
 }
