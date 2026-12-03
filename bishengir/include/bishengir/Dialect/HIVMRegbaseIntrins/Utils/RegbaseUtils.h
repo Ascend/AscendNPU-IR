@@ -48,9 +48,6 @@ Operation *buildVstasOp(Value srcRegister, Value basePtr,
 Operation *buildVstusPostOp(Value srcRegister, Value basePtr, Value eleSize,
                             Value tmp, PatternRewriter &rewriter);
 
-Operation *buildPsetOp(Value pattern, unsigned elementBitWidth,
-                       PatternRewriter &rewriter);
-
 Operation *buildPpackOp(Location loc, Value part, Value src,
                         PatternRewriter &rewriter);
 

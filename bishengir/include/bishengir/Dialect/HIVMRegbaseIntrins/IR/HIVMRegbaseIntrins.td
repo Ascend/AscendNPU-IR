@@ -1674,7 +1674,7 @@ def PgeB8 : PGEOp<"hivm.pge.b8"> {
 
     ```mlir
     // Get the predicate (MASK)
-    %0 = "hivm.intr.hivm.pge.b8"(%scalar, ALL) : (i32, i32) -> (vector<256 x i1>)
+    %0 = "hivm_regbaseintrins.intr.hivm.pge.b8"(ALL, %scalar) : (i32, i32) -> (vector<256 x i1>)
     ```
   }];
 }
@@ -1708,7 +1708,7 @@ def PsetB8 : PSETOp<"hivm.pset.b8"> {
 
     ```mlir
     // Get the predicate (MASK)
-    %0 = "hivm.intr.hivm.pset.b8"(ALL) : (i32) -> (vector<256 x i1>)
+    %0 = "hivm_regbaseintrins.intr.hivm.pset.b8"(ALL) : (i32) -> (vector<256 x i1>)
     ```
   }];
 }
