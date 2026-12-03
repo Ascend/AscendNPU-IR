@@ -223,6 +223,10 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   addFuncPass(pm, createLiftLowestStridePass());
   addFuncPass(pm, createAllocExtraBufferPass());
   pm.addPass(createInferHIVMMemScopePass());
+  // Must run before sync passes (and before PlanMemory): rewrites 1-element
+  // vector/DMA ops to scalar memref load/store (PIPE_S), which changes their
+  // pipe type.
+  addFuncPass(pm, createHIVMOptSinglePointPass());
   canonicalizationHIVMPipeline(pm);
 
   // GLOBAL workspace plan on the unsplit MIX.
