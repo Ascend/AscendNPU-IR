@@ -24,7 +24,6 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/Scope/Transforms/Passes.h"
-#include "bishengir/Dialect/SCF/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
@@ -90,13 +89,6 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   // snapshot does not alias its source, so that analysis ties a yield to the
   // copy. tensor-copy-insertion still runs twice: decompose turns the first
   // copies into aliasing ops, and the second run copies a swapped iter arg.
-  // Remove loop-carried values whose results are dead before snapshot copies
-  // are inserted. After the MIX split one core can leave a carried tensor
-  // unused while the loop body still reads it, which makes bufferization copy
-  // uninitialized data and, on AIC, emits an L1-to-L1 copy with no pipe.
-  pm.nest<func::FuncOp>().addPass(
-      scf::createCanonicalizeIterArgPass(
-          /*onlyRemoveDeadIterArgBackward=*/true));
   pm.addPass(
       bishengir::bufferization::createInsertLoopInitCopiesPass(oneShotOptions));
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
