@@ -52,6 +52,9 @@ struct VerifyCapabilityPass
 
   bool isStrict() const { return strict; }
 
+  template <typename Catalogue>
+  void checkCatalogue(Operation *root, hivm::ModuleTargetAnalysis &targets);
+
   void runOnOperation() override;
 };
 
@@ -166,42 +169,49 @@ std::string formatCheck(hacc::TargetDevice device,
 }
 
 template <typename Catalogue>
-void checkCatalogue(Operation *root, hivm::ModuleTargetAnalysis &targets,
-                    VerifyCapabilityPass &pass) {
+void VerifyCapabilityPass::checkCatalogue(Operation *root,
+                                          hivm::ModuleTargetAnalysis &targets) {
   Catalogue::visit(
       root, [&](Operation *op, bool bindingFailed, bool missingAddressSpace,
                 std::optional<typename Catalogue::RequestStorage> request) {
         std::optional<hivm::CachedModuleTarget> target = targets.lookup(op);
         if (!target) {
-          pass.emit(op, "no #hacc.target on this operation or an enclosing "
-                        "module; this check does not assume Ascend910B");
+          emit(op, "no #hacc.target on this operation or an enclosing "
+                   "module; this check does not assume Ascend910B");
           return;
         }
         if (bindingFailed) {
-          pass.emit(op,
-                    "the execution request could not be built; this is not a "
-                    "hardware result");
+          emit(op, "the execution request could not be built; this is not a "
+                   "hardware result");
           return;
         }
         if (missingAddressSpace || !request) {
-          pass.emit(op, "result is unknown; src or dst memory scope is not on "
-                        "this operation and was not set for this query");
+          emit(op, "result is unknown; src or dst memory scope is not on "
+                   "this operation and was not set for this query");
           return;
         }
         typename Catalogue::Support result =
             Catalogue::query(target->architecture, request->getRequest());
-        if (!(pass.isStrict() && result == Catalogue::Support::Native)) {
+        if (!(isStrict() && result == Catalogue::Support::Native)) {
           std::string message =
               formatCheck<Catalogue>(target->device, target->architecture,
                                      request->getRequest(), result);
-          if (!pass.isStrict())
+          if (!isStrict())
             message +=
                 "; report mode does not prove that the operation is legal";
-          pass.emit(op, message);
+          emit(op, message);
         }
         if (auto checker = dyn_cast<hivm::VerifyCapabilityOpInterface>(op)) {
-          if (!checker.verifyCapability())
-            pass.emit(op, "verifyCapability returned false");
+          // The op writes its diagnostic through this emitter. Strict mode
+          // is an error and fails the pass. Report mode is a remark.
+          if (failed(checker.verifyCapability([&]() -> InFlightDiagnostic {
+                if (isStrict())
+                  return op->emitOpError();
+                return op->emitRemark();
+              }))) {
+            if (isStrict())
+              signalPassFailure();
+          }
         }
       });
 }
@@ -213,13 +223,10 @@ void VerifyCapabilityPass::runOnOperation() {
   // Each catalogue is one generated library. Every binding with Verify=1 in
   // that library is walked here. A new op does not need a hand-written
   // checker. A new catalogue namespace adds one line.
-  checkCatalogue<bishengir::npu::CapabilityCatalogue>(root, targets, *this);
-  checkCatalogue<bishengir::npu::mmad::CapabilityCatalogue>(root, targets,
-                                                            *this);
-  checkCatalogue<bishengir::npu::cubeload::CapabilityCatalogue>(root, targets,
-                                                                *this);
-  checkCatalogue<bishengir::npu::sync::CapabilityCatalogue>(root, targets,
-                                                            *this);
+  checkCatalogue<bishengir::npu::CapabilityCatalogue>(root, targets);
+  checkCatalogue<bishengir::npu::mmad::CapabilityCatalogue>(root, targets);
+  checkCatalogue<bishengir::npu::cubeload::CapabilityCatalogue>(root, targets);
+  checkCatalogue<bishengir::npu::sync::CapabilityCatalogue>(root, targets);
   markAnalysesPreserved<hivm::ModuleTargetAnalysis>();
 }
 
