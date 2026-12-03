@@ -20,6 +20,13 @@
 // with pad 0.5 must reach the NDDMA with SET.PAD.VAL.NDDMA(0), never with the
 // forwarded pattern (half 0.5 = 14336, float 0.5 = 1056964608).
 //
+// The barrier is the race fix: copy_gm_to_ubuf_align_v2 writes whole 32B
+// blocks, so a neighbouring row whose byte length is not a multiple of 32B
+// ends with a full trailing block that lands on this window. Both engines
+// report PIPE_MTE2 (pipe 4), so the compiler assumes they are ordered and
+// inserts no sync; the rescue must drain MTE2 itself before the descriptor
+// writes, hence BARRIER(4) ahead of the NDDMA.
+//
 // Note on the negative probes: the UB alignment test itself is dynamic, so for
 // an *admitted* shape both the descriptor and the aligned ALIGN.V2 burst are
 // emitted, whichever one a given pointer takes at run time. The discriminating
@@ -28,33 +35,43 @@
 
 // CHECK-LABEL: define {{.*}}@issue1014_f16_nddma(
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 14336)
+// CHECK: @llvm.hivm.BARRIER(i64 4)
+// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b16
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 14336)
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@v11_null_padmode_nddma(
+// CHECK: @llvm.hivm.BARRIER(i64 4)
+// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 0)
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b32
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@f32_value_nddma(
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 1056964608)
+// CHECK: @llvm.hivm.BARRIER(i64 4)
+// CHECK-NEXT: @llvm.hivm.SET.PAD.CNT.NDDMA
 // CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB{{.*}}b32
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 1056964608)
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@strided_inner_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
 // CHECK: load i16
 // CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@b64_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@wide_dst_stride_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
 // CHECK: load i16
 // CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@overlapping_dst_rows_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
 // CHECK: load i16
 // CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
@@ -155,9 +172,9 @@ extern "C" __aiv__ void overlapping_dst_rows_scalar(__gm__ half *s,
 }
 
 // Aligned destination (272 elements = 544B) with PadMode::Value and no left
-// padding: unchanged, still the ALIGN.V2 MOV path. The rescue descriptor is
-// also emitted for this shape - the alignment test is dynamic - but an
-// aligned pointer never takes it.
+// padding: unchanged, still the ALIGN.V2 MOV path. The rescue descriptor (and
+// its MTE2 drain) is also emitted for this shape - the alignment test is
+// dynamic - but an aligned pointer never takes it.
 extern "C" __aiv__ void aligned_value_mov_unchanged(__gm__ half *s,
                                                     __ubuf__ half *d) {
   memref_t<__gm__ half, 2> a{s, s, 0, {15, 272}, {272, 1}};

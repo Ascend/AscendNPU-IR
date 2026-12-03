@@ -249,6 +249,14 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     // copy; see canUseNddmaForUnalignedLoad2d.
     if constexpr (sizeof(T) <= 4) {
       if (canUseNddmaForUnalignedLoad2d<T>(src, dst, atomic_kind)) {
+        // copy_gm_to_ubuf_align_v2 writes whole 32B blocks: a row whose byte
+        // length is not a multiple of 32B ends with a full trailing block,
+        // which in a fused destination belongs to the neighbouring tile. Both
+        // engines report PIPE_MTE2, so the compiler assumes they are ordered
+        // and inserts no sync between them, and that trailing block then races
+        // this descriptor's write of the same addresses. Drain MTE2 first so
+        // the descriptor always lands last and the valid window wins.
+        pipe_barrier(PIPE_MTE2);
         load_gm_to_ubuf_2d_by_nddma<T>(src, dst, PadMode::Null, pad_value,
                                        /*left_padding_num=*/0,
                                        static_cast<uint8_t>(eviction_policy));
