@@ -610,3 +610,94 @@ module {
     return %outer : tensor<64x32xf32>
   }
 }
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // A tightly-coupled UB alloc created inside a non-preload scope.scope whose
+  // view escapes through scope.return must be hoisted before scope.scope so the
+  // alloc and mark stay alive after SplitMixKernel erases the scope on AIV.
+  // CHECK-LABEL: func.func @hoist_scope_return
+  func.func @hoist_scope_return(%lhs: tensor<16x16xf32>,
+                                %rhs: tensor<16x16xf32>,
+                                %acc: tensor<16x16xf32>) -> tensor<16x16xf32>
+      attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    // CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark %[[ALLOC]] {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+    // CHECK-NEXT: scope.scope
+    // CHECK-NEXT: memref.memory_space_cast %[[ALLOC]]
+    // CHECK-NEXT: bufferization.to_tensor
+    // CHECK-NOT: memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    %res = scope.scope : () -> tensor<16x16xf32> {
+      %alloc = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+      annotation.mark %alloc {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>} : memref<16x16xf32, #hivm.address_space<ub>>
+      %cast = memref.memory_space_cast %alloc : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+      %t = bufferization.to_tensor %cast restrict writable : memref<16x16xf32>
+      scope.return %t : tensor<16x16xf32>
+    } {hivm.tcore_type = #hivm.tcore_type<CUBE>, noinline}
+    return %res : tensor<16x16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // Tightly-coupled UB allocs inside scope.scope ops nested inside scf.if
+  // branches hoist through both scope.scope and scf.if to right before scf.if.
+  // CHECK-LABEL: func.func @hoist_scope_in_if
+  func.func @hoist_scope_in_if(%cond: i1, %seed_init: tensor<16x16xf32>)
+      -> tensor<16x16xf32>
+      attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    // CHECK: hivm.hir.vbrc
+    // CHECK: memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark
+    // CHECK: memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark
+    // CHECK-NEXT: scf.if
+    // CHECK-NOT: memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    %zero = arith.constant 0.000000e+00 : f32
+    %seed = hivm.hir.vbrc ins(%zero : f32) outs(%seed_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %res = scf.if %cond -> (tensor<16x16xf32>) {
+      %then_res = scope.scope : () -> tensor<16x16xf32> {
+        %alloc = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+        annotation.mark %alloc {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>} : memref<16x16xf32, #hivm.address_space<ub>>
+        %cast = memref.memory_space_cast %alloc : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+        %t = bufferization.to_tensor %cast restrict writable : memref<16x16xf32>
+        scope.return %t : tensor<16x16xf32>
+      } {hivm.tcore_type = #hivm.tcore_type<CUBE>, noinline}
+      scf.yield %then_res : tensor<16x16xf32>
+    } else {
+      %else_res = scope.scope : () -> tensor<16x16xf32> {
+        %alloc = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+        annotation.mark %alloc {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<1>} : memref<16x16xf32, #hivm.address_space<ub>>
+        %cast = memref.memory_space_cast %alloc : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+        %t = bufferization.to_tensor %cast restrict writable : memref<16x16xf32>
+        scope.return %t : tensor<16x16xf32>
+      } {hivm.tcore_type = #hivm.tcore_type<CUBE>, noinline}
+      scf.yield %else_res : tensor<16x16xf32>
+    }
+    return %res : tensor<16x16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // Preload stage scopes must NOT have their TCB allocs hoisted out because
+  // CreatePreload rotates preload_local_buffer pointer_casts per stage.
+  // CHECK-LABEL: func.func @no_hoist_preload_scope
+  func.func @no_hoist_preload_scope() -> tensor<16x16xf32>
+      attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    // CHECK: scope.scope
+    // CHECK-NEXT: %[[ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark %[[ALLOC]]
+    %res = scope.scope : () -> tensor<16x16xf32> {
+      %alloc = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+      annotation.mark %alloc {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>} : memref<16x16xf32, #hivm.address_space<ub>>
+      %cast = memref.memory_space_cast %alloc : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+      %t = bufferization.to_tensor %cast restrict writable : memref<16x16xf32>
+      scope.return %t : tensor<16x16xf32>
+    } {hivm.max_preload_num = 2 : i32, hivm.preload_num = 0 : i32, noinline}
+    return %res : tensor<16x16xf32>
+  }
+}

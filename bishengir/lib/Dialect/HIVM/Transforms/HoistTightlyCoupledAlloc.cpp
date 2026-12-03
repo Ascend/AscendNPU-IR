@@ -33,10 +33,13 @@
 //
 // Within that target region the alloc is inserted immediately before the
 // operation the value escaped through (the enclosing scf.if / scf.for /
-// scf.while), not at the region front. Both placements satisfy the anchor
-// agreement, but inserting at the escape point avoids extending the buffer's
-// live range across unrelated earlier ops in the region (e.g. a whole
-// pipelined loop body), which can otherwise overflow UB in PlanMemory.
+// scf.while or non-preload scope.scope), not at the region front. Both
+// placements satisfy the anchor agreement, and inserting at the escape point
+// avoids extending the buffer's live range across unrelated earlier ops in the
+// region (e.g. a whole pipelined loop body), which can otherwise overflow UB in
+// PlanMemory. For non-preload per-core `scope.scope` ops that SplitMixKernel
+// erases on the opposite core, hoisting the alloc outside the scope keeps the
+// coupled alloc and its `hivm.tightly_coupled_buffer` mark alive on both cores.
 //
 // This runs on the MIX function before SplitMixKernel, so both AIC/AIV clones
 // inherit the hoisted placement.
@@ -46,6 +49,7 @@
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Transforms/TightlyCoupledBufferUtils.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -139,13 +143,13 @@ static HoistTarget traceWhileSlot(scf::WhileOp whileOp, int idx, bool traceInit,
 
   if ((traceInit || forwarded) &&
       idx < static_cast<int>(whileOp.getInits().size()))
-    best = getOuterTarget(
-        best, findHoistTarget(whileOp.getInits()[idx], whileBlock));
+    best = getOuterTarget(best,
+                          findHoistTarget(whileOp.getInits()[idx], whileBlock));
 
   if ((traceResult || forwarded) &&
       idx < static_cast<int>(whileOp->getNumResults()))
-    best = getOuterTarget(
-        best, findHoistTarget(whileOp.getResult(idx), whileBlock));
+    best = getOuterTarget(best,
+                          findHoistTarget(whileOp.getResult(idx), whileBlock));
 
   return best;
 }
@@ -169,9 +173,9 @@ static HoistTarget findHoistTarget(Value carried, Block *curBlock) {
                                 traceWhileSlot(whileOp, idx, /*traceInit=*/true,
                                                /*traceResult=*/false));
         if (argBlock == whileOp.getAfterBody())
-          return getOuterTarget(target,
-                                traceWhileSlot(whileOp, idx, /*traceInit=*/false,
-                                               /*traceResult=*/true));
+          return getOuterTarget(target, traceWhileSlot(whileOp, idx,
+                                                       /*traceInit=*/false,
+                                                       /*traceResult=*/true));
       }
 
       auto loopOp = dyn_cast_if_present<LoopLikeOpInterface>(argParent);
@@ -202,10 +206,10 @@ static HoistTarget findHoistTarget(Value carried, Block *curBlock) {
 
       Block *forBlock = parent->getBlock();
       HoistTarget best{forBlock, forOp.getOperation()};
-      best = getOuterTarget(best,
-                            findHoistTarget(forOp.getInitArgs()[idx], forBlock));
-      best = getOuterTarget(best,
-                            findHoistTarget(forOp.getResult(idx), forBlock));
+      best = getOuterTarget(
+          best, findHoistTarget(forOp.getInitArgs()[idx], forBlock));
+      best =
+          getOuterTarget(best, findHoistTarget(forOp.getResult(idx), forBlock));
       return best;
     }
     if (auto ifOp = dyn_cast<scf::IfOp>(parent)) {
@@ -240,6 +244,18 @@ static HoistTarget findHoistTarget(Value carried, Block *curBlock) {
                                              /*traceResult=*/true));
       }
       break;
+    } else if (auto scopeOp = dyn_cast<scope::ScopeOp>(parent)) {
+      // Preload stage scopes stay intact on both split cores and rely on
+      // CreatePreload rotating in-scope preload_local_buffer pointer_casts.
+      if (isPreloadScope(scopeOp))
+        break;
+      auto returnOp = dyn_cast<scope::ReturnOp>(curBlock->getTerminator());
+      if (!returnOp)
+        break;
+      int idx = findTracedIndex(returnOp.getOperands(), carried);
+      if (idx < 0)
+        break;
+      nextCarried = scopeOp.getResult(idx);
     } else {
       break;
     }
@@ -293,8 +309,8 @@ void HoistTightlyCoupledAllocPass::runOnOperation() {
     if (!target.block || target.block == allocOp->getBlock())
       continue;
     LLVM_DEBUG(llvm::dbgs()
-               << "[" DEBUG_TYPE "]: "
-               << "hoisting tightly-coupled alloc: " << allocOp << "\n");
+               << "[" DEBUG_TYPE "]: " << "hoisting tightly-coupled alloc: "
+               << allocOp << "\n");
     auto maybeMark = getTightlyCoupledMark(allocOp.getMemref());
     if (target.insertBefore)
       allocOp->moveBefore(target.insertBefore);

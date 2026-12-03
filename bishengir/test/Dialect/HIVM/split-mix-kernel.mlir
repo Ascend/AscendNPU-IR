@@ -907,3 +907,53 @@ module {
     return %0, %1 : tensor<8xf32>, tensor<8x8xf16>
   }
 }
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @scope_cube_tcb_result_mix_aic(
+  // CHECK: %[[AIC_ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+  // CHECK-NEXT: annotation.mark %[[AIC_ALLOC]] {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+  // CHECK-NEXT: scope.scope
+  // CHECK: hivm.hir.mmadL1
+  // CHECK: hivm.hir.fixpipe
+  // CHECK: outs(%[[AIC_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>>)
+  // CHECK-NOT: hivm.hir.vadd
+  // CHECK-LABEL: func.func @scope_cube_tcb_result_mix_aiv(
+  // CHECK-NOT: scope.scope
+  // CHECK: %[[AIV_ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+  // CHECK-NEXT: annotation.mark %[[AIV_ALLOC]] {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+  // CHECK-NEXT: %[[CAST:.*]] = memref.memory_space_cast %[[AIV_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+  // CHECK-NEXT: %[[TENSOR:.*]] = bufferization.to_tensor %[[CAST]] restrict writable : memref<16x16xf32>
+  // CHECK-NOT: tensor.empty()
+  // CHECK: hivm.hir.vadd ins(%[[TENSOR]], %{{.*}} : tensor<16x16xf32>, tensor<16x16xf32>)
+  func.func @scope_cube_tcb_result(%lhs: tensor<16x16xf16>,
+                                    %rhs: tensor<16x16xf16>,
+                                    %vec_in: tensor<16x16xf32>,
+                                    %vec_out: tensor<16x16xf32>)
+      -> tensor<16x16xf32>
+      attributes {hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<MIX>,
+                  mix_mode = "mix"} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %res = scope.scope : () -> tensor<16x16xf32> {
+      %init = tensor.empty() : tensor<16x16xf32>
+      %mmad = hivm.hir.mmadL1 {fixpipe_for_result_already_inserted = true}
+          ins(%lhs, %rhs, %true, %c16, %c16, %c16
+              : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+          outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+      %ub = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+      %cast = memref.memory_space_cast %ub
+          : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
+      %t = bufferization.to_tensor %cast restrict writable : memref<16x16xf32>
+      hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+          ins(%mmad : tensor<16x16xf32>)
+          outs(%ub : memref<16x16xf32, #hivm.address_space<ub>>)
+      scope.return %t : tensor<16x16xf32>
+    } {hivm.tcore_type = #hivm.tcore_type<CUBE>, noinline}
+    %add = hivm.hir.vadd
+        ins(%res, %vec_in : tensor<16x16xf32>, tensor<16x16xf32>)
+        outs(%vec_out : tensor<16x16xf32>) -> tensor<16x16xf32>
+    return %add : tensor<16x16xf32>
+  }
+}

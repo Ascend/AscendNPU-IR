@@ -29,6 +29,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/DenseSet.h"
@@ -126,6 +127,42 @@ static bool isDefinedOutside(Value value, Region &region) {
     return !region.isAncestor(arg.getOwner()->getParent());
   }
   return false;
+}
+
+/// When a filtered region (`scope.scope` or uniform-core `scf.if`) yields a
+/// view (`memory_space_cast`, `to_tensor`, static reshape/cast/subview) of a
+/// tightly-coupled buffer whose root `memref.alloc` is already defined outside
+/// `filteredRegion`, clone that pure view chain at `builder` so the opposite
+/// core still consumes the shared TCB instead of an empty stub.
+static Value tryRematerializeTightlyCoupledView(OpBuilder &builder,
+                                                Value yieldedVal,
+                                                Region &filteredRegion) {
+  if (!isTightlyCoupledValue(yieldedVal))
+    return Value();
+
+  SmallVector<Operation *> viewChain;
+  Value cur = yieldedVal;
+  while (cur && !isDefinedOutside(cur, filteredRegion)) {
+    Operation *defOp = cur.getDefiningOp();
+    if (!defOp)
+      return Value();
+    Value src = getTightlyCoupledViewSource(defOp);
+    if (!src)
+      return Value();
+    for (Value operand : defOp->getOperands()) {
+      if (operand != src && !isDefinedOutside(operand, filteredRegion))
+        return Value();
+    }
+    viewChain.push_back(defOp);
+    cur = src;
+  }
+  if (!cur || !isTightlyCoupledValue(cur))
+    return Value();
+
+  IRMapping mapping;
+  for (Operation *viewOp : llvm::reverse(viewChain))
+    builder.clone(*viewOp, mapping);
+  return mapping.lookupOrDefault(yieldedVal);
 }
 
 static Value createZeroOrEmptyStub(OpBuilder &builder, Location loc,
@@ -321,9 +358,14 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
       if (isDefinedOutside(yieldedVal, scopeOp.getRegion())) {
         outVals.push_back(yieldedVal);
       } else {
-        // Insert stub immediately before the scope op so it is visible to
-        // all users of the scope result after the scope is erased.
+        // Insert view rematerialization or stub immediately before the scope op
+        // so it is visible to all users of the scope result after erasure.
         OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
+        if (Value remat = tryRematerializeTightlyCoupledView(
+                localBuilder, yieldedVal, scopeOp.getRegion())) {
+          outVals.push_back(remat);
+          continue;
+        }
         Value stub = createZeroOrEmptyStub(localBuilder, scopeOp.getLoc(),
                                            result.getType());
         if (!stub)
@@ -337,7 +379,8 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
   }
 
   // Uniform-core scf.if (cube_only / vec_only): same idea as scope — reuse
-  // yielded values defined outside the if, otherwise stub before the if.
+  // yielded values defined outside the if (or rematerialize hoisted TCB views),
+  // otherwise stub before the if.
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     SmallVector<Value> outVals;
     for (auto [index, result] : llvm::enumerate(ifOp.getResults())) {
@@ -345,19 +388,39 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
         outVals.push_back(Value());
         continue;
       }
+      OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
       Value thenVal = ifOp.thenYield().getOperand(index);
-      if (isDefinedOutside(thenVal, ifOp.getThenRegion())) {
-        outVals.push_back(thenVal);
-        continue;
-      }
+      Value thenOut = isDefinedOutside(thenVal, ifOp.getThenRegion())
+                          ? thenVal
+                          : tryRematerializeTightlyCoupledView(
+                                localBuilder, thenVal, ifOp.getThenRegion());
+      Value elseOut;
       if (!ifOp.getElseRegion().empty()) {
         Value elseVal = ifOp.elseYield().getOperand(index);
-        if (isDefinedOutside(elseVal, ifOp.getElseRegion())) {
-          outVals.push_back(elseVal);
-          continue;
-        }
+        elseOut = isDefinedOutside(elseVal, ifOp.getElseRegion())
+                      ? elseVal
+                      : tryRematerializeTightlyCoupledView(
+                            localBuilder, elseVal, ifOp.getElseRegion());
       }
-      OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
+      if (thenOut && elseOut) {
+        if (thenOut == elseOut ||
+            !isa<TensorType, IntegerType, IndexType, FloatType>(
+                result.getType())) {
+          outVals.push_back(thenOut);
+        } else {
+          outVals.push_back(localBuilder.create<arith::SelectOp>(
+              ifOp.getLoc(), ifOp.getCondition(), thenOut, elseOut));
+        }
+        continue;
+      }
+      if (thenOut) {
+        outVals.push_back(thenOut);
+        continue;
+      }
+      if (elseOut) {
+        outVals.push_back(elseOut);
+        continue;
+      }
       Value stub =
           createZeroOrEmptyStub(localBuilder, ifOp.getLoc(), result.getType());
       if (!stub)
@@ -563,12 +626,6 @@ static bool isLoopOfCoreType(scf::ForOp forOp, TCoreType coreType) {
   FailureOr<TCoreType> inferredCoreType = getCoreType(forOp);
   return llvm::succeeded(inferredCoreType) &&
          coreType == inferredCoreType.value();
-}
-
-static bool isPreloadScope(scope::ScopeOp scopeOp) {
-  return scopeOp->hasAttr(hivm::PreloadNumAttr::name) ||
-         scopeOp->hasAttr(hivm::MaxPreloadNumAttr::name) ||
-         scopeOp->hasAttr(hivm::kPipelinedLoopCoreTypeAttrName);
 }
 
 static bool shouldPreserveForSplit(Operation *op) {
