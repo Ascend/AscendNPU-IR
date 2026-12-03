@@ -29,9 +29,6 @@ namespace mlir {
 
 namespace arith {
 
-/// Convert tensor selects with scalar conditions to scf.if.
-std::unique_ptr<Pass> createConvertTensorSelectToIfPass();
-
 /// Pass to normalizes arith ops to meet HIVM requirements.
 std::unique_ptr<Pass> createNormalizeArithPass();
 
