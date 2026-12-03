@@ -556,9 +556,17 @@ private:
   void UpdateBufferAlias(Value buffer, Value aliasBuffer, bool hasCond = false,
                          bool isIgnoreInplace = false);
 
-  /// Find buffer cond pair from aliasVec.
-  std::optional<BufferCondPair *> FindBufferCondPair(Value buffer,
-                                                     Value aliasValue);
+  /// Query the condition recorded for the alias between `buffer` and
+  /// `aliasValue`. Returns false when the pair is not recorded.
+  bool GetBufferAliasCond(Value buffer, Value aliasValue) const;
+
+  /// Record `cond` for the alias between `buffer` and `aliasValue`. A pair
+  /// that is already recorded keeps its condition: the product in
+  /// UpdateBuffer2AliasVec crosses whole alias clusters rather than walking
+  /// paths, so a later visit can reach a pair that is known to be
+  /// unconditional and carry a condition that belongs to another member of
+  /// the cluster.
+  void RecordBufferAliasCond(Value buffer, Value aliasValue, bool cond);
 
   /// Get alias buffer information.
   SmallVector<BufferCondPair> GetAliasBufferCondPairs(Value aliasBuffer) const;
