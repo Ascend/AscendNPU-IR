@@ -42,6 +42,7 @@ using namespace mlir::hfusion;
 #define DEBUG_TYPE "arith-to-hfusion"
 
 static thread_local bool isRegBasedArch{false};
+static thread_local bool isAscend960Arch{false};
 
 static bool operateOnTensors(Operation *op) {
   return llvm::all_of(op->getOperandTypes(),
@@ -309,8 +310,23 @@ struct ElementwiseOpToHFusionCast : public OpRewritePattern<CastOp> {
     auto typeAttr = rewriter.getNamedAttr("cast", castAttr);
 
     SmallVector<NamedAttribute> attrs{modeAttr, typeAttr};
-    if (auto saturate = op->template getAttrOfType<BoolAttr>("enable_saturate"))
+    if (auto saturate =
+            op->template getAttrOfType<BoolAttr>("enable_saturate")) {
       attrs.emplace_back("enable_saturate", saturate);
+    } else if (isAscend960Arch && isa<arith::TruncFOp>(op.getOperation())) {
+      // A6 (Ascend960 / V121) float narrowing to FP8 must use saturating
+      // write-back semantics (finite overflow and +/-Inf clamp to
+      // +/-max-finite); non-saturating VCVTFF yields NaN instead. Materialize
+      // the semantic attribute at the arith->hfusion boundary so it survives
+      // the later HFusion normalization split and lowering, regardless of
+      // which frontend produced the arith.truncf. Keep A5/A3 behavior
+      // unchanged by restricting this to Ascend960 targets.
+      Type srcElemType = getElementTypeOrSelf(src.getType());
+      Type dstElemType = getElementTypeOrSelf(dsts[0].getType());
+      if (isa<FloatType>(srcElemType) &&
+          isa<Float8E4M3FNType, Float8E5M2Type>(dstElemType))
+        attrs.emplace_back("enable_saturate", rewriter.getBoolAttr(true));
+    }
     rewriter.replaceOpWithNewOp<hfusion::CastOp>(op, ValueRange{src},
                                                  ValueRange{dsts}, attrs);
     return success();
@@ -523,6 +539,7 @@ void ArithToHFusionConversionPass::runOnOperation() {
   auto module = getOperation();
   auto mod = dyn_cast<ModuleOp>(module);
   isRegBasedArch = mod && hacc::utils::isRegBasedArch(mod);
+  isAscend960Arch = mod && hacc::utils::isAscend960(mod);
 
   ConversionTarget target(getContext());
   target.addLegalDialect<linalg::LinalgDialect, tensor::TensorDialect,
