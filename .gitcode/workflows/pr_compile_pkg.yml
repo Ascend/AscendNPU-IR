@@ -19,8 +19,7 @@ jobs:
       arch: x86_64
       # PR 评论事件检出平台预合并 ref（base + PR 变更）
       branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ascendnpuir_build_ubuntu20.04_x86:20260509
       cmake_path: /opt/buildtools/CMake/bin
       ninja_path: /opt/buildtools/ninja
@@ -38,7 +37,6 @@ jobs:
       arch: aarch64
       # PR 评论事件检出平台预合并 ref（base + PR 变更）
       branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
-      runner_os: euler
       runner_arch: aarch64
       image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR
       # ARM 镜像内工具路径若与 x86 不同，在这里按实际调整

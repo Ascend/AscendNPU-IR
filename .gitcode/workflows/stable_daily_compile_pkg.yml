@@ -22,8 +22,8 @@ jobs:
     name: Resolve triton/npuir commits
     runs-on:
       - self-hosted
-      - os=ubuntu
-      - arch=x86
+      - role=build
+      - cpu_arch=x86_64
     outputs:
       triton_commit: ${{ steps.resolve.outputs.triton_commit }}
       npuir_commit: ${{ steps.npuir.outputs.npuir_commit }}
@@ -72,8 +72,7 @@ jobs:
       branch: stable
       commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
       arch: x86_64
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: ${{ env.IMAGE_X86 }}
       cmake_path: /opt/buildtools/CMake/bin
       ninja_path: /opt/buildtools/ninja
@@ -93,7 +92,6 @@ jobs:
       branch: stable
       commit: ${{ needs.resolve_commits.outputs.npuir_commit }}
       arch: aarch64
-      runner_os: euler
       runner_arch: aarch64
       image: ${{ env.IMAGE_ARM }}
       cmake_path: /opt/buildtools/CMake/bin
@@ -118,8 +116,7 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_X86 }}
       python_version: cp311
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: ${{ env.IMAGE_TA_X86 }}
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
@@ -135,8 +132,7 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_X86 }}
       python_version: cp312
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: ${{ env.IMAGE_TA_X86 }}
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
@@ -152,8 +148,7 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_X86 }}
       python_version: cp313
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: ${{ env.IMAGE_TA_X86 }}
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       upload_obs: 'true'
@@ -170,7 +165,6 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_ARM }}
       python_version: cp311
-      runner_os: euler
       runner_arch: aarch64
       image: ${{ env.IMAGE_TA_ARM }}
       HUAWEICLOUD_OBS_PREFIX: triton-ascend
@@ -187,7 +181,6 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_ARM }}
       python_version: cp312
-      runner_os: euler
       runner_arch: aarch64
       image: ${{ env.IMAGE_TA_ARM }}
       HUAWEICLOUD_OBS_PREFIX: triton-ascend
@@ -204,7 +197,6 @@ jobs:
       npuir_branch: stable
       cann_toolkit_url: ${{ env.CANN_URL_ARM }}
       python_version: cp313
-      runner_os: euler
       runner_arch: aarch64
       image: ${{ env.IMAGE_TA_ARM }}
       HUAWEICLOUD_OBS_PREFIX: triton-ascend
