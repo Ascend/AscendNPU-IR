@@ -8,7 +8,6 @@ add_bishengir_dialect_library(BiShengIRHIVMPipelines
   ${MLIR_MAIN_INCLUDE_DIR}/bishengir/Dialect/HIVM
 
   LINK_LIBS PUBLIC
-  BiShengIRArithTransforms
   BiShengIRBufferizationTransforms
   BiShengIRHFusionToHIVM
   BiShengIRHFusionTransforms
