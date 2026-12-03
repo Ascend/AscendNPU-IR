@@ -42,6 +42,11 @@ createMapForToForallPass(const MapForToForallOptions &options);
 std::unique_ptr<Pass> createRemoveRedundantLoopInitPass();
 
 std::unique_ptr<Pass> createCanonicalizeIterArgPass();
+/// Variant that runs only the backward dead-iter-arg removal patterns. Used
+/// where the pass must not introduce unrelated canonicalizations (e.g. CSE of
+/// tensor.empty) into a pipeline stage.
+std::unique_ptr<Pass>
+createCanonicalizeIterArgPass(bool onlyRemoveDeadIterArgBackward);
 
 #define GEN_PASS_REGISTRATION
 #include "bishengir/Dialect/SCF/Transforms/Passes.h.inc"

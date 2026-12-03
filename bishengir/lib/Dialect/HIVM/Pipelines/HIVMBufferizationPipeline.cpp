@@ -94,7 +94,9 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   // are inserted. After the MIX split one core can leave a carried tensor
   // unused while the loop body still reads it, which makes bufferization copy
   // uninitialized data and, on AIC, emits an L1-to-L1 copy with no pipe.
-  pm.nest<func::FuncOp>().addPass(scf::createCanonicalizeIterArgPass());
+  pm.nest<func::FuncOp>().addPass(
+      scf::createCanonicalizeIterArgPass(
+          /*onlyRemoveDeadIterArgBackward=*/true));
   pm.addPass(
       bishengir::bufferization::createInsertLoopInitCopiesPass(oneShotOptions));
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());

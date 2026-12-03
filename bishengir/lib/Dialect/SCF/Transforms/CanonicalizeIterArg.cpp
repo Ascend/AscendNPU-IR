@@ -2004,19 +2004,26 @@ public:
 struct CanonicalizeIterArgPass
     : public impl::CanonicalizeIterArgBase<CanonicalizeIterArgPass> {
   using Base::Base;
+  explicit CanonicalizeIterArgPass(bool onlyRemoveDeadIterArgBackward)
+      : onlyRemoveDeadIterArgBackward(onlyRemoveDeadIterArgBackward) {}
+
+  bool onlyRemoveDeadIterArgBackward = false;
+
   void runOnOperation() override {
     auto funcOp = getOperation();
     MLIRContext *context = &getContext();
     RewritePatternSet patterns(context);
 
-    tensor::populateFoldTensorEmptyPatterns(patterns);
+    if (!onlyRemoveDeadIterArgBackward) {
+      tensor::populateFoldTensorEmptyPatterns(patterns);
 
-    patterns.insert<CanonicalizeYieldValPattern<scf::ForOp>,
-                    CanonicalizeScopeReturnValPattern,
-                    CanonicalizeIterArgPattern<scf::ForOp>,
-                    CanonicalizeIterArgPattern<scf::WhileOp>,
-                    RemoveDeadIterArgPattern<scf::ForOp>>(
-        patterns.getContext());
+      patterns.insert<CanonicalizeYieldValPattern<scf::ForOp>,
+                      CanonicalizeScopeReturnValPattern,
+                      CanonicalizeIterArgPattern<scf::ForOp>,
+                      CanonicalizeIterArgPattern<scf::WhileOp>,
+                      RemoveDeadIterArgPattern<scf::ForOp>>(
+          patterns.getContext());
+    }
 
     if (enableRemoveDeadIterArgBackwardPatterns) {
       // Vector-side functions are excluded: their later passes assume the
@@ -2039,4 +2046,10 @@ struct CanonicalizeIterArgPass
 
 std::unique_ptr<Pass> scf::createCanonicalizeIterArgPass() {
   return std::make_unique<CanonicalizeIterArgPass>();
+}
+
+std::unique_ptr<Pass>
+scf::createCanonicalizeIterArgPass(bool onlyRemoveDeadIterArgBackward) {
+  return std::make_unique<CanonicalizeIterArgPass>(
+      onlyRemoveDeadIterArgBackward);
 }
