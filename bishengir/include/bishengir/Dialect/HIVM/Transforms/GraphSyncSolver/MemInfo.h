@@ -169,15 +169,18 @@ struct PoolInfo {
   bool operator!=(const PoolInfo &other) const { return !(*this == other); }
 };
 
-/// Explicit slot identity, separate from the physical address table. Derived
-/// views are traced back to the binding by IRTranslator before constructing
-/// this.
+// Records the pool, slot index and slot count of a PoolSlot binding so GSS
+// can identify in-pool accesses precisely.
 struct PoolSlotInfo {
-  PoolSlotOp binding;
+  Value root;
+  Value slot;
+  Operation *bindingOp{nullptr};
+  int64_t slotCount{0};
+  std::optional<int64_t> poolId;
 
-  explicit PoolSlotInfo(PoolSlotOp binding) : binding(binding) {}
   bool operator==(const PoolSlotInfo &other) const {
-    return binding == other.binding;
+    return std::tie(root, slot, slotCount, poolId) ==
+           std::tie(other.root, other.slot, other.slotCount, other.poolId);
   }
   bool operator!=(const PoolSlotInfo &other) const { return !(*this == other); }
 
@@ -222,16 +225,14 @@ struct MemInfo {
   bool operator==(const MemInfo &other) const {
     // V2 groups equal MemInfos into one memory-tree node. Do not merge
     // different dynamic allocations merely because they share a pool base.
-    if (poolInfo != other.poolInfo)
+    if (poolInfo != other.poolInfo || poolSlotInfo != other.poolSlotInfo)
       return false;
-    if (poolSlotInfo != other.poolSlotInfo)
-      return value != nullptr && value == other.value;
     return (value != nullptr && value == other.value) ||
            (std::tie(funcArgInfo, pointerLikeInfo, allocLikeInfo, subviewInfo,
-                     pipe, coreType) ==
+                     poolSlotInfo, pipe, coreType) ==
             std::tie(other.funcArgInfo, other.pointerLikeInfo,
-                     other.allocLikeInfo, other.subviewInfo, other.pipe,
-                     other.coreType));
+                     other.allocLikeInfo, other.subviewInfo, other.poolSlotInfo,
+                     other.pipe, other.coreType));
   }
   bool operator!=(const MemInfo &other) const { return !(*this == other); }
 

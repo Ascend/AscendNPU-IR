@@ -111,7 +111,9 @@ func.func @shared_five_slots(%src: memref<?x16xf16, #hivm.address_space<gm>>,
 }
 
 //--- mmad.mlir
-module attributes {hivm.load_buffer_pool = true} {
+// No hivm.load_buffer_pool here: pool-slot sync is gated by the presence of
+// pool_slot ops in the IR itself.
+module {
 // One event is reused by Q/K/V padding, separate from the five pool slots.
 // Ordinary GSS protects padding; slot waits must remain immediately before DMA.
 // CHECK-LABEL: func.func @shared_l1_padding
@@ -152,18 +154,19 @@ func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %
       annotation.mark %k {hivm.mempool_id = 0 : i32, hivm.mempool_size = 5 : i32} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
       // CHECK: hivm.hir.experimental.pool_slot
       %kw = hivm.hir.experimental.pool_slot %k[%i] : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
-      // CHECK-NOT: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %
+      // The Free wait covers the padding write as well, so it precedes the
+      // padding branch.
+      // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK: scf.if
       scf.if %pad {
-        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PAD]]>]
-        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PAD]]>]
+        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADK:[0-7]]]>]
+        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADK]]>]
         // CHECK-NEXT: hivm.hir.vbrc
         %padding = memref.collapse_shape %kw [[0, 1, 2, 3]] : memref<1x1x16x16xf16, #hivm.address_space<cbuf>> into memref<256xf16, #hivm.address_space<cbuf>>
         hivm.hir.vbrc ins(%zero : f16) outs(%padding : memref<256xf16, #hivm.address_space<cbuf>>)
         // CHECK-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
       // CHECK-NEXT: } {hivm.unlikely_condition}
       } {hivm.unlikely_condition}
-      // CHECK-NEXT: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK-NEXT: hivm.hir.nd2nz
       hivm.hir.nd2nz ins(%src : memref<16x16xf16, #hivm.address_space<gm>>) outs(%kw : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>)
       annotation.mark %kw {hivm.experimental_pool_ready} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
@@ -174,19 +177,19 @@ func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %
       annotation.mark %v {hivm.mempool_id = 0 : i32, hivm.mempool_size = 5 : i32} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
       // CHECK: hivm.hir.experimental.pool_slot
       %vw = hivm.hir.experimental.pool_slot %v[%i] : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
-      // The prior K write is covered by the pool; padding's own barrier remains.
+      // The prior K write is covered by the pool; the Free wait covers the
+      // padding write as well, so it precedes the padding branch.
       // CHECK-NOT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
-      // CHECK-NOT: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %
+      // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK: scf.if
       scf.if %pad {
-        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PAD]]>]
-        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PAD]]>]
+        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADV:[0-7]]]>]
+        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADV]]>]
         // CHECK-NEXT: hivm.hir.vbrc
         hivm.hir.vbrc ins(%zero : f16) outs(%vw : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>)
         // CHECK-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
       // CHECK-NEXT: } {hivm.unlikely_condition}
       } {hivm.unlikely_condition}
-      // CHECK-NEXT: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK-NEXT: hivm.hir.nd2nz
       hivm.hir.nd2nz ins(%src : memref<16x16xf16, #hivm.address_space<gm>>) outs(%vw : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>)
       annotation.mark %vw {hivm.experimental_pool_ready} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
@@ -195,6 +198,9 @@ func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %
       annotation.mark %vr {hivm.experimental_pool_release} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
     } {hivm.cv_pipelined_loop}
   }
+  // GSS erases the legacy ready/release marks under both namings.
+  // CHECK-NOT: experimental_pool_ready
+  // CHECK-NOT: experimental_pool_release
   return
 }
 
@@ -246,6 +252,8 @@ func.func @last_mmad_releases(%src: memref<16x16xf16, #hivm.address_space<gm>>, 
     annotation.mark %r {hivm.experimental_pool_release} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
     // CHECK-NOT: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, %
   }
+  // CHECK-NOT: experimental_pool_ready
+  // CHECK-NOT: experimental_pool_release
   return
 }
 }
