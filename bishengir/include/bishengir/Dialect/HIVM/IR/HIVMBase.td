@@ -46,6 +46,7 @@ def HIVM_Dialect : Dialect {
     "tensor::TensorDialect"
   ];
   let hasCanonicalizer = 1;
+  let hasOperationAttrVerify = 1;
   let useDefaultAttributePrinterParser = 1;
 }
 
