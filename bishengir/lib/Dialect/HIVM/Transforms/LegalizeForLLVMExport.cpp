@@ -15,6 +15,7 @@
 #include "mlir/Conversion/LLVMCommon/ConversionTarget.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/LLVMIR/FunctionCallUtils.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -27,6 +28,7 @@
 #include "llvm/Support/LogicalResult.h"
 
 #include <cstdint>
+#include <string>
 #include <type_traits>
 
 using namespace mlir;
@@ -676,6 +678,46 @@ struct LoadScalarOpLowering : public ConvertOpToLLVMPattern<LLVM::LoadOp> {
   }
 };
 
+namespace {
+/// The scalar store intrinsic takes a 64-bit register. Its suffix selects
+/// the actual memory width, including for floating-point bit patterns.
+struct StoreScalarOpLowering : ConvertOpToLLVMPattern<LLVM::StoreOp> {
+  using ConvertOpToLLVMPattern<LLVM::StoreOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(LLVM::StoreOp store, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // TLA attaches this marker only to GM stores that bypass DCache.
+    if (!store->hasAttr(kDisableDCacheAttr))
+      return failure();
+    Value value = adaptor.getValue();
+    Type type = value.getType();
+    if (!type.isIntOrFloat())
+      return failure();
+    unsigned width = type.getIntOrFloatBitWidth();
+    if (width != 8 && width != 16 && width != 32 && width != 64)
+      return failure();
+
+    Location loc = store.getLoc();
+    Value addr = adaptor.getAddr();
+    auto bits = rewriter.getIntegerType(width);
+    if (type != bits)
+      value = rewriter.create<LLVM::BitcastOp>(loc, bits, value);
+    Type i64 = rewriter.getI64Type();
+    if (width < 64)
+      value = rewriter.create<LLVM::ZExtOp>(loc, i64, value);
+    Value zero = rewriter.create<LLVM::ConstantOp>(loc, i64, 0);
+    auto name = "llvm.hivm.ST.DEV.u" + std::to_string(width);
+    auto fn = LLVM::lookupOrCreateFn(
+        store->getParentOfType<ModuleOp>(), name, {i64, addr.getType(), i64},
+        LLVM::LLVMVoidType::get(rewriter.getContext()));
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(store, fn,
+                                              ValueRange{value, addr, zero});
+    return success();
+  }
+};
+} // namespace
+
 using HIVMSetFlagOpLowering =
     HIVMSetWaitFlagOpLowering<SetFlagOp, SetFlagImmInstrOp, SetFlagRegInstrOp>;
 using HIVMWaitFlagOpLowering =
@@ -705,7 +747,8 @@ void mlir::populateHIVMLegalizeForLLVMExportPatterns(
                HIVMSetMaskNormOpLowering,
                HIVMSetCtrlOpLowering,
                HIVMDCCIDstOpLowering,
-               LoadScalarOpLowering
+               LoadScalarOpLowering,
+               StoreScalarOpLowering
   >(converter);
   patterns.add<HIVMSetBlockSyncOpLowering>(converter, isRegBased);
   // clang-format on
@@ -754,6 +797,8 @@ void mlir::configureHIVMLegalizeForExportTarget(LLVMConversionTarget &target) {
   target.addDynamicallyLegalOp<LLVM::LoadOp>([](LLVM::LoadOp load) {
     return !load.getOperation()->hasAttr("disableDCache");
   });
+  target.addDynamicallyLegalOp<LLVM::StoreOp>(
+      [](LLVM::StoreOp store) { return !store->hasAttr(kDisableDCacheAttr); });
 }
 
 #else // LLVM 20/22 compatibility shims: instr ops are not built.
