@@ -33,29 +33,6 @@ using namespace hivm::syncsolver;
 
 namespace mlir::hivm::syncsolver {
 
-std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
-  auto poolSlotOp = value.getDefiningOp<hivm::PoolSlotOp>();
-  if (!poolSlotOp)
-    return {};
-  auto pointerCastOp =
-      poolSlotOp.getSource().getDefiningOp<hivm::PointerCastOp>();
-  if (!pointerCastOp)
-    return {};
-
-  PoolSlotInfo info;
-  info.root = pointerCastOp.getResult();
-  info.slot = poolSlotOp.getSlot();
-  info.bindingOp = poolSlotOp;
-  info.slotCount = pointerCastOp.getAddrs().size();
-  if (auto mark =
-          utils::getAnnotateOpWithAttr(info.root, hivm::MemPoolIdAttr::name)) {
-    if (auto id =
-            (*mark)->getAttrOfType<IntegerAttr>(hivm::MemPoolIdAttr::name))
-      info.poolId = id.getInt();
-  }
-  return info;
-}
-
 std::optional<FuncArgInfo> FuncArgInfo::tryGet(Value value) {
   auto blockArg = dyn_cast_if_present<BlockArgument>(value);
   if (!blockArg) {
@@ -317,11 +294,24 @@ static bool checkSubviewConflict(const MemInfo &memInfo1,
                                     memInfo2.subviewInfo.value());
 }
 
+std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
+  if (auto binding = value.getDefiningOp<PoolSlotOp>())
+    return PoolSlotInfo(binding);
+  return {};
+}
+
 bool MemInfo::checkConflict(
     const MemInfo &memInfo1, const MemInfo &memInfo2,
     std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair,
     bool enableSubviewConflictRefinement) {
+  if (memInfo1.poolSlotInfo || memInfo2.poolSlotInfo) {
+    // Explicit slots do not rotate with the enclosing loop counter, even when
+    // only one side of the conflict is an independent access.
+    lcmLen.reset();
+    eventIdNum.reset();
+    offsetPair.reset();
+  }
   return checkUnderlyingMemoryConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
                                        offsetPair) &&
          (!enableSubviewConflictRefinement ||
@@ -330,14 +320,6 @@ bool MemInfo::checkConflict(
 
 MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
                             std::optional<hivm::TCoreType> coreType) {
-  // PoolSlot keeps both the underlying address-table alias and the logical
-  // slot identity, for conflict checks and event selection respectively.
-  if (auto poolSlotInfo = PoolSlotInfo::tryGet(value)) {
-    MemInfo info(value, pipe, coreType);
-    info.poolSlotInfo = poolSlotInfo;
-    info.pointerLikeInfo = PointerLikeInfo::tryGet(poolSlotInfo->root);
-    return info;
-  }
   if (Operation *source = getTcbPoolAddressSource(value)) {
     Value pool, address;
     if (auto alloc = dyn_cast<hivm::TcbPoolAllocOp>(source)) {
@@ -352,6 +334,15 @@ MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
     // against non-pool accesses. Allocation identity is not disjointness.
     MemInfo info = getMemInfo(pool, pipe, coreType);
     info.poolInfo = PoolInfo{address};
+    return info;
+  }
+  if (auto poolSlotInfo = PoolSlotInfo::tryGet(value)) {
+    MemInfo info(value, pipe, coreType);
+    info.poolSlotInfo = poolSlotInfo;
+    info.pointerLikeInfo =
+        PointerLikeInfo::tryGet(poolSlotInfo->binding.getSource());
+    if (info.pointerLikeInfo)
+      info.pointerLikeInfo->parentLoop = nullptr;
     return info;
   }
   if (auto funcArgInfo = FuncArgInfo::tryGet(value)) {
