@@ -16,14 +16,14 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
 
 // -----
 
-// FP8 is a C310 row. C220 keeps the surveyed f16/bf16/f32/i8 rows.
+// FP8 is a C310 row. C220's complete catalogue has no f8 row.
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
   func.func @unknown_mmadl1_fp8_c220(%a: memref<16x16xf8E5M2, #hivm.address_space<cbuf>>,
                                      %b: memref<16x16xf8E5M2, #hivm.address_space<cbuf>>,
                                      %c: memref<16x16xf32, #hivm.address_space<cc>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
-    // expected-error @below {{result is unknown; target is Ascend910B1 (dav-c220); coverage is partial}}
+    // expected-error @below {{result is unsupported; target is Ascend910B1 (dav-c220); coverage is complete}}
     hivm.hir.mmadL1 ins(%a, %b, %true, %c16, %c16, %c16
         : memref<16x16xf8E5M2, #hivm.address_space<cbuf>>,
           memref<16x16xf8E5M2, #hivm.address_space<cbuf>>, i1, index, index, index)
@@ -66,14 +66,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
 
 // -----
 
-// Batch MMAD has no C220 coverage. The same f16 shape is native for mmadL1.
+// C220's complete batch coverage is empty. The same f16 shape is native for mmadL1.
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
   func.func @unknown_batch_mmadl1(%a: memref<2x16x16xf16, #hivm.address_space<cbuf>>,
                                   %b: memref<2x16x16xf16, #hivm.address_space<cbuf>>,
                                   %c: memref<2x16x16xf32, #hivm.address_space<cc>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
-    // expected-error @below {{result is unknown; target is Ascend910B1 (dav-c220); coverage is none}}
+    // expected-error @below {{result is unsupported; target is Ascend910B1 (dav-c220); coverage is complete}}
     hivm.hir.batchMmadL1 ins(%a, %b, %true, %c16, %c16, %c16
         : memref<2x16x16xf16, #hivm.address_space<cbuf>>,
           memref<2x16x16xf16, #hivm.address_space<cbuf>>, i1, index, index, index)
@@ -117,7 +117,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %c32 = arith.constant 32 : index
-    // expected-error @below {{result is unknown; target is Ascend950 (dav-c310); coverage is partial}}
+    // expected-error @below {{result is unsupported; target is Ascend950 (dav-c310); coverage is complete}}
     hivm.hir.mmadmxL1 {lhsFormat = 1 : i32, rhsFormat = 1 : i32}
       ins(%a, %b, %sa, %sb, %true, %c16, %c32, %c16
           : memref<16x32xf8E5M2, #hivm.address_space<cbuf>>,
@@ -139,7 +139,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
                                  %c: memref<16x16xf32, #hivm.address_space<cc>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
-    // expected-error @below {{result is unknown; target is Ascend910B1 (dav-c220); coverage is partial}}
+    // expected-error @below {{result is unsupported; target is Ascend910B1 (dav-c220); coverage is complete}}
     hivm.hir.mmadL1 {enable_HF32} ins(%a, %b, %true, %c16, %c16, %c16
         : memref<16x16xf16, #hivm.address_space<cbuf>>,
           memref<16x16xf16, #hivm.address_space<cbuf>>, i1, index, index, index)
@@ -157,7 +157,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
                                  %c: memref<16x16xf32, #hivm.address_space<gm>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
-    // expected-error @below {{result is unknown; target is Ascend910B1 (dav-c220); coverage is partial}}
+    // expected-error @below {{result is unsupported; target is Ascend910B1 (dav-c220); coverage is complete}}
     hivm.hir.mmadL1 ins(%a, %b, %true, %c16, %c16, %c16
         : memref<16x16xf16, #hivm.address_space<cbuf>>,
           memref<16x16xf16, #hivm.address_space<cbuf>>, i1, index, index, index)
@@ -175,7 +175,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
                                %c: memref<2x16x16xf32, #hivm.address_space<cc>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
-    // expected-error @below {{result is unknown; target is Ascend950 (dav-c310); coverage is partial}}
+    // expected-error @below {{result is unsupported; target is Ascend950 (dav-c310); coverage is complete}}
     hivm.hir.batchMmadL1 ins(%a, %b, %true, %c16, %c16, %c16
         : memref<2x16x16xf8E5M2, #hivm.address_space<cbuf>>,
           memref<2x16x16xf8E5M2, #hivm.address_space<cbuf>>, i1, index, index, index)
@@ -186,7 +186,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
 
 // -----
 
-// MMADMX has no C220 coverage.
+// C220's complete mmadmx coverage is empty.
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
   func.func @unknown_mmadmx_c220(%a: memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
                                  %b: memref<64x16xf8E5M2, #hivm.address_space<cbuf>>,
@@ -196,7 +196,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %c64 = arith.constant 64 : index
-    // expected-error @below {{result is unknown; target is Ascend910B1 (dav-c220); coverage is none}}
+    // expected-error @below {{result is unsupported; target is Ascend910B1 (dav-c220); coverage is complete}}
     hivm.hir.mmadmxL1 {lhsFormat = 1 : i32, rhsFormat = 1 : i32}
       ins(%a, %b, %sa, %sb, %true, %c16, %c64, %c16
           : memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
