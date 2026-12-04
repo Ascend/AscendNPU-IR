@@ -19,6 +19,7 @@
 #include "bishengir/Dialect/HIVM/Analysis/DimensionAnalyzer.h"
 #include "bishengir/Dialect/HIVM/IR/CustomOp/CustomOpUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -239,11 +240,42 @@ void DimensionAnalyzer::processPreOrderWalk() {
   });
 }
 
+void DimensionAnalyzer::bindGMView(Value gm, GMViewMap &views,
+                                   const GMViewMap &peers) {
+  auto def = traceDefOp<memref::ReinterpretCastOp>(gm);
+  if (!def)
+    return;
+  auto view = cast<memref::ReinterpretCastOp>(*def);
+  auto base = dyn_cast<BlockArgument>(view.getSource());
+  if (!base || base.getOwner()->getParentOp() != op_ ||
+      (view.getType().getMemorySpace() &&
+       getOptionalHIVMAddressSpace(view.getType()) != AddressSpace::GM))
+    return;
+
+  auto [entry, inserted] =
+      views.try_emplace(mlir::utils::getGMViewLayout(view), view);
+  auto peer = peers.find(entry->first);
+  if (peer != peers.end() && view.getResult() != peer->second) {
+    processValue(view, peer->second);
+    joinValueGroup(view, peer->second);
+  }
+}
+
 bool DimensionAnalyzer::processOperation(Operation *op, Value current) {
   LDBG("Processing operation: " << *op);
   startTransaction(op);
   auto processingResult =
       TypeSwitch<Operation *, bool>(op)
+          .Case<hivm::LoadOp>([this, current](auto load) {
+            processParallelOp(load, current);
+            bindGMView(load.getSrc(), loadViews, storeViews);
+            return true;
+          })
+          .Case<hivm::StoreOp>([this, current](auto store) {
+            processParallelOp(store, current);
+            bindGMView(store.getDst(), storeViews, loadViews);
+            return true;
+          })
           .Case<hivm::VBrcOp>([this](auto op) {
             processVBrcOp(op);
             return true;
