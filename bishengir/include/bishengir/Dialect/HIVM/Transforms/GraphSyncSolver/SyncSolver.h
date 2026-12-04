@@ -17,6 +17,7 @@
 #ifndef BISHENG_DIALECT_HIVM_TRANSFORMS_GRAPHSYNCSOLVER_SYNCSOLVER_H
 #define BISHENG_DIALECT_HIVM_TRANSFORMS_GRAPHSYNCSOLVER_SYNCSOLVER_H
 
+#include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/BufferPoolSync.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/CorePipeInfo.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/CustomMacroSync.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/EventIdSolver.h"
@@ -70,6 +71,8 @@ public:
 
   // Custom-macro reserved event-id numbers and any reservation conflicts.
   CustomMacroSyncState customMacroSync;
+  BufferPoolSync bufferPoolSync;
+  bool bufferPoolSyncFailed = false;
 
   // Counters for debugging / performance tracing of the solve loop.
   struct PerfInfo {
@@ -115,16 +118,6 @@ protected:
   llvm::DenseMap<std::tuple<hivm::PIPE, hivm::PIPE>,
                  std::unique_ptr<EventIdSolver>>
       eventIdSolver;
-
-  // One pool, loop and direction share one set of event IDs indexed by slot.
-  // DenseMapInfo has no bool support; store flags as int (0/1).
-  llvm::DenseMap<std::tuple<Loop *, Value, int64_t, int, int>, EventIdNode *>
-      poolSlotEventIdNodes;
-  // Only one Set/Wait handshake is kept per root, loop and direction.
-  llvm::DenseSet<std::tuple<Loop *, Value, int>> poolSlotSyncedPairs;
-  llvm::DenseMap<std::tuple<hivm::PIPE, hivm::PIPE>, llvm::SmallVector<int64_t>>
-      poolSlotReservedEventIds;
-  bool poolSlotSyncFailed{false};
 
   // Op -> all of its occurrences in syncIr.
   llvm::DenseMap<OperationBase *, std::vector<Occurrence *>> opAllOccurrences;
@@ -213,6 +206,10 @@ public:
   // Entry point: run the solver (or barrier-all mode) for the function.
   void solve();
 
+  LogicalResult prepareBufferPoolSync();
+  void processBufferPoolDependencies();
+  bool hasBufferPoolSyncFailure() const { return bufferPoolSyncFailed; }
+
   // Whether custom macros reserved conflicting event-id numbers.
   bool hasCustomMacroEventIdConflict() const {
     return customMacroSync.hasConflict();
@@ -222,11 +219,6 @@ public:
   StringRef getCustomMacroEventIdConflictMsg() const {
     return customMacroSync.conflictMessage();
   }
-
-  // The pool-slot branch applies only to recognized conflicts; static event
-  // IDs are reserved before solving.
-  LogicalResult preparePoolSlotSync();
-  bool hasPoolSlotSyncFailure() const { return poolSlotSyncFailed; }
 
   // Build SyncBeforeAfterMap (SyncMap before/after) from chosen ConflictPairs.
   SyncBeforeAfterMap getBeforeAfterSyncMaps();
@@ -353,6 +345,11 @@ protected:
   std::optional<UnitFlagInfo> checkUnitFlagPatterns(Occurrence *occ1,
                                                     Occurrence *occ2);
 
+  // Whether the pool protocol covers every conflict on the requested pipes.
+  bool checkBufferPoolCoveredConflict(RWOperation *rwOp1, RWOperation *rwOp2,
+                                      CorePipeInfo corePipeSrc,
+                                      CorePipeInfo corePipeDst);
+
   // Whether two MemInfos (or MemInfo lists) conflict under the given
   // constraints.
   bool checkMemInfoConflict(
@@ -404,14 +401,6 @@ protected:
   // between two RW ops.
   llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
   getMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2);
-
-  // Conservatively resolve the specific MemInfo conflict endpoints behind one
-  // pipe edge for pool-slot specialization. Returns a pair only when every
-  // conflict on the edge is attributable to the same pool slot pair; otherwise
-  // the caller falls back to the normal GSS path.
-  std::optional<std::pair<const MemInfo *, const MemInfo *>>
-  getPoolSlotMemInfoPair(RWOperation *rwOp1, RWOperation *rwOp2,
-                         CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst);
 
   // Check conflicts only on CC-relevant buffer combinations for unit-flag:
   //   MmadL1 x MmadL1 -> WAW  (both write same CC)
@@ -475,37 +464,13 @@ protected:
                                                           RWOperation *rwOp2);
 
   // Construct and return the EventIdInfo required for a hazard.
-  std::tuple<EventIdInfo, SetWaitPairInfo> getEventIdSetWaitPairInfo(
-      Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1,
-      RWOperation *rwOp2, CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst,
-      const MemInfo *memInfo1 = nullptr, const MemInfo *memInfo2 = nullptr);
-
-  // Map only same-pool PoolSlot GM->L1 MTE2 and L1->L0 MTE1 conflicts to
-  // slot events.
-  std::optional<PoolSlotSyncInfo>
-  getPoolSlotSyncInfo(Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1,
-                      RWOperation *rwOp2, CorePipeInfo corePipeSrc,
-                      CorePipeInfo corePipeDst, const MemInfo *memInfo1,
-                      const MemInfo *memInfo2);
+  std::tuple<EventIdInfo, SetWaitPairInfo>
+  getEventIdSetWaitPairInfo(Occurrence *occ1, Occurrence *occ2,
+                            RWOperation *rwOp1, RWOperation *rwOp2,
+                            CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst);
 
   // Existing EventIdNode for a ConflictPair coverage key, if already allocated.
   EventIdNode *getOldEventIdNodeIfExists(ConflictPair *conflictPair);
-
-  // Shared node for one pool resource and handshake direction, if any pair for
-  // that resource/direction has already been chosen.
-  EventIdNode *getPoolSlotEventIdNode(const PoolSlotSyncInfo &pool) const;
-
-  // Whether one Set/Wait handshake for this root, loop and direction already
-  // exists; duplicate candidates are covered by it.
-  bool hasPoolSlotPair(const PoolSlotSyncInfo &pool) const;
-  void memorizePoolSlotPair(const PoolSlotSyncInfo &pool);
-  void memorizePoolSlotPair(ConflictPair *conflictPair);
-
-  // The slot protocol covers dependencies between accesses of one pool
-  // group; such ordinary candidates are suppressed.
-  bool checkPoolSlotCoveredConflict(RWOperation *rwOp1, RWOperation *rwOp2,
-                                    CorePipeInfo corePipeSrc,
-                                    CorePipeInfo corePipeDst);
 
   // All ConflictPairs previously recorded for the same coverage key.
   llvm::DenseSet<ConflictPair *>
@@ -765,9 +730,7 @@ protected:
   // hazard and record the resulting ConflictPair.
   void handleConflict(Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1,
                       RWOperation *rwOp2, CorePipeInfo corePipeSrc,
-                      CorePipeInfo corePipeDst, bool isUseless,
-                      const MemInfo *memInfo1 = nullptr,
-                      const MemInfo *memInfo2 = nullptr);
+                      CorePipeInfo corePipeDst, bool isUseless);
 
   // Insert (occ1, occ2) into processedOccPairs; return true if already present.
   bool checkVisited(Occurrence *occ1, Occurrence *occ2);
@@ -805,21 +768,14 @@ protected:
     CorePipeInfo corePipeSrc;
     CorePipeInfo corePipeDst;
     bool isUseless{false};
-    // Specific MemInfo conflict endpoints behind this queue element, kept for
-    // pool-slot specialization.
-    const MemInfo *memInfo1{nullptr};
-    const MemInfo *memInfo2{nullptr};
 
     ProcessingOrderV2(Occurrence *lcaOcc1, Occurrence *lcaOcc2,
                       Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1,
                       RWOperation *rwOp2, CorePipeInfo corePipeSrc,
-                      CorePipeInfo corePipeDst, bool isUseless,
-                      const MemInfo *memInfo1 = nullptr,
-                      const MemInfo *memInfo2 = nullptr)
+                      CorePipeInfo corePipeDst, bool isUseless)
         : lcaOcc1(lcaOcc1), lcaOcc2(lcaOcc2), occ1(occ1), occ2(occ2),
           rwOp1(rwOp1), rwOp2(rwOp2), corePipeSrc(corePipeSrc),
-          corePipeDst(corePipeDst), isUseless(isUseless), memInfo1(memInfo1),
-          memInfo2(memInfo2) {}
+          corePipeDst(corePipeDst), isUseless(isUseless) {}
   };
 
   // Cached GraphSolver plus watermarks into the ConflictPair insert/erase logs.
