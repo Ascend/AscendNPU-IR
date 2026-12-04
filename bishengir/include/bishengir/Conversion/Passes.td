@@ -202,6 +202,17 @@ def ConvertTensorToHIVM : Pass<"convert-tensor-to-hivm"> {
 }
 
 //===----------------------------------------------------------------------===//
+// WaitPrevTaskToHIVM
+//===----------------------------------------------------------------------===//
+
+def ConvertWaitPrevTaskCallToHIVM : Pass<"convert-wait-prev-task-call",
+                                         "func::FuncOp"> {
+  let summary = "Lower wait_prev_task calls to hivm.hir.wait_prev_task";
+  let constructor = "mlir::createConvertWaitPrevTaskCallToHIVMPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "arith::ArithDialect"];
+}
+
+//===----------------------------------------------------------------------===//
 // LowerMemRefExt
 //===----------------------------------------------------------------------===//
 

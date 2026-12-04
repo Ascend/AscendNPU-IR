@@ -263,6 +263,25 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
   std::string archArg = "--cce-aicore-arch=" + archBase + archSuffix;
   arguments.push_back(archArg);
   arguments.push_back("--cce-aicore-only");
+
+  // Early-start auto-insertion is mutually exclusive with frontend-emitted
+  // wait_prev_task: if the kernel already contains an explicit
+  // wait_prev_task, disable the backend pass to avoid duplicate/coarser
+  // insertion; otherwise let the backend insert it automatically.
+  if (hacc::utils::isAscend960(config.getTargetBackend())) {
+    bool hasWaitPrevTask = false;
+    if (llvmModule) {
+      for (const llvm::Function &func : *llvmModule) {
+        if (func.getName() == "llvm.hivm.WAIT.PREV.TASK" && !func.use_empty()) {
+          hasWaitPrevTask = true;
+          break;
+        }
+      }
+    }
+    arguments.push_back(hasWaitPrevTask ? "--early-start-enable=false"
+                                        : "--early-start-enable=true");
+  }
+
   if (config.shouldEnableDebugVariables()) {
     arguments.push_back("-O0");
   } else {
