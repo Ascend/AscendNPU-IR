@@ -487,7 +487,8 @@ void VReduceOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                       hivm::ReduceOpAttr arith, BoolAttr unsignedSrc,
                       DenseI64ArrayAttr reduce_dims) {
   build(odsBuilder, odsState, result, src, dst, /*temp_buffer=*/nullptr, arith,
-        unsignedSrc, /*tie_break_left=*/nullptr, reduce_dims, /*indices=*/nullptr);
+        unsignedSrc, /*tie_break_left=*/nullptr, reduce_dims,
+        /*indices=*/nullptr);
 }
 
 void VReduceOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -943,13 +944,51 @@ LogicalResult VSortOp::verify() {
 //===----------------------------------------------------------------------===//
 
 bool VTransposeOp::isLastDimTranspose() {
-  SmallVector<int64_t> transposeLoopDims;
-  getTransposeLoopDims(transposeLoopDims);
-  auto dimSize = getNumLoops();
-  if (std::find(transposeLoopDims.begin(), transposeLoopDims.end(),
-                dimSize - 1) == transposeLoopDims.end()) {
-    return false;
+  // Both the membased and the regbase pipeline run `hivm-flatten-ops` after the
+  // align passes, so the align passes have to reason about the shape this op is
+  // lowered with rather than about its raw shape. Ask the flatten interface
+  // what the op looks like once unit dims are folded away.
+  //
+  // This catches a genuine last-axis transpose hidden behind unit dims, e.g.
+  // `13x1x4x1` with `permutation = [2, 1, 0, 3]` flattening to a `13x4 -> 4x13`
+  // transpose. Comparing against the raw last dim answers "no" and leaves the
+  // flattened transpose on a `transpose_*_with_last_axis` template whose
+  // operands are rounded up to whole blocks -> out-of-bounds accesses.
+  //
+  // The flatten analysis reads memref layouts, so it only applies to
+  // buffer-form ops. Tensor-form ops - which the verifier reaches through
+  // `isLastTwoAxesTranspose` - and buffer-form ops whose flattening fails use
+  // the raw-shape check below.
+  if (hasPureBufferSemantics()) {
+    if (auto flattenOp = dyn_cast<FlattenInterface>(getOperation())) {
+      auto flattenResult = flattenOp.getFlattened(FlattenOptions());
+      if (succeeded(flattenResult)) {
+        int64_t flatRank = flattenResult->getRankAfterFlatten();
+        ArrayRef<int64_t> adjustedDims = flattenResult->adjustedTargetDims;
+        // The two flatten implementations encode `adjustedTargetDims`
+        // differently; `VTransposeOp::adjustTargetDimensions` branches the same
+        // way.
+        auto moduleOp = getOperation()->getParentOfType<ModuleOp>();
+        bool isRegBased = hacc::utils::hasTargetAttr(moduleOp) &&
+                          hacc::utils::isRegBasedArch(moduleOp);
+        if (flatRank > 0) {
+          int64_t lastFlatDim = flatRank - 1;
+          if (!isRegBased) {
+            // A2/A3 (uniform-reassociation flatten): just the two swapped
+            // axes, so the last dim is transposed iff it is one of them.
+            return llvm::is_contained(adjustedDims, lastFlatDim);
+          }
+          // RegBase (A5): the full flattened permutation, so the last dim is
+          // transposed iff the permutation moves it. Unlike the membership
+          // test above, this indexed read needs a bounds precondition.
+          if (static_cast<int64_t>(adjustedDims.size()) == flatRank) {
+            return adjustedDims[lastFlatDim] != lastFlatDim;
+          }
+        }
+      }
+    }
   }
+
   return true;
 }
 
