@@ -502,10 +502,15 @@ protected:
   void memorizePoolSlotPair(ConflictPair *conflictPair);
 
   // The slot protocol covers dependencies between accesses of one pool
-  // group; such ordinary candidates are suppressed.
+  // group; such ordinary candidates are suppressed. Padding writes keep
+  // ordinary protection only on the barrier path (keepPaddingBarrier),
+  // where the padding-to-DMA ordering of one slot still needs its barrier;
+  // the set/wait path suppresses them so the pool's slot handshake stays
+  // the single owner of the slot events.
   bool checkPoolSlotCoveredConflict(RWOperation *rwOp1, RWOperation *rwOp2,
                                     CorePipeInfo corePipeSrc,
-                                    CorePipeInfo corePipeDst);
+                                    CorePipeInfo corePipeDst,
+                                    bool keepPaddingBarrier = false);
 
   // All ConflictPairs previously recorded for the same coverage key.
   llvm::DenseSet<ConflictPair *>

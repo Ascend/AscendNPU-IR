@@ -114,8 +114,9 @@ func.func @shared_five_slots(%src: memref<?x16xf16, #hivm.address_space<gm>>,
 // No hivm.load_buffer_pool here: pool-slot sync is gated by the presence of
 // pool_slot ops in the IR itself.
 module {
-// One event is reused by Q/K/V padding, separate from the five pool slots.
-// Ordinary GSS protects padding; slot waits must remain immediately before DMA.
+// The non-pool Q padding keeps one ordinary event, separate from the five
+// pool slots. Pool padding is covered by the slot-indexed Free wait; slot
+// waits must remain immediately before the DMA.
 // CHECK-LABEL: func.func @shared_l1_padding
 func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %pad: i1, %event: i64) {
   // Unrelated event banks retain their ordinary handling, including dynamic IDs.
@@ -159,9 +160,9 @@ func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %
       // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK: scf.if
       scf.if %pad {
-        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADK:[0-7]]]>]
-        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADK]]>]
-        // CHECK-NEXT: hivm.hir.vbrc
+        // Padding needs no ordinary event pair of its own; only the
+        // padding-to-DMA barrier remains inside the branch.
+        // CHECK: hivm.hir.vbrc
         %padding = memref.collapse_shape %kw [[0, 1, 2, 3]] : memref<1x1x16x16xf16, #hivm.address_space<cbuf>> into memref<256xf16, #hivm.address_space<cbuf>>
         hivm.hir.vbrc ins(%zero : f16) outs(%padding : memref<256xf16, #hivm.address_space<cbuf>>)
         // CHECK-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
@@ -183,8 +184,6 @@ func.func @shared_l1_padding(%src: memref<16x16xf16, #hivm.address_space<gm>>, %
       // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, %{{.*}}]
       // CHECK: scf.if
       scf.if %pad {
-        // CHECK: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADV:[0-7]]]>]
-        // CHECK: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <EVENT_ID[[PADV]]>]
         // CHECK-NEXT: hivm.hir.vbrc
         hivm.hir.vbrc ins(%zero : f16) outs(%vw : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>)
         // CHECK-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]

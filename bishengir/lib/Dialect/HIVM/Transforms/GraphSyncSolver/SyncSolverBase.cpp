@@ -2599,7 +2599,8 @@ bool SyncSolverBase::checkSkipCVPreloadingPair(Occurrence *occ1,
 bool SyncSolverBase::checkPoolSlotCoveredConflict(RWOperation *rwOp1,
                                                   RWOperation *rwOp2,
                                                   CorePipeInfo corePipeSrc,
-                                                  CorePipeInfo corePipeDst) {
+                                                  CorePipeInfo corePipeDst,
+                                                  bool keepPaddingBarrier) {
   if (!options.enablePoolSlotSync)
     return false;
   auto hasPoolSlotAccess = [](RWOperation *op) {
@@ -2636,6 +2637,17 @@ bool SyncSolverBase::checkPoolSlotCoveredConflict(RWOperation *rwOp1,
         !samePool(*conflict.first->poolSlotInfo,
                   *conflict.second->poolSlotInfo))
       return false;
+    // On the set/wait path, L1 padding writes are covered by the slot
+    // protocol as well: the slot-indexed Free wait is placed before the
+    // first write of the binding (see buffer-pool-free-placement.mlir), so
+    // the padding of the next round already waits for the previous consumer
+    // of the same slot. A separate ordinary padding pair would only
+    // duplicate that handshake and consume extra event IDs (the multibuffer
+    // rotation of one slot binding), overflowing the ID budget for larger
+    // pools. On the barrier path the padding-to-DMA ordering of one slot
+    // keeps its barrier, so the legacy padding exception is preserved.
+    if (!keepPaddingBarrier)
+      return true;
     // L1 padding writes keep ordinary GSS protection and are not covered by
     // the slot protocol (only the consumer-read -> next-round padding
     // rewrite direction keeps ordinary sync; the Ready following a padding
@@ -3043,8 +3055,10 @@ ConflictPair *SyncSolverBase::handleBarrierConflict(
   auto *rwOp2 = llvm::dyn_cast_if_present<RWOperation>(occ2->op);
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
   // Barriers between accesses of one pool group are likewise covered by
-  // the slot protocol.
-  if (checkPoolSlotCoveredConflict(rwOp1, rwOp2, corePipeSrc, corePipeDst))
+  // the slot protocol; only the padding-to-DMA barrier of one slot keeps
+  // ordinary protection.
+  if (checkPoolSlotCoveredConflict(rwOp1, rwOp2, corePipeSrc, corePipeDst,
+                                   /*keepPaddingBarrier=*/true))
     return nullptr;
 
   assert(corePipeSrc == corePipeDst);
