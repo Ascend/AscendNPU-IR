@@ -32,8 +32,8 @@ static constexpr float PI_OVER_2 = PI * 0.5f;
 static constexpr float PI_OVER_4 = PI * 0.25f;
 static constexpr float PI_OVER_8 = PI * 0.125f;
 
-static constexpr float tan_pi_12 = 0.26794919243112270f; // tan(蟺/12)
-static constexpr float tan_pi_8 = 0.41421356237309503f;  // tan(蟺/8)
+static constexpr float tan_pi_12 = 0.26794919243112270f; // tan(π/12)
+static constexpr float tan_pi_8 = 0.41421356237309503f;  // tan(π/8)
 
 // The threshold to decide between Payne-Hanek and Cody-Waite.
 static constexpr float SIN_COS_THRESHOLD = 71476.0625f;
