@@ -220,6 +220,7 @@ private:
 
   LogicalResult createNewLoopsForPreloadWithScopes();
   LogicalResult markScopesForPreload();
+  LogicalResult eraseMigratedOps();
 
   void expandWorkspace(OpBuilder &builder);
   LogicalResult migrateOpsForPreload(OpBuilder &builder);
@@ -2836,10 +2837,28 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
 
   LLVM_DEBUG(dbgs() << "toErase.size() scope for work item all"
                     << toErase.size() << " results\n");
-  // Clean up
-  if (toErase.empty())
-    return success();
-  Operation *eraseOp = *toErase.begin();
+  // Counter preprocessing can also create a skeleton for a read that later
+  // belongs only to CUBE. No VECTOR work item needed that speculative copy.
+  for (auto [counter, clone] : counterCloneMap) {
+    if (!opToWorkItemMap.contains(clone) && clone->use_empty())
+      toErase.insert(clone);
+  }
+  if (failed(eraseMigratedOps())) {
+    revert();
+    return failure();
+  }
+
+  pipelineLoop->setAttr(hivm::CVPipelinedLoopAttr::name, builder.getUnitAttr());
+  // TODO: Temporary transition measure so PipelineV2 ignores loops already
+  // pipelined by legacy CVPipelining.
+  pipelineLoop->setAttr(hivm::LegacyCVPipelineAttr::name,
+                        builder.getUnitAttr());
+  checkpoint->erase();
+  return success();
+}
+
+LogicalResult CVPipelineImpl::eraseMigratedOps() {
+  Operation *eraseOp = nullptr;
   while (!toErase.empty()) {
     if (eraseOp == nullptr)
       eraseOp = *toErase.begin();
@@ -2857,14 +2876,11 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
     }
     Operation *usrOp = *usrBegin;
     Operation *usrParent = usrOp->getParentOp();
-    while (!isa<func::FuncOp>(usrParent)) {
+    while (usrParent && !isa<func::FuncOp>(usrParent)) {
       if (toErase.contains(usrParent)) {
         usrOp = usrParent;
         break;
       }
-      if (!usrParent)
-        return eraseOp->emitWarning(
-            "[cv-pipelining] reached null parent while tracing users");
       usrParent = usrParent->getParentOp();
     }
 
@@ -2885,12 +2901,6 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
     else if (pipelineMode == CVPipelineMode::Unroll)
       newLoop->getParentOfType<func::FuncOp>()->dump();
   });
-  pipelineLoop->setAttr(hivm::CVPipelinedLoopAttr::name, builder.getUnitAttr());
-  // TODO: Temporary transition measure so PipelineV2 ignores loops already
-  // pipelined by legacy CVPipelining.
-  pipelineLoop->setAttr(hivm::LegacyCVPipelineAttr::name,
-                        builder.getUnitAttr());
-  checkpoint->erase();
   return success();
 }
 
