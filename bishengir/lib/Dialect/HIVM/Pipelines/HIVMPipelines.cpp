@@ -382,6 +382,7 @@ static void syncBlockLockPipeline(OpPassManager &pm,
 
 static void hivmPostBufferizationOptimizationPipeline(
     OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions) {
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   pm.nest<func::FuncOp>().addPass(createLiftZeroRankPass());
   pm.nest<func::FuncOp>().addPass(scf::createMapForToForallPass());
   pm.nest<func::FuncOp>().addPass(createHIVMMapForallToBlocksPass());
