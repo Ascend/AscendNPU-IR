@@ -77,9 +77,7 @@ private:
   // An empty summary means the subtree has no operations to check.
   llvm::DenseMap<Operation *, std::optional<TCoreType>> subtreeCoreTypes;
 
-  // Insert a real `hivm.anchor` op adjacent to `op`. Used for non
-  // region-bearing ops where it is safe to splice an additional sibling op into
-  // the block.
+  // Insert a numbered anchor as a sibling of `op` in its enclosing block.
   void insertAnchor(Operation *op, OpBuilder &builder, int64_t &nextAnchorId,
                     bool insertBefore = false);
 
@@ -438,15 +436,24 @@ void InsertAnchorsAndBackupPass::insertAnchorsInBlock(
       continue;
     }
 
-    if (!anchorWasInsertedBeforeLastOp) {
-      if (isBlockFrontOp(op) || isBlockBackOp(op) ||
-          isOpToBeAnchored(op, /*isBefore=*/true) ||
-          isRegionsToBeAnchored(op)) {
-        insertAnchor(op, builder, nextAnchorId, /*insertBefore=*/true);
-      }
+    bool isOpRegionsToBeAnchored = isRegionsToBeAnchored(op);
+    bool insertAnchorsInNestedBlocks =
+        isOpRegionsToBeAnchored && !isSkippablePureSingleCoreOp(op);
+    bool insertAnchorBeforeOp = isBlockFrontOp(op) || isBlockBackOp(op) ||
+                                isOpToBeAnchored(op, /*isBefore=*/true) ||
+                                isOpRegionsToBeAnchored;
+    // Keep the region's accesses separate from following accesses in the
+    // enclosing block, even when a pure single-core region has no anchors
+    // inside it.
+    bool insertAnchorAfterOp =
+        !isBlockBackOp(op) &&
+        (isOpToBeAnchored(op, /*isBefore=*/false) || isOpRegionsToBeAnchored);
+
+    if (insertAnchorBeforeOp && !anchorWasInsertedBeforeLastOp) {
+      insertAnchor(op, builder, nextAnchorId, /*insertBefore=*/true);
     }
 
-    if (isRegionsToBeAnchored(op) && !isSkippablePureSingleCoreOp(op)) {
+    if (insertAnchorsInNestedBlocks) {
       for (Region &region : op->getRegions()) {
         for (Block &nestedBlock : region) {
           insertAnchorsInBlock(
@@ -456,7 +463,7 @@ void InsertAnchorsAndBackupPass::insertAnchorsInBlock(
       }
     }
 
-    if (!isBlockBackOp(op) && isOpToBeAnchored(op, /*isBefore=*/false)) {
+    if (insertAnchorAfterOp) {
       insertAnchor(op, builder, nextAnchorId, /*insertBefore=*/false);
       anchorWasInsertedBeforeLastOp = true;
     } else {

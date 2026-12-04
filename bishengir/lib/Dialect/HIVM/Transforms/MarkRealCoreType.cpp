@@ -57,6 +57,10 @@ struct MarkRealCoreTypePass
 // Ops that execute on a core get a real core-type stamp. Ops that do not
 // identify a core keep their inferred type.
 static bool isOpTypeToBeMarked(Operation *op) {
+  // Annotations model memory effects for analysis without executing on a core.
+  if (isa<annotation::MarkOp>(op))
+    return false;
+
   // Excluded even when they touch memory. Their inferred type stays.
   if (isa<hivm::CustomOp, hivm::CustomMacroOp>(op))
     return false;
@@ -80,9 +84,21 @@ static bool isOpTypeToBeMarked(Operation *op) {
   return false;
 }
 
+static bool canClearCoreTypeAttr(Operation *op) {
+  // A tensor broadcast can be assigned to CUBE before its destination has an
+  // address space. Clearing that placement makes kernel splitting infer VECTOR.
+  if (isa<hivm::VBrcOp>(op))
+    return false;
+
+  if (!isOpTypeToBeMarked(op))
+    return false;
+
+  return true;
+}
+
 static void removeMarkedCoreTypeAttrs(ModuleOp module) {
   module.walk([](Operation *op) {
-    if (isOpTypeToBeMarked(op) && op->hasAttr(hivm::TCoreTypeAttr::name))
+    if (canClearCoreTypeAttr(op) && op->hasAttr(hivm::TCoreTypeAttr::name))
       op->removeAttr(hivm::TCoreTypeAttr::name);
   });
 }
@@ -99,6 +115,24 @@ static void stampVectorCoreTypeAttrs(ModuleOp module) {
   });
 }
 
+static void correctBroadcastCoreTypes(ModuleOp module) {
+  module.walk([](hivm::VBrcOp broadcast) {
+    auto assigned = broadcast->getAttrOfType<hivm::TCoreTypeAttr>(
+        hivm::TCoreTypeAttr::name);
+    if (!assigned || (assigned.getTcoretype() != TCoreType::CUBE &&
+                      assigned.getTcoretype() != TCoreType::VECTOR))
+      return;
+
+    auto inferred = broadcast.inferCoreType();
+    if (!inferred || *inferred == assigned.getTcoretype())
+      return;
+
+    broadcast->setAttr(
+        hivm::TCoreTypeAttr::name,
+        hivm::TCoreTypeAttr::get(broadcast.getContext(), *inferred));
+  });
+}
+
 void MarkRealCoreTypePass::runOnOperation() {
   auto moduleOp = getOperation();
 
@@ -106,6 +140,10 @@ void MarkRealCoreTypePass::runOnOperation() {
     removeMarkedCoreTypeAttrs(moduleOp);
     return;
   }
+
+  // Kernel splitting uses explicit core tags, so reconcile broadcasts before
+  // splitting the clone.
+  correctBroadcastCoreTypes(moduleOp);
 
   // clone moduleOp to moduleClone
   IRMapping mapper;

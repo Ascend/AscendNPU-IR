@@ -94,18 +94,21 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
       // CHECK: hivm.hir.anchor {id = 21 : i64}
       // CHECK-NEXT: scf.yield
       scf.yield %15, %16 : tensor<7x8xf32>, tensor<1x1x16x16xf32>
+    // CHECK-NEXT: } {cv_unrolled_loop, hivm.keep_control_flow}
     } {cv_unrolled_loop}
+    // CHECK-NEXT: hivm.hir.anchor {id = 22 : i64}
+    // CHECK-NEXT: memref.alloc
     %alloc_1 = memref.alloc() : memref<7x9xf32, #hivm.address_space<ub>>
     %memspacecast = memref.memory_space_cast %alloc_1 : memref<7x9xf32, #hivm.address_space<ub>> to memref<7x9xf32>
     %7 = bufferization.to_tensor %memspacecast restrict writable : memref<7x9xf32>
-    // CHECK: hivm.hir.anchor {id = 22 : i64}
+    // CHECK: hivm.hir.anchor {id = 23 : i64}
     // CHECK-NEXT: hivm.hir.fixpipe
     hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%6#1 : tensor<1x1x16x16xf32>) outs(%alloc_1 : memref<7x9xf32, #hivm.address_space<ub>>)
-    // CHECK-NEXT: hivm.hir.anchor {id = 23 : i64}
+    // CHECK-NEXT: hivm.hir.anchor {id = 24 : i64}
     hivm.hir.sync_block_set[<CUBE>, <PIPE_FIX>, <PIPE_MTE3>] flag = 0
     // CHECK: memref.load
     %8 = memref.load %alloca[] {hivm.tcore_type = #hivm.tcore_type<VECTOR>} : memref<i32>
-    // CHECK-NEXT: hivm.hir.anchor {id = 24 : i64}
+    // CHECK-NEXT: hivm.hir.anchor {id = 25 : i64}
     %9 = arith.cmpi eq, %8, %c0_i32 : i32
     // CHECK: scf.if
     %10 = scf.if %9 -> (tensor<7x9xf32>) {
@@ -120,22 +123,22 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
       // CHECK-NEXT: scf.yield
       scf.yield %7 : tensor<7x9xf32>
     }
-    // CHECK: hivm.hir.anchor {id = 25 : i64}
+    // CHECK: hivm.hir.anchor {id = 26 : i64}
     // CHECK-NEXT: scope.scope
     scope.scope : () -> () {
       scope.return
     } {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
     // CHECK: } {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-    // CHECK-NEXT: hivm.hir.anchor {id = 26 : i64}
+    // CHECK-NEXT: hivm.hir.anchor {id = 27 : i64}
     %reinterpret_cast_2 = memref.reinterpret_cast %arg2 to offset: [0], sizes: [7, 8], strides: [8, 1] : memref<?xf32> to memref<7x8xf32, strided<[8, 1]>>
     // CHECK: hivm.hir.store
     hivm.hir.store ins(%6#0 : tensor<7x8xf32>) outs(%reinterpret_cast_2 : memref<7x8xf32, strided<[8, 1]>>) {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-    // CHECK-NEXT: hivm.hir.anchor {id = 27 : i64}
+    // CHECK-NEXT: hivm.hir.anchor {id = 28 : i64}
     %reinterpret_cast_3 = memref.reinterpret_cast %arg3 to offset: [0], sizes: [7, 9], strides: [9, 1] : memref<?xf32> to memref<7x9xf32, strided<[9, 1]>>
     hivm.hir.sync_block_wait[<VECTOR>, <PIPE_FIX>, <PIPE_MTE3>] flag = 0
     // CHECK: hivm.hir.store
     hivm.hir.store ins(%10 : tensor<7x9xf32>) outs(%reinterpret_cast_3 : memref<7x9xf32, strided<[9, 1]>>) {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-    // CHECK-NEXT: hivm.hir.anchor {id = 28 : i64}
+    // CHECK-NEXT: hivm.hir.anchor {id = 29 : i64}
     hivm.hir.set_ctrl true at ctrl[60]
     return
   }
@@ -177,6 +180,12 @@ module {
       %value = memref.load %arg0[] {hivm.tcore_type = #hivm.tcore_type<CUBE>} : memref<i32>
     // CHECK-NEXT: } {hivm.keep_control_flow}
     }
+    // Use the if's exit anchor for the following vector access.
+    // CHECK-NEXT: hivm.hir.anchor
+    // CHECK-NEXT: memref.alloc
+    %buffer = memref.alloc() : memref<i32>
+    // CHECK-NEXT: memref.load
+    %vector = memref.load %buffer[] {hivm.tcore_type = #hivm.tcore_type<VECTOR>} : memref<i32>
     return
   }
 }
