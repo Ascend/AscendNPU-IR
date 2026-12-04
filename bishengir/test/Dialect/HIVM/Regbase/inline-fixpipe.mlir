@@ -2021,3 +2021,101 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return
   }
 }
+
+// -----
+
+// A mark on the fixpipe result survives the store fusion. The fused fixpipe
+// writes the store destination and has no tensor result, so the mark follows
+// that destination rather than the fixpipe source.
+// CHECK-LABEL: func.func @store_fusion_retargets_mark
+// CHECK: hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+// CHECK-SAME: ins(%{{.*}} : tensor<16x16xf32>) outs(%[[DST:.*]] : memref<16x16xf32>)
+// CHECK: annotation.mark %[[DST]] : memref<16x16xf32>
+// CHECK-NOT: hivm.hir.store
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @store_fusion_retargets_mark(%src: tensor<16x16xf32>,
+                                         %dst: memref<16x16xf32>) {
+    %init = tensor.empty() : tensor<16x16xf32>
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    annotation.mark %fp : tensor<16x16xf32>
+    hivm.hir.store ins(%fp : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+    return
+  }
+}
+
+// -----
+
+// tensor.dim does not consume the fixpipe result. Store fusion writes the
+// destination memref, and the static size folds to a constant.
+// CHECK-LABEL: func.func @store_fusion_retargets_dim
+// CHECK: %[[C16:.*]] = arith.constant 16 : index
+// CHECK: hivm.hir.fixpipe {{.*}} outs(%arg1 : memref<16x16xf32>)
+// CHECK-NOT: tensor.dim
+// CHECK-NOT: hivm.hir.store
+// CHECK: return %[[C16]]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @store_fusion_retargets_dim(%src: tensor<16x16xf32>,
+                                        %dst: memref<16x16xf32>) -> index {
+    %init = tensor.empty() : tensor<16x16xf32>
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    %c0 = arith.constant 0 : index
+    %dim = tensor.dim %fp, %c0 : tensor<16x16xf32>
+    hivm.hir.store ins(%fp : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
+    return %dim : index
+  }
+}
+
+// -----
+
+// The mark sits on the fixpipe, before the vcast. Fusion rebuilds the fixpipe
+// after the cast, so the mark has to move with it. Leaving it in place would
+// use the new result before it is defined.
+// CHECK-LABEL: func.func @quant_fusion_moves_mark
+// CHECK-NOT: annotation.mark
+// CHECK: %[[FP:.*]] = hivm.hir.fixpipe {{.*pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>}}
+// CHECK: annotation.mark %[[FP]]
+// CHECK-NOT: hivm.hir.vcast
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @quant_fusion_moves_mark(%src: tensor<16x16xf32>,
+                                     %init: tensor<16x16xf32>) -> tensor<16x16xf16> {
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    annotation.mark %fp : tensor<16x16xf32>
+    %cast_init = tensor.empty() : tensor<16x16xf16>
+    %cast = hivm.hir.vcast {
+        enable_overflow = true, enable_saturate = false,
+        hivm.unsigned_mode = #hivm.unsigned_mode<si2si>}
+        ins(%fp : tensor<16x16xf32>) outs(%cast_init : tensor<16x16xf16>)
+        -> tensor<16x16xf16>
+    return %cast : tensor<16x16xf16>
+  }
+}
+
+// -----
+
+// The mark is on the fixpipe, before the transpose. It follows the NZ2DN
+// fixpipe instead of keeping a use of the erased result.
+// CHECK-LABEL: func.func @transpose_fusion_moves_mark
+// CHECK-NOT: annotation.mark
+// CHECK: %[[FP:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2dn>}
+// CHECK: annotation.mark %[[FP]]
+// CHECK-NOT: hivm.hir.vtranspose
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @transpose_fusion_moves_mark(%src: tensor<16x16xf32>,
+                                         %init: tensor<16x16xf32>,
+                                         %dst: tensor<16x16xf32>) -> tensor<16x16xf32> {
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    annotation.mark %fp : tensor<16x16xf32>
+    %transposed = hivm.hir.vtranspose ins(%fp : tensor<16x16xf32>)
+        outs(%dst : tensor<16x16xf32>) permutation = [1, 0]
+        -> tensor<16x16xf32>
+    return %transposed : tensor<16x16xf32>
+  }
+}
