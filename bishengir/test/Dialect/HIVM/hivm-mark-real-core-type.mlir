@@ -4,7 +4,8 @@
 // RUN: bishengir-opt --hivm-mark-real-core-type=remove-core-type-attrs %t | FileCheck %s --check-prefix=CLEAN
 
 // The tensor read takes the core of the split kernel where it survives.
-// The both-core barrier retains its mark and the region keeps boundary anchors.
+// The PIPE_ALL barrier fences only the vector store, so it follows the vector
+// core; the region keeps boundary anchors.
 // MARK-LABEL: func.func @vector_branch(
 // ANCHOR-LABEL: func.func @vector_branch(
 // CLEAN-LABEL: func.func @vector_branch(
@@ -20,7 +21,7 @@ func.func @vector_branch(%cond: i1, %buf: memref<16xf32>, %out: memref<16xf32>)
     // ANCHOR-NEXT: hivm.hir.store
     hivm.hir.store ins(%tensor : tensor<16xf32>) outs(%out : memref<16xf32>)
       {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
-    // MARK: hivm.hir.pipe_barrier[<PIPE_ALL>] {hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>}
+    // MARK: hivm.hir.pipe_barrier[<PIPE_ALL>] {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
     // ANCHOR-NEXT: hivm.hir.pipe_barrier
     // CLEAN: hivm.hir.pipe_barrier[<PIPE_ALL>]{{$}}
     hivm.hir.pipe_barrier[<PIPE_ALL>]

@@ -628,6 +628,42 @@ static bool isLoopOfCoreType(scf::ForOp forOp, TCoreType coreType) {
          coreType == inferredCoreType.value();
 }
 
+/// A `PIPE_ALL` barrier drains the pipes of whichever core runs it, so it
+/// carries no core placement of its own. When every core-typed op left in the
+/// barrier's block belongs to `filterCoreType`, the barrier only fences work
+/// that this clone is about to drop — e.g. the VECTOR atomic store/reload pair
+/// of an in-loop accumulate. Keeping it would leave the opposite kernel
+/// draining its pipes for work it no longer contains, so it is dropped along
+/// with that work. Anything ambiguous (no core-typed sibling, or siblings on
+/// both cores) is left to the normal filtering walk.
+static llvm::DenseSet<Operation *>
+collectBarriersOfFilteredCore(func::FuncOp mixedFunc,
+                              TCoreType filterCoreType) {
+  llvm::DenseSet<Operation *> barriersToErase;
+  mixedFunc.walk([&](hivm::PipeBarrierOp barrierOp) {
+    FailureOr<TCoreType> barrierCore = getCoreType(barrierOp);
+    if (failed(barrierCore) || *barrierCore != TCoreType::CUBE_OR_VECTOR)
+      return;
+
+    std::optional<bool> shouldDropBarrier;
+    for (Operation &sibling : *barrierOp->getBlock()) {
+      if (&sibling == barrierOp.getOperation())
+        continue;
+      FailureOr<TCoreType> siblingCore = getCoreType(&sibling);
+      if (failed(siblingCore) || *siblingCore == TCoreType::CUBE_OR_VECTOR)
+        continue;
+      if (*siblingCore != filterCoreType) {
+        shouldDropBarrier = false;
+        return;
+      }
+      shouldDropBarrier = true;
+    }
+    if (shouldDropBarrier.has_value() && shouldDropBarrier.value())
+      barriersToErase.insert(barrierOp.getOperation());
+  });
+  return barriersToErase;
+}
+
 static bool shouldPreserveForSplit(Operation *op) {
   // Delayed cross-core GSS matches intervals by anchor id across the backup,
   // AIC and AIV functions. Anchors and their preload scope/loop containers
@@ -636,7 +672,7 @@ static bool shouldPreserveForSplit(Operation *op) {
   if (isa<hivm::AnchorOp, LoopLikeOpInterface>(op))
     return true;
   if (auto scopeOp = dyn_cast<scope::ScopeOp>(op))
-    return isPreloadScope(scopeOp);
+    return hivm::isPreloadScope(scopeOp);
   return false;
 }
 
@@ -658,7 +694,7 @@ static void filterEmptyScopesPreOrder(OpBuilder &builder,
       }
     }
 
-    if (isPreloadScope(scopeOp))
+    if (hivm::isPreloadScope(scopeOp))
       return WalkResult::advance();
 
     if (scopeOp->getNumResults() != 0)
@@ -690,10 +726,20 @@ void SplitMixKernelPass::filterMixFunc(OpBuilder &builder,
   resolveFlexibleCoreTypes(mixedFunc, /*specializeBoth=*/true);
   filterEmptyScopesPreOrder(builder, mixedFunc, coreType);
 
+  // `PIPE_ALL` barriers carry no placement of their own; drop the ones that
+  // only fence work this clone is about to lose.
+  llvm::DenseSet<Operation *> barriersToErase =
+      collectBarriersOfFilteredCore(mixedFunc, filterCoreType);
+
   mixedFunc.walk<WalkOrder::PostOrder>([&](Operation *op) {
     LDBG("filterMixFunc visiting: " << *op);
     if (isa<hivm::AnchorOp>(op))
       return WalkResult::advance();
+
+    if (barriersToErase.contains(op)) {
+      op->erase();
+      return WalkResult::advance();
+    }
 
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
       if (isLoopOfCoreType(forOp, filterCoreType))
