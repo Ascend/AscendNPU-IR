@@ -67,6 +67,93 @@ enum class EvictionPolicy : uint32_t { EvictFirst = 0, EvictLast = 1 };
 
 enum class AtomicKind : uint32_t { None = 0, Add = 1, Max = 2, Min = 3 };
 
+/// Performs one atomic read-modify-write on a GM element and reports whether
+/// it could. Used by the scalar store fallback, which has no other way to be
+/// atomic.
+///
+/// There are three distinct atomic facilities in play, and they do not
+/// substitute for one another:
+///
+///   * the MTE3 atomic mode (`set_atomic_kind` / `set_atomic_none`), which
+///     applies to DMA stores only;
+///   * the scalar store's `set_st_atomic_cfg` configuration register, which
+///     `st_dev` does *not* observe (measured: configuring it leaves every
+///     written value bit-identical to a plain store);
+///   * the ATOM/RED instructions reached through this builtin family, which
+///     carry the operation in the instruction itself.
+///
+/// Only the third one makes an individual scalar write atomic, so the fallback
+/// has to issue the atomic store rather than configure a plain one. These are
+/// the same builtins that back `atomicAdd`/`atomicMin`/`atomicMax` in CANN's
+/// `__clang_cce_simt_atomic.h`; the backend lowers them to a hardware ATOM or
+/// RED instruction where one exists and to a CAS loop otherwise, so the
+/// semantics hold either way.
+///
+/// Returns false, leaving GM untouched, when the (element type, kind) pair has
+/// no builtin, in which case the caller must fall back to the plain write and
+/// keep its previous -- non-atomic -- behaviour. The gaps are the 8- and
+/// 16-bit integers and the FP8 types, which have no atomic suffix on any
+/// target, and every type on a target without the facility.
+///
+/// The trailing builtin argument is the L2 cache hint; 0 is
+/// `L2_CACHE_HINT_NORMAL_FV`, the value the CANN header defaults to.
+#if BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN
+#define BISHENG_TPL_ATOM_OPS(CTYPE, SUFFIX)                                    \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_add(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_add_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }                                                                            \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_max(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_max_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }                                                                            \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_min(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_min_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }
+
+BISHENG_TPL_ATOM_OPS(float, fp32)
+BISHENG_TPL_ATOM_OPS(half, fp16)
+BISHENG_TPL_ATOM_OPS(bfloat16_t, bf16)
+BISHENG_TPL_ATOM_OPS(int32_t, s32)
+BISHENG_TPL_ATOM_OPS(uint32_t, u32)
+BISHENG_TPL_ATOM_OPS(int64_t, s64)
+BISHENG_TPL_ATOM_OPS(uint64_t, u64)
+#undef BISHENG_TPL_ATOM_OPS
+#endif
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) bool
+store_gm_atomic(__gm__ T *gm_ptr, T value, AtomicKind atomic_kind) {
+#if !BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN
+  return false;
+#else
+  constexpr uint32_t kL2Hint = 0;
+  if constexpr (std::is_same<T, float>::value || std::is_same<T, half>::value ||
+                std::is_same<T, bfloat16_t>::value ||
+                std::is_same<T, int32_t>::value ||
+                std::is_same<T, uint32_t>::value ||
+                std::is_same<T, int64_t>::value ||
+                std::is_same<T, uint64_t>::value) {
+    switch (atomic_kind) {
+    case AtomicKind::Add:
+      store_gm_atomic_add(gm_ptr, value, kL2Hint);
+      return true;
+    case AtomicKind::Max:
+      store_gm_atomic_max(gm_ptr, value, kL2Hint);
+      return true;
+    case AtomicKind::Min:
+      store_gm_atomic_min(gm_ptr, value, kL2Hint);
+      return true;
+    default:
+      return false;
+    }
+  } else {
+    return false;
+  }
+#endif
+}
+
 template <typename T>
 __aiv__ __attribute__((always_inline)) bool isStrideAligned(int64_t s) {
   constexpr int64_t bytes = sizeof(T);
@@ -646,7 +733,8 @@ load_gm_to_ubuf_3d_by_scalar_brc_pad(memref_t<__gm__ T, 3> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
-                              memref_t<__gm__ T, 1> *dst) {
+                              memref_t<__gm__ T, 1> *dst,
+                              AtomicKind atomic_kind = AtomicKind::None) {
   constexpr int bytes = sizeof(T);
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
@@ -655,6 +743,11 @@ store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
   for (int i = 0; i < src->sizes[0]; i++) {
     __gm__ T *gm_ptr = dst_ptr + i * dst->strides[0];
     __ubuf__ T *ub_ptr = src_ptr + i * src->strides[0];
+    // The MTE3 atomic mode does not reach the scalar pipe, so an atomic
+    // store has to be issued as such. Falls through to the plain write when
+    // the element type has no atomic builtin.
+    if (store_gm_atomic<T>(gm_ptr, *ub_ptr, atomic_kind))
+      continue;
 #if BISHENG_TPL_REGBASE
     if constexpr (bytes == BYTES_B32 || bytes == BYTES_B64) {
       INTRINSIC(st_dev, (T)*ub_ptr, (__gm__ T *)gm_ptr, 0);
@@ -681,7 +774,8 @@ store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_2d_by_scalar(memref_t<__ubuf__ T, 2> *src,
-                              memref_t<__gm__ T, 2> *dst) {
+                              memref_t<__gm__ T, 2> *dst,
+                              AtomicKind atomic_kind = AtomicKind::None) {
   constexpr int bytes = sizeof(T);
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
@@ -691,6 +785,11 @@ store_ubuf_to_gm_2d_by_scalar(memref_t<__ubuf__ T, 2> *src,
     for (int j = 0; j < src->sizes[1]; j++) {
       __gm__ T *gm_ptr = dst_ptr + i * dst->strides[0] + j * dst->strides[1];
       __ubuf__ T *ub_ptr = src_ptr + i * src->strides[0] + j * src->strides[1];
+      // The MTE3 atomic mode does not reach the scalar pipe, so an atomic
+      // store has to be issued as such. Falls through to the plain write when
+      // the element type has no atomic builtin.
+      if (store_gm_atomic<T>(gm_ptr, *ub_ptr, atomic_kind))
+        continue;
 #if BISHENG_TPL_REGBASE
       if constexpr (bytes == BYTES_B32 || bytes == BYTES_B64) {
         INTRINSIC(st_dev, (T)*ub_ptr, (__gm__ T *)gm_ptr, 0);

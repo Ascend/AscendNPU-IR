@@ -285,7 +285,12 @@ store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
 
   auto src_ptr = src->aligned + src->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
-    store_ubuf_to_gm_1d_by_scalar<T>(src, dst);
+    // The scalar fallback writes through the scalar pipe, which the MTE3
+    // atomic mode configured above does not govern, so the kind is handed to
+    // the fallback to issue as atomic stores, and the MTE3 mode is cleared on
+    // the way out so it cannot leak into a later DMA.
+    store_ubuf_to_gm_1d_by_scalar<T>(src, dst, atomic_kind);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -300,7 +305,8 @@ store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
 
   // last dimension is not contiguous,
   if (stride0_ub != 1 && !isStrideAligned<T>(stride0_ub)) {
-    store_ubuf_to_gm_1d_by_scalar<T>(src, dst);
+    store_ubuf_to_gm_1d_by_scalar<T>(src, dst, atomic_kind);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
