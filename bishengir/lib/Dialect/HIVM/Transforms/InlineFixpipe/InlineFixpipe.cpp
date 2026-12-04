@@ -162,11 +162,10 @@ private:
     auto castOp = dyn_cast_if_present<hivm::VCastOp>(curOp);
     if (op.getFixpipeState() <= op.needFixpipePreFuse() && castOp) {
       SmallVector<hivm::VCastOp> castChain = collectVCastChain(castOp);
-      if (canInlineFixpipeWithQuant(op, castChain)) {
+      if (canInlineFixpipeWithQuant(op, castChain) &&
+          inlineFixpipeWithQuant(rewriter, loc, op, castChain,
+                                 op.getDpsInputOperand(0)->get()))
         matched = true;
-        inlineFixpipeWithQuant(rewriter, loc, op, castChain,
-                               op.getDpsInputOperand(0)->get());
-      }
     } else if (op.getFixpipeState() <= op.needFixpipePreFuse() &&
                isActivationOp(curOp)) {
       // 2. relu and other activation function
@@ -179,15 +178,15 @@ private:
       //   3. store or layout
       if (failed(matchFixpipeStoreInlinable(rewriter, op, storeOp)))
         return failure();
-      matched = true;
-      inlineFixpipeWithStore(rewriter, loc, op, storeOp,
-                             op.getDpsInputOperand(0)->get());
+      if (inlineFixpipeWithStore(rewriter, loc, op, storeOp,
+                                 op.getDpsInputOperand(0)->get()))
+        matched = true;
     } else if (auto vMulOp = dyn_cast<hivm::VMulOp>(curOp);
                vMulOp &&
                (inlineQuantScale || hasQuantScaleCompileHint(vMulOp)) &&
-               isUserQuantScaleInlinable(op, vMulOp)) {
+               isUserQuantScaleInlinable(op, vMulOp) &&
+               inlineFixpipeWithQuantScale(rewriter, op, vMulOp)) {
       matched = true;
-      inlineFixpipeWithQuantScale(rewriter, op, vMulOp);
     } else if (isUserTransposeInlinable(op, curOp)) {
       matched = inlineFixpipeWithTranspose(rewriter, op,
                                            cast<hivm::VTransposeOp>(curOp));
@@ -231,6 +230,174 @@ private:
   const bool inlineQuantScale;
 };
 
+/// The fixpipe immediately before `yieldOp`, and the yield operand that carries
+/// its result. Hoisting moves that fixpipe after the if, so nothing else in the
+/// block may sit between it and the yield. Only one op can occupy that
+/// position, so a multi-result yield contributes at most one fixpipe.
+struct YieldedFixpipe {
+  unsigned resultIdx;
+  FixpipeOp fixpipe;
+};
+
+static std::optional<YieldedFixpipe>
+getYieldedBranchFixpipe(scf::YieldOp yieldOp) {
+  auto fixpipe = dyn_cast_or_null<FixpipeOp>(yieldOp->getPrevNode());
+  if (!fixpipe)
+    return std::nullopt;
+  Value result = fixpipe.getResultTensor();
+  // Additional users would observe a branch-local value once the fixpipe is
+  // removed. The yield operand is that single use.
+  if (!result || !result.hasOneUse())
+    return std::nullopt;
+  std::optional<unsigned> resultIdx;
+  for (auto [idx, operand] : llvm::enumerate(yieldOp.getOperands())) {
+    if (operand != result)
+      continue;
+    resultIdx = idx;
+    break;
+  }
+  if (!resultIdx)
+    return std::nullopt;
+  return YieldedFixpipe{*resultIdx, fixpipe};
+}
+
+/// The hoisted fixpipe keeps the then destination. The same SSA value is one
+/// buffer. Two `tensor.empty` results are interchangeable scratch only when
+/// they have the same type, the same dynamic-size operands, and the same
+/// attributes: `tensor.empty(%d0)` and `tensor.empty(%d1)` have one type but
+/// different extents, and `address_space` names a different buffer.
+static bool areEquivalentDestinations(Value lhsDst, Value rhsDst) {
+  if (lhsDst == rhsDst)
+    return true;
+  auto lhsEmpty = lhsDst.getDefiningOp<tensor::EmptyOp>();
+  auto rhsEmpty = rhsDst.getDefiningOp<tensor::EmptyOp>();
+  if (!lhsEmpty || !rhsEmpty || lhsEmpty.getType() != rhsEmpty.getType())
+    return false;
+  if (!llvm::equal(lhsEmpty.getDynamicSizes(), rhsEmpty.getDynamicSizes()))
+    return false;
+  return OperationEquivalence::isEquivalentTo(
+      lhsEmpty, rhsEmpty, OperationEquivalence::ignoreValueEquivalence,
+      /*markEquivalent=*/nullptr, OperationEquivalence::IgnoreLocations);
+}
+
+/// Sources are the branch-local MMAD results and become the merged if result,
+/// so only the other operands need to be available after the if.
+static bool areEquivalentBranchFixpipes(FixpipeOp lhs, FixpipeOp rhs) {
+  if (lhs.getSrc().getType() != rhs.getSrc().getType() ||
+      lhs.getResultTensor().getType() != rhs.getResultTensor().getType() ||
+      !areEquivalentDestinations(lhs.getDst(), rhs.getDst()) ||
+      lhs.getQuantScale() != rhs.getQuantScale() ||
+      lhs.getUnitFlagCond() != rhs.getUnitFlagCond())
+    return false;
+  return OperationEquivalence::isEquivalentTo(
+      lhs, rhs, OperationEquivalence::ignoreValueEquivalence,
+      /*markEquivalent=*/nullptr, OperationEquivalence::IgnoreLocations);
+}
+
+/// True when `value` is available at the program point immediately after
+/// `ifOp`.
+static bool dominatesAfterIf(Value value, scf::IfOp ifOp) {
+  if (Operation *def = value.getDefiningOp())
+    return !ifOp->isAncestor(def);
+  // A block argument of a region inside the if does not dominate that point.
+  return !ifOp->isAncestor(
+      cast<BlockArgument>(value).getOwner()->getParentOp());
+}
+
+/// The hoisted fixpipe reuses the then-branch destination.
+/// areEquivalentDestinations has already required a non-empty destination to
+/// be the same value in both branches, and two empties to share dynamic sizes
+/// and attributes. A destination defined outside the if already dominates the
+/// hoist point and stays where it is. One defined inside is movable only when
+/// that cannot strand a user or an operand: the op has a single use, no memory
+/// effects, and every operand dominates the if. The defining op is not assumed
+/// to be tensor.empty.
+static bool canReuseDstAfterIf(Value dst, scf::IfOp ifOp) {
+  Operation *dstOp = dst.getDefiningOp();
+  if (!dstOp || !ifOp->isProperAncestor(dstOp))
+    return true;
+  if (!dstOp->hasOneUse() || !isMemoryEffectFree(dstOp))
+    return false;
+  return llvm::all_of(dstOp->getOperands(), [&](Value operand) {
+    return dominatesAfterIf(operand, ifOp);
+  });
+}
+
+static void hoistFixpipeFromIf(PatternRewriter &rewriter, scf::IfOp ifOp,
+                               unsigned resultIdx, FixpipeOp thenFixpipe,
+                               FixpipeOp elseFixpipe) {
+  Value thenSrc = thenFixpipe.getSrc();
+  Value thenDst = thenFixpipe.getDst();
+  rewriter.replaceAllUsesWith(thenFixpipe.getResultTensor(), thenSrc);
+  rewriter.replaceAllUsesWith(elseFixpipe.getResultTensor(),
+                              elseFixpipe.getSrc());
+  rewriter.setInsertionPointAfter(ifOp);
+  FixpipeOp hoisted = FixpipeOp::clone(rewriter, thenFixpipe, thenSrc, thenDst);
+  // Only a branch-local destination needs to move. canReuseDstAfterIf has
+  // already rejected defs whose users or operands would not survive the move.
+  if (Operation *dstOp = thenDst.getDefiningOp();
+      dstOp && ifOp->isProperAncestor(dstOp))
+    rewriter.moveOpBefore(dstOp, hoisted);
+  Value ifResult = ifOp.getResult(resultIdx);
+  rewriter.replaceAllUsesWith(ifResult, hoisted.getResultTensor());
+  rewriter.modifyOpInPlace(ifOp,
+                           [&]() { ifResult.setType(thenSrc.getType()); });
+  rewriter.modifyOpInPlace(hoisted,
+                           [&]() { hoisted.getSrcMutable().assign(ifResult); });
+  rewriter.eraseOp(thenFixpipe);
+  rewriter.eraseOp(elseFixpipe);
+}
+
+/// Hoist the matching fixpipes that sit immediately before both yields of an
+/// scf.if. A multi-result if still hoists one result: the operand produced by
+/// that fixpipe, which has to be the same index in both branches.
+///
+/// Rooted at scf.if, unlike MoveFixpipeIntoScfIfBranchPattern and
+/// sinkFixpipeIntoFallbackIf, because this rewrite is valid only when both
+/// branches yield an equivalent fixpipe at the same result index, whereas
+/// those patterns each move a single fixpipe into one branch.
+///
+/// Before:
+///   %res = scf.if %cond {
+///     %then_fix = hivm.hir.fixpipe ins(%then_src) ...
+///     scf.yield %then_fix
+///   } else {
+///     %else_fix = hivm.hir.fixpipe ins(%else_src) ...
+///     scf.yield %else_fix
+///   }
+///
+/// After:
+///   %res = scf.if %cond {
+///     scf.yield %then_src
+///   } else {
+///     scf.yield %else_src
+///   }
+///   %fix = hivm.hir.fixpipe ins(%res) ...
+struct MoveFixpipeOutOfScfIfPattern : public OpRewritePattern<scf::IfOp> {
+  using OpRewritePattern<scf::IfOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(scf::IfOp ifOp,
+                                PatternRewriter &rewriter) const override {
+    if (ifOp.getElseRegion().empty())
+      return failure();
+
+    std::optional<YieldedFixpipe> thenFixpipe =
+        getYieldedBranchFixpipe(ifOp.thenYield());
+    std::optional<YieldedFixpipe> elseFixpipe =
+        getYieldedBranchFixpipe(ifOp.elseYield());
+    if (!thenFixpipe || !elseFixpipe ||
+        thenFixpipe->resultIdx != elseFixpipe->resultIdx ||
+        !areEquivalentBranchFixpipes(thenFixpipe->fixpipe,
+                                     elseFixpipe->fixpipe) ||
+        !canReuseDstAfterIf(thenFixpipe->fixpipe.getDst(), ifOp))
+      return failure();
+
+    hoistFixpipeFromIf(rewriter, ifOp, thenFixpipe->resultIdx,
+                       thenFixpipe->fixpipe, elseFixpipe->fixpipe);
+    return success();
+  }
+};
+
 void populateInlineFixpipePatterns(RewritePatternSet &patterns,
                                    bool inlineQuantScale) {
   patterns.add<InlineFixpipeOpPattern>(patterns.getContext(), inlineQuantScale);
@@ -249,6 +416,14 @@ void eraseInlinableQuantScaleMarkOps(Operation *op) {
 void InlineFixpipe::runOnOperation() {
   ModuleTargetAnalysis &targets = getAnalysis<ModuleTargetAnalysis>();
   ModuleTargetAnalysisScope targetScope(targets);
+
+  RewritePatternSet hoistPatterns(&getContext());
+  hoistPatterns.add<MoveFixpipeOutOfScfIfPattern>(&getContext());
+  if (failed(applyPatternsGreedily(getOperation(), std::move(hoistPatterns)))) {
+    signalPassFailure();
+    return;
+  }
+
   RewritePatternSet patterns(&getContext());
   populateInlineFixpipePatterns(patterns, inlineQuantScale);
   if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {

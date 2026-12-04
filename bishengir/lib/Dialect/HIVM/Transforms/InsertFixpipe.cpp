@@ -1092,8 +1092,7 @@ struct MoveFixpipeIntoScfIfBranchPattern : public OpRewritePattern<FixpipeOp> {
 };
 
 void populateMoveFixpipePatterns(RewritePatternSet &patterns) {
-  MLIRContext *ctx = patterns.getContext();
-  patterns.add<MoveFixpipeIntoScfIfBranchPattern>(ctx);
+  patterns.add<MoveFixpipeIntoScfIfBranchPattern>(patterns.getContext());
 }
 
 void InsertFixpipe::runOnOperation() {
