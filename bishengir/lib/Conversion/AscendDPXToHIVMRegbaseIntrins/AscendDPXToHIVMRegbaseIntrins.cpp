@@ -47,6 +47,7 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/LogicalResult.h"
 #include <string>
@@ -458,25 +459,86 @@ struct AscendDPXCastOpLowering
   LogicalResult
   matchAndRewrite(ascend_dpx::CastOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-
-    Type inType = op.getIn().getType();
+    Value input = adaptor.getIn();
     Type outType = op.getOut().getType();
-
-    auto inVecTy = dyn_cast<VectorType>(inType);
-    auto outVecTy = dyn_cast<VectorType>(outType);
-
-    if (inVecTy && outVecTy && inVecTy.getShape()[0] == 4 &&
-        outVecTy.getShape()[0] == 4 && inVecTy.getElementType().isInteger(8) &&
-        outVecTy.getElementType().isBF16() &&
-        op.getKind() == ascend_dpx::AscendDPXCastKind::SIGNED_TO_FLOAT) {
-
-      return lowerVector4i8ToBf16(op, adaptor, rewriter);
+    switch (op.getKind()) {
+    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_FLOAT:
+      return lowerFloatToFloat(op, input, rewriter);
+    case ascend_dpx::AscendDPXCastKind::SIGNED_TO_FLOAT:
+      if (input.getType() == VectorType::get({4}, rewriter.getI8Type()) &&
+          outType == VectorType::get({4}, rewriter.getBF16Type()))
+        return lowerVector4i8ToBf16(op, adaptor, rewriter);
+      rewriter.replaceOpWithNewOp<LLVM::SIToFPOp>(op, outType, input);
+      break;
+    case ascend_dpx::AscendDPXCastKind::UNSIGNED_TO_FLOAT:
+      rewriter.replaceOpWithNewOp<LLVM::UIToFPOp>(op, outType, input);
+      break;
+    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_SIGNED:
+      rewriter.replaceOpWithNewOp<LLVM::FPToSIOp>(op, outType, input);
+      break;
+    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_UNSIGNED:
+      rewriter.replaceOpWithNewOp<LLVM::FPToUIOp>(op, outType, input);
+      break;
     }
-
-    return lowerScalarOrGenericCast(op, adaptor, rewriter);
+    return success();
   }
 
 private:
+  static StringRef getFloatCastTypeName(Type type) {
+    auto pair = dyn_cast<VectorType>(type);
+    if (pair) {
+      if (pair.isScalable() || pair.getShape() != ArrayRef<int64_t>{2})
+        return {};
+      type = pair.getElementType();
+    }
+    if (type.isF16())
+      return pair ? "f16x2" : "fp16";
+    if (type.isBF16())
+      return pair ? "bf16x2" : "bf16";
+    if (type.isF32())
+      return pair ? "f32x2" : "fp32";
+    if (pair && isa<Float8E4M3FNType>(type))
+      return "f8e4m3x2";
+    if (pair && isa<Float8E5M2Type>(type))
+      return "f8e5m2x2";
+    return {};
+  }
+
+  static LogicalResult lowerFloatToFloat(ascend_dpx::CastOp op, Value input,
+                                         ConversionPatternRewriter &rewriter) {
+    Type srcType = input.getType();
+    Type dstType = op.getOut().getType();
+    StringRef src = getFloatCastTypeName(srcType);
+    StringRef dst = getFloatCastTypeName(dstType);
+    bool packed = isa<VectorType>(srcType);
+    if (src.empty() || dst.empty() || packed != isa<VectorType>(dstType))
+      return rewriter.notifyMatchFailure(
+          op,
+          "expected supported scalar floats or two fixed lanes on both sides");
+    if (srcType == dstType) {
+      rewriter.replaceOp(op, input);
+      return success();
+    }
+
+    Location loc = op.getLoc();
+    Value zero =
+        rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32Type(), 0);
+    auto castTo = [&](Value value, Type toType) -> Value {
+      StringRef from = getFloatCastTypeName(value.getType());
+      StringRef to = getFloatCastTypeName(toType);
+      auto name = (llvm::Twine("llvm.hivm.") + from + ".to." + to).str();
+      return rewriter
+          .create<LLVM::CallIntrinsicOp>(loc, TypeRange{toType}, name,
+                                         ValueRange{value, zero, zero})
+          .getResult(0);
+    };
+
+    if (packed && src != "f32x2" && dst != "f32x2")
+      input = castTo(input, VectorType::get({2}, rewriter.getF32Type()));
+    rewriter.replaceOp(op, castTo(input, dstType));
+    return success();
+  }
+
   LogicalResult
   lowerVector4i8ToBf16(ascend_dpx::CastOp op, OpAdaptor adaptor,
                        ConversionPatternRewriter &rewriter) const {
@@ -551,85 +613,6 @@ private:
                                                     bf16_3, idx3);
 
     rewriter.replaceOp(op, outVec);
-    return success();
-  }
-
-  LogicalResult
-  lowerScalarOrGenericCast(ascend_dpx::CastOp op, OpAdaptor adaptor,
-                           ConversionPatternRewriter &rewriter) const {
-
-    Location loc = op.getLoc();
-    Value input = adaptor.getIn();
-    Type outType = op.getOut().getType();
-    Value result;
-    switch (op.getKind()) {
-    case ascend_dpx::AscendDPXCastKind::SIGNED_TO_FLOAT:
-      result = rewriter.create<LLVM::SIToFPOp>(loc, outType, input);
-      break;
-    case ascend_dpx::AscendDPXCastKind::UNSIGNED_TO_FLOAT:
-      result = rewriter.create<LLVM::UIToFPOp>(loc, outType, input);
-      break;
-    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_SIGNED:
-      result = rewriter.create<LLVM::FPToSIOp>(loc, outType, input);
-      break;
-    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_UNSIGNED:
-      result = rewriter.create<LLVM::FPToUIOp>(loc, outType, input);
-      break;
-    case ascend_dpx::AscendDPXCastKind::FLOAT_TO_FLOAT: {
-      Type inType = input.getType();
-
-      Type V2F32Type = VectorType::get({2}, rewriter.getF32Type());
-      Type V2BF16Type = VectorType::get({2}, rewriter.getBF16Type());
-      auto idx0 =
-          rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32Type(), 0);
-
-      result = input;
-      if (inType == V2BF16Type) {
-        SmallVector<Value> args = {input, idx0, idx0};
-        result = rewriter
-                     .create<LLVM::CallIntrinsicOp>(loc, TypeRange{V2F32Type},
-                                                    "llvm.hivm.bf16x2.to.f32x2",
-                                                    args)
-                     .getResult(0);
-      }
-
-      SmallVector<Value> args = {result, idx0, idx0};
-      StringRef opStr;
-      auto outVecTy = dyn_cast<mlir::VectorType>(outType);
-      auto inVecTy = dyn_cast<mlir::VectorType>(inType);
-      if ((!outVecTy) && (!inVecTy)) {
-        return rewriter.notifyMatchFailure(op, "dpx.cast matches no type!");
-      }
-      if (isa<mlir::Float8E4M3FNType>(outVecTy.getElementType())) {
-        opStr = "llvm.hivm.f32x2.to.f8e4m3x2";
-      } else if (isa<mlir::Float8E5M2Type>(outVecTy.getElementType())) {
-        opStr = "llvm.hivm.f32x2.to.f8e5m2x2";
-      } else if (isa<mlir::Float8E4M3FNType>(inVecTy.getElementType())) {
-        opStr = "llvm.hivm.f8e4m3x2.to.f32x2";
-      } else if (isa<mlir::Float8E5M2Type>(inVecTy.getElementType())) {
-        opStr = "llvm.hivm.f8e5m2x2.to.f32x2";
-      } else {
-        return rewriter.notifyMatchFailure(op, "dpx.cast matches no type!");
-      }
-
-      result = rewriter
-                   .create<LLVM::CallIntrinsicOp>(loc, TypeRange{outType},
-                                                  opStr, args)
-                   .getResult(0);
-
-      if (outType == V2BF16Type) {
-        SmallVector<Value> args = {result, idx0, idx0};
-        result = rewriter
-                     .create<LLVM::CallIntrinsicOp>(loc, TypeRange{V2BF16Type},
-                                                    "llvm.hivm.f32x2.to.bf16x2",
-                                                    args)
-                     .getResult(0);
-      }
-      break;
-    }
-    }
-
-    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -1752,6 +1735,7 @@ struct AscendDPXToHIVMRegbaseIntrins
     target.addLegalDialect<scf::SCFDialect>();
     target.addLegalDialect<arith::ArithDialect>();
     target.addLegalDialect<LLVM::LLVMDialect>();
+    target.addIllegalOp<ascend_dpx::CastOp>();
 
     RewritePatternSet patterns(&ctx);
 

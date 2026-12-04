@@ -35,6 +35,8 @@
 
 namespace mlir::triton::ascend {
 
+bool needsFP8ByteStorage(Type type);
+
 class TargetInfo : public mlir::triton::NVIDIA::TargetInfo {
 public:
   TargetInfo() : NVIDIA::TargetInfo(70, 73) {}
