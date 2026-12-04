@@ -37,6 +37,7 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Attributes.h"
@@ -71,8 +72,6 @@ using namespace mlir::utils::debugger;
 using namespace mlir;
 using namespace mlir::hivm;
 
-static thread_local bool isRegBasedArch{false};
-
 namespace {
 
 static void copyAttrIfPresent(Operation *const &srcOp, Operation *const &dstOp,
@@ -83,88 +82,41 @@ static void copyAttrIfPresent(Operation *const &srcOp, Operation *const &dstOp,
   }
 }
 
-static bool isUnsignedLinalgMinMaxFn(linalg::BinaryFn kind) {
-  return kind == linalg::BinaryFn::max_unsigned ||
-         kind == linalg::BinaryFn::min_unsigned;
-}
-
 //===----------------------------------------------------------------------===//
 // HFusionToHIVMElemwiseOp
 //===----------------------------------------------------------------------===//
 
 class ElemwiseOpConvertor {
 public:
-  ElemwiseOpConvertor(OpBuilder b, Operation *op) : b(b), op(op) {
+  ElemwiseOpConvertor(OpBuilder b, Operation *op,
+                      const HFusionToHIVMLoweringConfig &config)
+      : b(b), op(op), config(config) {
     assert(hfusion::reshape_utils::isMarkedAsElementwiseOp(op) &&
            "ElemwiseOpConvertor only converts elemwise op");
   }
 
-  template <typename opType> Operation *create() {
+  template <typename OpTy, typename... Args> OpTy create(Args... args) {
     auto dpsOp = cast<DestinationStyleOpInterface>(op);
-    Location loc = dpsOp->getLoc();
-    auto resultTypes = dpsOp->getResultTypes();
     auto inputs = dpsOp.getDpsInputs();
     auto inits = dpsOp.getDpsInits();
-
-    opType hivmOp;
-
-    if (isRegBasedArch) {
-      bool isSigned = true;
-      if (isa<linalg::ElemwiseBinaryOp>(op)) {
-        linalg::BinaryFn kind = cast<linalg::ElemwiseBinaryOp>(op).getFun();
-        if (kind == linalg::BinaryFn::div_unsigned ||
-            isUnsignedLinalgMinMaxFn(kind)) {
-          isSigned = false;
-        }
-      }
-
-      if constexpr (std::is_base_of_v<
-                        mlir::hivm::detail::ExtraBufferOpInterfaceTrait<opType>,
-                        opType>) {
-        // don't need temp buffer, but need to pass extra operand to create op
-        if constexpr (std::is_same_v<opType, VDivOp>) {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
-                                    /*temp_buffer=*/Value(), isSigned);
-        } else if constexpr (std::is_same_v<opType, VMaxOp> ||
-                             std::is_same_v<opType, VMinOp>) {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits, isSigned);
-        } else {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
-                                    /*temp_buffer=*/Value());
-        }
-      } else {
-        if constexpr (std::is_same_v<opType, VDivOp> ||
-                      std::is_same_v<opType, VMaxOp> ||
-                      std::is_same_v<opType, VMinOp>) {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits, isSigned);
-        } else {
-          hivmOp = b.create<opType>(loc, resultTypes, inputs, inits);
-        }
-      }
-
+    if constexpr (OpTy::template hasTrait<
+                      hivm::ExtraBufferOpInterface::Trait>()) {
+      return b.create<OpTy>(op->getLoc(), op->getResultTypes(), inputs, inits,
+                            /*temp_buffer=*/Value{}, args...);
     } else {
-      if constexpr (std::is_base_of_v<
-                        mlir::hivm::detail::ExtraBufferOpInterfaceTrait<opType>,
-                        opType>) {
-        // don't need temp buffer, but need to pass extra operand to create op
-        hivmOp = b.create<opType>(loc, resultTypes, inputs, inits,
-                                  /*temp_buffer=*/Value());
-      } else {
-        hivmOp = b.create<opType>(loc, resultTypes, inputs, inits);
-      }
+      return b.create<OpTy>(op->getLoc(), op->getResultTypes(), inputs, inits,
+                            args...);
     }
-
-    return hivmOp;
   }
 
+  bool isRegisterBased() const { return config.isRegBased; }
   OpBuilder &getBuilder() { return b; }
   Operation *getOp() { return op; }
-
-  ~ElemwiseOpConvertor() {}
 
 private:
   OpBuilder b;
   Operation *op;
+  const HFusionToHIVMLoweringConfig &config;
 };
 
 hivm::CompareMode mapCompareModeHFusionToHiVM(hfusion::CompareFn hsCmpMode) {
@@ -206,48 +158,6 @@ bool isSignedCompareMode(hfusion::CompareFn hsCmpMode) {
   }
 }
 
-template <> Operation *ElemwiseOpConvertor::create<hivm::VCmpOp>() {
-  auto dpsOp = cast<DestinationStyleOpInterface>(op);
-  hfusion::CompareFn hsCmpMode = cast<hfusion::CompareOp>(op).getCompareFn();
-  hivm::CompareMode hvCmpMode = mapCompareModeHFusionToHiVM(hsCmpMode);
-
-  hivm::VCmpOp op;
-  if (isRegBasedArch) {
-    op = b.create<hivm::VCmpOp>(dpsOp->getLoc(), dpsOp->getResultTypes(),
-                                dpsOp.getDpsInputs(), dpsOp.getDpsInits(),
-                                isSignedCompareMode(hsCmpMode), hvCmpMode);
-  } else {
-    op = b.create<hivm::VCmpOp>(dpsOp->getLoc(), dpsOp->getResultTypes(),
-                                dpsOp.getDpsInputs(), dpsOp.getDpsInits(),
-                                hvCmpMode);
-  }
-  return op;
-}
-
-static hivm::RoundMode mapRoundModeHFusionToHiVM(hfusion::RoundMode hsRndMode) {
-  switch (hsRndMode) {
-#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
-  case (hfusion::RoundMode::HYBRID):
-    return hivm::RoundMode::HYBRID;
-#endif
-  case (hfusion::RoundMode::RINT):
-    return hivm::RoundMode::RINT;
-  case (hfusion::RoundMode::ROUND):
-    return hivm::RoundMode::ROUND;
-  case (hfusion::RoundMode::CEIL):
-    return hivm::RoundMode::CEIL;
-  case (hfusion::RoundMode::FLOOR):
-    return hivm::RoundMode::FLOOR;
-  case (hfusion::RoundMode::TRUNC):
-    return hivm::RoundMode::TRUNC;
-  case (hfusion::RoundMode::ODD):
-    return hivm::RoundMode::ODD;
-  case (hfusion::RoundMode::TRUNCWITHOVERFLOW):
-    return hivm::RoundMode::TRUNCWITHOVERFLOW;
-  }
-  llvm::report_fatal_error("unsupported hfusion::RoundMode");
-}
-
 hivm::TypeFn mapCastHFusionToHiVM(hfusion::TypeFn casting) {
   switch (casting) {
   case hfusion::TypeFn::cast_signed:
@@ -258,47 +168,6 @@ hivm::TypeFn mapCastHFusionToHiVM(hfusion::TypeFn casting) {
     return hivm::TypeFn::bitcast;
   }
   llvm::report_fatal_error("unsupported hfusion::TypeFn");
-}
-
-template <> Operation *ElemwiseOpConvertor::create<hivm::VCastOp>() {
-  auto dpsOp = cast<DestinationStyleOpInterface>(op);
-  auto castOp = cast<hfusion::CastOp>(op);
-
-  hivm::VCastOp hivmOp;
-  if (isRegBasedArch) {
-    hivm::RoundMode roundMode =
-        mapRoundModeHFusionToHiVM(castOp.getRoundMode());
-    hivm::TypeFn casting = mapCastHFusionToHiVM(castOp.getCast());
-    hivm::UnsignedMode unsignedMode =
-        mlir::hfusion_conversion_utils::mapUnsignedModeHFusionToHiVM(
-            castOp.getUnsignedMode());
-
-    hivmOp = b.create<hivm::VCastOp>(dpsOp->getLoc(), dpsOp->getResultTypes(),
-                                     dpsOp.getDpsInputs(), dpsOp.getDpsInits(),
-                                     roundMode, casting);
-
-    if (auto moduleOp = op->getParentOfType<ModuleOp>();
-        moduleOp && hacc::utils::isRegBasedArch(moduleOp)) {
-      hivmOp->setAttr(castOp.getEnableOverflowAttrName(),
-                      b.getBoolAttr(castOp.getEnableOverflow()));
-      hivmOp->setAttr(castOp.getEnableSaturateAttrName(),
-                      b.getBoolAttr(castOp.getEnableSaturate()));
-      hivmOp->setAttr(
-          hivm::UnsignedModeAttr::name,
-          hivm::UnsignedModeAttr::get(b.getContext(), unsignedMode));
-    }
-
-  } else {
-    hivm::RoundMode roundMode =
-        mapRoundModeHFusionToHiVM(castOp.getRoundMode());
-    hivm::TypeFn casting = mapCastHFusionToHiVM(castOp.getCast());
-
-    hivmOp = b.create<hivm::VCastOp>(dpsOp->getLoc(), dpsOp->getResultTypes(),
-                                     dpsOp.getDpsInputs(), dpsOp.getDpsInits(),
-                                     roundMode, casting);
-  }
-
-  return hivmOp;
 }
 
 Operation *convertNegfToMulOp(ElemwiseOpConvertor &b) {
@@ -337,6 +206,7 @@ Operation *convertUnaryLinalgOp(ElemwiseOpConvertor &b, linalg::UnaryFn kind) {
 
 Operation *convertBinaryLinalgOp(ElemwiseOpConvertor &b,
                                  linalg::BinaryFn kind) {
+  bool useSignedForUnsigned = !b.isRegisterBased();
   switch (kind) {
   case linalg::BinaryFn::add:
     return b.create<hivm::VAddOp>();
@@ -347,15 +217,15 @@ Operation *convertBinaryLinalgOp(ElemwiseOpConvertor &b,
   case linalg::BinaryFn::div:
     return b.create<hivm::VDivOp>();
   case linalg::BinaryFn::div_unsigned:
-    return b.create<hivm::VDivOp>();
+    return b.create<hivm::VDivOp>(useSignedForUnsigned);
   case linalg::BinaryFn::max_signed:
     return b.create<hivm::VMaxOp>();
   case linalg::BinaryFn::min_signed:
     return b.create<hivm::VMinOp>();
   case linalg::BinaryFn::max_unsigned:
-    return b.create<hivm::VMaxOp>();
+    return b.create<hivm::VMaxOp>(useSignedForUnsigned);
   case linalg::BinaryFn::min_unsigned:
-    return b.create<hivm::VMinOp>();
+    return b.create<hivm::VMinOp>(useSignedForUnsigned);
   default:
     llvm::report_fatal_error("unsupported linalg binary operation kind");
   }
@@ -427,22 +297,14 @@ Operation *convertBinaryHFusionOp(ElemwiseOpConvertor &b,
     hivmOp = b.create<hivm::VShLOp>();
     break;
   case hfusion::BinaryFn::shrsi:
-  case hfusion::BinaryFn::shrui: {
-    auto shift = cast<hfusion::ElemwiseBinaryOp>(b.getOp());
-    OpBuilder &builder = b.getBuilder();
-    hivmOp = builder.create<hivm::VShROp>(
-        shift.getLoc(), shift.getResultTypes(), shift.getDpsInputs(),
-        shift.getDpsInits(),
-        builder.getBoolAttr(kind == hfusion::BinaryFn::shrsi),
-        /*round=*/builder.getBoolAttr(false));
+  case hfusion::BinaryFn::shrui:
+    hivmOp = b.create<hivm::VShROp>(
+        /*is_signed=*/kind == hfusion::BinaryFn::shrsi, /*round=*/false);
     break;
-  }
-  case hfusion::BinaryFn::divfhp: {
-    auto dpsOp = cast<DestinationStyleOpInterface>(b.getOp());
-    hivmOp = b.getBuilder().create<hivm::VDivOp>(
-        dpsOp->getLoc(), dpsOp->getResultTypes(), dpsOp.getDpsInputs(),
-        dpsOp.getDpsInits(), /*isSigned=*/true, /*isHP=*/true);
-  } break;
+  case hfusion::BinaryFn::divfhp:
+    hivmOp =
+        b.create<hivm::VDivOp>(/*is_signed=*/true, /*isHighPrecision=*/true);
+    break;
   case hfusion::BinaryFn::modui:
     hivmOp = b.create<hivm::VModUIOp>();
     break;
@@ -460,11 +322,29 @@ Operation *convertBinaryHFusionOp(ElemwiseOpConvertor &b,
 }
 
 Operation *convertCastHFusionOp(ElemwiseOpConvertor &b) {
-  return b.create<hivm::VCastOp>();
+  auto castOp = cast<hfusion::CastOp>(b.getOp());
+  auto hivmOp = b.create<hivm::VCastOp>(
+      hfusion_conversion_utils::mapRoundModeHFusionToHiVM(
+          castOp.getRoundMode()),
+      mapCastHFusionToHiVM(castOp.getCast()));
+  if (b.isRegisterBased()) {
+    hivmOp->setAttr(castOp.getEnableOverflowAttrName(),
+                    b.getBuilder().getBoolAttr(castOp.getEnableOverflow()));
+    hivmOp->setAttr(castOp.getEnableSaturateAttrName(),
+                    b.getBuilder().getBoolAttr(castOp.getEnableSaturate()));
+    auto unsignedMode = hfusion_conversion_utils::mapUnsignedModeHFusionToHiVM(
+        castOp.getUnsignedMode());
+    hivmOp->setAttr(
+        hivm::UnsignedModeAttr::name,
+        hivm::UnsignedModeAttr::get(castOp.getContext(), unsignedMode));
+  }
+  return hivmOp;
 }
 
 Operation *convertCompareHFusionOp(ElemwiseOpConvertor &b) {
-  return b.create<hivm::VCmpOp>();
+  auto mode = cast<hfusion::CompareOp>(b.getOp()).getCompareFn();
+  bool isSigned = !b.isRegisterBased() || isSignedCompareMode(mode);
+  return b.create<hivm::VCmpOp>(isSigned, mapCompareModeHFusionToHiVM(mode));
 }
 
 Operation *convertTernaryHFusionOp(ElemwiseOpConvertor &b,
@@ -477,14 +357,12 @@ Value brcOperand(OpBuilder &b, Location loc, Value scalarVal,
   Type brcInitType = brcInitVal.getType();
   const bool isTensorType = isa<TensorType>(brcInitType);
 
-  if (isRegBasedArch) {
-    // Extract tensor<i16> to i16 to make vbrc valid.
-    // hivm.hir.vbrc ins(%x : i16) outs(%y : tensor<1xi16>) -> tensor<1xi16>
-    if (isa<ShapedType>(scalarVal.getType())) {
-      scalarVal =
-          b.create<tensor::ExtractOp>(loc, scalarVal, ArrayRef<Value>{});
-    }
-  }
+  // A rank-zero tensor/memref must be extracted before it can feed a scalar
+  // vbrc.
+  if (isa<TensorType>(scalarVal.getType()))
+    scalarVal = b.create<tensor::ExtractOp>(loc, scalarVal, ArrayRef<Value>{});
+  else if (isa<MemRefType>(scalarVal.getType()))
+    scalarVal = b.create<memref::LoadOp>(loc, scalarVal, ArrayRef<Value>{});
 
   auto resultTypeRange = isTensorType ? TypeRange(brcInitVal) : TypeRange();
   auto vbrcOp =
@@ -495,16 +373,17 @@ Value brcOperand(OpBuilder &b, Location loc, Value scalarVal,
   return newVal;
 }
 
-bool isScalarOperand(Value val) {
+bool isScalarOperand(Value val, bool registerBased) {
   auto const &type = val.getType();
   return type.isIntOrFloat() ||
-         (isRegBasedArch &&
+         (registerBased &&
           (isa<IndexType>(type) ||
            (isa<ShapedType>(type) && cast<ShapedType>(type).getRank() == 0)));
 }
 
 void getInvalidScalarOperands(HIVMStructuredOp *hivmOp,
-                              SmallVector<size_t> &scalarOperands) {
+                              SmallVector<size_t> &scalarOperands,
+                              bool registerBased) {
   Operation *op = hivmOp->getOperation();
   // TODO: remove the vsub and vdiv special process and support scalar operands
   // for hivm ops
@@ -526,7 +405,8 @@ void getInvalidScalarOperands(HIVMStructuredOp *hivmOp,
   }
   for (size_t idx = 0; idx < op->getNumOperands() - 1; ++idx) {
     auto oprd = op->getOperand(idx);
-    if (isScalarOperand(oprd) && hivmOp->isVectorOnlyOperand(idx)) {
+    if (isScalarOperand(oprd, registerBased) &&
+        hivmOp->isVectorOnlyOperand(idx)) {
       scalarOperands.push_back(idx);
     }
   }
@@ -537,43 +417,17 @@ void convertInvalidScalarOperandByBrc(
   OpBuilder b(op);
   Value dstVal = op->getOperand(op->getNumOperands() - 1);
 
-  if (isRegBasedArch) {
-    Type dstType = dstVal.getType();
-    auto dstShapedType = mlir::dyn_cast<ShapedType>(dstType);
-    for (size_t invalidIdx : invalidscalarOperands) {
-      auto operand = op->getOperand(invalidIdx);
-      Type srcType = operand.getType();
-      auto dstElementType = dstShapedType.getElementType();
-      Value brcResult;
-      // Distinguishing Scalars and Vectors
-      if (auto srcShapedType = mlir::dyn_cast<ShapedType>(srcType)) {
-        auto srcElementType = srcShapedType.getElementType();
-        srcType = srcElementType;
-      }
-      if (dstElementType == srcType) {
-        brcResult = utils::createEmptyOp(b, op->getLoc(), dstVal);
-      } else {
-        brcResult = utils::createEmptyOpWithTargetElemType(b, op->getLoc(),
-                                                           dstVal, srcType);
-      }
-      Value newOperand = brcOperand(b, op->getLoc(), operand, brcResult);
-      op->setOperand(invalidIdx, newOperand);
-    }
-  } else {
-    for (size_t invalidIdx : invalidscalarOperands) {
-      Value scalarOperand = op->getOperand(invalidIdx);
-      Type scalarElemTy = scalarOperand.getType();
-
-      Value empty = utils::createEmptyOpWithTargetElemType(
-          b, op->getLoc(), dstVal, scalarElemTy, std::nullopt);
-      Value newOperand = brcOperand(b, op->getLoc(), scalarOperand, empty);
-      op->setOperand(invalidIdx, newOperand);
-    }
+  for (size_t idx : invalidscalarOperands) {
+    Value scalar = op->getOperand(idx);
+    Value empty = utils::createEmptyOpWithTargetElemType(
+        b, op->getLoc(), dstVal, getElementTypeOrSelf(scalar));
+    op->setOperand(idx, brcOperand(b, op->getLoc(), scalar, empty));
   }
 }
 
 LogicalResult tryConvertInvalidScalarOperandByCommutative(
-    HIVMStructuredOp *hivmOp, SmallVector<size_t> &invalidscalarOperands) {
+    HIVMStructuredOp *hivmOp, SmallVector<size_t> &invalidscalarOperands,
+    bool registerBased) {
   Operation *op = hivmOp->getOperation();
   if (!op->hasTrait<OpTrait::CommutativeOpTrait>()) {
     return failure();
@@ -587,7 +441,8 @@ LogicalResult tryConvertInvalidScalarOperandByCommutative(
     // cases where swapping operands is not possible
     // 1. current operand is scalar -- should not swap with another scalar
     // 2. current operand is vector, but only vector is allowed at current idx
-    if (isScalarOperand(operand) || hivmOp->isVectorOnlyOperand(idx)) {
+    if (isScalarOperand(operand, registerBased) ||
+        hivmOp->isVectorOnlyOperand(idx)) {
       continue;
     }
 
@@ -603,26 +458,27 @@ LogicalResult tryConvertInvalidScalarOperandByCommutative(
   return invalidscalarOperands.empty() ? success() : failure();
 }
 
-void convertInvalidScalarOperands(Operation *op) {
+void convertInvalidScalarOperands(Operation *op, bool registerBased) {
   assert(isa<HIVMStructuredOp>(op));
   auto hivmOp = cast<HIVMStructuredOp>(op);
   SmallVector<size_t> scalarOperands;
-  getInvalidScalarOperands(&hivmOp, scalarOperands);
+  getInvalidScalarOperands(&hivmOp, scalarOperands, registerBased);
 
   if (scalarOperands.empty()) {
     return;
   }
-  if (succeeded(tryConvertInvalidScalarOperandByCommutative(&hivmOp,
-                                                            scalarOperands))) {
+  if (succeeded(tryConvertInvalidScalarOperandByCommutative(
+          &hivmOp, scalarOperands, registerBased))) {
     return;
   }
   convertInvalidScalarOperandByBrc(op, scalarOperands);
 }
 
-LogicalResult elementwiseMatchAndRewriteHelper(Operation *op,
-                                               PatternRewriter &rewriter) {
+LogicalResult
+elementwiseMatchAndRewriteHelper(Operation *op, PatternRewriter &rewriter,
+                                 const HFusionToHIVMLoweringConfig &config) {
   OpBuilder b(op);
-  ElemwiseOpConvertor builder(b, op);
+  ElemwiseOpConvertor builder(b, op, config);
   Operation *hivmOp = nullptr;
 
   if (isa<linalg::ElemwiseUnaryOp>(op)) {
@@ -647,19 +503,19 @@ LogicalResult elementwiseMatchAndRewriteHelper(Operation *op,
   } else {
     llvm::report_fatal_error("undhandled conversion");
   }
-  convertInvalidScalarOperands(hivmOp);
+  convertInvalidScalarOperands(hivmOp, config.isRegBased);
   rewriter.replaceOp(op, hivmOp->getResults());
   return success();
 }
 
 template <typename SrcOp>
-class HFusionElemwiseOpConverter : public OpRewritePattern<SrcOp> {
+class HFusionElemwiseOpConverter : public HFusionToHIVMPattern<SrcOp> {
 public:
-  using OpRewritePattern<SrcOp>::OpRewritePattern;
+  using HFusionToHIVMPattern<SrcOp>::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(SrcOp op,
                                 PatternRewriter &rewriter) const final {
-    return elementwiseMatchAndRewriteHelper(op, rewriter);
+    return elementwiseMatchAndRewriteHelper(op, rewriter, this->config);
   }
 };
 
@@ -848,8 +704,8 @@ struct HFusionToHIVMArangeOp : public OpRewritePattern<hfusion::ArangeOp> {
 // HFusionToHIVMGatherOp
 //===----------------------------------------------------------------------===//
 
-struct HFusionToHIVMGatherOp : public OpRewritePattern<hfusion::GatherOp> {
-  using OpRewritePattern<hfusion::GatherOp>::OpRewritePattern;
+struct HFusionToHIVMGatherOp : public HFusionToHIVMPattern<hfusion::GatherOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::GatherOp op,
                                 PatternRewriter &rewriter) const override {
@@ -858,30 +714,22 @@ struct HFusionToHIVMGatherOp : public OpRewritePattern<hfusion::GatherOp> {
           "hfusion::GatherOp should have pure buffer or tensor Semantics!");
     }
 
-    if (!isRegBasedArch) {
-      const auto rank = op.getSrc().getType().getRank();
-      if (rank - 1 != static_cast<int64_t>(op.getAxis())) {
-        return op.emitOpError(
-            "can only lower hfusion.gather to hivm gather if axis is last dim");
-      }
-    }
+    int64_t axis = op.getAxis();
+    if (!config.isRegBased && axis != op.getSrc().getType().getRank() - 1)
+      return op.emitOpError(
+          "can only lower hfusion.gather to hivm gather if axis is last dim");
 
-    auto resultTypeRange = op.hasPureBufferSemantics()
-                               ? TypeRange()
-                               : TypeRange(op->getResultTypes());
-
-    if (isRegBasedArch) {
-      const auto axis = static_cast<int64_t>(op.getAxis());
-      auto newOp = rewriter.create<hivm::VGatherOp>(
-          op.getLoc(), resultTypeRange, op.getSrc(), op.getIndex(),
-          op.getInit(), axis);
-      newOp->setAttr(VFModeAttr::name,
-                     VFModeAttr::get(op->getContext(), VFMode::SIMT));
-      rewriter.replaceOp(op, newOp);
-    } else {
-      rewriter.replaceOpWithNewOp<hivm::VGatherOp>(
-          op, resultTypeRange, op.getSrc(), op.getIndex(), op.getInit());
+    auto resultTypes = op.hasPureBufferSemantics()
+                           ? TypeRange{}
+                           : TypeRange(op->getResultTypes());
+    auto gather = rewriter.create<hivm::VGatherOp>(
+        op.getLoc(), resultTypes, op.getSrc(), op.getIndex(), op.getInit());
+    if (config.isRegBased) {
+      gather.setGatherAxis(axis);
+      gather->setAttr(VFModeAttr::name,
+                      VFModeAttr::get(op.getContext(), VFMode::SIMT));
     }
+    rewriter.replaceOp(op, gather);
     return success();
   }
 };
@@ -933,7 +781,18 @@ struct HFusionLoadOpToHIVMLoadOp : public OpRewritePattern<hfusion::LoadOp> {
 // HFusionStoreOpToHIVMStoreOp
 //===----------------------------------------------------------------------===//
 
-hivm::AtomicKind mapAtomicKindHFusionToHiVM(hfusion::AtomicKind hsAtKind) {
+hivm::AtomicKind mapAtomicKindHFusionToHiVM(hfusion::AtomicKind hsAtKind,
+                                            bool registerBased) {
+  if (registerBased) {
+    if (hsAtKind == hfusion::AtomicKind::UMAX)
+      return hivm::AtomicKind::MAX;
+    if (hsAtKind == hfusion::AtomicKind::UMIN)
+      return hivm::AtomicKind::MIN;
+  } else if (hsAtKind == hfusion::AtomicKind::CAS ||
+             hsAtKind == hfusion::AtomicKind::XCHG) {
+    llvm::report_fatal_error("Unsupported atomic kind");
+  }
+
   switch (hsAtKind) {
   case (hfusion::AtomicKind::NONE):
     return hivm::AtomicKind::NONE;
@@ -950,33 +809,20 @@ hivm::AtomicKind mapAtomicKindHFusionToHiVM(hfusion::AtomicKind hsAtKind) {
   case (hfusion::AtomicKind::XOR):
     return hivm::AtomicKind::XOR;
   case (hfusion::AtomicKind::UMAX):
-    if (isRegBasedArch) {
-      // In A5, it should never reach here
-      return hivm::AtomicKind::MAX;
-    }
     return hivm::AtomicKind::UMAX;
   case (hfusion::AtomicKind::UMIN):
-    if (isRegBasedArch) {
-      // In A5, it should never reach here
-      return hivm::AtomicKind::MIN;
-    }
     return hivm::AtomicKind::UMIN;
   case (hfusion::AtomicKind::CAS):
-    if (isRegBasedArch) {
-      return hivm::AtomicKind::CAS;
-    }
-    llvm::report_fatal_error("Unsupported atomic kind");
+    return hivm::AtomicKind::CAS;
   case (hfusion::AtomicKind::XCHG):
-    if (isRegBasedArch) {
-      return hivm::AtomicKind::XCHG;
-    }
-    llvm::report_fatal_error("Unsupported atomic kind");
+    return hivm::AtomicKind::XCHG;
   }
   llvm::report_fatal_error("Unsupported atomic kind");
 }
 
-struct HFusionStoreOpToHIVMStoreOp : public OpRewritePattern<hfusion::StoreOp> {
-  using OpRewritePattern<hfusion::StoreOp>::OpRewritePattern;
+struct HFusionStoreOpToHIVMStoreOp
+    : public HFusionToHIVMPattern<hfusion::StoreOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::StoreOp op,
                                 PatternRewriter &rewriter) const override {
@@ -992,7 +838,8 @@ struct HFusionStoreOpToHIVMStoreOp : public OpRewritePattern<hfusion::StoreOp> {
     // hfusion.store has default atomic attr
     // then hivm.store should has one too.
     auto hsAtomicKind = op.getAtomicKind();
-    hivm::AtomicKind hvAtomicKind = mapAtomicKindHFusionToHiVM(hsAtomicKind);
+    hivm::AtomicKind hvAtomicKind =
+        mapAtomicKindHFusionToHiVM(hsAtomicKind, config.isRegBased);
     newStoreOp.setAtomicKind(hvAtomicKind);
     if (auto alreadySync = op->getAttr("already_sync"))
       newStoreOp->setAttr("already_sync", alreadySync);
@@ -1101,8 +948,8 @@ struct HFusionToHIVMBarrierOp : public OpRewritePattern<hfusion::BarrierOp> {
 // HFusionToHIVMMulExtOp
 //===----------------------------------------------------------------------===//
 
-struct HFusionToHIVMMulExtOp : public OpRewritePattern<hfusion::MulExtOp> {
-  using OpRewritePattern<hfusion::MulExtOp>::OpRewritePattern;
+struct HFusionToHIVMMulExtOp : public HFusionToHIVMPattern<hfusion::MulExtOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::MulExtOp op,
                                 PatternRewriter &rewriter) const override {
@@ -1116,7 +963,7 @@ struct HFusionToHIVMMulExtOp : public OpRewritePattern<hfusion::MulExtOp> {
     auto hivmMulExtOp = rewriter.create<hivm::VMulExtOp>(
         op->getLoc(), op->getResultTypes(), ValueRange({lhs, rhs}),
         ValueRange{dsts});
-    convertInvalidScalarOperands(hivmMulExtOp);
+    convertInvalidScalarOperands(hivmMulExtOp, config.isRegBased);
     rewriter.replaceOp(op, hivmMulExtOp);
     return success();
   }
@@ -1126,8 +973,9 @@ struct HFusionToHIVMMulExtOp : public OpRewritePattern<hfusion::MulExtOp> {
 // HFusionToHIVMMulExtUiOp
 //===----------------------------------------------------------------------===//
 
-struct HFusionToHIVMMulExtUiOp : public OpRewritePattern<hfusion::MulExtUiOp> {
-  using OpRewritePattern<hfusion::MulExtUiOp>::OpRewritePattern;
+struct HFusionToHIVMMulExtUiOp
+    : public HFusionToHIVMPattern<hfusion::MulExtUiOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::MulExtUiOp op,
                                 PatternRewriter &rewriter) const override {
@@ -1141,7 +989,7 @@ struct HFusionToHIVMMulExtUiOp : public OpRewritePattern<hfusion::MulExtUiOp> {
     auto hivmMulExtUiOp = rewriter.create<hivm::VMulExtUiOp>(
         op->getLoc(), op->getResultTypes(), ValueRange({lhs, rhs}),
         ValueRange{dsts});
-    convertInvalidScalarOperands(hivmMulExtUiOp);
+    convertInvalidScalarOperands(hivmMulExtUiOp, config.isRegBased);
     rewriter.replaceOp(op, hivmMulExtUiOp);
     return success();
   }
@@ -1234,8 +1082,8 @@ static bool mayUseSimtCumsumTemplate(hfusion::CumsumOp op) {
 }
 
 template <typename HFUSIONOP, typename HIVMOP>
-struct HFusionToHIVMCumOp : public OpRewritePattern<HFUSIONOP> {
-  using OpRewritePattern<HFUSIONOP>::OpRewritePattern;
+struct HFusionToHIVMCumOp : public HFusionToHIVMPattern<HFUSIONOP> {
+  using HFusionToHIVMPattern<HFUSIONOP>::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(HFUSIONOP op,
                                 PatternRewriter &rewriter) const override {
@@ -1244,10 +1092,10 @@ struct HFusionToHIVMCumOp : public OpRewritePattern<HFUSIONOP> {
             tensor::getOrCreateDestinations(rewriter, op.getLoc(), op, dsts)))
       return failure();
 
-    if (isRegBasedArch) {
-      auto newOp = rewriter.create<HIVMOP>(op.getLoc(), op->getResultTypes(),
-                                           op.getInput(), dsts[0],
-                                           op.getCumDims(), op.getReverse());
+    auto newOp = rewriter.create<HIVMOP>(op.getLoc(), op->getResultTypes(),
+                                         op.getInput(), dsts[0],
+                                         op.getCumDims(), op.getReverse());
+    if (this->config.isRegBased) {
       if constexpr (std::is_same_v<HFUSIONOP, hfusion::CumsumOp>) {
         if (mayUseSimtCumsumTemplate(op))
           newOp->setAttr(VFModeAttr::name,
@@ -1265,12 +1113,8 @@ struct HFusionToHIVMCumOp : public OpRewritePattern<HFUSIONOP> {
       // symbol.
       if (op->hasAttr("needs_compensation"))
         newOp->setAttr("needs_compensation", rewriter.getUnitAttr());
-      rewriter.replaceOp(op, newOp->getResults());
-    } else {
-      rewriter.replaceOpWithNewOp<HIVMOP>(op, op->getResultTypes(),
-                                          op.getInput(), dsts[0],
-                                          op.getCumDims(), op.getReverse());
     }
+    rewriter.replaceOp(op, newOp->getResults());
     return success();
   }
 };
@@ -1280,8 +1124,8 @@ struct HFusionToHIVMCumOp : public OpRewritePattern<HFUSIONOP> {
 // ===----------------------------------------------------------------------===//
 
 struct HFusionToHIVMAtomicRMWOp
-    : public OpRewritePattern<hfusion::AtomicRMWOp> {
-  using OpRewritePattern<hfusion::AtomicRMWOp>::OpRewritePattern;
+    : public HFusionToHIVMPattern<hfusion::AtomicRMWOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::AtomicRMWOp op,
                                 PatternRewriter &rewriter) const override {
@@ -1291,7 +1135,7 @@ struct HFusionToHIVMAtomicRMWOp
       return failure();
     auto hivmAtomicOp = rewriter.create<hivm::AtomicRMWOp>(
         op->getLoc(), op->getResultTypes(), op.getInput(), op.getDst(),
-        mapAtomicKindHFusionToHiVM(op.getAtomicKind()));
+        mapAtomicKindHFusionToHiVM(op.getAtomicKind(), config.isRegBased));
     if (auto alreadySync = op->getAttr("already_sync"))
       hivmAtomicOp->setAttr("already_sync", alreadySync);
     rewriter.replaceOp(op, hivmAtomicOp);
@@ -1826,10 +1670,35 @@ void populateHIVMOpRewritingRule(RewritePatternSet &patterns) {
       patterns.getContext());
 }
 
-void populateLowerHFusionToHIVMPattern(RewritePatternSet &patterns) {
+void populateLowerHFusionToHIVMPatterns(
+    RewritePatternSet &patterns, const HFusionToHIVMLoweringConfig &config) {
   // clang-format off
-  (void)patterns.add<
+  patterns.add<
     ExtractScalarForBinaryShiftOp,
+    HFusionToHIVMBitcastOp,
+    LinalgBrcOpToHIVMBrcOp,
+    LinalgFillOpToHIVMBrcOp,
+    LinalgToHIVMCopyOp,
+    HFusionLoadOpToHIVMLoadOp,
+    LinalgToHIVMTransposeOp,
+    HFusionToHIVMArangeOp,
+    HFusionToHIVMGatherMaskOp,
+    HFusionToHIVMGatherLoadOp,
+    HFusionPrintOpToHIVMDebugOp,
+    HFusionAssertOpToHIVMDebugOp,
+    HFusionToHIVMBarrierOp,
+    HfusionToHIVMInterleaveOp,
+    HFusionToHIVMDeinterleaveOp,
+    HFusionToHIVMFlipOp,
+    HFusionToHIVMSortOp,
+    HFusionToHIVMScatterStoreOp,
+    HFusionToHIVMAtomicCasOp,
+    HFusionToHIVMAtomicXchgOp,
+    HFusionToHIVMConv1DOp,
+    HFusionToHIVMConv2DOp,
+    HFusionToHIVMConv3DOp
+  >(patterns.getContext());
+  patterns.add<
     HFusionElemwiseOpConverter<linalg::ElemwiseBinaryOp>,
     HFusionElemwiseOpConverter<linalg::ElemwiseUnaryOp>,
     HFusionElemwiseOpConverter<hfusion::ElemwiseUnaryOp>,
@@ -1837,46 +1706,21 @@ void populateLowerHFusionToHIVMPattern(RewritePatternSet &patterns) {
     HFusionElemwiseOpConverter<hfusion::CompareOp>,
     HFusionElemwiseOpConverter<hfusion::SelectOp>,
     HFusionElemwiseOpConverter<hfusion::CastOp>,
-    HFusionToHIVMBitcastOp,
-    LinalgBrcOpToHIVMBrcOp,
-    LinalgFillOpToHIVMBrcOp,
-    LinalgToHIVMCopyOp,
-    HFusionLoadOpToHIVMLoadOp,
     HFusionStoreOpToHIVMStoreOp,
-    LinalgToHIVMTransposeOp,
-    HFusionToHIVMArangeOp,
     HFusionToHIVMGatherOp,
-    HFusionToHIVMGatherMaskOp,
-    HFusionToHIVMGatherLoadOp,
-    HFusionPrintOpToHIVMDebugOp,
-    HFusionAssertOpToHIVMDebugOp,
-    HFusionToHIVMBarrierOp,
     HFusionToHIVMMulExtOp,
     HFusionToHIVMMulExtUiOp,
-    HfusionToHIVMInterleaveOp,
-    HFusionToHIVMDeinterleaveOp,
-    HFusionToHIVMFlipOp,
-    HFusionToHIVMSortOp,
-    HFusionToHIVMScatterStoreOp,
     HFusionToHIVMCumOp<hfusion::CumsumOp, hivm::VCumsumOp>,
     HFusionToHIVMCumOp<hfusion::CumprodOp, hivm::VCumprodOp>,
-    HFusionToHIVMAtomicCasOp,
-    HFusionToHIVMAtomicXchgOp,
-    HFusionToHIVMAtomicRMWOp,
-    HFusionToHIVMConv1DOp,
-    HFusionToHIVMConv2DOp,
-    HFusionToHIVMConv3DOp
-  >(patterns.getContext());
+    HFusionToHIVMAtomicRMWOp
+  >(patterns.getContext(), config);
   // clang-format on
-}
+  if (!config.isRegBased)
+    return;
 
-/// Patterns for SIMT-style ops ported from the Ascend950/A5 path. These set
-/// `VFMode::SIMT` and are only registered when the compilation target is an
-/// Ascend950 device; on other targets the corresponding hfusion ops are not
-/// expected to reach this pass.
-void populateLowerHFusionToHIVMSimtPatterns(RewritePatternSet &patterns) {
+  // Additional patterns available on register-based targets.
   // clang-format off
-  (void)patterns.add<
+  patterns.add<
     HFusionToHIVMEmbeddingGatherOp,
     HFusionToHIVMIndirectLoadOp,
     HFusionToHIVMStrideLoadOp,
@@ -1884,10 +1728,12 @@ void populateLowerHFusionToHIVMSimtPatterns(RewritePatternSet &patterns) {
     HFusionToHIVMIndirectStoreOp,
     HFusionToHIVMGatherTOp,
     HFusionToHIVMIndexPutOp,
-    HFusionToHIVMScatterTOp,
+    HFusionToHIVMScatterTOp
+  >(patterns.getContext());
+  patterns.add<
     HFusionToHIVMCumOp<hfusion::CummaxOp, hivm::VCummaxOp>,
     HFusionToHIVMCumOp<hfusion::CumminOp, hivm::VCumminOp>
-  >(patterns.getContext());
+  >(patterns.getContext(), config);
   // clang-format on
 }
 
@@ -1897,14 +1743,18 @@ public:
   using Base::Base;
 
   void runOnOperation() override {
+    ConvertHFusionToHIVMOptions passOptions;
+    passOptions.mmMapMode = mmMapMode;
+    passOptions.isEnableUbufSaving = isEnableUbufSaving;
+    passOptions.isDisableSizeAlignForCast = isDisableSizeAlignForCast;
 
-    auto mod = dyn_cast<ModuleOp>(getOperation());
-    isRegBasedArch = mod && hacc::utils::isRegBasedArch(mod);
+    Operation *rootOp = getOperation();
+    auto mod = dyn_cast<ModuleOp>(rootOp);
+    HFusionToHIVMLoweringConfig config{passOptions,
+                                       mod && hacc::utils::isRegBasedArch(mod)};
 
     RewritePatternSet patterns(&getContext());
     ConversionTarget target(getContext());
-    ConvertHFusionToHIVMOptions options = {this->mmMapMode};
-
     target.addLegalDialect<hivm::HIVMDialect, memref::MemRefDialect,
                            bufferization::BufferizationDialect,
                            tensor::TensorDialect, arith::ArithDialect,
@@ -1912,20 +1762,16 @@ public:
                            func::FuncDialect>();
     target.addIllegalDialect<linalg::LinalgDialect, hfusion::HFusionDialect>();
 
-    populateLowerHFusionToHIVMPattern(patterns);
-    if (isRegBasedArch)
-      populateLowerHFusionToHIVMSimtPatterns(patterns);
-    populateReductionPatternsAndLegality(patterns, target, isRegBasedArch);
-    populateMatmulPatternsAndLegality(patterns, target, options,
-                                      isRegBasedArch);
-    if (failed(applyPartialConversion(getOperation(), target,
-                                      std::move(patterns)))) {
+    populateLowerHFusionToHIVMPatterns(patterns, config);
+    populateReductionPatternsAndLegality(patterns, target, config);
+    populateMatmulPatternsAndLegality(patterns, target, config);
+    if (failed(applyPartialConversion(rootOp, target, std::move(patterns)))) {
       signalPassFailure();
     }
 
     Operation *moduleOp = getOperation();
     auto *ctx = &getContext();
-    moduleOp->walk([&, this](func::FuncOp funcOp) {
+    moduleOp->walk([&](func::FuncOp funcOp) {
       if (hacc::utils::isHost(funcOp))
         // avoid convert host op to hivm op
         return;
@@ -1934,11 +1780,11 @@ public:
       RewritePatternSet hivmOpPatterns(ctx);
       populateHIVMOpRewritingRule(hivmOpPatterns);
       (void)applyPatternsGreedily(funcOp, std::move(hivmOpPatterns));
-      if (this->isEnableUbufSaving) {
+      if (config.passOptions.isEnableUbufSaving) {
         funcOp->setAttr(hivm::EnableSavingUbAttr::name,
                         UnitAttr::get(&getContext()));
       }
-      if (this->isDisableSizeAlignForCast) {
+      if (config.passOptions.isDisableSizeAlignForCast) {
         funcOp->setAttr(hivm::DisableSizeAlignForCastAttr::name,
                         UnitAttr::get(&getContext()));
       }
@@ -1963,7 +1809,7 @@ public:
     });
 
     moduleOp->walk([&](annotation::MarkOp markOp) {
-      if (markOp.isAnnotatedBy("enable_i4"))
+      if (markOp.isAnnotatedBy(kEnableI4AttrName))
         markOp.erase();
     });
   }

@@ -138,4 +138,15 @@ def HFusion_MatMulMxDataFormatAttr : I32EnumAttr<
     let cppNamespace = "::mlir::hfusion";
 }
 
+def HFusion_InputPrecisionAttr
+    : HFusion_Attr<"InputPrecision", "input_precision"> {
+  let parameters = (ins
+    EnumParameter<HFusion_InputPrecisionEnum>:$precision
+  );
+  let assemblyFormat = "`<` params `>`";
+  let description = [{
+    HFusion matmul input precision mode.
+  }];
+}
+
 #endif // BISHENGIR_DIALECT_HFUSION_IR_HFUSIONATTRS_TD

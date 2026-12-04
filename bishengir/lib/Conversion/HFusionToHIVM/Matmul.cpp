@@ -20,6 +20,7 @@
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HIVM/IR/Capability/Cube/Mmad/MmadCapabilityQuery.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
@@ -39,8 +40,6 @@
 #include <optional>
 
 using namespace mlir;
-
-static thread_local bool isRegBasedArch{false};
 
 namespace {
 
@@ -121,6 +120,10 @@ struct InlineMatmulMxInputBitcastPattern
 
   LogicalResult matchAndRewrite(hfusion::MatMulMxOp op,
                                 PatternRewriter &rewriter) const override {
+    if (!hivm::isNativeMmadMxTarget(op))
+      return rewriter.notifyMatchFailure(
+          op, "target does not support native mmadmx");
+
     FailureOr<Value> lhsSource =
         getFormattedI8Source(op.getInputA(), op.getLhsFormat());
     if (failed(lhsSource))
@@ -149,6 +152,47 @@ struct InlineMatmulMxInputBitcastPattern
 // Conversion to HIVM Local MatmulOp
 //===----------------------------------------------------------------------===//
 
+// Prefer typed #hfusion.input_precision<...>; keep accepting legacy plain
+// string {input_precision = "..."} until frontends migrate.
+static std::optional<hfusion::InputPrecision>
+getMatmulInputPrecision(Operation *op) {
+  if (auto attr = op->getAttrOfType<hfusion::InputPrecisionAttr>(
+          hfusion::InputPrecisionAttr::name))
+    return attr.getPrecision();
+  if (auto attr = op->getAttrOfType<StringAttr>(
+          hfusion::InputPrecisionAttr::getMnemonic()))
+    return hfusion::symbolizeInputPrecision(attr.getValue());
+  return std::nullopt;
+}
+
+static bool hasEnableI4Mark(Value value) {
+  return utils::getAnnotateOpWithAttr(value, kEnableI4AttrName).has_value();
+}
+
+static bool supportsMmadI4(Operation *op) {
+  auto arch = hivm::mmadArchitecture(op);
+  if (!arch) {
+    // Preserve HACC's legacy dav-c220 default when no target attr is present.
+    auto module = op->getParentOfType<ModuleOp>();
+    if (module && hacc::utils::hasTargetAttr(module))
+      return false;
+    arch = bishengir::npu::NPUArchitectureKind::kDavC220;
+  }
+  MLIRContext *ctx = op->getContext();
+  auto storage =
+      bishengir::npu::mmad::MmadCapabilityRequestBuilder::create(
+          IntegerType::get(ctx, 8), hivm::AddressSpace::L1,
+          IntegerType::get(ctx, 8), hivm::AddressSpace::L1,
+          IntegerType::get(ctx, 32), hivm::AddressSpace::L0C,
+          Float32Type::get(ctx), hivm::AddressSpace::L1,
+          /*aTranspose=*/false, /*bTranspose=*/false, /*enableHF32=*/false,
+          /*enableI4=*/true, /*biasPresent=*/false)
+          .build();
+  return bishengir::npu::mmad::queryNativeSupport(*arch,
+                                                  storage.getRequest()) ==
+         bishengir::npu::mmad::NativeSupport::Native;
+}
+
 template <typename T,
           typename =
               std::enable_if_t<std::is_same_v<T, linalg::MatmulOp> ||
@@ -156,13 +200,16 @@ template <typename T,
                                std::is_same_v<T, hfusion::MatMulMxOp>>>
 class MmadL1InfoCollector {
 public:
-  explicit MmadL1InfoCollector(const T op) : op_(op) {
+  explicit MmadL1InfoCollector(const T op,
+                               const HFusionToHIVMLoweringConfig &config)
+      : op_(op) {
     mmadL1A_ = op_.getDpsInputOperand(0)->get();
     mmadL1B_ = op_.getDpsInputOperand(1)->get();
+    mmadL0C_ = op_.getDpsInitOperand(0)->get();
 
     if constexpr (std::is_same_v<T, hfusion::MatMulMxOp>) {
       // MatMulMx folds linalg.transpose into a_transpose/b_transpose at
-      // HFusion→HIVM (8516d0183). Ordinary matmul on regbase leaves transpose
+      // HFusion->HIVM (8516d0183). Ordinary matmul on regbase leaves transpose
       // for NormalizeMatmul instead.
       if (auto l1ATransposeOp = mmadL1A_.getDefiningOp<linalg::TransposeOp>()) {
         transposeA_ = true;
@@ -173,41 +220,18 @@ public:
         mmadL1B_ = l1BTransposeOp.getInput();
       }
     } else {
-      std::string inputPrecisionStr{"input_precision"};
-      if (auto attr = op_->getAttr(inputPrecisionStr)) {
-        if (dyn_cast<StringAttr>(attr).getValue() == "hf32") {
-          enableHF32_ = true;
-        }
+      enableHF32_ =
+          getMatmulInputPrecision(op_) == hfusion::InputPrecision::HF32;
+      if (!config.isRegBased) {
+        // On reg-based arches, input transposes are left as hivm.hir.vtranspose
+        // for NormalizeMatmul (FoldVtransposePattern /
+        // FoldFractalVtransposePattern) to absorb later.
+        foldLastAxisTranspose(mmadL1A_, transposeA_);
+        foldLastAxisTranspose(mmadL1B_, transposeB_);
       }
-
-      // On reg-based arches the transpose is left in place here and absorbed
-      // later by NormalizeMatmul, which folds the hivm.hir.vtranspose this
-      // conversion emits into a_transpose/b_transpose.
-      if (!isRegBasedArch) {
-        mmadL1A_ = stripUnrealizedConversionCast(mmadL1A_);
-        if (auto l1ATransposeInput = isTranposeLastAxis(mmadL1A_)) {
-          transposeA_ = true;
-          mmadL1A_ = *l1ATransposeInput;
-        }
-
-        mmadL1B_ = stripUnrealizedConversionCast(mmadL1B_);
-        if (auto l1BTransposeInput = isTranposeLastAxis(mmadL1B_)) {
-          transposeB_ = true;
-          mmadL1B_ = *l1BTransposeInput;
-        }
-
-        std::string wasI4ToI8ConversionStr{"enable_i4"};
-        std::optional<Operation *> wasI4ToI8ConversionMarkOp =
-            utils::getAnnotateOpWithAttr(op_.getResult(0),
-                                         wasI4ToI8ConversionStr);
-
-        if (wasI4ToI8ConversionMarkOp.has_value()) {
-          wasI4ToI8Conversion_ = true;
-        }
-      }
+      wasI4ToI8Conversion_ =
+          hasEnableI4Mark(op_.getResult(0)) && supportsMmadI4(op_);
     }
-
-    mmadL0C_ = op_.getDpsInitOperand(0)->get();
   }
 
   T getSourceMatmulOp() const { return op_; };
@@ -227,42 +251,23 @@ public:
     // Stub value 0 for mkn
     auto constZero = rewriter.create<arith::ConstantIndexOp>(
         getSourceMatmulOp().getLoc(), 0);
-    if (isRegBasedArch) {
-      auto newOp = rewriter.template create<ReplaceOpTy>(
-          getSourceMatmulOp().getLoc(),
-          getMmadL1OpResultTypes(),          // result types
-          mmadL1A_,                          // Matrix A on L1
-          mmadL1B_,                          // Matrix B on L1
-          initCondition_,                    // L0C init condition
-          constZero,                         // MMAD Real M
-          constZero,                         // MMAD Real K
-          constZero,                         // MMAD Real N
-          mmadL0C_,                          // init operand
-          Value{},                           // per channel bias
-          getMmadL1TransposeAFlag(rewriter), // transpose A
-          getMmadL1TransposeBFlag(rewriter), // transpose B
-          getMmadL1EnableHF32Flag(rewriter)  // enable hf32 mode
-      );
-      return newOp.getOperation();
-    } else {
-      auto newOp = rewriter.template create<ReplaceOpTy>(
-          getSourceMatmulOp().getLoc(),
-          getMmadL1OpResultTypes(),                  // result types
-          mmadL1A_,                                  // Matrix A on L1
-          mmadL1B_,                                  // Matrix B on L1
-          initCondition_,                            // L0C init condition
-          constZero,                                 // MMAD Real M
-          constZero,                                 // MMAD Real K
-          constZero,                                 // MMAD Real N
-          mmadL0C_,                                  // init operand
-          Value{},                                   // per channel bias
-          getMmadL1TransposeAFlag(rewriter),         // transpose A
-          getMmadL1TransposeBFlag(rewriter),         // transpose B
-          getMmadL1EnableHF32Flag(rewriter),         // enable hf32 mode
-          getMmadL1WasI4ToI8ConversionFlag(rewriter) // was i4 -> i8 conversion
-      );
-      return newOp.getOperation();
-    }
+    auto newOp = rewriter.template create<ReplaceOpTy>(
+        getSourceMatmulOp().getLoc(),
+        getMmadL1OpResultTypes(),                  // result types
+        mmadL1A_,                                  // Matrix A on L1
+        mmadL1B_,                                  // Matrix B on L1
+        initCondition_,                            // L0C init condition
+        constZero,                                 // MMAD Real M
+        constZero,                                 // MMAD Real K
+        constZero,                                 // MMAD Real N
+        mmadL0C_,                                  // init operand
+        Value{},                                   // per channel bias
+        getMmadL1TransposeAFlag(rewriter),         // transpose A
+        getMmadL1TransposeBFlag(rewriter),         // transpose B
+        getMmadL1EnableHF32Flag(rewriter),         // enable hf32 mode
+        getMmadL1WasI4ToI8ConversionFlag(rewriter) // was i4 -> i8 conversion
+    );
+    return newOp.getOperation();
   }
 
   /// MMAD Init condition is inferred from the scf.for enclosing the matmul
@@ -347,6 +352,14 @@ private:
   /// Insert and use new init tensor in linalg::MatmulOp/BatchMatmulOp.
   void insertAndUseNewInitTensor(InitTensorInfo info,
                                  PatternRewriter &rewriter);
+
+  void foldLastAxisTranspose(Value &input, bool &transpose) {
+    input = stripUnrealizedConversionCast(input);
+    if (auto source = isTranposeLastAxis(input)) {
+      transpose = true;
+      input = *source;
+    }
+  }
 
   static Value stripUnrealizedConversionCast(Value v);
   SmallVector<Type> getMmadL1OpResultTypes() const;
@@ -699,9 +712,10 @@ template <> struct MadLikeMapping<linalg::BatchMatmulOp> {
 ///     (FoldVtransposePattern / FoldFractalVtransposePattern).
 ///   - Init condition is extracted from the IR.
 ///   - A new init tensor is created and inserted before the outermost K loop.
-template <typename T> class FuseOpsToMmadL1LikeOp : public OpRewritePattern<T> {
+template <typename T>
+class FuseOpsToMmadL1LikeOp : public HFusionToHIVMPattern<T> {
 public:
-  using OpRewritePattern<T>::OpRewritePattern;
+  using HFusionToHIVMPattern<T>::HFusionToHIVMPattern;
   using U = typename MadLikeMapping<T>::U;
 
   LogicalResult matchAndRewrite(T op,
@@ -710,7 +724,7 @@ public:
       return failure();
     }
 
-    MmadL1InfoCollector<T, U> info(op);
+    MmadL1InfoCollector<T, U> info(op, this->config);
     // Get L0C init condition.
     info.extractInitCondition(rewriter);
 
@@ -893,15 +907,14 @@ convertDataformat(mlir::hfusion::Dataformat fmt) {
 
 template <>
 struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
-    : public OpRewritePattern<hfusion::MatMulMxOp> {
-
-  using OpRewritePattern<hfusion::MatMulMxOp>::OpRewritePattern;
+    : public HFusionToHIVMPattern<hfusion::MatMulMxOp> {
+  using HFusionToHIVMPattern::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(hfusion::MatMulMxOp op,
                                 PatternRewriter &rewriter) const override {
     // convert hfusion::MatMulMxOp to hivm::MmadMxL1Op
     OpBuilder::InsertionGuard guard(rewriter);
-    MmadL1InfoCollector<hfusion::MatMulMxOp> info(op);
+    MmadL1InfoCollector<hfusion::MatMulMxOp> info(op, config);
     info.extractInitCondition(rewriter);
     auto zeroCst = rewriter.create<arith::ConstantOp>(op->getLoc(),
                                                       rewriter.getIndexAttr(0));
@@ -935,33 +948,28 @@ struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
 
 void mlir::populateMatmulPatternsAndLegality(
     RewritePatternSet &patterns, ConversionTarget &target,
-    const ConvertHFusionToHIVMOptions &options, bool _isRegBasedArch) {
-  isRegBasedArch = _isRegBasedArch;
+    const HFusionToHIVMLoweringConfig &config) {
   target.addIllegalOp<linalg::MatmulOp, linalg::BatchMatmulOp,
                       linalg::MatmulTransposeAOp, linalg::MatmulTransposeBOp,
                       hfusion::GroupMatmulOp>();
-  // hfusion::MatMulMxOp is only convertible on register-based arches (the
-  // pattern lowers to hivm::MmadMxL1Op). Keep it legal on mem-based arches so
-  // the op is left untouched there.
-  target.addDynamicallyLegalOp<hfusion::MatMulMxOp>(
-      [](Operation *op) { return !isRegBasedArch; });
-  if (options.mmMapMode == mlir::hfusion::MmMapMode::MacroInstr) {
-    patterns.add<FuseOpsToMmadL1LikeOp<linalg::MatmulOp>>(
-        patterns.getContext());
-    patterns.add<FuseOpsToMmadL1LikeOp<linalg::BatchMatmulOp>>(
-        patterns.getContext());
+  if (config.passOptions.mmMapMode == mlir::hfusion::MmMapMode::MacroInstr) {
+    patterns.add<FuseOpsToMmadL1LikeOp<linalg::MatmulOp>,
+                 FuseOpsToMmadL1LikeOp<linalg::BatchMatmulOp>>(
+        patterns.getContext(), config);
   } else {
-    patterns.add<MatmulOpToHIVMMatmulOp<linalg::MatmulOp>>(
-        patterns.getContext());
-    patterns.add<MatmulOpToHIVMMatmulOp<linalg::MatmulTransposeAOp>>(
-        patterns.getContext());
-    patterns.add<MatmulOpToHIVMMatmulOp<linalg::MatmulTransposeBOp>>(
-        patterns.getContext());
-    patterns.add<MatmulOpToHIVMMatmulOp<hfusion::GroupMatmulOp>>(
+    patterns.add<MatmulOpToHIVMMatmulOp<linalg::MatmulOp>,
+                 MatmulOpToHIVMMatmulOp<linalg::MatmulTransposeAOp>,
+                 MatmulOpToHIVMMatmulOp<linalg::MatmulTransposeBOp>,
+                 MatmulOpToHIVMMatmulOp<hfusion::GroupMatmulOp>>(
         patterns.getContext());
   }
+  // hfusion.matmul_mx lowers to hivm.hir.mmadmxL1 only on targets with native
+  // MMADMX capability. Keep it legal on targets without it (e.g. dav-c220 /
+  // dav-m300) so partial conversion leaves it untouched.
+  target.addDynamicallyLegalOp<hfusion::MatMulMxOp>(
+      [](Operation *op) { return !hivm::isNativeMmadMxTarget(op); });
   patterns.add<InlineMatmulMxInputBitcastPattern>(patterns.getContext(),
                                                   PatternBenefit(2));
   patterns.add<MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>>(
-      patterns.getContext());
+      patterns.getContext(), config);
 }
