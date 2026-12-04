@@ -35,3 +35,18 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return
     }
 }
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @scaled_bf16_to_gm
+  // CHECK-SAME: %[[SCALE:[a-zA-Z0-9_]+]]: f32
+  // CHECK: %[[MODE:.*]] = arith.constant 34 : i64
+  // CHECK: call @fixpipe_nz2nd_float_to_bfloat16_t_4d_to_2d_gm({{.*}}, %[[MODE]], %[[SCALE]],
+  func.func @scaled_bf16_to_gm(%src: memref<2x1x16x16xf32, #hivm.address_space<cc>>, %dst: memref<16x32xbf16, #hivm.address_space<gm>>, %scale: f32) {
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<QF322BF16_PRE>}
+        ins(%src : memref<2x1x16x16xf32, #hivm.address_space<cc>>) outs(%dst : memref<16x32xbf16, #hivm.address_space<gm>>)
+        quant_scale = %scale : f32
+    return
+  }
+}
