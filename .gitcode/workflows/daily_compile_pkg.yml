@@ -14,8 +14,7 @@ jobs:
     uses: ./.gitcode/workflows/pkg_builder.yml
     with:
       arch: x86_64
-      runner_os: ubuntu
-      runner_arch: x86
+      runner_arch: x86_64
       image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ascendnpuir_build_ubuntu20.04_x86:20260509
       cmake_path: /opt/buildtools/CMake/bin
       ninja_path: /opt/buildtools/ninja
@@ -31,7 +30,6 @@ jobs:
     uses: ./.gitcode/workflows/pkg_builder.yml
     with:
       arch: aarch64
-      runner_os: euler
       runner_arch: aarch64
       image: swr.cn-north-4.myhuaweicloud.com/hw-ascend/ubuntu:20.04.260226.arm.npuIR
       # ARM 镜像内工具路径若与 x86 不同，在这里按实际调整

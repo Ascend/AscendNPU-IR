@@ -705,6 +705,7 @@ void addSyncBlockLockFinalizePasses(OpPassManager &pm) {
 
 static void hivmPostBufferizationOptimizationPipeline(
     OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions) {
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   pm.nest<func::FuncOp>().addPass(createLiftZeroRankPass());
   pm.nest<func::FuncOp>().addPass(scf::createMapForToForallPass());
   pm.nest<func::FuncOp>().addPass(createHIVMMapForallToBlocksPass());
@@ -806,6 +807,9 @@ static void hivmPostBufferizationOptimizationPipeline(
   }
   // Infer memory scope for newly allocated extra buffer
   pm.addPass(createInferHIVMMemScopePass());
+  // Must run before sync passes: rewrites 1-element vector/DMA ops to scalar
+  // memref load/store (PIPE_S), which changes their pipe type.
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   canonicalizationHIVMPipeline(pm);
 
   MarkMultiBufferOptions multiBufferOptions;

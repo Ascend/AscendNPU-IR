@@ -131,3 +131,9 @@ bool mlir::hivm::isTightlyCoupledValue(Value v) {
   }
   return false;
 }
+
+bool mlir::hivm::isPreloadScope(scope::ScopeOp scopeOp) {
+  return scopeOp->hasAttr(hivm::PreloadNumAttr::name) ||
+         scopeOp->hasAttr(hivm::MaxPreloadNumAttr::name) ||
+         scopeOp->hasAttr(hivm::kPipelinedLoopCoreTypeAttrName);
+}

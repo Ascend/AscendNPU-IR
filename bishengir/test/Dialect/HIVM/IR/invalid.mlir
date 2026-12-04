@@ -885,3 +885,16 @@ func.func @test_fixpipe_pre_quant_f322bf16_wrong_dst() {
   %r = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322BF16>} ins(%src : tensor<16x16xf32>) outs(%dst : tensor<16x16xf16>) -> tensor<16x16xf16>
   return
 }
+
+// -----
+
+// CHECK-LABEL: test_l12ub_negative_sub_block_idx
+func.func @test_l12ub_negative_sub_block_idx(
+    %src: memref<16x16xf32, #hivm.address_space<cbuf>>,
+    %dst: memref<16x16xf32, #hivm.address_space<ub>>) {
+  // expected-error@+1 {{sub_block_idx must be non-negative, got -1}}
+  hivm.hir.l12ub {sub_block_idx = -1 : i64}
+    ins(%src : memref<16x16xf32, #hivm.address_space<cbuf>>)
+    outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
+  return
+}

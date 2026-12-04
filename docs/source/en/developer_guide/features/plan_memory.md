@@ -27,7 +27,7 @@ The alignment requirements and functions of each type of Buffer are as follows:
 
 For Ascend on-chip memory, the Buffer of `memref.alloc` in the input IR contains only the variable name and the required memory space size, without address information. Therefore, the AscendNPU IR memory management module (PlanMemory) needs to allocate appropriate memory addresses based on the lifetime intervals of Buffers, so as to avoid memory overwrites during computation that would cause precision issues.
 
-In order to allocate all Buffers within the limited memory space, PlanMemory performs memory reuse based on IR semantics and hardware constraints. Meanwhile, to avoid unnecessary data dependencies affecting performance, PlanMemory provides a three-level memory allocation algorithm that improves memory utilization while preserving performance as much as possible.
+In order to allocate all Buffers within the limited memory space, PlanMemory performs memory reuse based on IR semantics and hardware constraints. Meanwhile, to avoid unnecessary data dependencies affecting performance, PlanMemory provides a multi-level memory allocation algorithm that improves memory utilization while preserving performance as much as possible.
 
 On-chip memory allocation covers the storage resources corresponding to the Cube and Vector computation units (including UB, L1, L0C, and so on):
 
@@ -66,7 +66,7 @@ The main execution flow of lifetime interval analysis is as follows:
 
 Memory allocation includes two modes: sequential allocation and reusable allocation. When the total memory footprint of all Buffers can be accommodated within the corresponding Memory Scope (memory space, such as UB and L1), simple sequential allocation is sufficient. When the total footprint exceeds the size of the corresponding memory space, an algorithm is required to analyze Buffers whose memory can be reused, so as to complete memory reuse while ensuring no memory conflicts and no impact on computation precision.
 
-Reusable allocation includes two types: Inplace reuse and three-level allocation reuse.
+Reusable allocation includes two types: Inplace reuse and multi-level allocation reuse.
 
 **Inplace Reuse**:
 
@@ -76,15 +76,24 @@ Inplace reuse can be performed when all of the following conditions are met:
 - The dependency relationship is satisfied: for example, in the `A = B + C` scenario, the kill node of A is the gen node of C.
 - The hardware-level constraint requirements are met.
 
-**Three-Level Allocation Reuse**:
+**Multi-Level Allocation Reuse**:
 
-The three-level allocation strategy is attempted in descending order of priority. When a higher-priority allocation fails, it automatically degrades, rolls back, and retries.
+The multi-level allocation strategy tries Level 3, Level 2, Level 1, and Level 0 in descending order of priority. For the current Buffer, PlanMemory tries each level starting from the currently specified level. Only after all available levels fail does it roll back the affected historical allocations and lower the starting level for the retry. After the allocation position catches up with the point where the rollback started, subsequent Buffers resume trying from the highest level. Each level uses a different conflict constraint; the levels do not simply remove the same constraints one by one.
 
-- **Level 2: Same-pipeline priority reuse strategy**
+During allocation, PlanMemory first checks whether all Buffers can be placed sequentially in the current Memory Scope without reuse. If the space is insufficient, it performs a fixed-level Level 3 allocation for all Buffers. If the result still exceeds the hardware capacity, PlanMemory enters the multi-level mixed allocation flow, where different Buffers can fall back to different levels according to the allocation result.
+
+| Allocation Level | Core Constraint | Performance and Memory Trade-off |
+|-----|-----|-----|
+| Level 3 | Buffers with DMA or Scalar pipeline conflicts do not reuse memory | Preferentially avoids identified hardware pipeline conflicts |
+| Level 2 | Buffers in the same parent loop do not reuse memory; Buffers from different parent loops are preferentially reused | Protects intra-loop pipelining and minimizes PIPE stalls caused by same-loop DMA reuse |
+| Level 1 | When a Single Buffer reuses a Multi-buffer, addresses are also allocated for the associated buffers | Protects Multi-buffer parallelism but may increase memory usage |
+| Level 0 | Reuse is determined only by lifetimes and inplace legality | Provides the strongest reuse capability but may introduce pipeline stalls |
+
+- **Level 3: Pipeline conflict avoidance strategy**
 
   Ascend hardware adopts a multi-pipeline-unit architecture, and parallelizing PIPE is the key. Memory reuse across different pipelines introduces additional data dependencies, causing pipeline conflicts and reducing pipeline execution efficiency.
 
-  The Level 2 strategy prioritizes memory reuse within the same pipeline type, so that buffers in the same non-DMA pipeline are reused first (e.g., buffers for Vector instructions are preferentially reused with those of other Vector instructions).
+  Level 3 uses `BufferPipeConflict` to check whether the Buffer being allocated has a pipeline conflict with Buffers that already occupy the same address range. Buffers involving DMA pipelines such as MTE2, MTE3, or FIX do not reuse memory with conflicting Buffers; a Scalar Buffer also does not reuse memory with a non-Scalar Buffer. Buffers without these conflicts can still reuse memory. For example, a Buffer used by ordinary Vector instructions can preferentially reuse memory with another Vector Buffer. This check is not limited to the same loop and therefore also protects parallelism between different pipelined loops.
 
   Example:
 
@@ -101,21 +110,71 @@ The three-level allocation strategy is attempted in descending order of priority
     op4(D0, D1) // DMA OP, Double Buffer
   ```
 
-  With Double Buffer enabled, the memory involved in A/D as DMA PIPE is allocated two buffers each. When shared memory resources are limited, reusing memory between C and A introduces an additional dependency between `op1` (DMA PIPE) and `op4` (Vector PIPE), preventing `MTE_PIPE` and `V_PIPE` from computing in parallel and degrading pipeline performance.
+  With Double Buffer enabled, A and D are associated with DMA PIPE and are allocated two buffers each. When shared memory resources are limited, reusing memory between C and A introduces an additional dependency between `op1` (DMA PIPE) and `op3` (Vector PIPE), preventing `MTE_PIPE` and `V_PIPE` from computing in parallel and degrading pipeline performance.
 
-  After adopting the Level 2 memory allocation strategy, C reuses memory with B, both of which are Vector instructions. Since `V_PIPE` can only execute serially in the first place, reuse between Vector instructions does not impose additional impact on pipeline efficiency.
+  With the Level 3 memory allocation strategy, C reuses memory with B. Both are used by Vector instructions, and `V_PIPE` already executes them serially, so reuse between these Vector Buffers does not impose an additional impact on pipeline efficiency.
 
-  Pipeline effect comparison of the Level 2 strategy:
-  ![image](../../../images/developer_guide/plan_memory_level2.png)
+  Pipeline effect comparison of the Level 3 strategy:
+  ![Level 3 pipeline conflict avoidance strategy](../../../images/developer_guide/plan_memory_level3.png)
 
     - Advantage: Reuse within the same pipeline does not introduce additional dependencies between PIPEs, resulting in better overall operator performance.
-    - Disadvantage: The reusable solution space is small, and the probability of successful memory reuse is relatively lower.
+    - Disadvantage: The reuse space of DMA- or Scalar-related Buffers is restricted, so the probability of successful memory reuse is relatively lower.
 
-- **Level 1: Double Buffer protection strategy**
+- **Level 2: Preferential reuse across different loops**
 
-  DoubleBuffer significantly improves computational performance and reduces waiting time by parallelizing data loading and computation, making it a core means of operator performance optimization. In complex scenarios where memory resources are tight, if a Single Buffer reuses a Double Buffer, the Double Buffer cannot be parallelized, the operator pipeline is interrupted, and operator performance degrades.
+  Level 3 determines conflicts according to the hardware pipelines that use the Buffers. Even when two Buffers are in different loops, it rejects their reuse if that reuse may introduce a DMA or Scalar pipeline conflict. When memory is insufficient, Level 2 relaxes the cross-loop pipeline constraint while retaining protection for pipelining within a loop.
 
-  The Level1 strategy specifies that, within the same loop, if a SingleBuffer reuses a DoubleBuffer, the SingleBuffer is automatically converted to a DoubleBuffer.
+  Level 2 uses `GetBufferParentLoop` to obtain the parent loop of each Buffer. If the Buffer being allocated and a Buffer already occupying the same address range belong to the same parent loop, they are not allowed to reuse memory. If they belong to different parent loops and their lifetimes do not overlap, reuse is allowed. Therefore, when both same-loop and cross-loop reuse opportunities exist, the same-loop candidates are filtered out and Buffers from different loops are reused first. Here, "different-loop" or "long-distance" reuse describes the control-flow relationship between the parent loops, rather than the physical distance between memory addresses.
+
+  Reusing DMA Buffers within the same `for` loop, such as MTE3 reusing MTE2, can introduce dependencies between loop iterations and still cause a DMA PIPE stall. Preferential reuse between different loops reduces such same-loop dependencies and minimizes the number of PIPE stalls.
+
+  **Scenario 1: Sequential loops**
+
+  ```text
+  Shared A [A0, A1]
+  Shared B [B]
+  Shared C [C0, C1]
+  Shared D [D]
+  Shared E [E0, E1]
+  Loop1 i:
+    op1(A0, A1) // DMA OP, Double Buffer
+    op2(B)      // Vector OP
+    op3(C0, C1) // DMA OP, Double Buffer
+
+  Loop2 i:
+    op4(D)      // Vector OP
+    op5(E0, E1) // DMA OP, Double Buffer
+  ```
+
+  A and C belong to `Loop1`, while E belongs to `Loop2`. Even if C can reuse A according to their lifetimes, Level 2 filters out this same-loop candidate. C and E are assigned the same memory region first because they are in different loops, reducing the risk of a DMA PIPE stall within `Loop1`.
+
+  **Scenario 2: Nested loops**
+
+  ```text
+  Shared A [A0, A1]
+  Shared B [B]
+  Shared C [C0, C1]
+  Shared D [D]
+  Shared E [E0, E1]
+  Outer Loop i:
+    op1(A0, A1) // DMA OP, Double Buffer
+    op2(B)      // Vector OP
+    Inner Loop j:
+      op3(C0, C1) // DMA OP, Double Buffer
+      op4(D)      // Vector OP
+      op5(E0, E1) // DMA OP, Double Buffer
+  ```
+
+  C and E both belong to the inner loop, while A belongs to the outer loop. When planning reuse for E, Level 2 rejects C as a same-parent-loop candidate and preferentially lets E reuse A's memory. This also applies to nested loops: reuse is determined by whether the direct parent loops are the same, rather than by textual proximity in the IR.
+
+    - Advantage: Preferentially reuses Buffers from different loops, protects iteration pipelining within the same loop, and reduces PIPE stalls caused by same-loop DMA reuse.
+    - Disadvantage: Buffers in the same loop cannot reuse memory even when no actual pipeline conflict exists, while cross-loop reuse may relax the global pipeline-conflict protection provided by Level 3.
+
+- **Level 1: Multi-buffer protection strategy**
+
+  Multi-buffering reduces pipeline stalls by rotating through multiple slots to overlap data loading and computation. In complex scenarios where memory resources are tight, if a Single Buffer reuses only one slot of a Multi-buffer, that slot must wait for the Single Buffer to be released before it can be reused. As a result, the Multi-buffer cannot run in parallel as intended, and operator performance degrades.
+
+  Level 1 requires both sides of the reuse to belong to the same parent loop. When a Single Buffer reuses the first slot of a Multi-buffer, PlanMemory also plans associated addresses corresponding to the remaining slots for that Single Buffer. When a Multi-buffer reuses another Multi-buffer, the historical allocation must contain enough associated slots. Double Buffer is the special case where the number of Multi-buffer slots is two.
 
   Example:
 
@@ -134,9 +193,9 @@ The three-level allocation strategy is attempted in descending order of priority
 
   With Double Buffer enabled, the memory involved in A/D as DMA PIPE is allocated two buffer spaces each. When shared memory resources are limited, if C's Single Buffer aliases one of A's buffers, `op1` must wait for `op3` to release the C(A0) memory before it can use the A0 memory. This interrupts the pipeline and ultimately degrades operator performance.
 
-  After the Level1 strategy is adopted, Double Buffer is automatically enabled when C reuses the Double Buffer space. When `op1` uses the A0 memory, `op3` uses the C1 (that is, A1) memory. Therefore, `op1` does not need to wait for `op3`, and the pipeline can still run in parallel.
+  With the Level 1 strategy, when C reuses the Double Buffer space, it receives two associated addresses, C0 and C1. When `op1` uses A0, `op3` uses C1 (that is, A1). Therefore, `op1` does not need to wait for `op3`, and the pipeline can still run in parallel.
 
-  Pipeline effect comparison of the Level1 strategy:
+  Pipeline effect comparison of the Level 1 strategy:
   ![image](../../../images/developer_guide/plan_memory_level1.png)
 
     - Advantage: Avoids pipeline interruption in Double Buffer scenarios, ensuring pipeline performance.
@@ -144,9 +203,9 @@ The three-level allocation strategy is attempted in descending order of priority
 
 - **Level 0: Full lifetime reuse strategy**
 
-  The Level0 strategy does not consider pipeline parallelism constraints. As long as the live ranges of two Buffers do not overlap, their memory can be directly reused.
+  The Level 0 strategy does not consider pipeline parallelism constraints. As long as the live ranges of two Buffers do not overlap, their memory can be directly reused.
 
-  Memory usage comparison of the Level0 strategy:
+  Memory usage comparison of the Level 0 strategy:
   ![image](../../../images/developer_guide/plan_memory_level0.png)
 
     - Advantage: Reuses memory as much as possible, achieving the highest reuse success rate.

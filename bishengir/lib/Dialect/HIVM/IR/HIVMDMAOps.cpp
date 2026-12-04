@@ -1674,12 +1674,17 @@ LogicalResult L12UBOp::verify() {
   if (subBlockIdx < 0)
     return emitOpError() << "sub_block_idx must be non-negative, got "
                          << subBlockIdx;
+  return success();
+}
+
+LogicalResult
+L12UBOp::verifyCapability(llvm::function_ref<InFlightDiagnostic()> emit) {
+  const int64_t subBlockIdx = getSubBlockIdx();
   auto func = (*this)->getParentOfType<func::FuncOp>();
   if (auto subBlockNum = getAivSubBlockNum(func);
       subBlockNum && subBlockIdx >= *subBlockNum)
-    return emitOpError() << "sub_block_idx must be in [0, " << *subBlockNum
-                         << ") for this function's CV ratio, got "
-                         << subBlockIdx;
+    return emit() << "sub_block_idx must be in [0, " << *subBlockNum
+                  << ") for this function's CV ratio, got " << subBlockIdx;
   return success();
 }
 

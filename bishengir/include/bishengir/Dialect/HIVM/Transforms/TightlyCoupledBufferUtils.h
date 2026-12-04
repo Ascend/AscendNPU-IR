@@ -24,6 +24,7 @@
 #define BISHENGIR_DIALECT_HIVM_TRANSFORMS_TIGHTLYCOUPLEDBUFFERUTILS_H
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/DenseSet.h"
@@ -62,6 +63,9 @@ bool tracesToTightlyCoupledValue(Value v, Value root);
 
 /// True when `v` is a tightly coupled buffer, or a view/to_tensor of one.
 bool isTightlyCoupledValue(Value v);
+
+/// True when `scopeOp` is a CV pipelining preload stage scope.
+bool isPreloadScope(scope::ScopeOp scopeOp);
 
 } // namespace hivm
 } // namespace mlir

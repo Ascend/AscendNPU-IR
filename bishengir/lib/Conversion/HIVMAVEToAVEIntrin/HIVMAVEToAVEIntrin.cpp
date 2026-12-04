@@ -761,7 +761,8 @@ using BinaryRegistry = BinaryRegistryImpl<
                    /*U32*/ VaddUXInstrOp, /*BF16*/ VaddSXInstrOp>,
     BinaryRegEntry</*OpTy*/ VFMulOp, /*F16*/ VmulSXInstrOp,
                    /*S16*/ VmulSXInstrOp, /*U16*/ VmulUXInstrOp,
-                   /*S8*/ VmulSXInstrOp, /*U8*/ VmulUXInstrOp,
+                   /*S8*/ VunsupportedBinaryInstrOp,
+                   /*U8*/ VunsupportedBinaryInstrOp,
                    /*F32*/ VmulSXInstrOp, /*S32*/ VmulSXInstrOp,
                    /*U32*/ VmulUXInstrOp, /*BF16*/ VmulSXInstrOp>,
     BinaryRegEntry</*OpTy*/ VFSubOp, /*F16*/ VsubSXInstrOp,
@@ -4621,7 +4622,7 @@ using BinaryVectorScalarRegistry = BinaryVectorScalarRegistryImpl<
     BinaryVectorScalarRegEntry<
         /*OpTy*/ VFMulsOp, /*F16*/ VmulsSXInstrOp,
         /*S16*/ VmulsSXInstrOp, /*U16*/ VmulsUXInstrOp,
-        /*S8*/ VmulsSXInstrOp, /*U8*/ VmulsUXInstrOp,
+        /*S8*/ VunsupportedBinaryInstrOp, /*U8*/ VunsupportedBinaryInstrOp,
         /*F32*/ VmulsSXInstrOp, /*S32*/ VmulsSXInstrOp,
         /*U32*/ VmulsUXInstrOp>,
     BinaryVectorScalarRegEntry<
@@ -5726,6 +5727,17 @@ struct HIVMAVEToAVEIntrinPass
     LLVMConversionTarget target(getContext());
     target.addLegalOp<LLVM::BitcastOp>();
     target.addLegalDialect<hivm_regbaseintrins::HIVMRegbaseIntrinsDialect>();
+    // AVENormalizeOps expands byte multiplication, whose 8-bit instruction is
+    // unusable, so none may reach this point. Marking the registry slots
+    // unsupported alone would leave the AVE operation behind and defer the
+    // failure, so reject it here instead.
+    target.addDynamicallyLegalOp<VFMulOp, VFMulsOp>(
+        [](Operation *op) -> std::optional<bool> {
+          auto type = dyn_cast<VectorType>(op->getResult(0).getType());
+          if (type && type.getElementType().isInteger(8))
+            return false;
+          return std::nullopt;
+        });
     target.addIllegalOp<PregPackOp, PregUnpackOp, PregInterleaveOp,
                         PregDeinterleaveOp, VFRegisterGatherOp,
                         GroupReductionOp, VFBlockGatherOp, VFScatterOp>();

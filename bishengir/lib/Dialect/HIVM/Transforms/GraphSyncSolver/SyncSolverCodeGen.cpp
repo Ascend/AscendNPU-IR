@@ -147,7 +147,7 @@ Location CodeGenerator::getProperLoc(OperationBase *opBase) {
       assert(placeHolderOp->afterOp->op != nullptr);
       return placeHolderOp->afterOp->op->getLoc();
     } else if (placeHolderOp->scopeBegin != nullptr ||
-              placeHolderOp->scopeEnd != nullptr) {
+               placeHolderOp->scopeEnd != nullptr) {
       // Empty-falseScope placeholder (no block, no before/after links):
       // fall back to the enclosing Condition's scf.if location.
       if (opBase->parentOp != nullptr) {
@@ -740,8 +740,7 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
   assert(isa<SetFlagOp>(syncOp) || isa<WaitFlagOp>(syncOp));
   if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp)) {
     auto recordSetEvent = [&](Value &eventSlot) {
-      Value newEvent =
-          getEventIdValue(rewriter, setFlagOp, mmadl1Op->getLoc());
+      Value newEvent = getEventIdValue(rewriter, setFlagOp, mmadl1Op->getLoc());
       if (eventSlot && isa<hivm::BatchMmadL1Op>(mmadl1Op)) {
         // BatchMmadL1 has only one MTE1->MTE2 event operand for each of A
         // and B. Buffer reuse can nevertheless create multiple release
@@ -756,8 +755,8 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
         auto *ctx = funcOp->getContext();
         auto setPipe = PipeAttr::get(ctx, setFlagOp->pipeSrc);
         auto waitPipe = PipeAttr::get(ctx, setFlagOp->pipeDst);
-        rewriter.create<hivm::SetFlagOp>(mmadl1Op->getLoc(), setPipe,
-                                         waitPipe, EventAttr{}, eventSlot);
+        rewriter.create<hivm::SetFlagOp>(mmadl1Op->getLoc(), setPipe, waitPipe,
+                                         EventAttr{}, eventSlot);
       }
       eventSlot = newEvent;
     };
@@ -928,9 +927,8 @@ void CodeGenerator::insertMmadL1SyncArgs(IRRewriter &rewriter) {
     if (auto mmol = dyn_cast<hivm::MmadL1Op>(mmadL1Op)) {
       mmol.getSyncRelatedArgsMutable().assign(newArgs);
     } else {
-      cast<hivm::BatchMmadL1Op>(mmadL1Op)
-          .getSyncRelatedArgsMutable()
-          .assign(newArgs);
+      cast<hivm::BatchMmadL1Op>(mmadL1Op).getSyncRelatedArgsMutable().assign(
+          newArgs);
     }
   }
 }

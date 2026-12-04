@@ -560,7 +560,13 @@ def L12UBOp : HIVM_DmaOp<"l12ub",
     (`->` type($result_tensor)^)?
   }];
   let hasVerifier = 1;
-  let extraClassDeclaration = DmaOpBaseDecl;
+  let extraClassDeclaration = DmaOpBaseDecl # [{
+    /// CV-ratio bound for `sub_block_idx`. Writes a diagnostic through
+    /// `emit` and returns failure when the index is outside the function
+    /// ratio, or the target ratio when the function has none.
+    ::mlir::LogicalResult verifyCapability(
+        ::llvm::function_ref<::mlir::InFlightDiagnostic()> emit);
+  }];
 }
 
 def LoadMXScaleOp : HIVM_DmaOp<"load_scale", [

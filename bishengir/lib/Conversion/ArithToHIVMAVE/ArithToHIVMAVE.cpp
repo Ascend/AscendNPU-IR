@@ -233,32 +233,16 @@ static bool isSignedI8DestMode(hivm::UnsignedMode mode, bool hasUniAttr) {
   return mode == hivm::UnsignedMode::SI2SI || mode == hivm::UnsignedMode::UI2SI;
 }
 
-/// Hardware has no s322s8 / s162s8. Direct s322u8 / s162u8 (and their
-/// u32/u16 counterparts) saturate outside the destination range even with
-/// the sat flag cleared. For wrap (arith.trunci), keep the low 8 bits first
-/// so the narrow is exact for signed and unsigned destinations alike; the
-/// stored i8 bit pattern matches two's-complement wrap.
+/// Wrapping narrow to 8-bit lanes. The shared helper masks the low byte first
+/// because the direct narrowing conversions saturate; see its declaration.
 static Operation *createSignedWrapTruncToI8(ConversionPatternRewriter &rewriter,
                                             Location loc, Value src, Value mask,
                                             VectorType outVecType, BoolAttr sat,
                                             VCVT_PartTypeAttr part,
                                             VCVT_PPTypeAttr pp,
                                             hivm::UnsignedModeAttr s2uAttr) {
-  auto srcVecTy = cast<VectorType>(src.getType());
-  Value scalar = rewriter.create<arith::ConstantOp>(
-      loc, rewriter.getIntegerAttr(srcVecTy.getElementType(), 0xFF));
-  Value splat =
-      hivmave::getBroadcastOp(scalar, srcVecTy, rewriter, loc)->getResult(0);
-  auto andMaskType =
-      VectorType::get({srcVecTy.getNumElements()}, rewriter.getI1Type());
-  Value andMask = rewriter.create<hivmave::VFPgeOp>(
-      loc, andMaskType,
-      hivmave::PgePatternAttr::get(rewriter.getContext(),
-                                   hivmave::PgePattern::ALL));
-  Value masked =
-      rewriter.create<VFAndOp>(loc, srcVecTy, src, splat, andMask).getResult();
-  return rewriter.create<VFTruncIOp>(loc, outVecType, masked, mask, sat, part,
-                                     pp, s2uAttr);
+  return hivmave::createSignedWrapTruncToI8(rewriter, loc, src, mask,
+                                            outVecType, sat, part, pp, s2uAttr);
 }
 
 template <typename OpToBeConverted>

@@ -9,7 +9,7 @@ name: PKG Builder
 # 输入: 
 #   branch           检出分支，留空表示使用触发流水线的 ref
 #   arch             目标架构 x86_64 / aarch64，用于 CANN 包名与制品名
-#   runner_arch      runner 标签中的 arch 值: x86 / arm
+#   runner_arch      runner 标签 cpu_arch 的值: x86_64 / aarch64
 #   image            构建容器镜像
 #   CANN_RUN_URL     CANN toolkit 安装包下载地址
 #   cann_path        CANN 安装根目录
@@ -38,16 +38,11 @@ on:
         required: false
         type: string
         default: ''
-      runner_os:
-        description: 'runner 标签 os 的值，如 ubuntu 或 euler'
-        required: false
-        type: string
-        default: 'ubuntu'
       runner_arch:
-        description: 'runner 标签 arch 的值，如 x86 或 arm'
+        description: 'runner 标签 cpu_arch 的值，如 x86_64 或 aarch64'
         required: false
         type: string
-        default: 'x86'
+        default: 'x86_64'
       image:
         description: '构建容器镜像'
         required: true
@@ -106,8 +101,8 @@ jobs:
     name: build binaries
     runs-on:
       - self-hosted
-      - os=${{ inputs.runner_os }}
-      - arch=${{ inputs.runner_arch }}
+      - role=build
+      - cpu_arch=${{ inputs.runner_arch }}
     container:
       image: ${{ inputs.image }}
       options: --user root
