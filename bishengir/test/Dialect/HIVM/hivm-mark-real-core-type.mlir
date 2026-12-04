@@ -74,14 +74,29 @@ func.func @mark_ops(%value: f32, %src: memref<16xf32>, %out: memref<16xf32>)
   return
 }
 
-// An existing cube placement survives both invocations of the pass.
+// An existing cube placement agrees with L1 inference and survives cleanup.
 // MARK-LABEL: func.func @explicit_cube_broadcast(
 // CLEAN-LABEL: func.func @explicit_cube_broadcast(
-func.func @explicit_cube_broadcast(%value: f32, %out: memref<16xf32>)
+func.func @explicit_cube_broadcast(
+    %value: f32, %out: memref<16xf32, #hivm.address_space<cbuf>>)
     attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
   // MARK-NEXT: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(
   // CLEAN-NEXT: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(
   hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>}
-      ins(%value : f32) outs(%out : memref<16xf32>)
+      ins(%value : f32) outs(%out : memref<16xf32, #hivm.address_space<cbuf>>)
   return
+}
+
+// A tensor broadcast without an address space infers VECTOR.
+// MARK-LABEL: func.func @retag_tensor_broadcast(
+// CLEAN-LABEL: func.func @retag_tensor_broadcast(
+func.func @retag_tensor_broadcast(%value: f32) -> tensor<16xf32>
+    attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %empty = tensor.empty() : tensor<16xf32>
+  // MARK: %[[BROADCAST:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+  // MARK-NEXT: return %[[BROADCAST]] : tensor<16xf32>
+  // CLEAN: hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+  %broadcast = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>}
+      ins(%value : f32) outs(%empty : tensor<16xf32>) -> tensor<16xf32>
+  return %broadcast : tensor<16xf32>
 }

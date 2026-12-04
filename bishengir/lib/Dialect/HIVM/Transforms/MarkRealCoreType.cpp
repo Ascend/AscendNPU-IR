@@ -115,6 +115,24 @@ static void stampVectorCoreTypeAttrs(ModuleOp module) {
   });
 }
 
+static void correctBroadcastCoreTypes(ModuleOp module) {
+  module.walk([](hivm::VBrcOp broadcast) {
+    auto assigned = broadcast->getAttrOfType<hivm::TCoreTypeAttr>(
+        hivm::TCoreTypeAttr::name);
+    if (!assigned || (assigned.getTcoretype() != TCoreType::CUBE &&
+                      assigned.getTcoretype() != TCoreType::VECTOR))
+      return;
+
+    auto inferred = broadcast.inferCoreType();
+    if (!inferred || *inferred == assigned.getTcoretype())
+      return;
+
+    broadcast->setAttr(
+        hivm::TCoreTypeAttr::name,
+        hivm::TCoreTypeAttr::get(broadcast.getContext(), *inferred));
+  });
+}
+
 void MarkRealCoreTypePass::runOnOperation() {
   auto moduleOp = getOperation();
 
@@ -122,6 +140,10 @@ void MarkRealCoreTypePass::runOnOperation() {
     removeMarkedCoreTypeAttrs(moduleOp);
     return;
   }
+
+  // Kernel splitting uses explicit core tags, so reconcile broadcasts before
+  // splitting the clone.
+  correctBroadcastCoreTypes(moduleOp);
 
   // clone moduleOp to moduleClone
   IRMapping mapper;
