@@ -927,3 +927,29 @@ func.func @drop_dead_channel_in_nonsquare_while(%arg0: index, %arg1: index, %ub:
   }
   return %res#0 : index
 }
+
+// -----
+
+// Non-square while whose data channel is shifted relative to its result slot:
+// result 0 is fed from before-arg 1 (the tensor), while before-arg 0 is a pure
+// control predicate used only as the condition. The result slot must still be
+// paired with the init channel that actually feeds it, so the dead tensor
+// channel is dropped and only the control predicate survives.
+// CHECK-LABEL: func.func @drop_dead_channel_with_shifted_nonsquare_while
+// CHECK: scf.while (%{{.*}} = %arg0) : (i1) -> ()
+// CHECK-NOT: : (i1, tensor<16xf32>) -> tensor<16xf32>
+// CHECK: scf.condition(%{{.*}})
+// CHECK: scf.yield %{{.*}} : i1
+func.func @drop_dead_channel_with_shifted_nonsquare_while(%init_i1: i1, %init_t: tensor<16xf32>, %c: i1) {
+  %false = arith.constant false
+  %r = scf.while (%arg0 = %init_i1, %arg1 = %init_t) : (i1, tensor<16xf32>) -> tensor<16xf32> {
+    hivm.hir.anchor {id = 1 : i64}
+    scf.condition(%arg0) %arg1 : tensor<16xf32>
+  } do {
+  ^bb0(%a0: tensor<16xf32>):
+    hivm.hir.anchor {id = 2 : i64}
+    %sel = arith.select %c, %init_t, %a0 : tensor<16xf32>
+    scf.yield %false, %sel : i1, tensor<16xf32>
+  }
+  return
+}
