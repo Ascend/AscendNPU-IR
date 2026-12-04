@@ -181,6 +181,7 @@ static void hivmCrossCoreAutoSyncPipeline(OpPassManager &pm,
 void buildV2PostBufferizationPhase(OpPassManager &pm,
                                    const V2PipelineOptions &options) {
   regbase::registerKernelKindPassesForRegbase();
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   addFuncPass(pm, createLiftZeroRankPass());
   addFuncPass(pm, scf::createMapForToForallPass());
   addFuncPass(pm, createHIVMMapForallToBlocksPass());
