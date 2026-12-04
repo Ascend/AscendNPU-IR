@@ -3048,6 +3048,29 @@ LogicalResult CVPipelineImpl::preprocessCounterAllocas() {
       cube->erase();
     }
 
+    // The clone exists only for its counter side effects; none of its
+    // results are used. Drop if results before building work-item dependencies.
+    // Otherwise a pass-through yield can keep an external tensor (for example,
+    // a nested cube loop's accumulator) live in the vector stage, bypassing
+    // the real fixpipe/workspace communication and requiring an L0C copy.
+    if (auto clonedIf = dyn_cast<scf::IfOp>(clone)) {
+      builder.setInsertionPoint(clonedIf);
+      auto counterIf = builder.create<scf::IfOp>(
+          clonedIf.getLoc(), TypeRange{}, clonedIf.getCondition(),
+          !clonedIf.getElseRegion().empty());
+      counterIf->setAttrs(clonedIf->getAttrs());
+      for (auto [source, destination] :
+           llvm::zip(clonedIf->getRegions(), counterIf->getRegions())) {
+        destination.takeBody(source);
+        if (!destination.empty())
+          cast<scf::YieldOp>(destination.front().getTerminator())
+              .getResultsMutable()
+              .clear();
+      }
+      clonedIf.erase();
+      clone = counterIf;
+    }
+
     // Since we only really care about the counter in the loop, the iter args
     // can be also replaced with empties if they are tensors
     auto clonedLoop = dyn_cast<scf::ForOp>(clone);
