@@ -92,6 +92,23 @@ declare_mlir_python_sources(BiShengIRPythonSources.Pipelines
     pipelines/tla.py
 )
 
+declare_mlir_python_sources(BiShengIRPythonSources.TLA
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES
+    tla/__init__.py
+    # Core types and memory
+    tla/_common.py
+    tla/_scope.py
+    tla/_types.py
+    tla/_values.py
+    tla/memory.py
+    # DMA and Cube
+    # Scalar, synchronization and debugging
+    # SIMD and math
+    # Independent kernel frontend
+)
+
 ################################################################################
 # Dialect bindings
 ################################################################################
