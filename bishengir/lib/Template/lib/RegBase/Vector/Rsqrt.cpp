@@ -20,7 +20,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_rsqrt(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_rsqrt(TYPE src) {
   return 1.0f / __sqrtf((float)src);
 }
 extern "C" {

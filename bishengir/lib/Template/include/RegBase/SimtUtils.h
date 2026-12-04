@@ -32,8 +32,8 @@ static constexpr float PI_OVER_2 = PI * 0.5f;
 static constexpr float PI_OVER_4 = PI * 0.25f;
 static constexpr float PI_OVER_8 = PI * 0.125f;
 
-static constexpr float tan_pi_12 = 0.26794919243112270f; // tan(π/12)
-static constexpr float tan_pi_8 = 0.41421356237309503f;  // tan(π/8)
+static constexpr float tan_pi_12 = 0.26794919243112270f; // tan(蟺/12)
+static constexpr float tan_pi_8 = 0.41421356237309503f;  // tan(蟺/8)
 
 // The threshold to decide between Payne-Hanek and Cody-Waite.
 static constexpr float SIN_COS_THRESHOLD = 71476.0625f;
@@ -82,16 +82,16 @@ simtIsContiguous(const MemRefT *ref) {
 }
 
 #define DECLARE_SIMT_OP(name, opType, returnType)                              \
-  __aicore__ __attribute__((always_inline)) returnType                         \
-  _mlir_ciface_simt_##name##_##opType(opType src)
+  __simt_callee__ __attribute__((always_inline)) returnType                    \
+      _mlir_ciface_simt_##name##_##opType(opType src)
 
 #define DECLARE_SIMT_OP2(name, opType, returnType)                             \
-  __aicore__ __attribute__((always_inline)) returnType                         \
-  _mlir_ciface_simt_##name##_##opType(opType src1, opType src2)
+  __simt_callee__ __attribute__((always_inline)) returnType                    \
+      _mlir_ciface_simt_##name##_##opType(opType src1, opType src2)
 
 #define DECLARE_SIMT_OPWithInt32(name, opType, returnType)                     \
-  __aicore__ __attribute__((always_inline)) returnType                         \
-  _mlir_ciface_simt_##name##_##opType(opType src1, int32_t src2)
+  __simt_callee__ __attribute__((always_inline)) returnType                    \
+      _mlir_ciface_simt_##name##_##opType(opType src1, int32_t src2)
 
 #define REGISTER_SIMT_OP(name, opType, returnType)                             \
   DECLARE_SIMT_OP(name, opType, returnType) { return simt_##name<opType>(src); }
@@ -184,10 +184,6 @@ DECLARE_SIMT_OP(round, float, float);
 
 // DIVRN declarations
 DECLARE_SIMT_OP2(divrn, float, float);
-
-// DIV MAGIC SHIFT declaration
-DECLARE_SIMT_OP(div_magic_shift, uint32_t, uint32_t);
-DECLARE_SIMT_OP2(div_magic_mul, uint32_t, uint32_t);
 
 // FLOAT_AS_INT declaration
 DECLARE_SIMT_OP(float_as_int, float, int32_t);

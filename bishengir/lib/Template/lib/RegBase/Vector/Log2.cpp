@@ -23,8 +23,8 @@
 /// y = log2(x)  is normalized to
 /// y = ln(x) * (1 / ln(b))
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_log2(TYPE src) {
-  float x = (float) src;
+__simt_callee__ __attribute__((always_inline)) TYPE simt_log2(TYPE src) {
+  float x = (float)src;
   return (TYPE)(__logf(x) * REC_LN2);
 }
 

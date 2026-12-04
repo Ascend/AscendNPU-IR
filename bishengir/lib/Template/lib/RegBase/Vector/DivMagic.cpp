@@ -33,8 +33,20 @@ __aicore__ __attribute__((always_inline)) TYPE simt_div_magic_mul(TYPE divisor,
   return (1l << 32) * ((1l << shift) - divisor) / divisor + 1;
 }
 
+// Unlike the other template SIMT entries, these two are only called from the
+// scalar launch wrapper: the magic shift/multiplier is precomputed once per
+// program and broadcast through shared memory. They therefore keep the aicore
+// ABI instead of __simt_callee__, which would only be legal inside a SIMT
+// function.
 extern "C" {
-REGISTER_SIMT_OP(div_magic_shift, uint32_t, uint32_t);
-REGISTER_SIMT_OP2(div_magic_mul, uint32_t, uint32_t);
+__aicore__ __attribute__((always_inline)) uint32_t
+_mlir_ciface_simt_div_magic_shift_uint32_t(uint32_t src) {
+  return simt_div_magic_shift<uint32_t>(src);
+}
+
+__aicore__ __attribute__((always_inline)) uint32_t
+_mlir_ciface_simt_div_magic_mul_uint32_t(uint32_t src1, uint32_t src2) {
+  return simt_div_magic_mul<uint32_t>(src1, src2);
+}
 }
 #endif
