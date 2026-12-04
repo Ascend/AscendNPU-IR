@@ -2135,16 +2135,6 @@ copy_ubuf_to_cbuf_3d_core_with_contiguous_last_dim(
   }
 }
 
-// The NDDMA data cache can hold an old copy of a GM address. A store from any
-// core then does not change that copy, and the next UB load returns stale
-// data. So drop the cache before each GM->UB transfer. c220 has no NDDMA
-// cache and no nd_dma_dci.
-__aiv__ __attribute__((always_inline)) inline void invalidate_nddma_cache() {
-#if BISHENG_TPL_REGBASE
-  INTRINSIC_NO_ARGS(nd_dma_dci);
-#endif
-}
-
 #if BISHENG_TPL_920R1
 // Common <=32-bit emitter shared by the A6 forms: the ordinary load, the
 // broadcast load and the in-row padded (span) load. span changes only the
@@ -2188,7 +2178,6 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
       (axes & (1u << (Rank - 2))) ? dst->sizes[Rank - 2] : src->sizes[Rank - 2],
       dst->strides[Rank - 2],
       (axes & (1u << (Rank - 2))) ? 0 : src->strides[Rank - 2]);
-  invalidate_nddma_cache();
   if constexpr (Rank == 2) {
     nddma_desc desc(loop1, loop0);
     if (first_elem) {
@@ -2311,7 +2300,6 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
                                 src->strides[0]);
     nddma_desc desc(loop1, loop0);
 
-    invalidate_nddma_cache();
     if (pad_mode == PadMode::FirstElem) {
       INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, 0, NEAREST_PADDING,
                 l2_cache_ctl);
@@ -2334,7 +2322,6 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
                                 src->strides[0] * 2);
     nddma_desc desc(loop1, loop0);
 
-    invalidate_nddma_cache();
     if (pad_mode == PadMode::FirstElem) {
       INTRINSIC(nddma_out_to_ub, dst_32, src_32, 0, desc, 0, NEAREST_PADDING,
                 l2_cache_ctl);
@@ -2383,7 +2370,6 @@ load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
                                 src->strides[0]);
     nddma_desc desc(loop2, loop1, loop0);
 
-    invalidate_nddma_cache();
     INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, 0, NEAREST_PADDING,
               0);
 #endif
@@ -2403,7 +2389,6 @@ load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
                                 src->strides[0] * 2);
     nddma_desc desc(loop2, loop1, loop0);
 
-    invalidate_nddma_cache();
     INTRINSIC(nddma_out_to_ub, dst_32, src_32, 0, desc, 0, NEAREST_PADDING, 0);
   }
 }
