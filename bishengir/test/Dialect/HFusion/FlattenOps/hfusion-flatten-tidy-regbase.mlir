@@ -1307,6 +1307,20 @@ func.func @indirect_store(%arg0: memref<?xi32>){
 
 // -----
 
+// CHECK-LABEL: test_gather_load_unmasked_multi_dim_flatten
+// CHECK: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi64> into tensor<8xi64>
+// CHECK: %[[OUT:.*]] = hfusion.gather_load ins(%{{.*}} : memref<?xf32>, %[[IDX]] : tensor<8xi64>, %{{.*}} : i64) outs(%{{.*}} : tensor<8xf32>) -> tensor<8xf32>
+// CHECK: %[[RESTORED:.*]] = tensor.expand_shape %[[OUT]] {{.*}} : tensor<8xf32> into tensor<2x4xf32>
+// CHECK: return %[[RESTORED]] : tensor<2x4xf32>
+func.func @test_gather_load_unmasked_multi_dim_flatten(%base: memref<?xf32>, %idx: tensor<2x4xi64>) -> tensor<2x4xf32> {
+  %c1 = arith.constant 1 : i64
+  %init = tensor.empty() : tensor<2x4xf32>
+  %res = hfusion.gather_load ins(%base : memref<?xf32>, %idx : tensor<2x4xi64>, %c1 : i64) outs(%init : tensor<2x4xf32>) -> tensor<2x4xf32>
+  return %res : tensor<2x4xf32>
+}
+
+// -----
+
 // CHECK-LABEL: test_gather_load_multi_dim_flatten
 // CHECK-DAG: %[[IDX:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi64> into tensor<8xi64>
 // CHECK-DAG: %[[MASK:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1]] : tensor<2x4xi1> into tensor<8xi1>
