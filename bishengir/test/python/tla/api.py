@@ -16,6 +16,10 @@
 """Foundation contracts, independent of hardware APIs and frontends."""
 
 import sys
+
+# Do not let this directory's math.py shadow the standard library.
+sys.path.pop(0)
+
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from npuir import ir, tla
@@ -120,7 +124,7 @@ with tla.build_context() as outer:
         pass
     with tla.build_context(simd=True) as simd:
         assert simd.core == outer.core and simd.vector_function
-    assert not outer.vector_function and outer.manual_sync == set()
+    assert not outer.vector_function
 for kwargs in ({"core": "cube", "simd": True}, {"core": "bad"}, {"simd": 1}):
     rejects(lambda: tla.build_context(**kwargs).__enter__(), ValueError)
 

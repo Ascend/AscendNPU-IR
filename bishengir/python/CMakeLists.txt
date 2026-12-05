@@ -116,9 +116,11 @@ declare_mlir_python_sources(BiShengIRPythonSources.TLA
     # DMA and Cube
     tla/cube.py
     tla/dma.py
-    # Scalar, synchronization and debugging
-    # SIMD and math
-    # Independent kernel frontend
+    tla/scalar.py
+    tla/sync.py
+    tla/debug.py
+    tla/simd.py
+    tla/math.py
 )
 
 ################################################################################

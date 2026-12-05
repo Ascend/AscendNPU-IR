@@ -13,6 +13,11 @@
 
 # RUN: python3 %s
 
+import sys
+
+# Do not let this directory's math.py shadow the standard library.
+sys.path.pop(0)
+
 from npuir import ir, tla
 from npuir.dialects import func
 from unittest import TestCase

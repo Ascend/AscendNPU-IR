@@ -54,14 +54,30 @@ Consumers own their MLIR Context, insertion point and IR regions.
 `tla.build_context(core="vector", simd=False)` supplies instruction semantics,
 restores parent state on exceptions and keeps separate compilations isolated.
 Nested manual synchronization requests merge into their parent state.
+`in_scope=True` marks an enclosing frontend scope without constructing a region;
+ordinary build contexts do not impose scope-only restrictions on diagnostics.
 SIMD requires vector core. Native SSA values cannot cross independently linked
 MLIR instances; a consumer must retain its textual bridge in that case.
 
 ## Components
 
-The foundation contains logical declarations (`_types`), typed SSA values and
-scalar arithmetic (`_values`), shared construction state (`_scope`), hardware
-attributes (`_common`) and direct memory operations (`memory`). DMA/Cube,
-scalar/synchronization/debug, and SIMD/math are independent extensions of this
-foundation. Each extension adds its own imports, CMake sources and tests.
-The independent kernel frontend is delivered separately.
+Operation builders share logical types (`_types`), SSA values (`_values`)
+and construction state (`_scope`). The kernel wrapper stores source and
+specialization information; the frontend owns AST lowering and IR construction.
+Both independent and embedded frontends call the same operation builders.
+
+## Operation contracts
+
+Scalar GM loads and stores bypass DCache by default; set
+`bypass_dcache=False` to retain caching. UB accesses ignore this option.
+Scalar stores convert values using `cast`'s dtype restrictions. Scalar dtype
+support and NaN modes follow the corresponding Triton-Ascend TLA interfaces.
+`cdiv` uses mathematical ceiling division, and `select` requires a boolean
+condition. Device assertions are always emitted.
+
+`copy_l1_to_l0(src, dst, params=None)` derives a single copy's extents from
+the destination view; its only option is `is_transpose`. Fixpipe defaults to
+NZ2NZ, which requires a 4D blocked UB destination; select NZ2ND for 2D output.
+`simd.vsts` forwards AVE storage semantics without requiring equal logical
+dtypes or inserting casts. Use `vcvt` for numeric conversion.
+

@@ -15,7 +15,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import wraps
 from warnings import warn
 
@@ -31,15 +31,15 @@ _current = ContextVar("tla_scope", default=None)
 class _BuildContext:
     core: object
     vector_function: bool
-    manual_sync: set = field(default_factory=set)
+    in_scope: bool = False
 
 
 @contextmanager
-def build_context(core="vector", simd=False):
+def build_context(core="vector", simd=False, *, in_scope=False):
     """Set instruction semantics without creating an IR region.
 
-    Nested contexts propagate manual intra/cross-core synchronization to their
-    parent; separate compilations remain isolated, including after exceptions.
+    Nested contexts restore their parent, including after exceptions.
+    Set in_scope when the consumer already owns an enclosing scope region.
     """
     if (
         core not in ("vector", "cube")
@@ -47,23 +47,17 @@ def build_context(core="vector", simd=False):
         or (core == "cube" and simd)
     ):
         raise ValueError("build_context requires vector/cube; SIMD requires vector")
-    state = _BuildContext(
-        hivm.TCoreType.VECTOR if core == "vector" else hivm.TCoreType.CUBE, simd
-    )
     parent = _current.get()
+    state = _BuildContext(
+        hivm.TCoreType.VECTOR if core == "vector" else hivm.TCoreType.CUBE,
+        simd,
+        in_scope or simd or (parent is not None and parent.in_scope),
+    )
     token = _current.set(state)
     try:
         yield state
     finally:
         _current.reset(token)
-        if parent is not None:
-            parent.manual_sync.update(state.manual_sync)
-
-
-def _record_manual_sync(kind):
-    active = _current.get()
-    if active is not None:
-        active.manual_sync.add(kind)
 
 
 class scope:
@@ -123,7 +117,7 @@ def _outside_simd(name):
 @contextmanager
 def _region(spec):
     core = "cube" if spec.core == hivm.TCoreType.CUBE else "vector"
-    with build_context(core, spec.vector_function):
+    with build_context(core, spec.vector_function, in_scope=True):
         op = scope_ir.ScopeOp([])
         attrs = op.operation.attributes
         attrs["hivm.tcore_type"] = hivm.TCoreTypeAttr.get(spec.core)
