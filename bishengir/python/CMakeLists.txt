@@ -122,6 +122,9 @@ declare_mlir_python_sources(BiShengIRPythonSources.TLA
     tla/debug.py
     tla/simd.py
     tla/math.py
+    tla/_language.py
+    tla/_frontend.py
+    tla/_kernel.py
 )
 
 ################################################################################

@@ -81,3 +81,36 @@ NZ2NZ, which requires a 4D blocked UB destination; select NZ2ND for 2D output.
 `simd.vsts` forwards AVE storage semantics without requiring equal logical
 dtypes or inserting casts. Use `vcvt` for numeric conversion.
 
+
+## Standalone frontend
+
+`@tla.kernel` exposes `.module(argument_types, **constants)`. Argument types
+are the logical declarations above; no separate dtype list is required.
+`tla.lower(function, argument_types, **constants)` invokes the same lowering.
+These compile source files to IR; they do not provide a device launcher.
+
+`constexpr`, `static_range`, and `static_assert` express compile-time behavior.
+`range` generates loops; `program_id` and `num_programs` refer to launch indices
+and grid dimensions. Dynamic `and`/`or` require i1 and evaluate eagerly. Pure
+conditional expressions use select; protect calls and side effects with an
+explicit `if`. Descending dynamic loops and early returns inside dynamic
+regions are not supported. Vector results from `if`/`while` remain blocked by
+the backend layout-removal defect; branch-local stores remain supported.
+
+`tla.pipeline` records task stages. The pipeline infers preload configuration
+from those markers; the AST does not schedule instructions. Python pipeline
+`run` independently disables automatic intra/cross-core synchronization when
+corresponding handwritten operations are present. Internal barriers retain
+provenance so they are not mistaken for handwritten intra-core synchronization.
+
+## Frontend interoperability
+
+`build_fragment` exports operations between independently linked MLIR instances.
+Results preserve logical types and tuple/list structure. Its execute-region
+text is a transport envelope: import the body with SSA mapping before verifying
+the destination module. Whole-kernel standalone lowering needs no fragment.
+GM pointer adaptation remains the embedding frontend's responsibility.
+
+The standalone frontend retains Triton-compatible range annotations. The current
+TLA pipeline does not run Triton GPU pipelining/fusion or loop-unroll passes;
+these annotations do not imply those optimizations are performed.

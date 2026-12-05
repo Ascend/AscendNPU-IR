@@ -156,3 +156,34 @@ class _Pipeline:
 @experimental
 def pipeline(num_iters):
     return _Pipeline(num_iters)
+
+
+def _mark_pipeline_stages(module, loop, tasks):
+    from itertools import groupby
+
+    unit = ir.UnitAttr.get()
+    i32 = ir.IntegerType.get_signless(32)
+    depth = tasks[-1][1] + 1
+    loop.attributes["hivm.cv_pipelined_loop"] = unit
+    module.operation.attributes["tla.pipeline"] = ir.IntegerAttr.get(i32, 1)
+    for stage, members in groupby(tasks, key=lambda task: task[1]):
+        operations = [op for _, _, op, _ in members]
+        result = operations[0]
+        if len(operations) > 1:
+            siblings = list(loop.body.operations)
+            positions = [siblings.index(op) for op in operations]
+            if positions != list(range(positions[0], positions[0] + len(positions))):
+                raise ValueError("tasks in the same pipeline stage must be consecutive")
+            with ir.InsertionPoint(result.operation):
+                result = scope_ir.ScopeOp([])
+            block = result.regions[0].blocks.append()
+            for op in operations:
+                block.append(op.operation.detach_from_parent())
+            with ir.InsertionPoint(block):
+                scope_ir.ReturnOp([])
+        for name, value in (
+            ("hivm.preload_num", depth - stage - 1),
+            ("hivm.max_preload_num", depth),
+        ):
+            result.attributes[name] = ir.IntegerAttr.get(i32, value)
+        result.attributes["no_inline"] = unit

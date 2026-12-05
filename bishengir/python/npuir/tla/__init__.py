@@ -208,3 +208,17 @@ def __dir__():
 from ._fragment import FragmentResult, IRFragment, build_fragment
 __all__ += ["FragmentResult", "IRFragment", "build_fragment"]
 
+from ._language import constexpr, range, static_range, static_assert, program_id, num_programs
+__all__ += ["constexpr", "range", "static_range", "static_assert", "program_id", "num_programs", "kernel", "jit", "lower"]
+
+
+def __getattr__(name):
+    if name in ("kernel", "jit"):
+        from ._kernel import kernel
+        globals().update(kernel=kernel, jit=kernel)
+        return kernel
+    if name == "lower":
+        from ._frontend import lower
+        globals()[name] = lower
+        return lower
+    raise AttributeError(name)
