@@ -1142,6 +1142,73 @@ class TransferReadToGatheringLoadPattern
     : public OpRewritePattern<vector::TransferReadOp> {
   using OpRewritePattern::OpRewritePattern;
 
+  /// Read packed i1 values through a byte alias when every addressed bit is
+  /// the low bit of its byte. There is no native i1 gather.
+  LogicalResult rewriteByteAlignedI1Read(vector::TransferReadOp read,
+                                         PatternRewriter &rewriter,
+                                         MemRefType memrefType,
+                                         int64_t bitStride) const {
+    auto vecType = read.getVectorType();
+    auto memorySpace = memrefType.getMemorySpace();
+    SmallVector<int64_t> sourceStrides;
+    int64_t bitOffset;
+    // The offset must be statically byte-aligned to select the low bit.
+    if (!memrefType.hasStaticShape() ||
+        failed(getStridesAndOffset(memrefType, sourceStrides, bitOffset)) ||
+        ShapedType::isDynamic(bitOffset) || bitOffset < 0 ||
+        bitOffset % BITS_PER_BYTE != 0 || bitStride % BITS_PER_BYTE != 0 ||
+        memorySpace != hivm::AddressSpaceAttr::get(rewriter.getContext(),
+                                                   hivm::AddressSpace::UB) ||
+        !matchPattern(read.getPadding(), m_Zero()) ||
+        isa<vector::MaskOp>(read->getParentOp()))
+      return rewriter.notifyMatchFailure(
+          read, "requires a byte-aligned UB view and false padding outside "
+                "vector.mask");
+
+    int64_t byteStride = bitStride / BITS_PER_BYTE;
+    int64_t numElements = memrefType.getDimSize(0);
+    int64_t numLanes = vecType.getNumElements();
+    // The B8 gather path uses a single register of unsigned i16 indices here.
+    // Bounding the byte view as well also keeps its size arithmetic in range.
+    if (numElements == 0 || numLanes > VL_B16 ||
+        std::max(numElements, numLanes) - 1 >
+            std::numeric_limits<uint16_t>::max() / byteStride)
+      return rewriter.notifyMatchFailure(read,
+                                         "exceeds B8 gather index limits");
+
+    int64_t byteOffset = bitOffset / BITS_PER_BYTE;
+    int64_t byteSpan = (numElements - 1) * byteStride + 1;
+
+    Location loc = read.getLoc();
+    auto i8Type = rewriter.getI8Type();
+    Value ptr = rewriter.create<memref::ExtractAlignedPointerAsIndexOp>(
+        loc, read.getSource());
+    Value addr =
+        rewriter.create<arith::IndexCastUIOp>(loc, rewriter.getI64Type(), ptr);
+    // pointer_cast's LLVM lowering requires a contiguous descriptor. The
+    // subview applies the original offset and stride in bytes to that alias.
+    auto storageType = MemRefType::get({byteOffset + byteSpan}, i8Type,
+                                       AffineMap(), memorySpace);
+    Value storage =
+        rewriter.create<hivm::PointerCastOp>(loc, storageType, addr);
+    Value bytes = rewriter.create<memref::SubViewOp>(
+        loc, storage, ArrayRef<int64_t>{byteOffset},
+        ArrayRef<int64_t>{numElements}, ArrayRef<int64_t>{byteStride});
+    auto byteVecType = vecType.clone(i8Type);
+    Value zero =
+        rewriter.create<arith::ConstantOp>(loc, rewriter.getI8IntegerAttr(0));
+    Value loaded = rewriter.create<vector::TransferReadOp>(
+        loc, byteVecType, bytes, read.getIndices(), read.getPermutationMap(),
+        zero, read.getMask(), read.getInBoundsAttr());
+    Value one = rewriter.create<arith::ConstantOp>(
+        loc, byteVecType,
+        DenseElementsAttr::get(byteVecType, rewriter.getI8IntegerAttr(1)));
+    Value lowBit = rewriter.create<arith::AndIOp>(loc, loaded, one);
+    rewriter.replaceOpWithNewOp<arith::CmpIOp>(read, arith::CmpIPredicate::eq,
+                                               lowBit, one);
+    return success();
+  }
+
   /// Decide whether `readop` can be rewritten as a gather and, if so, collect
   /// what the rewrite needs: the source and destination types, the physical
   /// `strides`, and the mask description (`isFullMask`, `constantMaskBounds`).
@@ -1575,6 +1642,14 @@ class TransferReadToGatheringLoadPattern
                                    destType, isFullMask, constantMaskBounds,
                                    strides)))
       return failure();
+
+    if (memrefType.getElementType().isInteger(1)) {
+      if (!permMap.isIdentity() || memrefType.getRank() != 1)
+        return rewriter.notifyMatchFailure(
+            readop, "requires a rank-one identity read for packed i1");
+      return rewriteByteAlignedI1Read(readop, rewriter, memrefType,
+                                      strides.front());
+    }
 
     SmallVector<APInt, 0> gatherIndices;
     SmallVector<bool, 0> gatherMasks;
