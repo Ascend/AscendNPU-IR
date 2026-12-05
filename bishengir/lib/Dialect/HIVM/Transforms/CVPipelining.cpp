@@ -220,6 +220,7 @@ private:
 
   LogicalResult createNewLoopsForPreloadWithScopes();
   LogicalResult markScopesForPreload();
+  LogicalResult eraseMigratedOps();
 
   void expandWorkspace(OpBuilder &builder);
   LogicalResult migrateOpsForPreload(OpBuilder &builder);
@@ -2836,10 +2837,28 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
 
   LLVM_DEBUG(dbgs() << "toErase.size() scope for work item all"
                     << toErase.size() << " results\n");
-  // Clean up
-  if (toErase.empty())
-    return success();
-  Operation *eraseOp = *toErase.begin();
+  // Counter preprocessing can also create a skeleton for a read that later
+  // belongs only to CUBE. No VECTOR work item needed that speculative copy.
+  for (auto [counter, clone] : counterCloneMap) {
+    if (!opToWorkItemMap.contains(clone) && clone->use_empty())
+      toErase.insert(clone);
+  }
+  if (failed(eraseMigratedOps())) {
+    revert();
+    return failure();
+  }
+
+  pipelineLoop->setAttr(hivm::CVPipelinedLoopAttr::name, builder.getUnitAttr());
+  // TODO: Temporary transition measure so PipelineV2 ignores loops already
+  // pipelined by legacy CVPipelining.
+  pipelineLoop->setAttr(hivm::LegacyCVPipelineAttr::name,
+                        builder.getUnitAttr());
+  checkpoint->erase();
+  return success();
+}
+
+LogicalResult CVPipelineImpl::eraseMigratedOps() {
+  Operation *eraseOp = nullptr;
   while (!toErase.empty()) {
     if (eraseOp == nullptr)
       eraseOp = *toErase.begin();
@@ -2857,14 +2876,11 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
     }
     Operation *usrOp = *usrBegin;
     Operation *usrParent = usrOp->getParentOp();
-    while (!isa<func::FuncOp>(usrParent)) {
+    while (usrParent && !isa<func::FuncOp>(usrParent)) {
       if (toErase.contains(usrParent)) {
         usrOp = usrParent;
         break;
       }
-      if (!usrParent)
-        return eraseOp->emitWarning(
-            "[cv-pipelining] reached null parent while tracing users");
       usrParent = usrParent->getParentOp();
     }
 
@@ -2885,12 +2901,6 @@ LogicalResult CVPipelineImpl::markScopesForPreload() {
     else if (pipelineMode == CVPipelineMode::Unroll)
       newLoop->getParentOfType<func::FuncOp>()->dump();
   });
-  pipelineLoop->setAttr(hivm::CVPipelinedLoopAttr::name, builder.getUnitAttr());
-  // TODO: Temporary transition measure so PipelineV2 ignores loops already
-  // pipelined by legacy CVPipelining.
-  pipelineLoop->setAttr(hivm::LegacyCVPipelineAttr::name,
-                        builder.getUnitAttr());
-  checkpoint->erase();
   return success();
 }
 
@@ -3036,6 +3046,29 @@ LogicalResult CVPipelineImpl::preprocessCounterAllocas() {
               cube->getLoc(), tensorTy, ValueRange{}));
       }
       cube->erase();
+    }
+
+    // The clone exists only for its counter side effects; none of its
+    // results are used. Drop if results before building work-item dependencies.
+    // Otherwise a pass-through yield can keep an external tensor (for example,
+    // a nested cube loop's accumulator) live in the vector stage, bypassing
+    // the real fixpipe/workspace communication and requiring an L0C copy.
+    if (auto clonedIf = dyn_cast<scf::IfOp>(clone)) {
+      builder.setInsertionPoint(clonedIf);
+      auto counterIf = builder.create<scf::IfOp>(
+          clonedIf.getLoc(), TypeRange{}, clonedIf.getCondition(),
+          !clonedIf.getElseRegion().empty());
+      counterIf->setAttrs(clonedIf->getAttrs());
+      for (auto [source, destination] :
+           llvm::zip(clonedIf->getRegions(), counterIf->getRegions())) {
+        destination.takeBody(source);
+        if (!destination.empty())
+          cast<scf::YieldOp>(destination.front().getTerminator())
+              .getResultsMutable()
+              .clear();
+      }
+      clonedIf.erase();
+      clone = counterIf;
     }
 
     // Since we only really care about the counter in the loop, the iter args

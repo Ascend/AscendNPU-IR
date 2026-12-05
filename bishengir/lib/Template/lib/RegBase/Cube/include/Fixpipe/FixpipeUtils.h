@@ -200,6 +200,8 @@ get_quant_mode(int64_t pre_quant) {
   // Scalar FP32 -> FP16 PRE_QUANT uses cfg1 bit 29.
   if (pre_quant == static_cast<int64_t>(QuantMode_t::QF322F16_PRE))
     return QuantMode_t::QF322F16_PRE;
+  if (pre_quant == static_cast<int64_t>(QuantMode_t::QF322BF16_PRE))
+    return QuantMode_t::QF322BF16_PRE;
 #endif
   if (pre_quant == static_cast<int64_t>(QuantMode_t::QF322F32_PRE)) {
     return QuantMode_t::QF322F32_PRE;

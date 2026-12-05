@@ -1009,6 +1009,11 @@ void CodeGenerator::insertBarrierAllBeforeReturn(IRRewriter &rewriter) {
   if (!hacc::utils::isDeviceEntry(funcOp)) {
     return;
   }
+  // Ascend960 hands the kernel tail off through the early-start task queue, so
+  // a barrier-all before the return would serialize the next kernel's start.
+  if (hacc::utils::isAscend960(funcOp->getParentOfType<ModuleOp>())) {
+    return;
+  }
   auto returnOp = utils::getAssumedUniqueReturnOp(funcOp);
   assert(returnOp != nullptr);
   rewriter.setInsertionPoint(returnOp);

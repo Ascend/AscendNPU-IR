@@ -20,8 +20,6 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/DialectConversion.h"
 
-#include <type_traits>
-
 using namespace mlir;
 using namespace ascend_dpx;
 
@@ -146,9 +144,13 @@ LLVM::CallOp emitOrCreateLibCall(OpBuilder &builder, Location loc,
     auto ctx = builder.getContext();
     func->setAttr(mlir::hivm::TFuncCoreTypeAttr::name,
                   hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIV));
-    func->setAttr(hivm_regbaseintrins::kDavinciCallingConvAttrName,
-                  hivm_regbaseintrins::SIMT_CallableAttr::get(ctx));
   }
+
+  // The SIMT calling convention belongs to the declaration itself, so apply it
+  // to both the freshly created and any pre-existing declaration.
+  func->setAttr(
+      hivm_regbaseintrins::kDavinciCallingConvAttrName,
+      hivm_regbaseintrins::SIMT_CallableAttr::get(builder.getContext()));
 
   auto calleeAttr = mlir::SymbolRefAttr::get(builder.getContext(), funcName);
   return builder.create<LLVM::CallOp>(loc, returnType, calleeAttr, operands);
@@ -401,13 +403,11 @@ struct LibCallLowering : public mlir::ConvertOpToLLVMPattern<DPX_OP> {
       funcName = libFuncName<DPX_OP>;
     auto call = emitOrCreateLibCall(rewriter, loc, funcName,
                                     adaptor.getOperands(), resultType);
-    // Umulhi is compiled as __simt_callee__. LLVM calls do not inherit the
-    // declaration's calling convention. Other templates retain their legacy
-    // ABI.
-    if constexpr (std::is_same_v<DPX_OP, UmulhiOp>)
-      call->setAttr(
-          hivm_regbaseintrins::kDavinciCallingConvAttrName,
-          hivm_regbaseintrins::SIMT_CallableAttr::get(rewriter.getContext()));
+    // SIMT template entries are compiled as __simt_callee__. LLVM calls do not
+    // inherit the declaration's calling convention, so mark each call site.
+    call->setAttr(
+        hivm_regbaseintrins::kDavinciCallingConvAttrName,
+        hivm_regbaseintrins::SIMT_CallableAttr::get(rewriter.getContext()));
     rewriter.replaceOp(op, call);
     return success();
   }

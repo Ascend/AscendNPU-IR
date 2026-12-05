@@ -61,6 +61,48 @@ func.func @test_set_cond() {
 
 // -----
 
+// Test GetNextTaskOp
+// CHECK-LABEL: get_next_task
+func.func @test_get_next_task() {
+  // CHECK: hivm.intr.hivm.GET.NEXT.TASK
+  hivm.hir.get_next_task
+  return
+}
+
+// -----
+
+// Test WaitPrevTaskOp
+// CHECK-LABEL: wait_prev_task
+func.func @test_wait_prev_task() {
+  %c1 = arith.constant 1 : i64
+  // CHECK: hivm.intr.hivm.WAIT.PREV.TASK
+  hivm.hir.wait_prev_task[%c1] : i64
+  return
+}
+
+// -----
+
+// Test GetCondTaskIdOp
+// CHECK-LABEL: get_cond_taskid
+func.func @test_get_cond_taskid() {
+  // CHECK: %[[TASKID:.*]] = "hivm.intr.hivm.GET.COND.TASKID"() : () -> i64
+  %0 = hivm.hir.get_cond_taskid -> i64
+  return
+}
+
+// -----
+
+// Test SetCondTaskIdOp
+// CHECK-LABEL: set_cond_taskid
+func.func @test_set_cond_taskid() {
+  %c64 = arith.constant 64 : i64
+  // CHECK: "hivm.intr.hivm.SET.COND.TASKID"(%{{.*}}) : (i64) -> ()
+  hivm.hir.set_cond_taskid %c64 : i64
+  return
+}
+
+// -----
+
 // Test AddressSpaceAttr lowering
 func.func @test_addrspaceattr_lowering() {
   // CHECK: llvm.alloca {{.*}} x f32 {alignment = 64 : i64} : (i64) -> !llvm.ptr<6>

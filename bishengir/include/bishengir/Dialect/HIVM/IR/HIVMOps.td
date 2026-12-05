@@ -103,6 +103,72 @@ def SetCondOp
   let assemblyFormat = "$cond attr-dict `:` type($cond)";
 }
 
+def GetNextTaskOp
+    : HIVM_Op<"get_next_task", [CubeVectorCoreTypeTrait, OpPipeInterface,
+                                SinglePipeOpTrait, OpPipeTrait<"PIPE::PIPE_S">,
+]> {
+  let summary = "Advance the super-kernel task pipeline to the next task.";
+  let description = [{
+    This operation requests the next task in the super-kernel task queue,
+    enabling the current task to overlap its tail with the next task's head.
+    It will be lowered to `GetNextTaskInstrOp`.
+  }];
+  let results = (outs);
+  let assemblyFormat = "attr-dict";
+}
+
+def WaitPrevTaskOp
+    : HIVM_Op<"wait_prev_task", [CubeVectorCoreTypeTrait, OpPipeInterface,
+                                 SinglePipeOpTrait,
+]> {
+  let summary = "Wait for the previous super-kernel task to complete.";
+  let description = [{
+    This operation is the synchronization point that makes writes performed by
+    the previous task visible. It must precede any early read of data produced
+    by the previous task when early start is enabled. It will be lowered to
+    `WaitPrevTaskInstrOp`.
+
+    `pipe_id` is the hivm::PIPE enum value of the pipe that performs the early
+    read. The downstream ccec backend maps it to the hardware variant:
+    0->.S, 1->.V, 2->.M, 3->.MTE1, 4->.MTE2, 5->.MTE3, 6->.ALL, 7->.MTE4.
+  }];
+  let arguments = (ins I64:$pipe_id);
+  let results = (outs);
+  let assemblyFormat = "`[` $pipe_id `]` attr-dict `:` type($pipe_id)";
+  let extraClassDeclaration = [{
+    /// Return the pipe encoded by the constant `pipe_id` operand. Returns
+    /// PIPE_UNASSIGNED when the operand is not a constant.
+    ::mlir::hivm::PIPE getPipe();
+  }];
+}
+
+def GetCondTaskIdOp
+    : HIVM_Op<"get_cond_taskid", [CubeVectorCoreTypeTrait]> {
+  let summary = "Read the condition task id.";
+  let description = [{
+    This operation reads the task id used by the conditional early-start path.
+    It is not marked Pure because the value changes when the condition task id
+    is updated and must not be hoisted or CSE'd across such updates. It will be
+    lowered to `GetCondTaskIdInstrOp`.
+  }];
+  let results = (outs I64:$result);
+  let assemblyFormat = "attr-dict `->` type($result)";
+}
+
+def SetCondTaskIdOp
+    : HIVM_Op<"set_cond_taskid", [CubeVectorCoreTypeTrait, OpPipeInterface,
+                                  SinglePipeOpTrait, OpPipeTrait<"PIPE::PIPE_S">,
+]> {
+  let summary = "Set the condition task id.";
+  let description = [{
+    This operation updates the task id used by the conditional early-start
+    path. It will be lowered to `SetCondTaskIdInstrOp`.
+  }];
+  let arguments = (ins I64:$task_id);
+  let results = (outs);
+  let assemblyFormat = "$task_id attr-dict `:` type($task_id)";
+}
+
 def GetSysCntOp : HIVM_Op<"get_sys_cnt", [Pure, CubeVectorCoreTypeTrait]> {
   let summary = "Get sys cnt of the current device";
   let description = [{

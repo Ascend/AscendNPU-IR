@@ -29,8 +29,8 @@
 // L0C to L1. GM and UB with channel_split stay Unknown. C220 has no
 // channel_split=true row. C220 dual_dst_mode is NO_DUAL. When dual_dst_mode
 // is ROW_SPLIT or COLUMN_SPLIT, src is L0C and dst is UB. C310 dual rows use
-// the same type and DMA pairs as the NO_DUAL rows. dav-920r1 keeps AnyValue
-// on the other fields and applies the same L0C to UB pairing.
+// the same type and DMA pairs as the NO_DUAL rows, except for the GM-only
+// QF322BF16_PRE mode. dav-920r1 also requires L0C to UB for dual rows.
 
 #ifndef BISHENGIR_TARGET_NPU_DMA_FIXPIPE_FIXPIPECAPABILITYPROFILE_TD
 #define BISHENGIR_TARGET_NPU_DMA_FIXPIPE_FIXPIPECAPABILITYPROFILE_TD
@@ -156,6 +156,10 @@ def C310F32BF16
     : FixpipeExecutionRowAllowQuant<FixpipeF32ToBF16, c310DmaModes,
                                     HIVM_FIXPIPEPREQUANT_F322BF16,
                                     c310DstSpaces>;
+def C310F32BF16PreQuant
+    : FixpipeExecutionRowAllowQuant<FixpipeF32ToBF16, c310DmaModes,
+                                    HIVM_FIXPIPEPREQUANT_QF322BF16_PRE,
+                                    [HIVM_AddressSpace_GM]>;
 def C310I32I8
     : FixpipeExecutionRowAllowQuant<FixpipeI32ToI8, c310Transformed,
                                     HIVM_FIXPIPEPREQUANT_S322I8, c310DstSpaces>;
@@ -226,7 +230,7 @@ def C310FixpipeCoverage
     : ArchitectureCapabilityCoverage<Fixpipe,
                                      [C310F32F32NoQuant, C310I32I32NoQuant,
                                       C310F32F16, C310F32F16PreQuant, C310F32BF16,
-                                      C310I32I8,
+                                      C310F32BF16PreQuant, C310I32I8,
                                       C310F32F32PreQuant, C310F32I8, C310F32U8,
                                       C310I32U8, C310I32F16,
                                       C310F32F32NoQuantSplit,
@@ -239,13 +243,15 @@ def C310FixpipeCoverage
                                       C310I32F16Dual],
                                      PartialProfile>;
 
-// dav-920r1 accepts every well-formed Fixpipe request except an enabled
-// dual_dst_mode whose scopes are not L0C to UB. AnyValue still requires each
-// field to be present, so a missing memory scope stays Unknown.
+// Keep the existing dav-920r1 pre-quant modes. QF322BF16_PRE is C310-only.
+defvar dav920r1PreQuant = EnumAnyOf<PreQuantMode,
+    [HIVM_FIXPIPEPREQUANT_NO_QUANT, HIVM_FIXPIPEPREQUANT_F322F16,
+     HIVM_FIXPIPEPREQUANT_S322I8, HIVM_FIXPIPEPREQUANT_QF322F32_PRE,
+     HIVM_FIXPIPEPREQUANT_F322BF16, HIVM_FIXPIPEPREQUANT_QF322F16_PRE]>;
 def Dav920R1AnyFixpipe
     : SupportCase<Fixpipe, [AnyValue<SrcType>, AnyValue<SrcSpace>,
                             AnyValue<DstType>, AnyValue<DstSpace>,
-                            AnyValue<DmaMode>, AnyValue<PreQuantMode>,
+                            AnyValue<DmaMode>, dav920r1PreQuant,
                             AnyValue<PreRelu>, AnyValue<ChannelSplit>,
                             AnyValue<QuantScalePresent>,
                             EnumEquals<DualDstMode, HIVM_FIXPIPEDUALDST_NO_DUAL>]>;
@@ -254,7 +260,7 @@ def Dav920R1AnyFixpipeDual
                             EnumEquals<SrcSpace, HIVM_AddressSpace_L0C>,
                             AnyValue<DstType>,
                             EnumEquals<DstSpace, HIVM_AddressSpace_UB>,
-                            AnyValue<DmaMode>, AnyValue<PreQuantMode>,
+                            AnyValue<DmaMode>, dav920r1PreQuant,
                             AnyValue<PreRelu>, AnyValue<ChannelSplit>,
                             AnyValue<QuantScalePresent>,
                             EnumAnyOf<DualDstMode, dualDstModes>]>;

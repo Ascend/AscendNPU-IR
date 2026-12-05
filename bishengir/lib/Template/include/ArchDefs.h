@@ -115,6 +115,19 @@
 #define BISHENG_TPL_HAS_FIXPIPE_EXPANDED_OVERLOAD 0
 #endif
 
+// The GM atomic read-modify-write builtins
+// (`__builtin_cce_atom_{add,max,min}_G_*`, the ATOM/RED facility that backs
+// `atomicAdd`/`atomicMin`/`atomicMax` in CANN's `__clang_cce_simt_atomic.h`).
+// Measured per target with a single-TU probe: c310 and 920r1 provide them on
+// both the vector and the cube core for s32/u32/s64/u64/fp32/fp16/bf16;
+// c220 rejects every one of them with "does not support the given target
+// feature". The 8- and 16-bit integer suffixes do not exist on any target.
+#if BISHENG_TPL_REGBASE
+#define BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN 1
+#else
+#define BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN 0
+#endif
+
 // The AVE shift-amount operand accepts a vector type (vector_u32).
 #if BISHENG_TPL_920R1
 #define BISHENG_TPL_AVE_SHIFT_AMOUNT_IS_VECTOR 1

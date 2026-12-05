@@ -594,6 +594,16 @@ static FailureOr<MemoryRegion> getMemoryRegion(Value value,
 
 } // namespace
 
+GMViewLayout mlir::utils::getGMViewLayout(memref::ReinterpretCastOp view) {
+  auto sizes = view.getMixedSizes();
+  auto strides = view.getMixedStrides();
+  for (auto *list : {&sizes, &strides})
+    for (OpFoldResult &v : *list)
+      if (auto c = getConstantIntValue(v))
+        v = getAsIndexOpFoldResult(view.getContext(), *c);
+  return {view.getSource(), std::move(sizes), std::move(strides)};
+}
+
 AliasResult HIVMAliasAnalysis::alias(Value lhs, Value rhs, Operation *context) {
   // Reinterpret casts may change the range, so query MLIR AA on the storage.
   if (aliasAnalysis.alias(getStorage(lhs), getStorage(rhs)).isNo())

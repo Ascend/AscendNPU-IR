@@ -1144,26 +1144,27 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
     return failure();
   }
 
-  // Init-side channel mask. A channel j < numResults is the positional
-  // pipeline init[j] -> beforeArg[j] -> condArg[j] -> afterArg[j] ->
-  // yield[j] -> result[j], so it is droppable exactly when keep[j] is false
-  // and the condition forwards beforeArg[j] verbatim. Channels at or beyond
-  // numResults have no same-index result slot and are conservatively kept
-  // (e.g. a loop-exit predicate). If the condition does not
-  // forward beforeArg[j] positionally, the init channel cannot be proven
-  // aligned with the result channel, so keep it.
+  // Init-side channel mask. A result slot j is fed from before-body argument
+  // `k` exactly when the condition forwards that argument at position j; the
+  // matching init / yield channel is then `k`. This pairing is not necessarily
+  // positional: a while may carry pure control state (e.g. a loop-exit
+  // predicate) in an init slot that is never exposed as a result, shifting the
+  // data channel to another index. Drop init channel `k` when its result slot
+  // `j` is dead; init channels not referenced by any condition argument are
+  // control state and are kept conservatively.
   llvm::SmallBitVector initKeep(numInits, true);
-  for (unsigned j = 0; j < numInits; ++j) {
-    if (j >= numResults)
-      continue;
+  llvm::SmallBitVector initSeen(numInits, false);
+  for (unsigned j = 0; j < numResults; ++j) {
     Value condArg = oldCond.getArgs()[j];
     auto condBlockArg = dyn_cast<BlockArgument>(condArg);
-    if (condBlockArg && condBlockArg.getOwner() == beforeBody &&
-        condBlockArg.getArgNumber() == j) {
-      initKeep[j] = keep.test(j);
-    } else {
-      initKeep.set(j);
-    }
+    if (!condBlockArg || condBlockArg.getOwner() != beforeBody)
+      continue;
+    unsigned k = condBlockArg.getArgNumber();
+    if (k >= numInits)
+      continue;
+    initKeep[k] =
+        initSeen.test(k) ? (initKeep.test(k) && keep.test(j)) : keep.test(j);
+    initSeen.set(k);
   }
 
   // Build compacted init operands for channels that survive.
@@ -1841,7 +1842,15 @@ public:
             if ((blockArg.getOwner() == beforeBody ||
                  blockArg.getOwner() == afterBody) &&
                 blockArg.getArgNumber() < numResults) {
-              tracedIterArgs.insert(value);
+              // A before argument maps to result slot `argNumber` only when
+              // the condition forwards it at the same position. Otherwise it
+              // is control state (e.g. the loop predicate) and must not mark
+              // that channel live.
+              unsigned idx = blockArg.getArgNumber();
+              if (blockArg.getOwner() == afterBody ||
+                  (idx < oldCond.getArgs().size() &&
+                   oldCond.getArgs()[idx] == value))
+                tracedIterArgs.insert(value);
             }
           }
           if (Operation *defOp = value.getDefiningOp()) {

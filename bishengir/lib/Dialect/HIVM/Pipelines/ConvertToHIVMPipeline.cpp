@@ -32,6 +32,9 @@ void buildConvertToHIVMPipeline(OpPassManager &pm,
                                 const ConvertToHIVMPipelineOptions &options) {
   if (options.enableRegBaseHIVMPipe)
     pm.addPass(bishengir::triton::proton::a5::createConvertProtonToHIVMPass());
+  // Lower user-emitted wait_prev_task calls before the HFusion -> HIVM
+  // conversion.
+  pm.nest<func::FuncOp>().addPass(createConvertWaitPrevTaskCallToHIVMPass());
   ConvertHFusionToHIVMOptions hfs2hivmOptions;
   hfs2hivmOptions.mmMapMode = options.enableTritonKernelCompile
                                   ? hfusion::MmMapMode::MacroInstr

@@ -353,3 +353,164 @@ func.func @triton_yield_iter_args_extra(%arg0: i64, %arg1: memref<?xi8, #hivm.ad
   hivm.hir.store ins(%2 : memref<1x1x1x1x32xi8, #hivm.address_space<ub>>) outs(%reinterpret_cast_4 : memref<1x1x1x1x32xi8, strided<[32, 32, 32, 32, 1]>, #hivm.address_space<gm>>)
   return
 }
+
+// -----
+
+// Trailing unit dims are folded away by `hivm-flatten-ops`, so
+// `13x1x4x1, permutation = [2, 1, 0, 3]` ends up as a last-axis `13x4` ->
+// `4x13` transpose. Its alloc sizes must be padded here, otherwise the
+// `transpose_2d_with_last_axis` template rounds the sizes up to whole blocks
+// and runs off the end of the buffers.
+// CHECK-LABEL: func @test_transpose_trailing_unit_dim
+func.func @test_transpose_trailing_unit_dim() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<16x1x8x1xf32
+// CHECK: %[[SRC_SUBVIEW:.*]] = memref.subview %[[SRC]][0, 0, 0, 0] [13, 1, 4, 1] [1, 1, 1, 1]
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<8x1x16x1xf32
+// CHECK: %[[DST_SUBVIEW:.*]] = memref.subview %[[DST]][0, 0, 0, 0] [4, 1, 13, 1] [1, 1, 1, 1]
+// CHECK: hivm.hir.vtranspose ins(%[[SRC_SUBVIEW]]
+// CHECK-SAME: %[[DST_SUBVIEW]]
+  %src = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+
+// -----
+
+// The innermost dim is not a unit dim here, so the transpose really does leave
+// the last axis alone: no alloc size alignment, stride alignment handles it.
+// CHECK-LABEL: func @test_transpose_non_unit_last_dim
+func.func @test_transpose_non_unit_last_dim() {
+// CHECK: memref.alloc() : memref<13x1x4x2xf32
+// CHECK-NOT: memref.subview
+// CHECK: memref.alloc() : memref<4x1x13x2xf32
+// CHECK-NOT: memref.subview
+  %src = memref.alloc() : memref<13x1x4x2xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x2xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x2xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x2xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+
+// -----
+
+// Non-last-axis transpose: unchanged.
+// CHECK-LABEL: func @test_transpose_outer_dims_only
+func.func @test_transpose_outer_dims_only() {
+// CHECK: memref.alloc() : memref<13x4x5x2xf32
+// CHECK-NOT: memref.subview
+// CHECK: memref.alloc() : memref<4x13x5x2xf32
+// CHECK-NOT: memref.subview
+  %src = memref.alloc() : memref<13x4x5x2xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x13x5x2xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x4x5x2xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x13x5x2xf32, #hivm.address_space<ub>>)
+                      permutation = [1, 0, 2, 3]
+  return
+}
+
+// -----
+
+// Swapping a leading unit axis with the size-13 axis is data-identity once the
+// unit dims are folded away, so the flatten result is not a last-axis
+// transpose and no alloc size alignment should be applied.
+// CHECK-LABEL: func @test_transpose_leading_unit_swap
+func.func @test_transpose_leading_unit_swap() {
+// CHECK: memref.alloc() : memref<1x13x4x1xf32
+// CHECK-NOT: memref.subview
+// CHECK: memref.alloc() : memref<13x1x4x1xf32
+// CHECK-NOT: memref.subview
+  %src = memref.alloc() : memref<1x13x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x13x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      permutation = [1, 0, 2, 3]
+  return
+}
+
+// -----
+
+// The leading unit dim collapses, leaving a genuine last-axis 13x4 -> 4x13
+// transpose, so alloc sizes must be padded even though the transposed axes are
+// not the literal outer dims.
+// CHECK-LABEL: func @test_transpose_leading_unit_collapse
+func.func @test_transpose_leading_unit_collapse() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<1x16x8xf32
+// CHECK: %[[SRC_SUBVIEW:.*]] = memref.subview %[[SRC]][0, 0, 0] [1, 13, 4] [1, 1, 1]
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<1x8x16xf32
+// CHECK: %[[DST_SUBVIEW:.*]] = memref.subview %[[DST]][0, 0, 0] [1, 4, 13] [1, 1, 1]
+// CHECK: hivm.hir.vtranspose ins(%[[SRC_SUBVIEW]]
+// CHECK-SAME: %[[DST_SUBVIEW]]
+  %src = memref.alloc() : memref<1x13x4xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1x4x13xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x13x4xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<1x4x13xf32, #hivm.address_space<ub>>)
+                      permutation = [0, 2, 1]
+  return
+}
+
+// -----
+
+// The regbase pipeline also runs `hivm-flatten-ops` after the align passes
+// (HIVMRegbasePipelines.cpp), so an explicit regbase target must reach the same
+// verdict as the membased case above: pad the alloc sizes.
+// CHECK-LABEL: func @test_transpose_trailing_unit_dim_regbase
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @test_transpose_trailing_unit_dim_regbase() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<16x1x8x1xf32
+// CHECK: %[[SRC_SUBVIEW:.*]] = memref.subview %[[SRC]][0, 0, 0, 0] [13, 1, 4, 1] [1, 1, 1, 1]
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<8x1x16x1xf32
+// CHECK: %[[DST_SUBVIEW:.*]] = memref.subview %[[DST]][0, 0, 0, 0] [4, 1, 13, 1] [1, 1, 1, 1]
+// CHECK: hivm.hir.vtranspose ins(%[[SRC_SUBVIEW]]
+// CHECK-SAME: %[[DST_SUBVIEW]]
+  %src = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+}
+
+// -----
+
+// Same shape family on an explicit membased target, for symmetry with the
+// regbase case above.
+// CHECK-LABEL: func @test_transpose_trailing_unit_dim_membased
+module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
+func.func @test_transpose_trailing_unit_dim_membased() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<16x1x8x1xf32
+// CHECK: %[[SRC_SUBVIEW:.*]] = memref.subview %[[SRC]][0, 0, 0, 0] [13, 1, 4, 1] [1, 1, 1, 1]
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<8x1x16x1xf32
+// CHECK: %[[DST_SUBVIEW:.*]] = memref.subview %[[DST]][0, 0, 0, 0] [4, 1, 13, 1] [1, 1, 1, 1]
+  %src = memref.alloc() : memref<13x1x4x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+}
+
+// -----
+
+// Regbase, innermost dim is not a unit dim: still not a last-axis transpose, so
+// no alloc size alignment.
+// CHECK-LABEL: func @test_transpose_non_unit_last_dim_regbase
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @test_transpose_non_unit_last_dim_regbase() {
+// CHECK: memref.alloc() : memref<13x1x4x2xf32
+// CHECK-NOT: memref.subview
+// CHECK: memref.alloc() : memref<4x1x13x2xf32
+// CHECK-NOT: memref.subview
+  %src = memref.alloc() : memref<13x1x4x2xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1x13x2xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<13x1x4x2xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x1x13x2xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+}

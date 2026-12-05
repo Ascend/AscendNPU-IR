@@ -128,7 +128,7 @@
   return (TYPE)s;
 
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_sin(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_sin(TYPE src) {
   SIN_BODY(SIMT_TWO_OVER_PI_TABLE)
 }
 

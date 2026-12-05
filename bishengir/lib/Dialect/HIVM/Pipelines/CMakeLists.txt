@@ -18,6 +18,7 @@ add_bishengir_dialect_library(BiShengIRHIVMPipelines
   BiShengIRSCFTransforms
   BiShengIRTensorToHIVM
   BiShengIRTensorViewToHIVM
+  BiShengIRWaitPrevTaskToHIVM
   BiShengIRTensorViewTransforms
   BiShengIRTensorTransforms
   BiShengIRTransform

@@ -21,7 +21,7 @@
 #if BISHENG_TPL_REGBASE
 /// normalize ilogb(x), which is exponent of frexp(x), to floor(log2(abs(x)))
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_ilogb(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_ilogb(TYPE src) {
   float ln2 = 0.693147182;
   float x = (float)src;
   return (TYPE)(__floorf(__logf(__fabsf(x)) / ln2));

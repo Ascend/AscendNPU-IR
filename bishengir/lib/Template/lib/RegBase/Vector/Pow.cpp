@@ -37,7 +37,8 @@
 /// pow(x, y) = select(y == 0, 1, partialRes2)
 /// note: hardware vln will output -inf when x == 0
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_pow(TYPE srcX, TYPE srcY) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_pow(TYPE srcX,
+                                                             TYPE srcY) {
   float x = srcX;
   float y = srcY;
 

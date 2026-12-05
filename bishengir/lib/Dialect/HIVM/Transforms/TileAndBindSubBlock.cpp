@@ -381,6 +381,29 @@ static LogicalResult modifyStrideStoreOp(hivm::StrideStoreOp op,
 
 namespace {
 
+/// Consume kSyncAfterTiledGMStore from an op and, when the hazard needs
+/// ordering, emit the cross-sub-block barrier. Callers must invoke this before
+/// erasing the marked op.
+static void syncAfterGmHazard(RewriterBase &rewriter, Operation *op,
+                              bool emitBarrier) {
+  if (!op->hasAttr(kSyncAfterTiledGMStore))
+    return;
+  if (emitBarrier) {
+    PatternRewriter::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointAfter(op);
+    rewriter.create<hivm::SyncBlockOp>(
+        op->getLoc(),
+        rewriter.getAttr<hivm::SyncBlockModeAttr>(
+            hivm::SyncBlockMode::ALL_SUB_VECTOR),
+        rewriter.getI64IntegerAttr(kInterSubBlockRawSyncFlagId), Value{},
+        hivm::PipeAttr{}, hivm::PipeAttr{},
+        rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE3),
+        rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE2));
+  }
+  rewriter.modifyOpInPlace(op,
+                           [&]() { op->removeAttr(kSyncAfterTiledGMStore); });
+}
+
 /// try to tile storeOp and copyOp and bind sub block mapping
 template <typename OpType>
 class TileAndSliceStoreCopyOp : public OpRewritePattern<OpType> {
@@ -470,6 +493,8 @@ public:
         return failure();
       }
     }
+
+    syncAfterGmHazard(rewriter, Op, /*emitBarrier=*/true);
 
     LDBG("Success");
     return success();
@@ -1046,7 +1071,9 @@ public:
 template <typename OpType>
 struct LimitUniqueSubBlockIdToStoreCopy : public OpRewritePattern<OpType> {
 public:
-  using OpRewritePattern<OpType>::OpRewritePattern;
+  LimitUniqueSubBlockIdToStoreCopy(MLIRContext *context, bool emitHazardSync)
+      : OpRewritePattern<OpType>(context, /*benefit=*/1),
+        emitHazardSync(emitHazardSync) {}
 
   LogicalResult matchAndRewrite(OpType op,
                                 PatternRewriter &rewriter) const override {
@@ -1103,6 +1130,9 @@ public:
     if (op->getResults().empty()) {
       // case 1: store op without results
       auto ifOp = rewriter.create<scf::IfOp>(loc, TypeRange(), cond, false);
+      // Consume the marker before cloning so the copy inside the guard does not
+      // inherit it.
+      syncAfterGmHazard(rewriter, op, emitHazardSync);
       auto thenBodyBuilder = ifOp.getThenBodyBuilder(rewriter.getListener());
       thenBodyBuilder.clone(*op.getOperation());
       rewriter.replaceOp(op, ifOp);
@@ -1132,6 +1162,9 @@ public:
 
     auto ifOp =
         rewriter.create<scf::IfOp>(loc, op->getResultTypes(), cond, true);
+    // Consume the marker before cloning so the copy inside the guard does not
+    // inherit it.
+    syncAfterGmHazard(rewriter, op, emitHazardSync);
     // then block
     {
       PatternRewriter::InsertionGuard insertionGuard(rewriter);
@@ -1149,26 +1182,31 @@ public:
       ifOp->setAttr(kLimitedSubBlockOpAttrName,
                     UnitAttr::get(ifOp->getContext()));
     });
+
     rewriter.replaceOp(op, ifOp.getResults());
     return success();
   }
+
+private:
+  bool emitHazardSync;
 };
 
 } // namespace
 
-LogicalResult mlir::hivm::limitUniqueSubBlockToStore(func::FuncOp funcOp) {
+LogicalResult mlir::hivm::limitUniqueSubBlockToStore(func::FuncOp funcOp,
+                                                     bool emitHazardSync) {
   RewritePatternSet patterns(funcOp.getContext());
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::StoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::CopyOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::IndirectStoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::StrideStoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::CustomOp>,
                LimitUniqueSubBlockIdToStoreCopy<hivm::CustomMacroOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   GreedyRewriteConfig config;
   config.maxIterations = kMaxIterations;
   return applyPatternsGreedily(funcOp, std::move(patterns), config);
@@ -1581,9 +1619,11 @@ static bool shouldLimitAllAivToSubBlock0(ArrayRef<func::FuncOp> aivFunctions,
 /// unique block to store.
 void TileAndBindSubBlockPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
-  // Ensure temporary tiling-dim mapping marks are removed on every exit path.
-  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit(
-      [moduleOp]() { removeTilingDimMappingMarksFromModule(moduleOp); });
+  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit([moduleOp]() {
+    removeTilingDimMappingMarksFromModule(moduleOp);
+    moduleOp->walk(
+        [](Operation *op) { op->removeAttr(kSyncAfterTiledGMStore); });
+  });
 
   if (moduleOp->hasAttr("hivm.disable_auto_tile_and_bind_subblock")) {
     return;
@@ -1602,7 +1642,8 @@ void TileAndBindSubBlockPass::runOnOperation() {
   auto limitAllAivToSubBlock0 = [this, &aivFunctions]() -> LogicalResult {
     for (func::FuncOp aivFunc : aivFunctions) {
       auto symNameStr = aivFunc.getSymNameAttr().str();
-      if (failed(limitUniqueSubBlockToStore(aivFunc))) {
+      if (failed(limitUniqueSubBlockToStore(aivFunc,
+                                            /*emitHazardSync=*/false))) {
         LLVM_DEBUG(DBGS() << "Failed to limit unique subblock: " << symNameStr
                           << "\n");
         signalPassFailure();
@@ -1618,10 +1659,7 @@ void TileAndBindSubBlockPass::runOnOperation() {
     return;
   }
 
-  // Different GM views at the same offset may choose incompatible sub-block
-  // partitions for a load and store.
-  // Intra-core synchronization cannot order those cross-sub-block accesses.
-  // Preserve the membase guard and reject these view hazards on regbase.
+  // Mark forward GM hazards for a post-store sync; reject unsupported pairs.
   if (areLoadAndStoreSameAddress(
           aivFunctions,
           /*checkRegbaseHazards=*/hacc::utils::isRegBasedArch(moduleOp))) {
@@ -1653,7 +1691,8 @@ void TileAndBindSubBlockPass::runOnOperation() {
       removeTilingDimMappingMarksFromModule(
           originalFunc->getParentOfType<ModuleOp>());
       if (failed(res)) {
-        if (failed(limitUniqueSubBlockToStore(originalFunc))) {
+        if (failed(limitUniqueSubBlockToStore(originalFunc,
+                                              /*emitHazardSync=*/false))) {
           LLVM_DEBUG(DBGS() << "Failed to limit unique subblock: " << symNameStr
                             << "\n");
           signalPassFailure();

@@ -91,4 +91,13 @@ module {
     %0 = llvm.frem %arg0, %arg1  : bf16
     llvm.return
   }
+
+  // The divrn call site is marked simt_callable only when the caller is a SIMT
+  // function; a mark on a plain scalar function would be rejected by the
+  // device backend.
+  // CHECK: %0 = llvm.call @_mlir_ciface_simt_divrn_float(%arg0, %arg1) {hivm_regbaseintrins.cconv = #hivm_regbaseintrins.simt_callable} : (f32, f32) -> f32
+  llvm.func @foo_simt(%arg0: f32, %arg1: f32) attributes {hivm_regbaseintrins.cconv = #hivm_regbaseintrins.simt_callable} {
+    %0 = llvm.frem %arg0, %arg1  : f32
+    llvm.return
+  }
 }
