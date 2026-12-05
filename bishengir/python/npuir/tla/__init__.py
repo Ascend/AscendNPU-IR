@@ -205,3 +205,6 @@ __all__ += ["simd", "math", "compensated_rstd", "sqrt", "truncmod"]
 def __dir__():
     return sorted(set(globals()) | set(__all__))
 
+from ._fragment import FragmentResult, IRFragment, build_fragment
+__all__ += ["FragmentResult", "IRFragment", "build_fragment"]
+

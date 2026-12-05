@@ -108,6 +108,7 @@ declare_mlir_python_sources(BiShengIRPythonSources.TLA
   SOURCES
     tla/__init__.py
     # Core types and memory
+    tla/_fragment.py
     tla/_common.py
     tla/_scope.py
     tla/_types.py
