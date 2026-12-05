@@ -282,6 +282,49 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
 
 // -----
 
+// On Ascend960 (A6/V121) float narrowing to FP8 defaults to saturating
+// conversion: finite overflow and +/-Inf clamp to +/-max-finite instead of
+// producing NaN. The semantic attribute is materialized at the arith->hfusion
+// boundary when the frontend did not spell it out.
+// CHECK-LABEL: func.func @test_truncf_fp8_saturate_ascend960
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @test_truncf_fp8_saturate_ascend960(%src : tensor<64xf32>) -> (tensor<64xf8E4M3FN>, tensor<64xf8E5M2>) {
+    // CHECK: hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_saturate = true, round_mode = #hfusion.round_mode<rint>} {{.*}} -> tensor<64xf8E4M3FN>
+    %e4 = arith.truncf %src : tensor<64xf32> to tensor<64xf8E4M3FN>
+    // CHECK: hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_saturate = true, round_mode = #hfusion.round_mode<rint>} {{.*}} -> tensor<64xf8E5M2>
+    %e5 = arith.truncf %src : tensor<64xf32> to tensor<64xf8E5M2>
+    return %e4, %e5 : tensor<64xf8E4M3FN>, tensor<64xf8E5M2>
+  }
+}
+
+// -----
+
+// An explicit enable_saturate from the frontend must win over the Ascend960
+// default.
+// CHECK-LABEL: func.func @test_truncf_fp8_explicit_nosat_ascend960
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @test_truncf_fp8_explicit_nosat_ascend960(%src : tensor<64xf32>) -> tensor<64xf8E4M3FN> {
+    // CHECK: hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_saturate = false, round_mode = #hfusion.round_mode<rint>} {{.*}} -> tensor<64xf8E4M3FN>
+    %e4 = arith.truncf %src {enable_saturate = false} : tensor<64xf32> to tensor<64xf8E4M3FN>
+    return %e4 : tensor<64xf8E4M3FN>
+  }
+}
+
+// -----
+
+// The Ascend960 default only applies to FP8 destinations; other narrowing
+// casts keep the non-saturating semantics.
+// CHECK-LABEL: func.func @test_truncf_f16_no_saturate_ascend960
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @test_truncf_f16_no_saturate_ascend960(%src : tensor<64xf32>) -> tensor<64xf16> {
+    // CHECK: hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} {{.*}} -> tensor<64xf16>
+    %r = arith.truncf %src : tensor<64xf32> to tensor<64xf16>
+    return %r : tensor<64xf16>
+  }
+}
+
+// -----
+
 // CHECK-LABEL: func.func @test_extf_f8_bf16
 module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
   func.func @test_extf_f8_bf16(%arg0 : tensor<6x6xf8E5M2>) -> tensor<6x6xbf16> {
