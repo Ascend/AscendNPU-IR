@@ -12,7 +12,7 @@ type in the current Context. Physical integers are signless. Logical `int32`
 and `uint32` both use `i32`, but select signed and unsigned instructions.
 
 ```python
-from bishengir import ir, tla
+from npuir import ir, tla
 
 gm = tla.buffer_type((64,), tla.uint32)
 register = tla.vector_type(64, tla.uint32)

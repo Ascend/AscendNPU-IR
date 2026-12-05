@@ -5,16 +5,26 @@ set(CMAKE_PLATFORM_NO_VERSIONED_SONAME ON)
 # The directory at which the Python import tree begins.
 # See documentation for `declare_mlir_python_sources`'s ROOT_DIR
 # argument.
-set(BISHENGIR_PYTHON_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bishengir")
+set(BISHENGIR_PYTHON_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/npuir")
 
-add_compile_definitions("MLIR_PYTHON_PACKAGE_PREFIX=bishengir.")
+add_compile_definitions("MLIR_PYTHON_PACKAGE_PREFIX=npuir.")
 
 ################################################################################
 # Sources
 ################################################################################
 
-declare_mlir_python_sources(BiShengIRPythonSources)
+declare_mlir_python_sources(BiShengIRPythonSources
+  ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
+  SOURCES __init__.py compiler.py
+)
 declare_mlir_python_sources(BiShengIRPythonExtensions)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/_version.py" CONTENT
+  "__version__ = \"${BISHENGIR_VERSION}\"\n")
+declare_mlir_python_sources(BiShengIRPythonSources.Version
+  ROOT_DIR "${CMAKE_CURRENT_BINARY_DIR}"
+  ADD_TO_PARENT BiShengIRPythonSources
+  SOURCES _version.py
+)
 
 declare_mlir_python_sources(BiShengIRPythonSources.Dialects
   ROOT_DIR "${BISHENGIR_PYTHON_ROOT_DIR}"
@@ -235,15 +245,15 @@ set(_source_components
 
 add_mlir_python_common_capi_library(BiShengIRAggregateCAPI
   INSTALL_COMPONENT BiShengIRPythonModules
-  INSTALL_DESTINATION python_packages/bishengir/bishengir/_mlir_libs
-  OUTPUT_DIRECTORY "${BISHENGIR_PYTHON_PACKAGES_DIR}/bishengir/bishengir/_mlir_libs"
+  INSTALL_DESTINATION python_packages/npuir/npuir/_mlir_libs
+  OUTPUT_DIRECTORY "${BISHENGIR_PYTHON_PACKAGES_DIR}/npuir/npuir/_mlir_libs"
   RELATIVE_INSTALL_ROOT ".."
   DECLARED_SOURCES ${_source_components}
 )
 
 add_mlir_python_modules(BiShengIRPythonModules
-  ROOT_PREFIX "${BISHENGIR_PYTHON_PACKAGES_DIR}/bishengir/bishengir"
-  INSTALL_PREFIX "python_packages/bishengir/bishengir"
+  ROOT_PREFIX "${BISHENGIR_PYTHON_PACKAGES_DIR}/npuir/npuir"
+  INSTALL_PREFIX "python_packages/npuir/npuir"
   DECLARED_SOURCES ${_source_components}
   COMMON_CAPI_LINK_LIBS
   BiShengIRAggregateCAPI

@@ -13,8 +13,8 @@
 
 # RUN: python3 %s
 
-from bishengir import ir, tla
-from bishengir.dialects import func
+from npuir import ir, tla
+from npuir.dialects import func
 from unittest import TestCase
 
 raises = TestCase().assertRaisesRegex

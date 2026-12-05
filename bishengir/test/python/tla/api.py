@@ -18,10 +18,10 @@
 import sys
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
-from bishengir import ir, tla
-from bishengir.dialects import arith, func
-from bishengir.passmanager import PassManager
-from bishengir.pipelines import tla as lowering
+from npuir import ir, tla
+from npuir.dialects import arith, func
+from npuir.passmanager import PassManager
+from npuir.pipelines import tla as lowering
 
 
 def rejects(call, error=TypeError, message=""):
@@ -59,7 +59,7 @@ def constant(value, kind):
 
 
 assert not any(
-    name in sys.modules for name in ("bishengir.tla._kernel", "triton", "torch")
+    name in sys.modules for name in ("npuir.tla._kernel", "triton", "torch")
 )
 assert not any(
     hasattr(tla, name) for name in ("from_ir", "buffer", "vector", "clear_cache", "ops")
@@ -170,5 +170,5 @@ with ir.Context(), ir.Location.unknown():
         assert (int(bool(actual)) if str(result.type) == "i1" else actual) == expected
     assert module.operation.verify()
 assert not any(
-    name in sys.modules for name in ("bishengir.tla._kernel", "triton", "torch")
+    name in sys.modules for name in ("npuir.tla._kernel", "triton", "torch")
 )

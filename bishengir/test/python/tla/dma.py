@@ -13,9 +13,9 @@
 
 # RUN: python3 %s
 
-from bishengir import ir, tla
-from bishengir.dialects import func
-from bishengir.pipelines import tla as lowering
+from npuir import ir, tla
+from npuir.dialects import func
+from npuir.pipelines import tla as lowering
 from unittest import TestCase
 
 raises = TestCase().assertRaisesRegex
