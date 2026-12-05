@@ -33,6 +33,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineExpr.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
@@ -45,6 +46,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -69,6 +71,102 @@ using namespace mlir;
 using namespace mlir::hfusion;
 
 static constexpr llvm::StringLiteral kVgatherDecomposeAttr = "VgatherDecompose";
+
+bool mlir::hfusion::isPositionalIndexOperand(Value indexInput,
+                                             int64_t reduceDim) {
+  Value current = indexInput;
+  int64_t dim = reduceDim;
+  // Walk the value-preserving chain of the index operand. Broadcasts are not
+  // value-preserving along the broadcast dimensions, so they are checked
+  // explicitly instead of being peeled blindly.
+  while (Operation *defOp = current.getDefiningOp()) {
+    // A make_range carries the position along its (single) axis, so it is
+    // positional only when that axis is the reduced one.
+    if (defOp->hasAttr("tt.from_make_range")) {
+      auto offset = defOp->getAttrOfType<IntegerAttr>("tt.make_range_offset");
+      if (!offset || offset.getInt() != 0)
+        return false;
+      auto type = dyn_cast<ShapedType>(current.getType());
+      return type && type.getRank() == 1 && dim == 0;
+    }
+
+    if (auto arange = dyn_cast<hfusion::ArangeOp>(defOp)) {
+      // The offset is optional and defaults to zero.
+      if (Value offsetValue = arange.getOffset()) {
+        std::optional<int64_t> offset = getConstantIntValue(offsetValue);
+        if (!offset || *offset != 0)
+          return false;
+      }
+      if (!arange.getResultTensor())
+        return false;
+      auto type = dyn_cast<ShapedType>(current.getType());
+      if (!type)
+        return false;
+      ValueRange strides = arange.getStrides();
+      if (dim < 0 || dim >= type.getRank() ||
+          static_cast<int64_t>(strides.size()) != type.getRank())
+        return false;
+      for (auto [i, stride] : llvm::enumerate(strides)) {
+        std::optional<int64_t> value = getConstantIntValue(stride);
+        if (!value)
+          return false;
+        if (static_cast<int64_t>(i) == dim ? *value != 1 : *value != 0)
+          return false;
+      }
+      return true;
+    }
+
+    if (auto broadcast = dyn_cast<linalg::BroadcastOp>(defOp)) {
+      // The tensor is constant along the broadcast dimensions, so it can never
+      // carry the position along one of them.
+      ArrayRef<int64_t> broadcastDims = broadcast.getDimensions();
+      if (llvm::is_contained(broadcastDims, dim))
+        return false;
+      dim -= llvm::count_if(broadcastDims, [&](int64_t d) { return d < dim; });
+      current = broadcast.getInput();
+      continue;
+    }
+
+    if (auto expand = dyn_cast<tensor::ExpandShapeOp>(defOp)) {
+      // Map the reduced axis back through the reassociation. A group spanning
+      // several non-unit dims carries a linear index (e.g. 16*i+j), not the
+      // position along one axis, so only unit dims may be folded in.
+      SmallVector<ReassociationIndices, 4> reassoc =
+          expand.getReassociationIndices();
+      auto type = dyn_cast<ShapedType>(current.getType());
+      if (!type)
+        return false;
+      int64_t group = -1;
+      for (auto [i, indices] : llvm::enumerate(reassoc)) {
+        if (!llvm::is_contained(indices, dim))
+          continue;
+        for (int64_t d : indices)
+          if (d != dim && type.getDimSize(d) != 1)
+            return false;
+        group = static_cast<int64_t>(i);
+        break;
+      }
+      if (group < 0)
+        return false;
+      dim = group;
+      current = expand.getSrc();
+      continue;
+    }
+
+    if (auto fill = dyn_cast<linalg::FillOp>(defOp)) {
+      // A constant index tensor equals the positions only when the constant is
+      // zero and the reduced axis holds a single element.
+      std::optional<int64_t> constant = getConstantIntValue(fill.value());
+      if (!constant || *constant != 0)
+        return false;
+      auto type = dyn_cast<ShapedType>(current.getType());
+      return type && type.hasStaticShape() && dim >= 0 &&
+             dim < type.getRank() && type.getDimSize(dim) == 1;
+    }
+    return false;
+  }
+  return false;
+}
 
 namespace {
 

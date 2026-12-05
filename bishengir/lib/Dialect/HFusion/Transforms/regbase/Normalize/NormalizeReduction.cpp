@@ -104,9 +104,11 @@ public:
                                   ArrayRef<Value> newInits,
                                   ArrayRef<int64_t> newReduceDims,
                                   ArrayRef<int64_t>) {
-    return rewriter.create<hfusion::ReduceWithIndexOp>(
+    auto newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
         loc, op->getResultTypes(), newInputs, newInits, op.getReduceKindAttr(),
         op.getUnsignedSrcAttr(), op.getTieBreakLeftAttr(), newReduceDims);
+    copyIndexOperandIsPositionMarker(op, newOp);
+    return newOp;
   }
 
 };
