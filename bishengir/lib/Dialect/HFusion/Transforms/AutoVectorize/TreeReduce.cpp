@@ -438,6 +438,12 @@ LogicalResult hfusion::emitTreeReduceRA(RewriterBase &rewriter,
         auto columns = emitCarryLoop(rewriter, loc, columnLoop.getLowerBound(),
                                      columnLoop.getUpperBound(),
                                      columnLoop.getStep(), ValueRange{working});
+        // The stage loop carries the tree and the masks bound to its
+        // induction variable.  Tag it so a later function-wide
+        // eliminate-single-iteration run cannot erase the (often single-trip)
+        // column loop and constant-fold the mask: a constant mask over a
+        // narrow column is the shape that reads past the row.
+        columns->setAttr("hfusion.ra_staged_loop", rewriter.getUnitAttr());
         {
           OpBuilder::InsertionGuard columnGuard(rewriter);
           rewriter.setInsertionPointToStart(columns.getBody());
