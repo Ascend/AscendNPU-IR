@@ -315,17 +315,18 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 }
 
 // -----
-// A rank-2 reduction with an authoritative index operand is not supported by
-// the current SIMT gather mapping, so it must fail loudly instead of emitting a
-// gather that reads out of bounds on device.
+// A rank-2 reduction with an authoritative index operand maps the synthesized
+// position back through the operand as well, gathering along the reduced axis.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_rank2_authoritative
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @test_reduce_with_index_regbase_rank2_authoritative(
       %arg0: tensor<256x64xf32>, %arg1: tensor<256x64xi32>)
       -> (tensor<256xf32>, tensor<256xi32>) {
     %0 = tensor.empty() : tensor<256xf32>
     %1 = tensor.empty() : tensor<256xi32>
-    // expected-error @+2 {{reduce-with-index with an authoritative index operand only supports a rank-1 source}}
-    // expected-error @+1 {{failed to legalize operation 'hfusion.reduce_with_index'}}
+    // CHECK: %[[REDUCED:.*]]:2 = hivm.hir.vreduce <max_with_index_left> ins(%arg0 : tensor<256x64xf32>) outs({{.*}} : tensor<256x1xf32>, tensor<256x1xi32>) reduce_dims = [1]
+    // CHECK: %[[GATHER:.*]] = hivm.hir.vgather {{.*}} ins(%arg1 : tensor<256x64xi32>) indices(%[[REDUCED]]#1 : tensor<256x1xi32>) outs({{.*}} : tensor<256x1xi32>) gather_axis = 1
+    // CHECK: tensor.collapse_shape %[[GATHER]] {{\[}}[0, 1]] : tensor<256x1xi32> into tensor<256xi32>
     %2:2 = hfusion.reduce_with_index {tie_break_left = true} <max> ins(%arg0, %arg1 : tensor<256x64xf32>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xf32>, tensor<256xi32>) dimensions = [1] -> tensor<256xf32>, tensor<256xi32>
     return %2#0, %2#1 : tensor<256xf32>, tensor<256xi32>
   }

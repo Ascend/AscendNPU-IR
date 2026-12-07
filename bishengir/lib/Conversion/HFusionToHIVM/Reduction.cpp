@@ -228,16 +228,6 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
                            "reduce-with-index is not supported on this target");
       return failure();
     }
-    if (isRegBasedArch && indices && !indexIsPosition &&
-        cast<ShapedType>(indices.getType()).getRank() != 1) {
-      // The position -> index mapping is only verified for a rank-1 reduction
-      // (the mapping is gathered along the whole tensor). Higher-rank gathers
-      // are not supported by the SIMT gather template yet, so fail loudly
-      // instead of emitting a gather that reads out of bounds on device.
-      reduceOp.emitOpError("reduce-with-index with an authoritative index "
-                           "operand only supports a rank-1 source");
-      return failure();
-    }
     if (isRegBasedArch && indices && hasPureTensor && !indexIsPosition) {
       Value positionIndex = hivmOp.getResult()[1];
       Value gatherInit =
