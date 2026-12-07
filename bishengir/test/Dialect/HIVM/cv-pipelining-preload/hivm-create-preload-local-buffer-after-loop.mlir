@@ -94,3 +94,42 @@ func.func @yield_preload_local_used_after(
                                      #hivm.address_space<gm>>)
   return
 }
+
+// The last drain tick skips stage 0. The final result must keep the view
+// selected on the preceding tick, even though the buffer continues rotating.
+// CHECK-LABEL: func.func @carry_preload_view(
+// CHECK: %[[LOOP:.*]] = scf.for {{.*}} iter_args(%[[PREV:.*]] =
+// CHECK: annotation.mark %[[ACTIVE:.*]] {hivm.preload_num = 0
+// CHECK-NEXT: %[[NEXT:.*]] = scf.if %[[ACTIVE]]
+// CHECK: %[[VIEW:.*]] = memref.expand_shape
+// CHECK-NEXT: scf.yield %[[VIEW]]
+// CHECK-NEXT: } else {
+// CHECK-NEXT: scf.yield %[[PREV]]
+// CHECK-NEXT: }
+// CHECK-NEXT: scf.yield %[[NEXT]]
+// CHECK: return %[[LOOP]]
+func.func @carry_preload_view(%ub: index, %value: f32)
+    -> memref<2x2xf32, #hivm.address_space<ub>> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %a = arith.constant 16384 : i64
+  %b = arith.constant 49216 : i64
+  %init = hivm.hir.pointer_cast(%a, %b) : memref<2x2xf32, #hivm.address_space<ub>>
+  %out = scf.for %i = %c0 to %ub step %c1 iter_args(%prev = %init)
+      -> memref<2x2xf32, #hivm.address_space<ub>> {
+    %slots = hivm.hir.pointer_cast(%a, %b) : memref<4xf32, #hivm.address_space<ub>>
+    annotation.mark %slots {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer}
+        : memref<4xf32, #hivm.address_space<ub>>
+    scope.scope : () -> () {
+      memref.store %value, %slots[%c0] : memref<4xf32, #hivm.address_space<ub>>
+      scope.return
+    } {hivm.max_preload_num = 3 : i32, hivm.preload_num = 1 : i32, no_inline}
+    %next = scope.scope : () -> memref<2x2xf32, #hivm.address_space<ub>> {
+      %view = memref.expand_shape %slots [[0, 1]] output_shape [2, 2]
+          : memref<4xf32, #hivm.address_space<ub>> into memref<2x2xf32, #hivm.address_space<ub>>
+      scope.return %view : memref<2x2xf32, #hivm.address_space<ub>>
+    } {hivm.max_preload_num = 3 : i32, hivm.preload_num = 0 : i32, no_inline}
+    scf.yield %next : memref<2x2xf32, #hivm.address_space<ub>>
+  } {hivm.cv_pipelined_loop}
+  return %out : memref<2x2xf32, #hivm.address_space<ub>>
+}
