@@ -200,6 +200,10 @@ template <typename SourceOp> bool checkVectorStoreContinuity(SourceOp op) {
   return isContinuous;
 }
 
+/// Return true when `mask` is provably all-true: a `pge <ALL>`, a `VL<n>`
+/// pattern covering the whole mask vector, or a splat true constant.
+bool isAllTrueMask(Value mask);
+
 } // namespace hivmave
 } // namespace mlir
 
