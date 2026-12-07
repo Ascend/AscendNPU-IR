@@ -74,25 +74,25 @@ TEST_F(MmadCapabilityTest, SharedFloatRowsAreNative) {
   }
 }
 
-TEST_F(MmadCapabilityTest, PartialMissIsUnknown) {
+TEST_F(MmadCapabilityTest, CompleteMissIsUnsupported) {
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC220, f8e4, f8e4, f32, false,
                       false, false, false, false, f32),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC310, f8e4, f8e5, f32, false,
                       false, false, false, false, f32),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC220, i8, i8, i32, true, false,
                       false, true, false, f32),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC220, i8, i8, i32, false, false,
                       false, true, false, f32),
             NativeSupport::Native);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC310, i8, i8, i32, false, false,
                       false, true, false, f32),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC220, f32, f32, f32, false, true,
                       false, false, true, f16),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
   EXPECT_EQ(queryMmad(NPUArchitectureKind::kDavC310, f32, f32, f32, false, true,
                       false, false, true, f16),
             NativeSupport::Native);
@@ -112,7 +112,7 @@ TEST_F(MmadCapabilityTest, BatchAndMmadMx) {
       NativeSupport::Native);
   EXPECT_EQ(
       queryNativeSupport(NPUArchitectureKind::kDavC220, batch.getRequest()),
-      NativeSupport::Unknown);
+      NativeSupport::Unsupported);
 
   auto mx = MmadMxCapabilityRequestBuilder::create(
                 f8e5, AddressSpace::L1, f8e4, AddressSpace::L1, i8,
@@ -128,7 +128,7 @@ TEST_F(MmadCapabilityTest, BatchAndMmadMx) {
   EXPECT_EQ(queryNativeSupport(NPUArchitectureKind::kDavC310, mx.getRequest()),
             NativeSupport::Native);
   EXPECT_EQ(queryNativeSupport(NPUArchitectureKind::kDavC220, mx.getRequest()),
-            NativeSupport::Unknown);
+            NativeSupport::Unsupported);
 
   auto fp4 =
       MmadMxCapabilityRequestBuilder::create(
@@ -157,7 +157,7 @@ TEST_F(MmadCapabilityTest, BatchAndMmadMx) {
               true, true, true)
               .build()
               .getRequest()),
-      NativeSupport::Unknown);
+      NativeSupport::Unsupported);
 
   auto unaligned =
       MmadMxCapabilityRequestBuilder::create(
@@ -172,7 +172,60 @@ TEST_F(MmadCapabilityTest, BatchAndMmadMx) {
           .build();
   EXPECT_EQ(
       queryNativeSupport(NPUArchitectureKind::kDavC310, unaligned.getRequest()),
-      NativeSupport::Unknown);
+      NativeSupport::Unsupported);
+}
+
+// dav-920r1 starts from the C310 rows and stays PartialProfile, so a miss is
+// Unknown. The same miss on C310 is Unsupported.
+TEST_F(MmadCapabilityTest, Dav920R1MatchesC310Rows) {
+  EXPECT_EQ(queryMmad(NPUArchitectureKind::kDav920R1, f16, f16, f32, false,
+                      false, false, false, false, f32),
+            NativeSupport::Native);
+  EXPECT_EQ(queryMmad(NPUArchitectureKind::kDav920R1, f8e4, f8e4, f32, true,
+                      true, false, false, true, f32),
+            NativeSupport::Native);
+  EXPECT_EQ(queryMmad(NPUArchitectureKind::kDav920R1, i8, i8, i32, false, false,
+                      false, true, false, i32),
+            NativeSupport::Unknown);
+  EXPECT_EQ(queryMmad(NPUArchitectureKind::kDav920R1, f8e4, f8e5, f32, false,
+                      false, false, false, false, f32),
+            NativeSupport::Unknown);
+
+  auto batch =
+      BatchMmadCapabilityRequestBuilder::create(
+          f16, AddressSpace::L1, f16, AddressSpace::L1, f32, AddressSpace::L0C,
+          f32, AddressSpace::L1, false, false, false, false, false)
+          .build();
+  EXPECT_EQ(
+      queryNativeSupport(NPUArchitectureKind::kDav920R1, batch.getRequest()),
+      NativeSupport::Native);
+
+  auto mx = MmadMxCapabilityRequestBuilder::create(
+                f8e5, AddressSpace::L1, f8e4, AddressSpace::L1, i8,
+                AddressSpace::L1, i8, AddressSpace::L1, f32, AddressSpace::L0C,
+                f32, AddressSpace::L1, false, false, false,
+                llvm::APInt(
+                    64, static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
+                llvm::APInt(
+                    64, static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
+                false, false, true)
+                .build();
+  EXPECT_EQ(queryNativeSupport(NPUArchitectureKind::kDav920R1, mx.getRequest()),
+            NativeSupport::Native);
+  auto unaligned =
+      MmadMxCapabilityRequestBuilder::create(
+          f8e5, AddressSpace::L1, f8e5, AddressSpace::L1, i8, AddressSpace::L1,
+          i8, AddressSpace::L1, f32, AddressSpace::L0C, f32, AddressSpace::L1,
+          false, false, false,
+          llvm::APInt(64,
+                      static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
+          llvm::APInt(64,
+                      static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
+          false, false, false)
+          .build();
+  EXPECT_EQ(queryNativeSupport(NPUArchitectureKind::kDav920R1,
+                               unaligned.getRequest()),
+            NativeSupport::Unknown);
 }
 
 // Mirrors server63 dot_scaled IR:
