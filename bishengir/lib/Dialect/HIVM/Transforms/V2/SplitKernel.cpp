@@ -216,6 +216,9 @@ static LogicalResult splitMixKernel(func::FuncOp func) {
   if (failed(filterCoreOps(vecFunc, hivm::TCoreType::CUBE)))
     return failure();
 
+  for (auto half : {cubeFunc, vecFunc})
+    hivm::resolveFlexibleCoreTypes(half, /*specializeBoth=*/true);
+
   LLVM_DEBUG(llvm::dbgs() << "[hivm-v2-split-kernel] AIC:\n"
                           << cubeFunc << "\nAIV:\n"
                           << vecFunc << "\n");
