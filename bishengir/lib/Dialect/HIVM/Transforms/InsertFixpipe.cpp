@@ -789,6 +789,12 @@ public:
   using OpRewritePattern<OpType>::OpRewritePattern;
   LogicalResult matchAndRewrite(OpType op,
                                 PatternRewriter &rewriter) const override {
+    // Buffer operations write to their destination and have no tensor result
+    // whose users need a fixpipe. Check results rather than pure tensor
+    // semantics: tensor matmuls may also have a memref ping-pong signal.
+    if (op.getResultTensors().empty())
+      return rewriter.notifyMatchFailure(op, "no tensor result");
+
     Operation *opInst = op.getOperation();
     auto mmadLikeOpRes = op.getResultTensors()[0];
 

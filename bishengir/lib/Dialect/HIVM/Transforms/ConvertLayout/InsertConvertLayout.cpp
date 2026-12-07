@@ -343,6 +343,11 @@ struct InsertConvertLayoutAroundMmadL1 : public OpRewritePattern<MmadL1Op> {
 
   LogicalResult matchAndRewrite(MmadL1Op op,
                                 PatternRewriter &rewriter) const override {
+    // This rewrite converts tensor operands and replaces the tensor result.
+    // Buffer operations already have explicit storage and no result to replace.
+    if (op.getResultTensors().empty())
+      return rewriter.notifyMatchFailure(op, "no tensor result");
+
     // Cast to interface to get layout info
     auto opWithLayout = dyn_cast<OpWithLayoutInterface>(op.getOperation());
     if (!opWithLayout) {
@@ -479,6 +484,9 @@ struct InsertConvertLayoutAroundMmadMxL1 : public OpRewritePattern<MmadMxL1Op> {
 
   LogicalResult matchAndRewrite(MmadMxL1Op op,
                                 PatternRewriter &rewriter) const override {
+    if (op.getResultTensors().empty())
+      return rewriter.notifyMatchFailure(op, "no tensor result");
+
     // load_scale is the GM-to-L1 MX scale move this layout feeds. Enter only
     // when that untransposed i8 form is Native.
     if (!isNativeLoadScale(op, IntegerType::get(op.getContext(), 8),
