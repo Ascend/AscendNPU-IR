@@ -193,7 +193,7 @@ static bool analyzeGroup(LoadGroup &group, DominanceInfo &dominance) {
         return false;
       hasComputeScope = true;
     } else if (auto ifOp = dyn_cast<scf::IfOp>(parent)) {
-      if (!ifOp->hasAttr("ssbuffer.if") ||
+      if (!ifOp->hasAttr(kSsbufferIfAttr) ||
           !ifOp.getThenRegion().isAncestor(first->getParentRegion()))
         return false;
       if (!ifOp.getElseRegion().empty() &&
@@ -302,7 +302,7 @@ static bool inferSSBufferStages(MutableArrayRef<LoadGroup> groups) {
   SmallVector<std::optional<TaskInfo>> tasks(groups.size());
   for (auto [i, group] : llvm::enumerate(groups)) {
     if (group.task && !group.stage && group.task->guard &&
-        group.task->guard->hasAttr("ssbuffer.if"))
+        group.task->guard->hasAttr(kSsbufferIfAttr))
       tasks[i] = group.task;
   }
   struct Constraint {
@@ -494,7 +494,7 @@ static void separateFunction(func::FuncOp function) {
       if (isSchedulingLoop(op))
         blocks.insert(forOp.getBody());
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      if (ifOp->hasAttr("ssbuffer.if"))
+      if (ifOp->hasAttr(kSsbufferIfAttr))
         blocks.insert(ifOp->getBlock());
     }
   });

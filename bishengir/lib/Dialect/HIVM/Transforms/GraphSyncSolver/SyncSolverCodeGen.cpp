@@ -29,6 +29,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -1072,6 +1073,10 @@ void CodeGenerator::generateResultOps() {
     handleUnitFlagEnabledOps(rewriter);
     insertBarrierAllBeforeReturn(rewriter);
   }
+
+  // Every slot value exists now, so a stage counter can take over the reads
+  // made inside it.
+  retargetStageCounters();
 }
 
 // Insert generated sync ops into funcIr (in-memory IR) for testing/inspection.
