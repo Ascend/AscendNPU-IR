@@ -95,14 +95,16 @@ public:
       Value unorderedPart =
           rewriter.create<arith::MulIOp>(loc, unorderedStride, unorderedIndex);
       Value orderedRegion = rewriter.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(counters.totalOrderedCount) * cacheLineBytes,
+          loc,
+          static_cast<int64_t>(counters.totalOrderedCount) * cacheLineBytes,
           64);
       totalByte =
           rewriter.create<arith::AddIOp>(loc, orderedRegion, unorderedPart);
       ++counters.unorderedCount;
     } else {
       totalByte = rewriter.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(counters.orderedCount) * cacheLineBytes, 64);
+          loc, static_cast<int64_t>(counters.orderedCount) * cacheLineBytes,
+          64);
       ++counters.orderedCount;
     }
 
