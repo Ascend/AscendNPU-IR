@@ -22,7 +22,9 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Utils/ReshapeOpsUtils.h"
 #include "llvm/Support/LogicalResult.h"
 
 using namespace mlir;
@@ -742,6 +744,79 @@ void Flattener::adjustResultType(DestinationStyleOpInterface dpsLikeOp) {
     updatePreviousType(currentRes);
     currentRes.setType(collapsedType);
   }
+}
+
+void Flattener::adjustSelectOp(Operation *op, OpBuilder &builder) {
+  Value result = op->getResult(0);
+  if (!hasCollapseGroup(result) || !previousType_.contains(result))
+    return;
+  auto origType = dyn_cast<RankedTensorType>(previousType_.at(result));
+  if (!origType)
+    return;
+
+  RankedTensorType newResultType = origType;
+  CollapseGroup group = getCollapseGroup(result);
+  if (static_cast<int64_t>(group.size()) < origType.getRank()) {
+    SmallVector<int64_t> newShape;
+    for (const ReassociationIndices &indices : group) {
+      int64_t product = 1;
+      bool isDynamic = false;
+      for (int64_t idx : indices) {
+        int64_t dim = origType.getDimSize(idx);
+        if (ShapedType::isDynamic(dim)) {
+          isDynamic = true;
+          break;
+        }
+        product *= dim;
+      }
+      newShape.push_back(isDynamic ? ShapedType::kDynamic : product);
+    }
+    newResultType = RankedTensorType::get(newShape, origType.getElementType(),
+                                          origType.getEncoding());
+  }
+
+  builder.setInsertionPoint(op);
+  SmallVector<Value> newOperands;
+  bool changed = newResultType != result.getType();
+  auto selectOp = cast<arith::SelectOp>(op);
+  for (unsigned i = 0; i < op->getNumOperands(); ++i) {
+    Value operand = op->getOperand(i);
+    auto operandType = dyn_cast<RankedTensorType>(operand.getType());
+    if (!operandType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+
+    RankedTensorType targetType = newResultType;
+    if (operand == selectOp.getCondition())
+      targetType = RankedTensorType::get(newResultType.getShape(),
+                                         operandType.getElementType(),
+                                         operandType.getEncoding());
+    if (operandType == targetType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    auto reassoc = getReassociationIndicesForReshape(operandType, targetType);
+    if (!reassoc) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    changed = true;
+    if (targetType.getRank() > operandType.getRank()) {
+      auto expandOp = builder.create<tensor::ExpandShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(expandOp.getResult());
+    } else {
+      auto collapseOp = builder.create<tensor::CollapseShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(collapseOp.getResult());
+    }
+  }
+  if (!changed)
+    return;
+  updatePreviousType(result);
+  result.setType(newResultType);
+  op->setOperands(newOperands);
 }
 
 void Flattener::adjustBroadcastOp(linalg::BroadcastOp broadcastOp,
@@ -1754,6 +1829,11 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
       updatedDst.setType(dstNewType);
     }
     LDBG("After  adjustResultTypeFromOperand: castOp = " << *castOp);
+    return success();
+  }
+
+  if (isa<arith::SelectOp>(op)) {
+    adjustSelectOp(op, builder);
     return success();
   }
 

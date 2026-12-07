@@ -144,6 +144,8 @@ private:
   void adjustResultType(DestinationStyleOpInterface dpsLikeOp);
   void adjustResultTypeFromOperand(Operation *op);
 
+  void adjustSelectOp(Operation *op, OpBuilder &builder);
+
   void adjustBroadcastOp(linalg::BroadcastOp broadcastOp, OpBuilder &builder);
 
   void adjustTransposeOp(linalg::TransposeOp transposeOp,
