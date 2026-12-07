@@ -205,16 +205,25 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
     return def && isa<func::CallOp>(def);
   };
 
+  auto isCallOrReturnOperand = [](Value v) -> bool {
+    return llvm::any_of(v.getUsers(), [](Operation *user) {
+      return isa<func::CallOp, func::ReturnOp>(user);
+    });
+  };
+
   for (const auto &valAndIdx : valueToDimIndicesIndex_) {
     Value val = valAndIdx.first;
     auto shapedTy = dyn_cast<ShapedType>(val.getType());
     if (!shapedTy || !shapedTy.hasRank() ||
         !shapedTy.getElementType().isInteger(1))
       continue;
-    if (!isSelectMask(val))
-      continue;
-    if (!crossesBoundary(val))
-      continue;
+
+    if (!isCallOrReturnOperand(val)) {
+      if (!isSelectMask(val))
+        continue;
+      if (!crossesBoundary(val))
+        continue;
+    }
 
     const auto args = getValueDimIndices(val);
     ArrayRef<int64_t> shape = shapedTy.getShape();

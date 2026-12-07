@@ -17,6 +17,7 @@
 
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
 
+#include "bishengir/Dialect/Arith/Transforms/Passes.h"
 #include "bishengir/Dialect/Bufferization/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
@@ -82,6 +83,8 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   // the same analysis options as the following tensor copy insertion.
   pm.addPass(bishengir::bufferization::createEmptyTensorEliminationPass(
       oneShotOptions));
+  // Expose mutually exclusive tensor aliases immediately before analysis.
+  pm.nest<func::FuncOp>().addPass(arith::createConvertTensorSelectToIfPass());
   // Copy loop inits once, before the first tensor-copy-insertion. The
   // snapshot does not alias its source, so that analysis ties a yield to the
   // copy. tensor-copy-insertion still runs twice: decompose turns the first

@@ -208,6 +208,39 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
                   ValueRange(expandShapeOps), getReduceOpAttr(reduceOp),
                   reduceOp.getDimensionsAttr(), indices);
 
+    // The hivm reduce only synthesizes the position of the winning element.
+    // A positional index operand is redundant with it, so nothing is needed.
+    // Any other operand carries the indices the caller expects (they may differ
+    // from the position, e.g. a global index accumulated over a split reduction
+    // axis), so map the synthesized position back through it with a gather. On
+    // membase this mapping is done by the `_with_specified_index` device
+    // templates instead (the operand is passed to the vreduce above).
+    Value gatheredIndex;
+    bool indexIsPosition =
+        reduceOp->hasAttr(hfusion::kIndexOperandIsPositionAttr) ||
+        (indices && hfusion::isPositionalIndexOperand(
+                        indices, reduceOp.getDimensions().front()));
+    if (isRegBasedArch && indices && !hasPureTensor && !indexIsPosition) {
+      // The index mapping is only implemented for tensor semantics; silently
+      // keeping the synthesized position for buffer semantics would return a
+      // wrong index.
+      reduceOp.emitOpError("authoritative index operand of a buffer-semantics "
+                           "reduce-with-index is not supported on this target");
+      return failure();
+    }
+    if (isRegBasedArch && indices && hasPureTensor && !indexIsPosition) {
+      Value positionIndex = hivmOp.getResult()[1];
+      Value gatherInit =
+          utils::createEmptyOp(rewriter, reduceOp.getLoc(), positionIndex);
+      auto gatherOp = rewriter.create<hivm::VGatherOp>(
+          reduceOp.getLoc(), TypeRange{positionIndex.getType()}, indices,
+          positionIndex, gatherInit, reduceOp.getDimensions().front());
+      gatherOp->setAttr(
+          hivm::VFModeAttr::name,
+          hivm::VFModeAttr::get(reduceOp.getContext(), hivm::VFMode::SIMT));
+      gatheredIndex = gatherOp->getResult(0);
+    }
+
     if (isRegBasedArch && reduceOp->hasAttr("already_initialize_init"))
       hivmOp->setDiscardableAttr("already_initialize_init",
                                  UnitAttr::get(rewriter.getContext()));
@@ -226,6 +259,8 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
     for (size_t i = 0; i < reduceOpInits.size(); i++) {
       Value collapseSrc =
           hasPureTensor ? hivmOp.getResult()[i] : hivmOp.getDst()[i];
+      if (i == 1 && gatheredIndex)
+        collapseSrc = gatheredIndex;
       collapseShapeOps.push_back(
           hfusion_conversion_utils::createCollapseShapeOp(
               rewriter, reduceOp.getLoc(), collapseSrc,

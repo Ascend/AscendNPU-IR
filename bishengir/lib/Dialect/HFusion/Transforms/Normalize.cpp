@@ -2786,6 +2786,7 @@ struct NormalizeArgMinMaxOp
         /*input*/ inputVals,
         /*outputValue&Index*/
         ValueRange{srcNanVals, srcNanIdxs}, kind, leftTie, dims);
+    copyIndexOperandIsPositionMarker(op, srcNanReduceOp);
     srcNanVals = srcNanReduceOp.getResults()[0];
     srcNanIdxs = srcNanReduceOp.getResults()[1];
 
@@ -6404,6 +6405,7 @@ public:
         newInputs, newInits,
         ReduceWithIndexKindAttr::get(rewriter.getContext(), kind),
         op.getTieBreakLeftAttr(), op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     replaceI1ResultsWithTargetType(op->getResults(), newOp->getResults(),
                                    rewriter);
 
@@ -6455,6 +6457,7 @@ public:
         op.getLoc(), TypeRange{newInits[0].getType(), newInits[1].getType()},
         newInputs, newInits, newKindAttr, op.getTieBreakLeftAttr(),
         op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     rewriter.modifyOpInPlace(newOp, [&]() {
       newOp->setAttr(kAlreadyInitalizeInit, UnitAttr::get(newOp->getContext()));
     });
@@ -6497,6 +6500,7 @@ public:
         op.getLoc(), TypeRange{newInits[0].getType(), newInits[1].getType()},
         newInputs, newInits, op.getReduceKindAttr(), op.getTieBreakLeftAttr(),
         op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     Value oldValResult = op->getResult(0);
     Value newValResult = newOp->getResult(0);
     rewriter.replaceAllUsesWith(oldValResult, newValResult);

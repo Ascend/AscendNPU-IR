@@ -18,6 +18,7 @@
 #ifndef BISHENGIR_TRANSFORMS_REGBASE_NORMALIZE_UTILS_REDUCTIONTEMPLATEHELPERS_H
 #define BISHENGIR_TRANSFORMS_REGBASE_NORMALIZE_UTILS_REDUCTIONTEMPLATEHELPERS_H
 
+#include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "bishengir/Transforms/regbase/Normalize/Utils/Kinds.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -307,6 +308,15 @@ LogicalResult normalizeReduceWithIndexInputs(PatternRewriter &rewriter,
 
   for (auto [idx, input] : llvm::enumerate(newInputs)) {
     if (idx == 0)
+      continue;
+
+    // A reduce-with-index whose index operand only carries positions treats it
+    // as a shape carrier: the hardware reduce synthesizes those positions
+    // itself, so the operand can be replaced by an empty tensor (this also
+    // avoids materializing it). An authoritative operand (one that carries the
+    // indices the caller expects, e.g. a global index accumulated over a split
+    // reduction axis) is kept as is and mapped back later in HFusionToHIVM.
+    if (!op->hasAttr(hfusion::kIndexOperandIsPositionAttr))
       continue;
 
     if (isa_and_nonnull<tensor::EmptyOp>(input.getDefiningOp()) ||
