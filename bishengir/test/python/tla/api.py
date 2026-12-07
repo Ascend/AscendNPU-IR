@@ -16,12 +16,16 @@
 """Foundation contracts, independent of hardware APIs and frontends."""
 
 import sys
+
+# Do not let this directory's math.py shadow the standard library.
+sys.path.pop(0)
+
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
-from bishengir import ir, tla
-from bishengir.dialects import arith, func
-from bishengir.passmanager import PassManager
-from bishengir.pipelines import tla as lowering
+from npuir import ir, tla
+from npuir.dialects import arith, func
+from npuir.passmanager import PassManager
+from npuir.pipelines import tla as lowering
 
 
 def rejects(call, error=TypeError, message=""):
@@ -59,7 +63,7 @@ def constant(value, kind):
 
 
 assert not any(
-    name in sys.modules for name in ("bishengir.tla._kernel", "triton", "torch")
+    name in sys.modules for name in ("npuir.tla._kernel", "triton", "torch")
 )
 assert not any(
     hasattr(tla, name) for name in ("from_ir", "buffer", "vector", "clear_cache", "ops")
@@ -120,7 +124,7 @@ with tla.build_context() as outer:
         pass
     with tla.build_context(simd=True) as simd:
         assert simd.core == outer.core and simd.vector_function
-    assert not outer.vector_function and outer.manual_sync == set()
+    assert not outer.vector_function
 for kwargs in ({"core": "cube", "simd": True}, {"core": "bad"}, {"simd": 1}):
     rejects(lambda: tla.build_context(**kwargs).__enter__(), ValueError)
 
@@ -170,5 +174,5 @@ with ir.Context(), ir.Location.unknown():
         assert (int(bool(actual)) if str(result.type) == "i1" else actual) == expected
     assert module.operation.verify()
 assert not any(
-    name in sys.modules for name in ("bishengir.tla._kernel", "triton", "torch")
+    name in sys.modules for name in ("npuir.tla._kernel", "triton", "torch")
 )

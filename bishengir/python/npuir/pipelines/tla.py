@@ -16,11 +16,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Optional
 
-from ..dialects import func
-from ..ir import Module
+from ..dialects import func, hivm as hivm_ir
+from ..ir import IntegerAttr, Module, WalkResult
 from ..passes import (
     PassManager,
     annotation,
@@ -245,6 +245,38 @@ def run(
     """Lower the TLA module to the LLVM dialect in place and return it."""
     if config is None:
         config = TLAConfig.from_options(options)
+    # Handwritten synchronization owns only its corresponding automatic solver.
+    intra = cross = False
+
+    def inspect(operation):
+        nonlocal intra, cross
+        if "tla.implicit_sync" not in operation.attributes:
+            intra |= operation.name in (
+                hivm_ir.SetFlagOp.OPERATION_NAME, hivm_ir.WaitFlagOp.OPERATION_NAME,
+                hivm_ir.PipeBarrierOp.OPERATION_NAME, hivm_ir.GetBufOp.OPERATION_NAME,
+                hivm_ir.RlsBufOp.OPERATION_NAME,
+            )
+            cross |= operation.name in (
+                hivm_ir.SyncBlockOp.OPERATION_NAME, hivm_ir.SyncBlockSetOp.OPERATION_NAME,
+                hivm_ir.SyncBlockWaitOp.OPERATION_NAME, hivm_ir.SyncIntraBlockSetOp.OPERATION_NAME,
+                hivm_ir.SyncIntraBlockWaitOp.OPERATION_NAME,
+            )
+        return WalkResult.ADVANCE
+
+    module.operation.walk(inspect)
+    attrs = module.operation.attributes
+    stage = attrs["tla.pipeline"] if "tla.pipeline" in attrs else None
+    if stage is not None and (intra or cross):
+        raise ValueError("tla.pipeline owns synchronization; remove handwritten synchronization")
+    config = replace(
+        config,
+        enable_tla_cv_pipelining=(
+            config.enable_tla_cv_pipelining
+            or (stage is not None and bool(IntegerAttr(stage).value))
+        ),
+        disable_hivm_auto_inject_sync=config.disable_hivm_auto_inject_sync or intra,
+        disable_auto_inject_block_sync=config.disable_auto_inject_block_sync or cross,
+    )
     pm = PassManager("builtin.module", context=module.context)
     add_tla_passes(pm, config)
     pm.run(module.operation)

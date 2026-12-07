@@ -13,9 +13,14 @@
 
 # RUN: python3 %s
 
-from bishengir import ir, tla
-from bishengir.dialects import func
-from bishengir.pipelines import tla as lowering
+import sys
+
+# Do not let this directory's math.py shadow the standard library.
+sys.path.pop(0)
+
+from npuir import ir, tla
+from npuir.dialects import func
+from npuir.pipelines import tla as lowering
 from unittest import TestCase
 
 raises = TestCase().assertRaisesRegex
@@ -67,18 +72,9 @@ with ir.Context(), ir.Location.unknown():
             tla.copy_ub_to_l1(ub_nz, l1)
             tla.copy_l1_to_ub(l1, ub)
             tla.copy_l1_to_bt(bias_l1, bt)
-            tla.copy_l1_to_l0(
-                l1,
-                l0a,
-                tla.CopyL1ToL0Params(
-                    k_part_idx=0,
-                    k_part=32,
-                    k_part_ceil=32,
-                    k_part_loop=1,
-                    k_part_actual=32,
-                    m=16,
-                ),
-            )
+            tla.copy_l1_to_l0(l1, l0a)
+            l0b = tla.alloc((2, 1, 16, 16), tla.float16, "l0b")
+            tla.copy_l1_to_l0(l1, l0b, tla.CopyL1ToL0Params(is_transpose=True))
             tla.store_l0c_to_gm(
                 l0c, gm_out, tla.FixpipeL0C2GMParams(dma_mode=tla.FixpipeDMAMode.NZ2ND)
             )
@@ -102,6 +98,13 @@ with ir.Context(), ir.Location.unknown():
 
             with raises(ValueError, "4-D NZ destination"):
                 tla.load_gm_to_l1(fp8, tla.alloc((16, 32), fp8.dtype, "l1"))
+            with raises(ValueError, "4D blocked"):
+                tla.copy_l0c_to_ub(l0c, ub)
+            with raises(TypeError, "dma_mode"):
+                tla.copy_l0c_to_ub(l0c, ub_nz, tla.FixpipeL0C2UBParams(dma_mode=None))
+            with raises(ValueError, "stride"):
+                tla.copy_l0c_to_ub(l0c, tla.alloc((1, 256, 16, 16), tla.float32))
 
     assert module.operation.verify()
     assert str(module).count("hivm.hir.fixpipe") == 3
+    assert "k_part_idx = 0" in str(module) and "k_part_loop = 1" in str(module)
