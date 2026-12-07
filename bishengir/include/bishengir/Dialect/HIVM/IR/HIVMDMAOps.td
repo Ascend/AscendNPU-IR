@@ -256,6 +256,8 @@ def StoreOp : HIVM_DmaOp<"store", [
     I16, UI16, F16, BF16, I32, UI32, F32, UI64, I64]>,
   DeclareOpInterfaceMethods<HIVMStructuredOpInterface, ["getIndexingMaps"]>,
   DeclareOpInterfaceMethods<StoreLikeOpInterface>,
+  DeclareOpInterfaceMethods<BiShengIRAggregatedOpInterface,
+                           ["decomposeOperation", "getDecomposePhase"]>,
 ]> {
   let summary = "HIVM data store operation";
   let description = [{

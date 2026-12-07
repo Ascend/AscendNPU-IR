@@ -398,7 +398,7 @@ static void hivmPostBufferizationOptimizationPipeline(
   pm.nest<func::FuncOp>().addPass(createHIVMDecomposeOpPass());
   syncBlockLockPipeline(pm, SyncBlockLockPipelinePhase::Prepare);
   HIVMAggregatedDecomposeOpOptions decomposeOption;
-  // Currently no Ops decompose in this phase
+  // Plain stores with an unaligned UB source are decomposed in this phase.
   decomposeOption.decomposePhase =
       bishengir::DecomposePhase::BEFORE_HIVM_STRIDE_ALIGNMENT;
   pm.nest<func::FuncOp>().addPass(
