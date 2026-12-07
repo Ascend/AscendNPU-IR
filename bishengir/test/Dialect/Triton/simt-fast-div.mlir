@@ -239,14 +239,20 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.thr
 
 // -----
 
-// Test 12: two divisions with different constant divisors — two independent
-// magic computations are emitted.
+// Test 12: unsigned non-power-of-two literals use compile-time descriptors.
 
 // CHECK-LABEL: @two_constants
-// CHECK:       tt.call_scalar {{.*}}, @_mlir_ciface_simt_div_magic_shift_uint32_t
-// CHECK:       tt.call_scalar {{.*}}, @_mlir_ciface_simt_div_magic_mul_uint32_t
-// CHECK:       tt.call_scalar {{.*}}, @_mlir_ciface_simt_div_magic_shift_uint32_t
-// CHECK:       tt.call_scalar {{.*}}, @_mlir_ciface_simt_div_magic_mul_uint32_t
+// CHECK-NOT:   tt.call_scalar
+// CHECK-NOT:   ttg.local_
+// CHECK:       arith.constant -1431655765 : i32
+// CHECK:       ascend_dpx.umulhi
+// CHECK:       arith.shrui
+// CHECK:       arith.constant 613566757 : i32
+// CHECK:       ascend_dpx.umulhi
+// CHECK:       arith.subi
+// CHECK:       arith.shrui
+// CHECK:       arith.addi
+// CHECK:       arith.shrui
 // CHECK-NOT:   arith.divui
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
   tt.func public @two_constants(%a: i32) -> i32 {
