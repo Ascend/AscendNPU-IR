@@ -37,6 +37,7 @@
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
@@ -143,6 +144,7 @@ public:
     // FoldTensorEmptyPatterns. This ensures the mark is on the extract_slice
     // result before the fold moves it to tensor.empty.
     RewritePatternSet patterns(funcOp.getContext());
+    patterns.add<NormalizeCubeVectorTileLoop>(funcOp.getContext());
     populateHoistAffinePattern(patterns);
     if (!hacc::utils::isRegBasedArch(funcOp->getParentOfType<ModuleOp>()))
       affine::AffineApplyOp::getCanonicalizationPatterns(patterns,
@@ -201,6 +203,23 @@ public:
   }
 
 private:
+  struct NormalizeCubeVectorTileLoop : OpRewritePattern<scf::ForOp> {
+    using OpRewritePattern::OpRewritePattern;
+
+    LogicalResult matchAndRewrite(scf::ForOp loop,
+                                  PatternRewriter &rewriter) const override {
+      if (!loop->hasAttr(kTileCubeVectorLoopAttrName) ||
+          !matchPattern(loop.getLowerBound(), m_Zero()))
+        return failure();
+      auto step = loop.getStep().getDefiningOp<arith::ConstantIndexOp>();
+      if (!step || step.value() <= 1)
+        return failure();
+
+      bishengir::normalizeLoop(rewriter, loop, step);
+      return success();
+    }
+  };
+
   void
   populateBubbleUpExtractSliceOpPatterns(RewritePatternSet &patterns) const {
     auto *context = patterns.getContext();
