@@ -820,6 +820,22 @@ DataLayoutInferAndPropagateHelper::propagateDataLayoutToUsers(
           Value result = op.getTiedLoopResult(&user);
           updateLayout({arg, result}, info, changed);
         })
+        .Case<scf::WhileOp>([&](scf::WhileOp op) {
+          updateLayout(op.getBeforeArguments()[user.getOperandNumber()], info,
+                       changed);
+        })
+        .Case<scf::ConditionOp>([&](scf::ConditionOp op) {
+          // Operand zero is the condition. The remaining operands are passed
+          // to the after region or returned as the loop results.
+          unsigned operand = user.getOperandNumber();
+          if (operand == 0)
+            return;
+          auto whileOp = cast<scf::WhileOp>(op->getParentOp());
+          unsigned index = operand - 1;
+          updateLayout(
+              {whileOp.getAfterArguments()[index], whileOp.getResult(index)},
+              info, changed);
+        })
         .Case<ViewLikeOpInterface>([&](ViewLikeOpInterface op) {
           for (Value result : op->getResults()) {
             if (!isa<BaseMemRefType>(result.getType()))
@@ -859,12 +875,15 @@ DataLayoutInferAndPropagateHelper::propagateDataLayoutToUsers(
         })
         .Case<scf::YieldOp>([&](scf::YieldOp op) {
           Operation *parentOp = op->getParentOp();
-          if (auto loopOp =
-                  dyn_cast_if_present<LoopLikeOpInterface>(parentOp)) {
-            auto it = llvm::find(op->getOpOperands(), user);
-            auto dist = std::distance(op->getOpOperands().begin(), it);
-            Value result = (*(loopOp.getLoopResults()))[dist];
-            updateLayout({result}, info, changed);
+          unsigned index = user.getOperandNumber();
+          if (auto whileOp = dyn_cast<scf::WhileOp>(parentOp)) {
+            // The backedge feeds the before region. scf.condition determines
+            // which values become loop results and in what order.
+            updateLayout(whileOp.getBeforeArguments()[index], info, changed);
+          } else if (auto loopOp = dyn_cast<LoopLikeOpInterface>(parentOp)) {
+            if (auto results = loopOp.getLoopResults();
+                results && index < results->size())
+              updateLayout((*results)[index], info, changed);
           } else if (auto ifOp = dyn_cast_if_present<scf::IfOp>(parentOp)) {
             if (ifOp->getRegions().size() > 1) {
               if (op != ifOp.thenYield()) {
@@ -1037,6 +1056,10 @@ void DataLayoutInferAndPropagateHelper::rewriteRegion(Region &region) {
     for (Operation &op : currentRegion->getOps()) {
       if (auto scopeOp = dyn_cast<scope::ScopeOp>(op)) {
         rewriteScopeOp(scopeOp);
+        continue;
+      }
+      if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
+        rewriteWhileOp(whileOp);
         continue;
       }
       bool needRewrite = false;
@@ -1472,6 +1495,70 @@ Operation *DataLayoutInferAndPropagateHelper::rewriteForOp(scf::ForOp op) {
   // Induction var is also a block argument that needs to be replaced.
   op.getInductionVar().replaceAllUsesWith(newForOp.getInductionVar());
   return newForOp.getOperation();
+}
+
+void DataLayoutInferAndPropagateHelper::rewriteWhileOp(scf::WhileOp op) {
+  SmallVector<Value> inits;
+  for (Value init : op.getInits())
+    inits.push_back(getValueAs(init, getTargetLayout(init)));
+
+  OpBuilder builder(op);
+  auto newOp = builder.create<scf::WhileOp>(
+      op.getLoc(), op->getResultTypes(), inits, scf::WhileOp::BodyBuilderFn{},
+      scf::WhileOp::BodyBuilderFn{});
+  newOp->setAttrs(op->getAttrs());
+  opsToDelete_.insert(op);
+
+  auto remap = [this](Value oldValue, Value newValue) {
+    if (auto layout = getTargetLayout(oldValue))
+      map(oldValue, newValue, layout);
+    // The old values stay alive until their users have been rewritten.
+    if (oldValue.getType() == newValue.getType() ||
+        getCurrentLayout(oldValue) == getTargetLayout(oldValue))
+      oldValue.replaceAllUsesWith(newValue);
+  };
+  auto moveBody = [&remap](Block *oldBody, Block *newBody) {
+    for (auto [oldArg, newArg] :
+         llvm::zip(oldBody->getArguments(), newBody->getArguments()))
+      remap(oldArg, newArg);
+    newBody->getOperations().splice(newBody->end(), oldBody->getOperations());
+  };
+
+  // Rewrite the before region first: the rewritten condition operands define
+  // the after-region argument types and the loop's result types.
+  moveBody(op.getBeforeBody(), newOp.getBeforeBody());
+  rewriteRegion(newOp.getBefore());
+  for (auto [arg, result, forwarded] :
+       llvm::zip(newOp.getAfterArguments(), newOp.getResults(),
+                 newOp.getConditionOp().getArgs())) {
+    arg.setType(forwarded.getType());
+    result.setType(forwarded.getType());
+  }
+
+  for (auto [oldResult, newResult] :
+       llvm::zip(op.getResults(), newOp.getResults()))
+    remap(oldResult, newResult);
+
+  moveBody(op.getAfterBody(), newOp.getAfterBody());
+  rewriteRegion(newOp.getAfter());
+
+  // A rewritten producer can expose a more or less precise memref type than
+  // the init (for example, a rewritten scf.if may have dynamic dimensions).
+  // Reconcile the types at the backedge without changing the data layout.
+  auto yield = newOp.getYieldOp();
+  builder.setInsertionPoint(yield);
+  for (auto [operand, init] : llvm::zip(yield->getOpOperands(), inits)) {
+    Value value = operand.get();
+    if (value.getType() == init.getType())
+      continue;
+    if (!memref::CastOp::areCastCompatible(TypeRange{value.getType()},
+                                           TypeRange{init.getType()}))
+      llvm::report_fatal_error("incompatible scf.while backedge type after "
+                               "data layout rewrite");
+    operand.set(
+        builder.create<memref::CastOp>(yield.getLoc(), init.getType(), value)
+            .getResult());
+  }
 }
 
 Operation *DataLayoutInferAndPropagateHelper::rewriteIfOp(scf::IfOp op) {
