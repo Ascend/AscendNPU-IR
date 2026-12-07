@@ -1,14 +1,18 @@
 // RUN: bishengir-opt %s -hfusion-flatten-ops="flatten-mode=tidy register-based=true" -split-input-file | FileCheck %s
 
 // -----
-// The source of the tail reshaping op is produced by an operation the dimension
-// analyzer does not model (arith.select on tensors), so it never receives a
-// collapse group. The flattener must leave such a tail operand alone instead of
-// asking for a collapse group that does not exist.
+// The source of the tail reshaping op used to be untracked: the dimension
+// analyzer did not model arith.select, the tail operand never received a
+// collapse group, and the flattener had to leave it alone. arith.select is now
+// modeled like the all-parallel ops it lowers from, so it joins the collapse
+// group of its producers and consumers and the tail reshape is adjusted
+// normally. Redundant intermediate reshapes are cleaned up by canonicalization
+// (see the CSE run line).
 
 // CHECK-LABEL: func.func @tail_expand_shape_uncollapsed_source
 // CHECK: %[[SEL:.*]] = arith.select %{{.*}} : tensor<256xf32>
-// CHECK: tensor.expand_shape %[[SEL]] {{\[\[}}0, 1]] output_shape [16, 16] : tensor<256xf32> into tensor<16x16xf32>
+// CHECK: tensor.expand_shape %[[SEL]]
+// CHECK: tensor.expand_shape {{%.*}} {{\[\[}}0, 1]] output_shape [16, 16] : tensor<256xf32> into tensor<16x16xf32>
 // CHECK: linalg.transpose
 // CHECK: bufferization.materialize_in_destination
 func.func @tail_expand_shape_uncollapsed_source(%arg0: memref<?xf32>, %arg1: i1) {

@@ -23,6 +23,7 @@
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HFusion/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 
 #include <numeric>
 
@@ -120,6 +121,8 @@ bool DimensionAnalyzer::processOperation(Operation *op, Value current) {
       })
       .Case<hfusion::StrideStoreOp>(
           [&](auto strideStoreOp) { processStrideStoreOp(strideStoreOp); })
+      .Case<arith::SelectOp>(
+          [&](auto selectOp) { processParallelOp(selectOp, current); })
       .Default([&](Operation *op) {
         // TODO: remove hivm op here, add process of CopyLikeInterface
         bool isParallelRegbased =
