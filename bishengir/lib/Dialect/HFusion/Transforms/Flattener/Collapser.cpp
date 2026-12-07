@@ -1252,8 +1252,12 @@ void Flattener::adjustExtractSliceOp(tensor::ExtractSliceOp extractSliceOp,
   auto collapseGroups = getCollapseGroup(extractSliceOp.getResult());
   auto oldResultType =
       llvm::cast<RankedTensorType>(extractSliceOp.getResult().getType());
+  // A rank-reducing slice can keep its result rank when its source flattens.
+  // Reuse its declared type in that case to preserve the tensor encoding
+  // that inferCollapsedType would drop.
   RankedTensorType resultType = oldResultType;
-  if (!collapseGroups.empty()) {
+  if (!collapseGroups.empty() &&
+      collapseGroups.size() != oldResultType.getShape().size()) {
     resultType = tensor::CollapseShapeOp::inferCollapsedType(oldResultType,
                                                              collapseGroups);
   }
@@ -1324,6 +1328,11 @@ MemRefType Flattener::inferResultMemRefType(memref::SubViewOp subviewOp) {
   auto res = subviewOp.getResult();
   auto resMemRefType = dyn_cast<MemRefType>(res.getType());
   auto collapseGroups = getCollapseGroup(res);
+  // With one group per result dimension, recomputing the subview type can
+  // turn an affine layout into an equivalent strided layout. Keep the
+  // original attribute so scope.return still matches the scope result type.
+  if (collapseGroups.size() == resMemRefType.getShape().size())
+    return resMemRefType;
   auto collapsedType = memref::CollapseShapeOp::computeCollapsedType(
       resMemRefType, collapseGroups);
   return collapsedType;
@@ -1567,6 +1576,27 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
   if (isHeadOperation(op) || isTailOperation(op) || isUnsupportedOp(op)) {
     LLVM_DEBUG(llvm::dbgs() << "Warning: Skipping OP " << *op << "\n";);
     return success();
+  }
+
+  // If no operand or result collapses, rebuilding a producer can change the
+  // type seen by scope.return. For example, inferring tensor.pad from dynamic
+  // padding can lose a declared static extent. Region branches handle their
+  // yield and result types together in their own rewrites.
+  if (!scopeBoundaryValues.empty() && op->getNumResults() != 0 &&
+      !isa<RegionBranchOpInterface>(op)) {
+    auto collapses = [&](Value value) {
+      auto it = valueToDimIndicesIndex_.find(value);
+      if (it == valueToDimIndicesIndex_.end())
+        return false;
+      ArrayRef<int64_t> dims = dimIndices_[it->second];
+      for (size_t i = 1; i < dims.size(); ++i)
+        if (isConnected(dims[i - 1], dims[i]))
+          return true;
+      return false;
+    };
+    if (llvm::none_of(llvm::concat<Value>(op->getOperands(), op->getResults()),
+                      collapses))
+      return success();
   }
 
   if (auto gatherLoadOp = dyn_cast<hfusion::GatherLoadOp>(op)) {
