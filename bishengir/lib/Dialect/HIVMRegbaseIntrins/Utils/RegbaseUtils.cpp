@@ -514,28 +514,6 @@ Operation *hivm_regbaseintrins::buildVstasOp(Value srcRegister, Value basePtr,
       loc, srcRegister, basePtr, cstZero, cstZero);
 }
 
-Operation *hivm_regbaseintrins::buildPsetOp(Value pattern,
-                                            unsigned elementBitWidth,
-                                            PatternRewriter &rewriter) {
-  VectorType resVecType = VectorType::get({256}, rewriter.getI1Type());
-  unsigned elementByteCount = (elementBitWidth) / 8;
-
-  // set #postUpdateEnable to zero
-  switch (elementByteCount) {
-  case 1:
-    return rewriter.create<hivm_regbaseintrins::PgeB8>(
-        pattern.getLoc(), resVecType, pattern, pattern);
-  case 2:
-    return rewriter.create<hivm_regbaseintrins::PgeB16>(
-        pattern.getLoc(), resVecType, pattern, pattern);
-  case 3:
-  case 4:
-    return rewriter.create<hivm_regbaseintrins::PgeB32>(
-        pattern.getLoc(), resVecType, pattern, pattern);
-  }
-  llvm::report_fatal_error("Invalid element bit width for a predicate vector.");
-}
-
 Operation *hivm_regbaseintrins::buildMovvpOp(Location loc, Type type,
                                              Value extractOp,
                                              PatternRewriter &rewriter,
