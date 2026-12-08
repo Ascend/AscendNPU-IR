@@ -41,6 +41,8 @@ using namespace mlir;
 namespace {
 
 static FailureOr<hivm::TCoreType> getSplitCoreType(Operation *op) {
+  if (!op)
+    return failure();
   if (op->hasAttr(hivm::VectorFunctionAttr::name))
     return hivm::TCoreType::VECTOR;
   return hivm::getCoreType(op);

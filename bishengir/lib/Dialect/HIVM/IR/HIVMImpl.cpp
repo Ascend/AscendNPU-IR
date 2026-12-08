@@ -381,6 +381,8 @@ bool isCopytoL1(Operation *op) {
 }
 
 FailureOr<TCoreType> getCoreType(Operation *op) {
+  if (!op)
+    return failure();
   // VF calls and copies to L1 run on VECTOR even with an explicit core type.
   if (isVFCall(op) || isCopytoL1(op))
     return TCoreType::VECTOR;
