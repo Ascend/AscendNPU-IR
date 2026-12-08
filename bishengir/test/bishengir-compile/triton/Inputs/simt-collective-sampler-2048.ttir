@@ -1,0 +1,137 @@
+// Synthetic two-stage rejection sampler with a 16-lane sub-warp Stage 1 and a
+// 2048-lane Stage 2 (`vocab_block_size = 2048`) exercising dynamic `scf.if`
+// residual computation, scan+count selection, and `last_valid` fallback.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  tt.func public @two_stage_rejection_sampler_2048(
+      %predicts: !tt.ptr<i32> {tt.divisibility = 16 : i32},
+      %target_probs: !tt.ptr<f32> {tt.divisibility = 16 : i32},
+      %draft_probs: !tt.ptr<f32> {tt.divisibility = 16 : i32},
+      %metadata: !tt.ptr<i32> {tt.divisibility = 16 : i32},
+      %block_sums: !tt.ptr<f32> {tt.divisibility = 16 : i32},
+      %uniforms: !tt.ptr<f32> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %c31999 = arith.constant 31999 : i32
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %c3 = arith.constant 3 : i32
+    %c15 = arith.constant 15 : i32
+    %c16 = arith.constant 16 : i32
+    %c2048 = arith.constant 2048 : i32
+    %c32000 = arith.constant 32000 : i32
+    %c32000_i64 = arith.constant 32000 : i64
+    %f0 = arith.constant 0.000000e+00 : f32
+    %z16 = arith.constant dense<0.000000e+00> : tensor<16xf32>
+    %m16 = arith.constant dense<16> : tensor<16xi32>
+    %z2048 = arith.constant dense<0.000000e+00> : tensor<2048xf32>
+    %neg1_2048 = arith.constant dense<-1> : tensor<2048xi32>
+    %vbound_2048 = arith.constant dense<32000> : tensor<2048xi32>
+
+    %req = tt.get_program_id x : i32
+    %moff = arith.muli %req, %c3 : i32
+    %mptr0 = tt.addptr %metadata, %moff : !tt.ptr<i32>, i32
+    %trow32 = tt.load %mptr0 : !tt.ptr<i32>
+    %trow = arith.extsi %trow32 : i32 to i64
+    %mptr1 = tt.addptr %mptr0, %c1 : !tt.ptr<i32>, i32
+    %out32 = tt.load %mptr1 : !tt.ptr<i32>
+    %out_idx = arith.extsi %out32 : i32 to i64
+    %mptr2 = tt.addptr %mptr0, %c2 : !tt.ptr<i32>, i32
+    %acc = tt.load %mptr2 : !tt.ptr<i32>
+
+    %boffs = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>
+    %bmask = arith.cmpi slt, %boffs, %m16 : tensor<16xi32>
+    %brow = arith.muli %req, %c16 : i32
+    %bbase = tt.addptr %block_sums, %brow : !tt.ptr<f32>, i32
+    %bsplat = tt.splat %bbase : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>>
+    %bptrs = tt.addptr %bsplat, %boffs : tensor<16x!tt.ptr<f32>>, tensor<16xi32>
+    %sums = tt.load %bptrs, %bmask, %z16 : tensor<16x!tt.ptr<f32>>
+    %bcdf = "tt.scan"(%sums) <{axis = 0 : i32, reverse = false}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.scan.return %s : f32
+    }) : (tensor<16xf32>) -> tensor<16xf32>
+    %tot = "tt.reduce"(%sums) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<16xf32>) -> f32
+    %uptr = tt.addptr %uniforms, %req : !tt.ptr<f32>, i32
+    %coin = tt.load %uptr : !tt.ptr<f32>
+    %tval = arith.mulf %coin, %tot : f32
+    %tvsplat = tt.splat %tval : f32 -> tensor<16xf32>
+    %ble = arith.cmpf ole, %bcdf, %tvsplat : tensor<16xf32>
+    %band = arith.andi %ble, %bmask : tensor<16xi1>
+    %bext = arith.extui %band : tensor<16xi1> to tensor<16xi32>
+    %bcnt = "tt.reduce"(%bext) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %s = arith.addi %a, %b : i32
+      tt.reduce.return %s : i32
+    }) : (tensor<16xi32>) -> i32
+    %selb = arith.minsi %bcnt, %c15 : i32
+    %sbsplat = tt.splat %selb : i32 -> tensor<16xi32>
+    %pmask = arith.cmpi slt, %boffs, %sbsplat : tensor<16xi32>
+    %pvals = arith.select %pmask, %sums, %z16 : tensor<16xi1>, tensor<16xf32>
+    %psum = "tt.reduce"(%pvals) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<16xf32>) -> f32
+    %lsub = arith.subf %tval, %psum : f32
+    %ltgt = arith.maxnumf %lsub, %f0 : f32
+
+    %loffs = tt.make_range {end = 2048 : i32, start = 0 : i32} : tensor<2048xi32>
+    %vbase = arith.muli %selb, %c2048 : i32
+    %vbsplat = tt.splat %vbase : i32 -> tensor<2048xi32>
+    %voffs = arith.addi %vbsplat, %loffs : tensor<2048xi32>
+    %vmask = arith.cmpi slt, %voffs, %vbound_2048 : tensor<2048xi32>
+    %roff = arith.muli %trow, %c32000_i64 : i64
+    %tbase = tt.addptr %target_probs, %roff : !tt.ptr<f32>, i64
+    %tsplat = tt.splat %tbase : !tt.ptr<f32> -> tensor<2048x!tt.ptr<f32>>
+    %tptrs = tt.addptr %tsplat, %voffs : tensor<2048x!tt.ptr<f32>>, tensor<2048xi32>
+    %tprobs = tt.load %tptrs, %vmask, %z2048 : tensor<2048x!tt.ptr<f32>>
+    %is_acc = arith.cmpi eq, %acc, %c1 : i32
+    %res = scf.if %is_acc -> (tensor<2048xf32>) {
+      scf.yield %tprobs : tensor<2048xf32>
+    } else {
+      %dbase = tt.addptr %draft_probs, %roff : !tt.ptr<f32>, i64
+      %dsplat = tt.splat %dbase : !tt.ptr<f32> -> tensor<2048x!tt.ptr<f32>>
+      %dptrs = tt.addptr %dsplat, %voffs : tensor<2048x!tt.ptr<f32>>, tensor<2048xi32>
+      %dprobs = tt.load %dptrs, %vmask, %z2048 : tensor<2048x!tt.ptr<f32>>
+      %diff = arith.subf %tprobs, %dprobs : tensor<2048xf32>
+      %clamped = arith.maxnumf %diff, %z2048 : tensor<2048xf32>
+      scf.yield %clamped : tensor<2048xf32>
+    }
+    %lcdf = "tt.scan"(%res) <{axis = 0 : i32, reverse = false}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.scan.return %s : f32
+    }) : (tensor<2048xf32>) -> tensor<2048xf32>
+    %ltsplat = tt.splat %ltgt : f32 -> tensor<2048xf32>
+    %lle = arith.cmpf ole, %lcdf, %ltsplat : tensor<2048xf32>
+    %land = arith.andi %lle, %vmask : tensor<2048xi1>
+    %lext = arith.extui %land : tensor<2048xi1> to tensor<2048xi32>
+    %lidx = "tt.reduce"(%lext) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %s = arith.addi %a, %b : i32
+      tt.reduce.return %s : i32
+    }) : (tensor<2048xi32>) -> i32
+    %pos = arith.cmpf ogt, %res, %z2048 : tensor<2048xf32>
+    %posm = arith.andi %pos, %vmask : tensor<2048xi1>
+    %lsel = arith.select %posm, %loffs, %neg1_2048 : tensor<2048xi1>, tensor<2048xi32>
+    %last = "tt.reduce"(%lsel) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %m = arith.maxsi %a, %b : i32
+      tt.reduce.return %m : i32
+    }) : (tensor<2048xi32>) -> i32
+    %rem = arith.subi %c32000, %vbase : i32
+    %vcnt = arith.minsi %rem, %c2048 : i32
+    %in_rng = arith.cmpi slt, %lidx, %vcnt : i32
+    %picked = arith.select %in_rng, %lidx, %last : i32
+    %nonneg = arith.cmpi sge, %picked, %c0 : i32
+    %tok_raw = arith.addi %vbase, %picked : i32
+    %tok = arith.select %nonneg, %tok_raw, %c31999 : i32
+    %tok_clamped = arith.minsi %tok, %c31999 : i32
+    %optr = tt.addptr %predicts, %out_idx : !tt.ptr<i32>, i64
+    tt.store %optr, %tok_clamped : !tt.ptr<i32>
+    tt.return
+  }
+}

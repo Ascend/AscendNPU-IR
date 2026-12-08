@@ -534,6 +534,36 @@ def RemoveAnnotationMark
   }];
   let dependentDialects = ["mlir::annotation::AnnotationDialect"];
 }
+
+def OptimizeSIMTCollectives
+    : Pass<"optimize-simt-collectives", "mlir::ModuleOp"> {
+  let summary =
+      "Optimize closed 1D TTGIR collective slices for single-warp SIMT";
+  let description = [{
+    Operates at the TTGIR layer (honoring `ttg.num-warps`, `ttg.threads-per-warp`,
+    and `ttg.super-block-factor` without overriding user directives). When
+    `ttg.num-warps == 1` (`threadsPerWarp == 32`), strip-mines closed wide 1D
+    `#ttg.blocked` `tt.scan` + scalar `tt.reduce` slices into register-resident
+    `scf.for` tile loops (`T = 256`, 8 elements/lane), sinks single-arm cold
+    fallback reductions into demand-driven `scf.if` branches, fast-skips
+    all-`+0.0f` tiles via an IEEE-754 bit-exact `maxui(bitcast(w)) == 0` guard,
+    and widens accompanying masked sub-warp 1D collective slices (`2 <= P < 32`)
+    to 32 lanes.
+  }];
+  let constructor = "bishengir::triton::createOptimizeSIMTCollectivesPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::math::MathDialect", "mlir::scf::SCFDialect",
+                           "mlir::triton::TritonDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
+  ];
+  let options =
+      [Option<
+           "tileSize", "tile-size", "unsigned", /*default*/ "256",
+           "Target 1D tile extent for single-warp strip-mining (8 elems/lane)">,
+       Option<"minExtent", "min-extent", "unsigned", /*default*/ "1024",
+              "Minimum 1D slice extent eligible for single-warp strip-mining">,
+  ];
+}
 #endif
 
 #endif // BISHENGIR_DIALECT_TRITON_TRANSFORMS_PASSES_TD

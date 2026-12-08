@@ -34,6 +34,7 @@ if(BISHENGIR_ENABLE_TRITON_COMPILE)
     TileDotLoads.cpp
     DotTilingCostModel.cpp
     OptimizeMath.cpp
+    OptimizeSIMTCollectives.cpp
     OptimizeSIMTExpressions.cpp
     HoistAndFuseDotChains.cpp
     GroupDotChainsForOverlap.cpp
