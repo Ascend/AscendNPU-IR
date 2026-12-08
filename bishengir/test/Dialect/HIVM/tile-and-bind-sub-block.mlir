@@ -7094,6 +7094,34 @@ func.func @row_tile_with_dynamic_source_width(%src: memref<24x?xf32>, %dst: memr
 }
 
 // -----
+//
+// The store-only loop has no result through which BubbleUp can normalize it.
+// Each sub-block traverses its 64 rows in eight tiles of eight rows.
+// CHECK-LABEL: func.func @resultless_vector_tile
+// CHECK-DAG: %[[EIGHT:.*]] = arith.constant 8 : index
+// CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : index
+// CHECK: scf.for {{.*}} to %[[EIGHT]] step %[[ONE]]
+// CHECK: tensor.extract_slice {{.*}} [8, 256] [1, 1] : tensor<64x256xf32> to tensor<8x256xf32>
+// CHECK: memref.subview {{.*}} [8, 256] [1, 1] : memref<64x256xf32
+// CHECK: hivm.hir.store ins({{.*}} : tensor<8x256xf32>) outs({{.*}} : memref<8x256xf32
+// CHECK: mapping = [#hivm.sub_block<x>]
+module attributes {hacc.target = #hacc.target<"Ascend910B3">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @resultless_vector_tile(%src: tensor<128x256xf32>, %dst: memref<128x256xf32>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix} {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %c128 = arith.constant 128 : index
+    scf.for %row = %c0 to %c128 step %c16 {
+      %src_tile = tensor.extract_slice %src[%row, 0] [16, 256] [1, 1] : tensor<128x256xf32> to tensor<16x256xf32>
+      %empty = tensor.empty() : tensor<16x256xf32>
+      %loaded = hivm.hir.load ins(%src_tile : tensor<16x256xf32>) outs(%empty : tensor<16x256xf32>) -> tensor<16x256xf32>
+      %dst_tile = memref.subview %dst[%row, 0] [16, 256] [1, 1] : memref<128x256xf32> to memref<16x256xf32, strided<[256, 1], offset: ?>>
+      hivm.hir.store ins(%loaded : tensor<16x256xf32>) outs(%dst_tile : memref<16x256xf32, strided<[256, 1], offset: ?>>)
+    } {hivm.tile_cube_vector_loop, hivm.tiling_dim = 0 : i64}
+    return
+  }
+}
+
+// -----
 // A 32x64 store inside a step-32 row loop is column-split for the two
 // sub-blocks. Bubble-up must slice the tensor source and the memref
 // destination together, so the column-split store keeps matching shapes and

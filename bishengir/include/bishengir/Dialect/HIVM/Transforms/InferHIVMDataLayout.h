@@ -167,6 +167,7 @@ private:
   Operation *rewriteSelectOp(arith::SelectOp op);
   Operation *rewriteAllocOp(memref::AllocOp op);
   Operation *rewriteForOp(scf::ForOp op);
+  void rewriteWhileOp(scf::WhileOp op);
   Operation *rewriteIfOp(scf::IfOp op);
   void rewriteScopeOp(scope::ScopeOp op);
   Operation *rewriteSubViewOp(memref::SubViewOp op);

@@ -18,6 +18,7 @@
 #include "bishengir/Dialect/HFusion/Transforms/Flattener/Flattener.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/TensorView/IR/TensorViewDialect.h"
 
 using namespace mlir;
@@ -85,6 +86,23 @@ Flattener::Flattener(Operation *op,
   bindUsingTensorDim = false;
 }
 
+void Flattener::initializeStructures() {
+  DimensionAnalyzer::initializeStructures();
+  // A scope's result is a new shape source outside its region. Register it
+  // before traversal so indexed users can recover its dynamic dimensions.
+  op_->walk([this](scope::ScopeOp scopeOp) {
+    for (auto [yielded, result] :
+         llvm::zip_equal(scopeOp.getBody()->getTerminator()->getOperands(),
+                         scopeOp.getResults())) {
+      if (!isa<RankedTensorType, MemRefType>(result.getType()))
+        continue;
+      scopeBoundaryValues.append({yielded, result});
+      if (isAllowedType(result.getType()))
+        processArgument(result);
+    }
+  });
+}
+
 LogicalResult Flattener::flatten(bool multiDynamicShape) {
   // Check if tensor::ExpandShapeOp exists in the function
   auto result = initialize();
@@ -125,6 +143,12 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
       }
     }
   });
+  // As with scf.while, preserve ranks at the region boundary so the region
+  // signature stays valid. For scope.scope, this means pinning each
+  // scope.return operand and its corresponding scope result. Independent
+  // operations in the body can still flatten.
+  for (Value value : scopeBoundaryValues)
+    preserveRank(value);
   // TensorView tile axes and broadcast/span load axes retain their logical
   // ranks. Disconnect both load operands before propagating collapse
   // constraints, so producers (including memory_space_cast) cannot collapse

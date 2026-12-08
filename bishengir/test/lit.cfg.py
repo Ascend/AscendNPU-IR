@@ -186,12 +186,12 @@ if config.enable_bindings_python:
     llvm_config.with_environment(
         "PYTHONPATH",
         [
-            os.path.join(config.bishengir_obj_root, "python_packages", "bishengir"),
+            os.path.join(config.bishengir_obj_root, "python_packages", "npuir"),
             os.path.join(
                 config.bishengir_obj_root,
                 "bishengir",
                 "python_packages",
-                "bishengir",
+                "npuir",
             ),
         ],
         append_path=True,

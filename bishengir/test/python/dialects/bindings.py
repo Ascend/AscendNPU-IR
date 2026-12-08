@@ -13,9 +13,9 @@
 
 # RUN: python3 %s
 
-from bishengir import ir
-from bishengir.dialects import annotation, arith, ascend_dpx, func, gpu, hacc, hfusion
-from bishengir.dialects import hivm, hivmave, linalg, math, memref, scope, vector
+from npuir import ir
+from npuir.dialects import annotation, arith, ascend_dpx, func, gpu, hacc, hfusion
+from npuir.dialects import hivm, hivmave, linalg, math, memref, scope, vector
 
 assert not hasattr(hivmave, "AddressSpace")
 assert gpu.MappingId is not hivm.MappingId

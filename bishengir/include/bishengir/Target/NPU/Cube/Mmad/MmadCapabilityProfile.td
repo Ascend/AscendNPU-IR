@@ -19,8 +19,12 @@
 // C220: bishengir/lib/Template/lib/Cube/LocalMmad.cpp
 // C310: bishengir/lib/Template/lib/RegBase/Cube/LocalMmad.cpp
 //       and LocalMmadMx.cpp
-// A miss is Unknown. MmadL0 is not catalogued. Rank and unit flag are not
-// fields. A and B are L1. C is L0C. Bias, when present, is L1.
+// dav-920r1 compiles that same RegBase library, so its lists start as the
+// C310 rows. Append a later 920R1-only row to the matching
+// dav920R1*ExtraCapability list, not to a c310*Rows list.
+// A miss on C220 or C310 is Unsupported. A miss on dav-920r1 is Unknown.
+// MmadL0 is not catalogued. Rank and unit flag are not fields. A and B are
+// L1. C is L0C. Bias, when present, is L1.
 
 #ifndef BISHENGIR_TARGET_NPU_CUBE_MMAD_MMADCAPABILITYPROFILE_TD
 #define BISHENGIR_TARGET_NPU_CUBE_MMAD_MMADCAPABILITYPROFILE_TD
@@ -137,103 +141,85 @@ def C220MmadCoverage
           Mmad,
           !listconcat(
               mmadCommon, [MmadI4_NN, MmadI4_NT, MmadI4HF32_NN, MmadI4HF32_NT]),
-          PartialProfile>;
+          CompleteProfile>;
+
+defvar c310MmadRows = !listconcat(
+    mmadCommon,
+    [MmadF8E4_NN, MmadF8E4_TN, MmadF8E4_NT, MmadF8E4_TT, MmadF8E5_NN, MmadF8E5_TN,
+     MmadF8E5_NT, MmadF8E5_TT, MmadF8E4BiasF32_NN, MmadF8E4BiasF32_TN,
+     MmadF8E4BiasF32_NT, MmadF8E4BiasF32_TT, MmadF8E5BiasF32_NN,
+     MmadF8E5BiasF32_TN, MmadF8E5BiasF32_NT, MmadF8E5BiasF32_TT,
+     MmadF8E4BiasF16_NN, MmadF8E5BiasF16_NN, MmadF8E4BiasF16_TN,
+     MmadF8E5BiasF16_TN, MmadF16BiasF16_TN, MmadBF16BiasF16_TN,
+     MmadF8E4BiasF16_NT, MmadF8E5BiasF16_NT, MmadBF16BiasF16_NT,
+     MmadF32BiasF16_NT, MmadF8E4BiasF16_TT, MmadF8E5BiasF16_TT, MmadF16BiasF16_TT,
+     MmadBF16BiasF16_TT, MmadF32BiasF16_TT]);
+
+defvar c310BatchMmadRows =
+    [BatchF16_NN, BatchF16_TN, BatchF16_NT, BatchF16_TT, BatchBF16_NN,
+     BatchBF16_TN, BatchBF16_NT, BatchBF16_TT, BatchF32_NN, BatchF32_TN,
+     BatchF32_NT, BatchF32_TT, BatchF32HF32_NN, BatchF32HF32_TN,
+     BatchF32HF32_NT, BatchF32HF32_TT];
+
+// Every row requires k_multiple_of_64.
+defvar c310MmadMxRows =
+    [MxE5E5_NN, MxE5E5_TN, MxE5E5_NT, MxE5E5_TT, MxE5E5_BNN, MxE5E5_BTN,
+     MxE5E5_BNT, MxE5E5_BTT, MxE4E4_NN, MxE4E4_TN, MxE4E4_NT, MxE4E4_TT,
+     MxE4E4_BNN, MxE4E4_BTN, MxE4E4_BNT, MxE4E4_BTT, MxE4E5_NN, MxE4E5_TN,
+     MxE4E5_NT, MxE4E5_TT, MxE4E5_BNN, MxE4E5_BTN, MxE4E5_BNT, MxE4E5_BTT,
+     MxE5E4_NN, MxE5E4_TN, MxE5E4_NT, MxE5E4_TT, MxE5E4_BNN, MxE5E4_BTN,
+     MxE5E4_BNT, MxE5E4_BTT, MxFmtE5E5_NN, MxFmtE5E5_TN, MxFmtE5E5_NT,
+     MxFmtE5E5_TT, MxFmtE5E5_BNN, MxFmtE5E5_BTN, MxFmtE5E5_BNT, MxFmtE5E5_BTT,
+     MxFmtE4E4_NN, MxFmtE4E4_TN, MxFmtE4E4_NT, MxFmtE4E4_TT, MxFmtE4E4_BNN,
+     MxFmtE4E4_BTN, MxFmtE4E4_BNT, MxFmtE4E4_BTT, MxFmtE4E5_NN, MxFmtE4E5_TN,
+     MxFmtE4E5_NT, MxFmtE4E5_TT, MxFmtE4E5_BNN, MxFmtE4E5_BTN, MxFmtE4E5_BNT,
+     MxFmtE4E5_BTT, MxFmtE5E4_NN, MxFmtE5E4_TN, MxFmtE5E4_NT, MxFmtE5E4_TT,
+     MxFmtE5E4_BNN, MxFmtE5E4_BTN, MxFmtE5E4_BNT, MxFmtE5E4_BTT, MxFmtF4_NN,
+     MxFmtF4_TN, MxFmtF4_NT, MxFmtF4_TT, MxFmtF4_BNN, MxFmtF4_BTN, MxFmtF4_BNT,
+     MxFmtF4_BTT];
 
 def C310MmadCoverage
-    : ArchitectureCapabilityCoverage<
-          Mmad,
-          !listconcat(
-              mmadCommon,
-              [MmadF8E4_NN, MmadF8E4_TN, MmadF8E4_NT, MmadF8E4_TT, MmadF8E5_NN,
-               MmadF8E5_TN, MmadF8E5_NT, MmadF8E5_TT, MmadF8E4BiasF32_NN,
-               MmadF8E4BiasF32_TN, MmadF8E4BiasF32_NT, MmadF8E4BiasF32_TT,
-               MmadF8E5BiasF32_NN, MmadF8E5BiasF32_TN, MmadF8E5BiasF32_NT,
-               MmadF8E5BiasF32_TT, MmadF8E4BiasF16_NN, MmadF8E5BiasF16_NN,
-               MmadF8E4BiasF16_TN, MmadF8E5BiasF16_TN, MmadF16BiasF16_TN,
-               MmadBF16BiasF16_TN, MmadF8E4BiasF16_NT, MmadF8E5BiasF16_NT,
-               MmadBF16BiasF16_NT, MmadF32BiasF16_NT, MmadF8E4BiasF16_TT,
-               MmadF8E5BiasF16_TT, MmadF16BiasF16_TT, MmadBF16BiasF16_TT,
-               MmadF32BiasF16_TT]),
-          PartialProfile>;
-
+    : ArchitectureCapabilityCoverage<Mmad, c310MmadRows, CompleteProfile>;
 def C310BatchMmadCoverage
-    : ArchitectureCapabilityCoverage<
-          BatchMmad,
-          [BatchF16_NN, BatchF16_TN, BatchF16_NT, BatchF16_TT, BatchBF16_NN,
-           BatchBF16_TN, BatchBF16_NT, BatchBF16_TT, BatchF32_NN, BatchF32_TN,
-           BatchF32_NT, BatchF32_TT, BatchF32HF32_NN, BatchF32HF32_TN,
-           BatchF32HF32_NT, BatchF32HF32_TT],
-          PartialProfile>;
-
-// Every row in C310MmadMxCoverage requires k_multiple_of_64.
+    : ArchitectureCapabilityCoverage<BatchMmad, c310BatchMmadRows,
+                                     CompleteProfile>;
 def C310MmadMxCoverage
-    : ArchitectureCapabilityCoverage<
-          MmadMx,
-          [MxE5E5_NN, MxE5E5_TN, MxE5E5_NT, MxE5E5_TT, MxE5E5_BNN, MxE5E5_BTN,
-           MxE5E5_BNT, MxE5E5_BTT, MxE4E4_NN, MxE4E4_TN, MxE4E4_NT, MxE4E4_TT,
-           MxE4E4_BNN, MxE4E4_BTN, MxE4E4_BNT, MxE4E4_BTT, MxE4E5_NN, MxE4E5_TN,
-           MxE4E5_NT, MxE4E5_TT, MxE4E5_BNN, MxE4E5_BTN, MxE4E5_BNT, MxE4E5_BTT,
-           MxE5E4_NN, MxE5E4_TN, MxE5E4_NT, MxE5E4_TT, MxE5E4_BNN, MxE5E4_BTN,
-           MxE5E4_BNT, MxE5E4_BTT, MxFmtE5E5_NN, MxFmtE5E5_TN, MxFmtE5E5_NT,
-           MxFmtE5E5_TT, MxFmtE5E5_BNN, MxFmtE5E5_BTN, MxFmtE5E5_BNT,
-           MxFmtE5E5_BTT, MxFmtE4E4_NN, MxFmtE4E4_TN, MxFmtE4E4_NT,
-           MxFmtE4E4_TT, MxFmtE4E4_BNN, MxFmtE4E4_BTN, MxFmtE4E4_BNT,
-           MxFmtE4E4_BTT, MxFmtE4E5_NN, MxFmtE4E5_TN, MxFmtE4E5_NT,
-           MxFmtE4E5_TT, MxFmtE4E5_BNN, MxFmtE4E5_BTN, MxFmtE4E5_BNT,
-           MxFmtE4E5_BTT, MxFmtE5E4_NN, MxFmtE5E4_TN, MxFmtE5E4_NT,
-           MxFmtE5E4_TT, MxFmtE5E4_BNN, MxFmtE5E4_BTN, MxFmtE5E4_BNT,
-           MxFmtE5E4_BTT, MxFmtF4_NN, MxFmtF4_TN, MxFmtF4_NT, MxFmtF4_TT,
-           MxFmtF4_BNN, MxFmtF4_BTN, MxFmtF4_BNT, MxFmtF4_BTT],
-          PartialProfile>;
+    : ArchitectureCapabilityCoverage<MmadMx, c310MmadMxRows, CompleteProfile>;
+
+// C220 has no batch or mmadmx library. Empty complete coverages make a
+// well-formed request Unsupported.
+def C220BatchMmadCoverage
+    : ArchitectureCapabilityCoverage<BatchMmad, [], CompleteProfile>;
+def C220MmadMxCoverage
+    : ArchitectureCapabilityCoverage<MmadMx, [], CompleteProfile>;
 
 def Dav_C220MmadProfile
-    : ArchitectureCapabilityProfile<Dav_C220, [C220MmadCoverage]>;
+    : ArchitectureCapabilityProfile<Dav_C220, [C220MmadCoverage,
+                                               C220BatchMmadCoverage,
+                                               C220MmadMxCoverage]>;
 def Dav_C310MmadProfile
     : ArchitectureCapabilityProfile<Dav_C310, [C310MmadCoverage,
                                                C310BatchMmadCoverage,
                                                C310MmadMxCoverage]>;
 
-// dav-920r1 compiles the same RegBase cube library. AnyValue still requires
-// each field to be present, so a missing memory scope stays Unknown.
-def Dav920R1AnyMmad
-    : SupportCase<Mmad, [AnyValue<MmadAType>, AnyValue<MmadASpace>,
-                         AnyValue<MmadBType>, AnyValue<MmadBSpace>,
-                         AnyValue<MmadCType>, AnyValue<MmadCSpace>,
-                         AnyValue<MmadBiasType>, AnyValue<MmadBiasSpace>,
-                         AnyValue<MmadATranspose>, AnyValue<MmadBTranspose>,
-                         AnyValue<MmadEnableHF32>, AnyValue<MmadEnableI4>,
-                         AnyValue<MmadBiasPresent>]>;
-def Dav920R1AnyBatchMmad
-    : SupportCase<BatchMmad, [AnyValue<MmadAType>, AnyValue<MmadASpace>,
-                              AnyValue<MmadBType>, AnyValue<MmadBSpace>,
-                              AnyValue<MmadCType>, AnyValue<MmadCSpace>,
-                              AnyValue<MmadBiasType>, AnyValue<MmadBiasSpace>,
-                              AnyValue<MmadATranspose>,
-                              AnyValue<MmadBTranspose>,
-                              AnyValue<MmadEnableHF32>, AnyValue<MmadEnableI4>,
-                              AnyValue<MmadBiasPresent>]>;
-def Dav920R1AnyMmadMx
-    : SupportCase<
-          MmadMx, [AnyValue<MmadAType>, AnyValue<MmadASpace>,
-                   AnyValue<MmadBType>, AnyValue<MmadBSpace>,
-                   AnyValue<MmadMxScaleAType>, AnyValue<MmadMxScaleASpace>,
-                   AnyValue<MmadMxScaleBType>, AnyValue<MmadMxScaleBSpace>,
-                   AnyValue<MmadCType>, AnyValue<MmadCSpace>,
-                   AnyValue<MmadBiasType>, AnyValue<MmadBiasSpace>,
-                   AnyValue<MmadATranspose>, AnyValue<MmadBTranspose>,
-                   AnyValue<MmadBiasPresent>, AnyValue<MmadMxLhsFormat>,
-                   AnyValue<MmadMxRhsFormat>, AnyValue<MmadMxLhsFormatPresent>,
-                   AnyValue<MmadMxRhsFormatPresent>,
-                   AnyValue<MmadMxKMultipleOf64>]>;
+// Same rows as C310. Append a future SupportCase to the matching empty list.
+defvar dav920R1MMadExtraCapability = []<SupportCase>;
+defvar dav920R1MmadRows =
+    !listconcat(c310MmadRows, dav920R1MMadExtraCapability);
+defvar dav920R1BatchMMadExtraCapability = []<SupportCase>;
+defvar dav920R1BatchMmadRows =
+    !listconcat(c310BatchMmadRows, dav920R1BatchMMadExtraCapability);
+defvar dav920R1MMadMxExtraCapability = []<SupportCase>;
+defvar dav920R1MmadMxRows =
+    !listconcat(c310MmadMxRows, dav920R1MMadMxExtraCapability);
 
 def Dav920R1MmadCoverage
-    : ArchitectureCapabilityCoverage<Mmad, [Dav920R1AnyMmad], PartialProfile>;
+    : ArchitectureCapabilityCoverage<Mmad, dav920R1MmadRows, PartialProfile>;
 def Dav920R1BatchMmadCoverage
-    : ArchitectureCapabilityCoverage<BatchMmad, [Dav920R1AnyBatchMmad],
+    : ArchitectureCapabilityCoverage<BatchMmad, dav920R1BatchMmadRows,
                                      PartialProfile>;
 def Dav920R1MmadMxCoverage
-    : ArchitectureCapabilityCoverage<MmadMx, [Dav920R1AnyMmadMx],
-                                     PartialProfile>;
+    : ArchitectureCapabilityCoverage<MmadMx, dav920R1MmadMxRows, PartialProfile>;
 def Dav_920R1MmadProfile
     : ArchitectureCapabilityProfile<Dav_920R1, [Dav920R1MmadCoverage,
                                                 Dav920R1BatchMmadCoverage,

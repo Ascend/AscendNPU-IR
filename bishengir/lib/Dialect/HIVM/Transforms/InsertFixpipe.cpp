@@ -501,6 +501,60 @@ static bool isInsertingFixpipeToL1(Value src) {
   });
 }
 
+// A carried value may be updated in L0C or forwarded unchanged by an if.
+static bool isL0CLoopYield(Value value, Value carried) {
+  if (value == carried)
+    return true;
+  auto result = dyn_cast<OpResult>(value);
+  if (!result)
+    return false;
+  if (auto ifOp = dyn_cast<scf::IfOp>(result.getOwner())) {
+    unsigned index = result.getResultNumber();
+    return isL0CLoopYield(ifOp.thenYield().getOperand(index), carried) &&
+           isL0CLoopYield(ifOp.elseYield().getOperand(index), carried);
+  }
+  return isResultInL0C(result);
+}
+
+// Match a loop init whose corresponding backedge supplies an L0C value.
+static bool shouldKeepLoopInitInL0C(OpOperand &use) {
+  auto loop = dyn_cast<LoopLikeOpInterface>(use.getOwner());
+  auto init = dyn_cast<OpResult>(use.get());
+  if (!loop || !init || !isResultInL0C(init))
+    return false;
+
+  if (auto forOp = dyn_cast<scf::ForOp>(use.getOwner())) {
+    BlockArgument carried = loop.getTiedLoopRegionIterArg(&use);
+    if (!carried)
+      return false;
+    unsigned index = carried.getArgNumber() - forOp.getNumInductionVars();
+    Value backedge = loop.getYieldedValues()[index];
+    return backedge != carried && isL0CLoopYield(backedge, carried);
+  }
+
+  auto whileOp = dyn_cast<scf::WhileOp>(use.getOwner());
+  if (!whileOp)
+    return false;
+
+  // Map through scf.condition because it can reorder the carried values.
+  unsigned index = use.getOperandNumber();
+  Value beforeArg = whileOp.getBeforeArguments()[index];
+  Value carried;
+  for (auto [argIndex, arg] :
+       llvm::enumerate(whileOp.getConditionOp().getArgs())) {
+    if (arg != beforeArg)
+      continue;
+    if (carried)
+      return false;
+    carried = whileOp.getAfterArguments()[argIndex];
+  }
+  if (!carried)
+    return false;
+
+  Value backedge = whileOp.getYieldOp().getOperand(index);
+  return backedge != carried && isL0CLoopYield(backedge, carried);
+}
+
 /// Return true when \p v is consumed only as the C init of a single local
 /// matmul. If \p v also feeds that matmul's A/B inputs, fixpipe is still
 /// required to move the L0C result to L1 for the input operand.
@@ -547,6 +601,8 @@ static FixpipeOp insertFixpipe(PatternRewriter &rewriter, Operation *point,
         // handle normalized_in_l0c and remain_in_l0c, including nested
         // scf.for yields whose enclosing loop (or the mmad itself) keeps
         // the value in L0C.
+        if (shouldKeepLoopInitInL0C(use))
+          return false;
         if (isRemainInL0c(use) && shouldKeepYieldInL0C(use))
           return false;
         return true;
@@ -705,6 +761,9 @@ static bool allUsersReachFixpipe(Value value) {
   return llvm::all_of(uses, [](OpOperand *use) {
     if (auto fixpipeOp = dyn_cast<hivm::FixpipeOp>(use->getOwner());
         fixpipeOp && fixpipeOp.getSrc() == use->get())
+      return true;
+    // A loop init kept in L0C does not need a fixpipe at the producer.
+    if (shouldKeepLoopInitInL0C(*use))
       return true;
     if (auto extractSlice = dyn_cast<tensor::ExtractSliceOp>(use->getOwner()))
       return allUsersReachFixpipe(extractSlice.getResult());

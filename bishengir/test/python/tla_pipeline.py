@@ -13,11 +13,11 @@
 
 # RUN: python3 %s
 
-from bishengir import ir
-from bishengir.dialects import func
-from bishengir.passes import PassManager, builtin, hacc, hfusion, hivm, hivmave
-from bishengir.passmanager import PassManager as MlirPassManager
-from bishengir.pipelines import tla
+from npuir import ir
+from npuir.dialects import func
+from npuir.passes import PassManager, builtin, hacc, hfusion, hivm, hivmave
+from npuir.passmanager import PassManager as MlirPassManager
+from npuir.pipelines import tla
 
 opts = {"enable_tla_mode": True, "plan_memory_strategy": "largest-first"}
 assert hivm.mark_tightly_coupled_buffer() == "hivm-mark-tightly-coupled-buffer"

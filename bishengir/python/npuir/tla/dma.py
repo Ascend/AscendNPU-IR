@@ -122,12 +122,6 @@ class CopyL12BTParams:
 @dataclass(frozen=True)
 class CopyL1ToL0Params:
     is_transpose: bool = False
-    k_part_idx: int | None = None
-    k_part: int | None = None
-    k_part_ceil: int | None = None
-    k_part_loop: int | None = None
-    k_part_actual: int | None = None
-    m: int | None = None
 
 
 @dataclass(frozen=True)
@@ -272,24 +266,38 @@ def copy_l1_to_bt(src, dst, params=None):
 def copy_l1_to_l0(src, dst, params=None):
     _route(src, dst, ("l1", "l0a"), ("l1", "l0b"))
     config = _params(params, CopyL1ToL0Params)
-    parts = []
-    for name in (
-        "k_part_idx",
-        "k_part",
-        "k_part_ceil",
-        "k_part_loop",
-        "k_part_actual",
-        "m",
-    ):
-        value = getattr(config, name)
-        if value is None:
-            raise ValueError(f"CopyL1ToL0Params requires native backend field {name}")
-        parts.append(_integer(value, name))
+    if src.dtype != dst.dtype or src.dtype not in ("f16", "bf16", "f32"):
+        raise TypeError("copy_l1_to_l0 requires matching float16/bfloat16/float32")
+    c0 = 256 // src.dtype.primitive_bitwidth
+    for value in (src, dst):
+        type_ = _memref(value)
+        if not type_.has_static_shape or type_.rank not in (2, 4):
+            raise ValueError("copy_l1_to_l0 requires static rank 2 or 4")
+        if any(dim <= 0 for dim in type_.shape):
+            raise ValueError("copy_l1_to_l0 requires positive dimensions")
+        if type_.rank == 4 and tuple(type_.shape[-2:]) != (16, c0):
+            raise ValueError(
+                "copy_l1_to_l0 physical views require (16, C0) inner dimensions"
+            )
+    shape = dst.shape
+    if len(shape) == 4:
+        mn, k = shape[1] * shape[2], shape[0] * shape[3]
+    else:
+        mn, k = shape if dst.space == "l0a" else shape[::-1]
+    if k % 16 or mn % 16:
+        raise ValueError("copy_l1_to_l0 K and M/N must be multiples of 16")
+    _integer(k, "K")
+    _integer(mn, "M/N")
     hivm.L12L0Op(
         None,
         _handle(src),
         _handle(dst),
-        *parts,
+        0,
+        k,
+        k,
+        1,
+        k,
+        mn,
         is_transposed=_bool(config.is_transpose, "is_transpose"),
     )
 
@@ -347,7 +355,21 @@ def store_l0c_to_gm(src, dst, params=None):
 
 def copy_l0c_to_ub(src, dst, params=None):
     _route(src, dst, ("l0c", "ub"))
-    _fixpipe(src, dst, _params(params, FixpipeL0C2UBParams))
+    config = _params(params, FixpipeL0C2UBParams)
+    if not isinstance(config.dma_mode, FixpipeDMAMode):
+        raise TypeError("copy_l0c_to_ub requires dma_mode to be a FixpipeDMAMode")
+    if config.dma_mode is FixpipeDMAMode.NZ2NZ:
+        if len(dst.shape) != 4:
+            raise ValueError(
+                "NZ2NZ requires a 4D blocked destination; select NZ2ND for 2D"
+            )
+        _, m1, m0, _ = dst.shape
+        if len(src.shape) == 4 and m1 is not None and m0 is not None:
+            if m1 * m0 * 16 > 65535:
+                raise ValueError(
+                    "NZ2NZ destination block stride exceeds 65535 elements"
+                )
+    _fixpipe(src, dst, config)
 
 
 def copy_l0c_to_l1(src, dst, params=None):

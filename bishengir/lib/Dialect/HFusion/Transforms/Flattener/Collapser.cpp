@@ -22,7 +22,9 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Utils/ReshapeOpsUtils.h"
 #include "llvm/Support/LogicalResult.h"
 
 using namespace mlir;
@@ -744,6 +746,79 @@ void Flattener::adjustResultType(DestinationStyleOpInterface dpsLikeOp) {
   }
 }
 
+void Flattener::adjustSelectOp(Operation *op, OpBuilder &builder) {
+  Value result = op->getResult(0);
+  if (!hasCollapseGroup(result) || !previousType_.contains(result))
+    return;
+  auto origType = dyn_cast<RankedTensorType>(previousType_.at(result));
+  if (!origType)
+    return;
+
+  RankedTensorType newResultType = origType;
+  CollapseGroup group = getCollapseGroup(result);
+  if (static_cast<int64_t>(group.size()) < origType.getRank()) {
+    SmallVector<int64_t> newShape;
+    for (const ReassociationIndices &indices : group) {
+      int64_t product = 1;
+      bool isDynamic = false;
+      for (int64_t idx : indices) {
+        int64_t dim = origType.getDimSize(idx);
+        if (ShapedType::isDynamic(dim)) {
+          isDynamic = true;
+          break;
+        }
+        product *= dim;
+      }
+      newShape.push_back(isDynamic ? ShapedType::kDynamic : product);
+    }
+    newResultType = RankedTensorType::get(newShape, origType.getElementType(),
+                                          origType.getEncoding());
+  }
+
+  builder.setInsertionPoint(op);
+  SmallVector<Value> newOperands;
+  bool changed = newResultType != result.getType();
+  auto selectOp = cast<arith::SelectOp>(op);
+  for (unsigned i = 0; i < op->getNumOperands(); ++i) {
+    Value operand = op->getOperand(i);
+    auto operandType = dyn_cast<RankedTensorType>(operand.getType());
+    if (!operandType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+
+    RankedTensorType targetType = newResultType;
+    if (operand == selectOp.getCondition())
+      targetType = RankedTensorType::get(newResultType.getShape(),
+                                         operandType.getElementType(),
+                                         operandType.getEncoding());
+    if (operandType == targetType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    auto reassoc = getReassociationIndicesForReshape(operandType, targetType);
+    if (!reassoc) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    changed = true;
+    if (targetType.getRank() > operandType.getRank()) {
+      auto expandOp = builder.create<tensor::ExpandShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(expandOp.getResult());
+    } else {
+      auto collapseOp = builder.create<tensor::CollapseShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(collapseOp.getResult());
+    }
+  }
+  if (!changed)
+    return;
+  updatePreviousType(result);
+  result.setType(newResultType);
+  op->setOperands(newOperands);
+}
+
 void Flattener::adjustBroadcastOp(linalg::BroadcastOp broadcastOp,
                                   OpBuilder &builder) {
   auto newDimensions = adjustCollapseDimensions(
@@ -1252,8 +1327,12 @@ void Flattener::adjustExtractSliceOp(tensor::ExtractSliceOp extractSliceOp,
   auto collapseGroups = getCollapseGroup(extractSliceOp.getResult());
   auto oldResultType =
       llvm::cast<RankedTensorType>(extractSliceOp.getResult().getType());
+  // A rank-reducing slice can keep its result rank when its source flattens.
+  // Reuse its declared type in that case to preserve the tensor encoding
+  // that inferCollapsedType would drop.
   RankedTensorType resultType = oldResultType;
-  if (!collapseGroups.empty()) {
+  if (!collapseGroups.empty() &&
+      collapseGroups.size() != oldResultType.getShape().size()) {
     resultType = tensor::CollapseShapeOp::inferCollapsedType(oldResultType,
                                                              collapseGroups);
   }
@@ -1324,6 +1403,11 @@ MemRefType Flattener::inferResultMemRefType(memref::SubViewOp subviewOp) {
   auto res = subviewOp.getResult();
   auto resMemRefType = dyn_cast<MemRefType>(res.getType());
   auto collapseGroups = getCollapseGroup(res);
+  // With one group per result dimension, recomputing the subview type can
+  // turn an affine layout into an equivalent strided layout. Keep the
+  // original attribute so scope.return still matches the scope result type.
+  if (collapseGroups.size() == resMemRefType.getShape().size())
+    return resMemRefType;
   auto collapsedType = memref::CollapseShapeOp::computeCollapsedType(
       resMemRefType, collapseGroups);
   return collapsedType;
@@ -1569,6 +1653,27 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
     return success();
   }
 
+  // If no operand or result collapses, rebuilding a producer can change the
+  // type seen by scope.return. For example, inferring tensor.pad from dynamic
+  // padding can lose a declared static extent. Region branches handle their
+  // yield and result types together in their own rewrites.
+  if (!scopeBoundaryValues.empty() && op->getNumResults() != 0 &&
+      !isa<RegionBranchOpInterface>(op)) {
+    auto collapses = [&](Value value) {
+      auto it = valueToDimIndicesIndex_.find(value);
+      if (it == valueToDimIndicesIndex_.end())
+        return false;
+      ArrayRef<int64_t> dims = dimIndices_[it->second];
+      for (size_t i = 1; i < dims.size(); ++i)
+        if (isConnected(dims[i - 1], dims[i]))
+          return true;
+      return false;
+    };
+    if (llvm::none_of(llvm::concat<Value>(op->getOperands(), op->getResults()),
+                      collapses))
+      return success();
+  }
+
   if (auto gatherLoadOp = dyn_cast<hfusion::GatherLoadOp>(op)) {
     adjustGatherLoadOp(gatherLoadOp, builder);
     return success();
@@ -1754,6 +1859,11 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
       updatedDst.setType(dstNewType);
     }
     LDBG("After  adjustResultTypeFromOperand: castOp = " << *castOp);
+    return success();
+  }
+
+  if (isa<arith::SelectOp>(op)) {
+    adjustSelectOp(op, builder);
     return success();
   }
 

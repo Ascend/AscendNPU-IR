@@ -143,9 +143,60 @@ __all__ += [
 
 
 # Scalar, synchronization and debugging.
+from . import scalar, sync, debug
+from .sync import sub_block_id
+from .scalar import (
+    PropagateNan,
+    abs,
+    cast,
+    cdiv,
+    clamp,
+    fill,
+    infinity,
+    load,
+    load_scalar,
+    maximum,
+    max_value,
+    minimum,
+    select,
+    store_scalar,
+)
+from .debug import annotate_multi_buffer, assume, device_assert, device_print
+
+where = select
+
+__all__ += [
+    "scalar",
+    "sync",
+    "debug",
+    "sub_block_id",
+    "PropagateNan",
+    "abs",
+    "cast",
+    "cdiv",
+    "clamp",
+    "fill",
+    "infinity",
+    "load",
+    "load_scalar",
+    "maximum",
+    "max_value",
+    "minimum",
+    "select",
+    "where",
+    "store_scalar",
+    "annotate_multi_buffer",
+    "assume",
+    "device_assert",
+    "device_print",
+]
 
 
 # SIMD and math.
+from . import simd, math
+from .math import compensated_rstd, sqrt, truncmod
+
+__all__ += ["simd", "math", "compensated_rstd", "sqrt", "truncmod"]
 
 
 # Independent kernel frontend.
@@ -153,3 +204,21 @@ __all__ += [
 
 def __dir__():
     return sorted(set(globals()) | set(__all__))
+
+from ._fragment import FragmentResult, IRFragment, build_fragment
+__all__ += ["FragmentResult", "IRFragment", "build_fragment"]
+
+from ._language import constexpr, range, static_range, static_assert, program_id, num_programs
+__all__ += ["constexpr", "range", "static_range", "static_assert", "program_id", "num_programs", "kernel", "jit", "lower"]
+
+
+def __getattr__(name):
+    if name in ("kernel", "jit"):
+        from ._kernel import kernel
+        globals().update(kernel=kernel, jit=kernel)
+        return kernel
+    if name == "lower":
+        from ._frontend import lower
+        globals()[name] = lower
+        return lower
+    raise AttributeError(name)

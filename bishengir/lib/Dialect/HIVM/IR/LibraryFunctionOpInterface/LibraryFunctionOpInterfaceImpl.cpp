@@ -1370,21 +1370,18 @@ std::string NoMaxRankExternalModel<MmadMxL1Op>::getOpLibraryCallName(
 
   auto lhsFmt = concreteOp.getLhsFormat();
   auto rhsFmt = concreteOp.getRhsFormat();
-  bool legacyInt8Format = elemAType == i8Type && elemBType == i8Type;
-  // Both symbol tokens come from the format attributes.  For a native A the
-  // lhsFormat carries the matching native enumerator (FP8E4M3_T/FP16_T/
-  // BF16_T), so the token equals the A element type's template token.
   std::optional<std::string> lhsFmtStr = getMxFormatToken(lhsFmt);
   std::optional<std::string> rhsFmtStr = getMxFormatToken(rhsFmt);
 
   if (!lhsFmtStr || !rhsFmtStr)
     return finalName;
-  if (!legacyInt8Format) {
-    auto moduleOp = op->getParentOfType<ModuleOp>();
-    if (!moduleOp || !hacc::utils::isAscend960(moduleOp))
-      return finalName;
-  }
-
+  auto moduleOp = op->getParentOfType<ModuleOp>();
+  bool isAscend960 = moduleOp && hacc::utils::isAscend960(moduleOp);
+  bool isLegacyPackedFormat = elemAType == i8Type && elemBType == i8Type;
+  bool isHeterogeneousFormat =
+      isAscend960 && ((elemAType == i8Type) != (elemBType == i8Type));
+  if (!isLegacyPackedFormat && !isHeterogeneousFormat)
+    return finalName;
   return finalName + "_lhs_format_" + *lhsFmtStr + "_rhs_format_" + *rhsFmtStr;
 }
 

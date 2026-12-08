@@ -16,6 +16,25 @@ func.func @bubble_up_hivm_unary_1d_static(%arg0: tensor<4xf32>) -> tensor<2xf32>
 }
 
 // -----
+
+// CHECK-LABEL: func.func @marked_loop_unsliced_result
+// CHECK-DAG: %[[EIGHT:.*]] = arith.constant 8 : index
+// CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : index
+// CHECK: scf.for %[[IV:[^ ]+]] = {{.*}} to %[[EIGHT]] step %[[ONE]] iter_args
+// CHECK: %[[ROW:[^ ]+]] = affine.apply {{.*}}%[[IV]]
+// CHECK: tensor.insert %[[ROW]] into {{.*}}[%[[ROW]]]
+func.func @marked_loop_unsliced_result(%init: tensor<128xindex>) -> tensor<128xindex> {
+  %c0 = arith.constant 0 : index
+  %c16 = arith.constant 16 : index
+  %c128 = arith.constant 128 : index
+  %result = scf.for %row = %c0 to %c128 step %c16 iter_args(%acc = %init) -> tensor<128xindex> {
+    %updated = tensor.insert %row into %acc[%row] : tensor<128xindex>
+    scf.yield %updated : tensor<128xindex>
+  } {hivm.tile_cube_vector_loop, hivm.tiling_dim = 0 : i64}
+  return %result : tensor<128xindex>
+}
+
+// -----
 // CHECK-LABEL:   func.func @bubble_up_hivm_unary_1d_dyn(
 // CHECK-SAME:                                  %[[VAL_0:.*]]: tensor<5xf32>, %[[OFFSET:.*]]: index, %[[SIZE:.*]]: index)
 // CHECK:           %[[VAL_1:.*]] = tensor.extract_slice

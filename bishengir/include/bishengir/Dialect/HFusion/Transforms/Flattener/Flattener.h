@@ -41,6 +41,9 @@ private:
   DenseMap<Value, Value> valueReplacement;
   DenseMap<Operation *, llvm::SmallBitVector> sliceDroppedDims_;
   DenseSet<Operation *> markToDelete;
+  SmallVector<Value> scopeBoundaryValues;
+
+  void initializeStructures() override;
 
   /// Return whether the current value is flattened by the collapse group
   /// information. This function can be used to skip return operands to add the
@@ -143,6 +146,8 @@ private:
 
   void adjustResultType(DestinationStyleOpInterface dpsLikeOp);
   void adjustResultTypeFromOperand(Operation *op);
+
+  void adjustSelectOp(Operation *op, OpBuilder &builder);
 
   void adjustBroadcastOp(linalg::BroadcastOp broadcastOp, OpBuilder &builder);
 

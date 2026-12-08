@@ -118,7 +118,8 @@ class buffer_type:
     def __post_init__(self):
         object.__setattr__(self, "shape", tuple(self.shape))
         object.__setattr__(self, "dtype", dtype(self.dtype))
-        object.__setattr__(self, "space", AddressSpace(self.space).value)
+        space = AddressSpace(self.space)
+        object.__setattr__(self, "space", space.value)
         if any(
             dim is not None and (type(dim) is not int or dim <= 0) for dim in self.shape
         ):
