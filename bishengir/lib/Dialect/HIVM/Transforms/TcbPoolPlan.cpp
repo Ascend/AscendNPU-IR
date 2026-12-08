@@ -17,7 +17,7 @@
 
 #include "bishengir/Dialect/HIVM/Transforms/TcbPoolPlan.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
-#include "bishengir/Dialect/HIVM/Transforms/PlanMemory.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"

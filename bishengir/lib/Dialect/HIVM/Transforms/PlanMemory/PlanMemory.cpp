@@ -15,11 +15,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/HIVM/Transforms/PlanMemory.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
-#include "bishengir/Dialect/HIVM/Transforms/AllocToPointerCast.h"
-#include "bishengir/Dialect/HIVM/Transforms/MemoryDisplay.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/AllocToPointerCast.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/MemoryDisplay.h"
 #include "bishengir/Dialect/HIVM/Transforms/TcbPoolPlan.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -29,12 +29,10 @@
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"

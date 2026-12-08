@@ -45,7 +45,7 @@ In addition to on-chip memory, PlanMemory also allocates a small amount of Works
 
 ### Core Process Overview
 
-Source file path: `bishengir/lib/Dialect/HIVM/Transforms/PlanMemory.cpp`
+Source file path: `bishengir/lib/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.cpp`
 
 The main process includes:
 
@@ -217,7 +217,7 @@ After the address calculation for all Buffers is completed, replace `memref_ext.
 
 ### Test Cases
 
-File: `bishengir/test/Dialect/HIVM/plan-memory.mlir`
+File: `bishengir/test/Dialect/HIVM/PlanMemory/plan-memory.mlir`
 
 Typical CHECK:
 

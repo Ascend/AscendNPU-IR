@@ -20,16 +20,16 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
-#include "bishengir/Dialect/HIVM/Analysis/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 namespace mlir {
@@ -241,8 +241,8 @@ struct VFOperandSubstitutionPass
         erasedIdx.clear(); // Index map is reset at each VF call.
       }
       // An alloc or an index may be contained more than once.
-      if (!c.dstAlloc || erasedAllocs.contains(c.dstAlloc)
-        || erasedIdx.contains(c.srcIdx) || erasedIdx.contains(c.dstIdx)) {
+      if (!c.dstAlloc || erasedAllocs.contains(c.dstAlloc) ||
+          erasedIdx.contains(c.srcIdx) || erasedIdx.contains(c.dstIdx)) {
         continue;
       }
 
