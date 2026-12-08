@@ -191,6 +191,7 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   pm.addPass(createInferHIVMMemScopePass());
   addFuncPass(pm, createHIVMDecomposeOpPass());
 
+  // Plain stores with an unaligned UB source are decomposed in this phase.
   HIVMAggregatedDecomposeOpOptions decomposeOptions;
   decomposeOptions.decomposePhase =
       bishengir::DecomposePhase::BEFORE_HIVM_STRIDE_ALIGNMENT;
