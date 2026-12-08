@@ -152,6 +152,12 @@ struct HIVMAVEPipelineOptions
       llvm::cl::desc("Enable AVE small-width loop optimization"),
       llvm::cl::init(true)};
 
+  PassOptions::Option<bool> foldScalarSub{
+      *this, "fold-scalar-sub",
+      llvm::cl::desc("Fold a vector-vector subtract of a broadcast scalar "
+                     "into a vector-scalar add of the negated scalar"),
+      llvm::cl::init(true)};
+
   PassOptions::Option<bool> enableND2NZOnVector{
       *this, "enable-hivm-nd2nz-on-vector",
       llvm::cl::desc("Enable hivm nd2nz on vector"), llvm::cl::init(false)};

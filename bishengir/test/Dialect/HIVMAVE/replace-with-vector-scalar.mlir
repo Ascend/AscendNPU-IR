@@ -1,5 +1,6 @@
 // RUN: bishengir-opt -ave-replace-with-vector-scalar %s -split-input-file | FileCheck %s
 // RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9579 -ave-replace-with-vector-scalar -convert-hivmave-to-ave-intrin %s -split-input-file | FileCheck %s --check-prefix=INTR
+// RUN: bishengir-opt -ave-replace-with-vector-scalar=fold-scalar-sub=false %s -split-input-file | FileCheck %s --check-prefix=OFF
 
 // Test that a vector-vector op with a broadcast scalar operand is folded into
 // its vector-scalar variant for the supported element types.
@@ -215,6 +216,10 @@ func.func @fold_vsub_i32_const(%vec : vector<64xi32>, %mask : vector<64xi1>) -> 
   // CHECK-NOT: ave.hir.scalar_broadcast
   // CHECK-NOT: ave.hir.vsub
   // CHECK: return %[[RESULT]] : vector<64xi32>
+  // OFF: %[[BCAST:.*]] = ave.hir.scalar_broadcast %c3_i32 : i32 -> vector<64xi32>
+  // OFF: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg1 : vector<64xi32>, vector<64xi1>
+  // OFF-NOT: ave.hir.vadds
+  // OFF: return %[[RESULT]] : vector<64xi32>
   return %res : vector<64xi32>
 }
 
@@ -278,6 +283,11 @@ func.func @fold_vsub_i32_same_mask(%vec : vector<64xi32>, %scalar : i32, %mask :
   // CHECK-NOT: ave.hir.broadcast
   // CHECK-NOT: ave.hir.vsub
   // CHECK: return %[[RESULT]] : vector<64xi32>
+  // OFF-NOT: arith.subi
+  // OFF: %[[BCAST:.*]] = ave.hir.broadcast %arg1, %arg2 : i32, vector<64xi1> -> vector<64xi32>
+  // OFF: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg2 : vector<64xi32>, vector<64xi1>
+  // OFF-NOT: ave.hir.vadds
+  // OFF: return %[[RESULT]] : vector<64xi32>
   return %res : vector<64xi32>
 }
 
@@ -417,6 +427,57 @@ func.func @no_fold_vsub_i32_partial_vl_broadcast_other_mask(%vec : vector<64xi32
 
 // -----
 
+// A VL pattern counts elements of the mask vector. On 128 lanes VL128 is
+// all-true, so an i16 broadcast under it folds as under ALL.
+// CHECK-LABEL: @fold_vsub_i16_full_vl_broadcast_other_mask
+func.func @fold_vsub_i16_full_vl_broadcast_other_mask(%vec : vector<128xi16>, %cm : vector<128xi1>) -> vector<128xi16> {
+  %cst = arith.constant 3 : i16
+  %full = ave.hir.pge <VL128> : vector<128xi1>
+  %bcast = ave.hir.broadcast %cst, %full : i16, vector<128xi1> -> vector<128xi16>
+  %res = ave.hir.vsub %vec, %bcast, %cm : vector<128xi16>, vector<128xi1>
+  // CHECK: %[[NEG:.*]] = arith.constant -3 : i16
+  // CHECK: %[[RESULT:.*]] = ave.hir.vadds %arg0, %[[NEG]], %arg1 : vector<128xi16>, i16, vector<128xi1>
+  // CHECK-NOT: ave.hir.broadcast
+  // CHECK-NOT: ave.hir.vsub
+  // CHECK: return %[[RESULT]] : vector<128xi16>
+  // OFF: %[[BCAST:.*]] = ave.hir.broadcast %c3_i16, %{{.*}} : i16, vector<128xi1> -> vector<128xi16>
+  // OFF: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg1 : vector<128xi16>, vector<128xi1>
+  // OFF-NOT: ave.hir.vadds
+  func.return %res : vector<128xi16>
+}
+
+// -----
+
+// VL64 on 128 lanes is the lower half, not all-true: the subtract stays.
+// CHECK-LABEL: @no_fold_vsub_i16_half_vl_broadcast_other_mask
+func.func @no_fold_vsub_i16_half_vl_broadcast_other_mask(%vec : vector<128xi16>, %scalar : i16, %cm : vector<128xi1>) -> vector<128xi16> {
+  %half = ave.hir.pge <VL64> : vector<128xi1>
+  %bcast = ave.hir.broadcast %scalar, %half : i16, vector<128xi1> -> vector<128xi16>
+  %res = ave.hir.vsub %vec, %bcast, %cm : vector<128xi16>, vector<128xi1>
+  // CHECK: %[[BCAST:.*]] = ave.hir.broadcast %arg1, %{{.*}} : i16, vector<128xi1> -> vector<128xi16>
+  // CHECK: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg2 : vector<128xi16>, vector<128xi1>
+  // CHECK-NOT: ave.hir.vadds
+  // CHECK: return %[[RESULT]] : vector<128xi16>
+  func.return %res : vector<128xi16>
+}
+
+// -----
+
+// The largest VL pattern, VL128, is the lower half of a 256-lane i8 mask.
+// CHECK-LABEL: @no_fold_vsub_i8_half_vl_broadcast_other_mask
+func.func @no_fold_vsub_i8_half_vl_broadcast_other_mask(%vec : vector<256xi8>, %scalar : i8, %cm : vector<256xi1>) -> vector<256xi8> {
+  %half = ave.hir.pge <VL128> : vector<256xi1>
+  %bcast = ave.hir.broadcast %scalar, %half : i8, vector<256xi1> -> vector<256xi8>
+  %res = ave.hir.vsub %vec, %bcast, %cm : vector<256xi8>, vector<256xi1>
+  // CHECK: %[[BCAST:.*]] = ave.hir.broadcast %arg1, %{{.*}} : i8, vector<256xi1> -> vector<256xi8>
+  // CHECK: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg2 : vector<256xi8>, vector<256xi1>
+  // CHECK-NOT: ave.hir.vadds
+  // CHECK: return %[[RESULT]] : vector<256xi8>
+  func.return %res : vector<256xi8>
+}
+
+// -----
+
 // The scalar must have the vector's element type; the rewrite does not
 // convert a broadcast of another type.
 // CHECK-LABEL: @no_fold_vsub_i16_wider_scalar
@@ -469,4 +530,87 @@ func.func @fold_vsub_i32_all_true_broadcast_other_mask(%vec : vector<64xi32>, %s
   // CHECK-NOT: ave.hir.vsub
   // CHECK: return %[[RESULT]] : vector<64xi32>
   return %res : vector<64xi32>
+}
+
+// -----
+
+// One broadcast feeds a subtract and an add: the subtract takes the negated
+// scalar, the add the scalar, and the broadcast goes.
+// CHECK-LABEL: @fold_vsub_i32_shared_broadcast
+func.func @fold_vsub_i32_shared_broadcast(%vec : vector<64xi32>, %scalar : i32, %mask : vector<64xi1>) -> (vector<64xi32>, vector<64xi32>) {
+  %bcast = ave.hir.scalar_broadcast %scalar : i32 -> vector<64xi32>
+  %diff = ave.hir.vsub %vec, %bcast, %mask : vector<64xi32>, vector<64xi1>
+  %sum = ave.hir.vadd %vec, %bcast, %mask : vector<64xi32>, vector<64xi1>
+  // CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i32
+  // CHECK-DAG: %[[NEG:.*]] = arith.subi %[[ZERO]], %arg1 : i32
+  // CHECK-DAG: %[[DIFF:.*]] = ave.hir.vadds %arg0, %[[NEG]], %arg2 : vector<64xi32>, i32, vector<64xi1>
+  // CHECK-DAG: %[[SUM:.*]] = ave.hir.vadds %arg0, %arg1, %arg2 : vector<64xi32>, i32, vector<64xi1>
+  // CHECK-NOT: ave.hir.scalar_broadcast
+  // CHECK: return %[[DIFF]], %[[SUM]] : vector<64xi32>, vector<64xi32>
+  // OFF: %[[BCAST:.*]] = ave.hir.scalar_broadcast %arg1 : i32 -> vector<64xi32>
+  // OFF: %[[DIFF:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %arg2 : vector<64xi32>, vector<64xi1>
+  // OFF: %[[SUM:.*]] = ave.hir.vadds %arg0, %arg1, %arg2 : vector<64xi32>, i32, vector<64xi1>
+  // OFF-NOT: arith.subi
+  // OFF: return %[[DIFF]], %[[SUM]] : vector<64xi32>, vector<64xi32>
+  func.return %diff, %sum : vector<64xi32>, vector<64xi32>
+}
+
+// -----
+
+// A broadcast that is loop-invariant sits before its loop by the time this
+// pass runs. The negation is built where the broadcast is, so it runs once
+// and not on every iteration.
+// CHECK-LABEL: @fold_vsub_i32_broadcast_before_loop
+func.func @fold_vsub_i32_broadcast_before_loop(%vec : vector<64xi32>, %scalar : i32, %mask : vector<64xi1>) -> vector<64xi32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %bcast = ave.hir.scalar_broadcast %scalar : i32 -> vector<64xi32>
+  %res = scf.for %i = %c0 to %c2 step %c1 iter_args(%acc = %vec) -> vector<64xi32> {
+    %diff = ave.hir.vsub %acc, %bcast, %mask : vector<64xi32>, vector<64xi1>
+    scf.yield %diff : vector<64xi32>
+  }
+  // CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i32
+  // CHECK-DAG: %[[NEG:.*]] = arith.subi %[[ZERO]], %arg1 : i32
+  // CHECK: scf.for
+  // CHECK-NOT: arith.subi
+  // CHECK: %[[DIFF:.*]] = ave.hir.vadds %{{.*}}, %[[NEG]], %arg2 : vector<64xi32>, i32, vector<64xi1>
+  // CHECK-NEXT: scf.yield %[[DIFF]] : vector<64xi32>
+  // CHECK-NOT: arith.subi
+  // CHECK-NOT: ave.hir.vsub
+  // CHECK-NOT: ave.hir.scalar_broadcast
+  // CHECK: return {{.*}} : vector<64xi32>
+  // OFF: %[[BCAST:.*]] = ave.hir.scalar_broadcast %arg1 : i32 -> vector<64xi32>
+  // OFF-NEXT: scf.for
+  // OFF: ave.hir.vsub %{{.*}}, %[[BCAST]], %arg2 : vector<64xi32>, vector<64xi1>
+  // OFF-NOT: arith.subi
+  // OFF-NOT: ave.hir.vadds
+  func.return %res : vector<64xi32>
+}
+
+// -----
+
+// A broadcast inside a loop keeps its negation inside too, right where the
+// broadcast was: the scalar may exist only there.
+// CHECK-LABEL: @fold_vsub_i16_broadcast_in_loop
+func.func @fold_vsub_i16_broadcast_in_loop(%vec : vector<128xi16>, %mask : vector<128xi1>, %lb : index, %ub : index) -> vector<128xi16> {
+  %c1 = arith.constant 1 : index
+  %c3_i16 = arith.constant 3 : i16
+  // CHECK-NOT: arith.subi
+  %res = scf.for %i = %lb to %ub step %c1 iter_args(%acc = %vec) -> vector<128xi16> {
+    // CHECK: scf.for
+    // CHECK-NEXT: %[[IDX:.*]] = arith.index_cast %{{.*}} : index to i16
+    %idx = arith.index_cast %i : index to i16
+    // CHECK-NEXT: %[[SCALAR:.*]] = arith.muli %[[IDX]], %c3_i16 : i16
+    %scalar = arith.muli %idx, %c3_i16 : i16
+    %bcast = ave.hir.scalar_broadcast %scalar : i16 -> vector<128xi16>
+    %diff = ave.hir.vsub %acc, %bcast, %mask : vector<128xi16>, vector<128xi1>
+    // CHECK: %[[NEG:.*]] = arith.subi %{{.*}}, %[[SCALAR]] : i16
+    // CHECK-NEXT: %[[RESULT:.*]] = ave.hir.vadds %{{.*}}, %[[NEG]], %arg1 : vector<128xi16>, i16, vector<128xi1>
+    // CHECK-NEXT: scf.yield %[[RESULT]] : vector<128xi16>
+    scf.yield %diff : vector<128xi16>
+  }
+  // CHECK-NOT: arith.subi
+  // CHECK: return {{.*}} : vector<128xi16>
+  func.return %res : vector<128xi16>
 }

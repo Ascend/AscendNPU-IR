@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
@@ -179,12 +180,18 @@ struct FoldBroadcastInSubOp : public OpRewritePattern<hivmave::VFSubOp> {
             op.getLoc(), rewriter.getIntegerAttr(elemType, negatedValue));
       }
     }
-    if (!negated)
+    if (!negated) {
+      // Build the negation where the broadcast is, not where the subtract is.
+      // A loop-invariant broadcast sits outside its loop by now, and the
+      // negation should run once there instead of on every iteration.
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointAfter(op.getRhs().getDefiningOp());
       negated = rewriter.create<arith::SubIOp>(
           op.getLoc(),
           rewriter.create<arith::ConstantOp>(op.getLoc(),
                                              rewriter.getZeroAttr(elemType)),
           scalar);
+    }
     rewriter.replaceOpWithNewOp<hivmave::VFAddsOp>(op, resVecType, op.getLhs(),
                                                    negated, op.getMask());
     return success();
@@ -237,7 +244,8 @@ void ReplaceWithVectorScalarPass::runOnOperation() {
   MLIRContext *ctx = &getContext();
   auto funcOp = getOperation();
   RewritePatternSet patterns(ctx);
-  patterns.add<FoldBroadcastInSubOp>(ctx);
+  if (foldScalarSub)
+    patterns.add<FoldBroadcastInSubOp>(ctx);
   patterns.add<FoldBF16BroadcastInCompare>(ctx);
   patterns
       .add<FoldBroadcastInBinaryOp<hivmave::VFAddOp, hivmave::VFAddsOp, true>,
@@ -256,6 +264,7 @@ void ReplaceWithVectorScalarPass::runOnOperation() {
   }
 }
 
-std::unique_ptr<Pass> hivmave::createReplaceWithVectorScalarPass() {
-  return std::make_unique<ReplaceWithVectorScalarPass>();
+std::unique_ptr<Pass> hivmave::createReplaceWithVectorScalarPass(
+    const ReplaceWithVectorScalarOptions &options) {
+  return std::make_unique<ReplaceWithVectorScalarPass>(options);
 }

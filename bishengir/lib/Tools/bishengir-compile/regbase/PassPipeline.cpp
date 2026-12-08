@@ -323,6 +323,7 @@ void setupHIVMAVEPipelineOptions(
       config.getEnableFusedMultiplyAdd();
   hivmAVEPipelineOptions.enableAveLoopOptimize =
       config.getEnableAveLoopOptimize();
+  hivmAVEPipelineOptions.foldScalarSub = config.getFoldScalarSub();
   hivmAVEPipelineOptions.enablePrintMemoryAllocatedSize =
       config.getEnablePrintMemoryAllocatedSize();
   hivmAVEPipelineOptions.maxReductionSplitNum = config.getMaxReductionSplit();

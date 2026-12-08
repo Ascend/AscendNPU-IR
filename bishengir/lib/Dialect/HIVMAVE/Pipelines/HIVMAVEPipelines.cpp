@@ -59,8 +59,11 @@ static void hivmAVEOptimizationPipeline(
     if (hivmAVEPipelineOptions.enableAveLoopOptimize)
       pm.nest<func::FuncOp>().addPass(hivmave::createAveLoopOptimizePass());
     pm.nest<func::FuncOp>().addPass(hivmave::createLegalizeOptHIVMAVEPass());
-    pm.nest<func::FuncOp>().addPass(
-        hivmave::createReplaceWithVectorScalarPass());
+    ReplaceWithVectorScalarOptions replaceWithVectorScalarOptions;
+    replaceWithVectorScalarOptions.foldScalarSub =
+        hivmAVEPipelineOptions.foldScalarSub;
+    pm.nest<func::FuncOp>().addPass(hivmave::createReplaceWithVectorScalarPass(
+        replaceWithVectorScalarOptions));
     pm.nest<func::FuncOp>().addPass(hivmave::createProcessMembarPass());
     pm.nest<func::FuncOp>().addPass(annotation::createAnnotationLoweringPass());
     CombineAVEOPsOptions combineAVEOPsOptions;
