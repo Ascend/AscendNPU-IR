@@ -8,9 +8,9 @@ name: Openlibing Verify # action上显示的名字
 
 on:
   pull_request_target: # PR 打开 / 更新时自动触发
-    branches: ['*']
+    branches: ['**']
   pull_request_comment: # PR 下评论关键词 → 手动重新触发
-    branches: ['*']
+    branches: ['**']
     types:
       - created
       - edited
