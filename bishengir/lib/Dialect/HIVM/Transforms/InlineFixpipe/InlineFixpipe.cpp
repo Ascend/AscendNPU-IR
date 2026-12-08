@@ -33,6 +33,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/InlineFixpipe/InlineFixpipeUtils.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/MemRef/IR/MemRefImpl.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -339,7 +340,27 @@ static void hoistFixpipeFromIf(PatternRewriter &rewriter, scf::IfOp ifOp,
       dstOp && ifOp->isProperAncestor(dstOp))
     rewriter.moveOpBefore(dstOp, hoisted);
   Value ifResult = ifOp.getResult(resultIdx);
-  rewriter.replaceAllUsesWith(ifResult, hoisted.getResultTensor());
+  // A `bind_buffer` mark records where a value's storage lives. Right after
+  // this hoist `ifResult` carries the fixpipe source (see the operand
+  // reassignment below), i.e. the L0C result, while the hoisted fixpipe result
+  // is a fresh UB tensor. Moving such a mark onto the fixpipe result lets the
+  // later store fusion re-point it at the (external GM) store destination,
+  // where BindBuffer cannot trace back to an alloc and fails the whole
+  // pipeline with "Failed to bind all allocs". Keep it on `ifResult`.
+  // Only type-preserving hoists may keep the mark on `ifResult`: when the
+  // fixpipe converts the element type (pre_quant / quantized), `ifResult` is
+  // retyped to the source type below and would no longer match the buffer the
+  // mark points at.
+  const bool typePreserving =
+      thenSrc.getType() == thenFixpipe.getResultTensor().getType();
+  rewriter.replaceUsesWithIf(
+      ifResult, hoisted.getResultTensor(), [typePreserving](OpOperand &use) {
+        auto markOp = dyn_cast<annotation::MarkOp>(use.getOwner());
+        if (!markOp ||
+            !markOp.isAnnotatedByDynamicAttr(memref::kBindBufferAttrName))
+          return true;
+        return !typePreserving;
+      });
   rewriter.modifyOpInPlace(ifOp,
                            [&]() { ifResult.setType(thenSrc.getType()); });
   rewriter.modifyOpInPlace(hoisted,

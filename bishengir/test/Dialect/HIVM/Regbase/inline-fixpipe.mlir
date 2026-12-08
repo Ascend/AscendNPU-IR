@@ -2119,3 +2119,43 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %transposed : tensor<16x16xf32>
   }
 }
+
+// -----
+
+// Hoisting the branch fixpipes must keep a `bind_buffer` mark on the merged
+// scf.if result: after the hoist that result carries the fixpipe source (the
+// L0C value), while the hoisted fixpipe result is a fresh UB tensor. Moving
+// the mark onto the fixpipe result (and, through the store fusion, onto the
+// store destination) makes BindBuffer fail with "Failed to bind all allocs".
+// CHECK-LABEL: func.func @hoist_keeps_bind_buffer_mark_on_if_result
+// CHECK: %[[IF:.*]] = scf.if
+// CHECK: hivm.hir.fixpipe {{.*}}ins(%[[IF]]
+// CHECK: annotation.mark %[[IF]] keys = ["bind_buffer"]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @hoist_keeps_bind_buffer_mark_on_if_result(
+      %cond: i1,
+      %l0c0: tensor<16x16xf32>,
+      %l0c1: tensor<16x16xf32>,
+      %gm: memref<16x16xf32, strided<[16, 1]>>) {
+    %alloc = memref.alloc() : memref<16x16xf32, #hivm.address_space<cc>>
+    %empty0 = tensor.empty() : tensor<16x16xf32>
+    %empty1 = tensor.empty() : tensor<16x16xf32>
+    %res = scf.if %cond -> (tensor<16x16xf32>) {
+      %fix0 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+          ins(%l0c0 : tensor<16x16xf32>) outs(%empty0 : tensor<16x16xf32>)
+          -> tensor<16x16xf32>
+      scf.yield %fix0 : tensor<16x16xf32>
+    } else {
+      %fix1 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+          ins(%l0c1 : tensor<16x16xf32>) outs(%empty1 : tensor<16x16xf32>)
+          -> tensor<16x16xf32>
+      scf.yield %fix1 : tensor<16x16xf32>
+    }
+    hivm.hir.store ins(%res : tensor<16x16xf32>)
+        outs(%gm : memref<16x16xf32, strided<[16, 1]>>) atomic = <add>
+    annotation.mark %res keys = ["bind_buffer"]
+        values = [%alloc : memref<16x16xf32, #hivm.address_space<cc>>]
+        : tensor<16x16xf32>
+    return
+  }
+}
