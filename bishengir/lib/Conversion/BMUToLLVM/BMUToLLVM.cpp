@@ -235,8 +235,8 @@ static Value createGetSegmIntr(OpBuilder &builder, Location loc, Buffer buffer,
 
 /// Type of the value produced (alloc) or consumed (free) by the buffer's
 /// intrinsic wrapper: a pointer in the buffer's address space, or an i64 scalar
-/// for BT — BT has no address space, and llvm.hivm.__bt_{alloc,free} are
-/// declared over i64.
+/// for BT — BT has no address space, and llvm.hivm.BUF.ALLOC.REG.BT and
+/// llvm.hivm.BUF.FREE.REG.BT are declared over i64.
 static Type getHandleIntrinsicType(MLIRContext *ctx, Buffer buffer,
                                    const BMUBufferInfo *info) {
   if (isScalarHandleBuffer(buffer))
@@ -258,8 +258,8 @@ static Value extractHandlePointer(Location loc, Value descriptor,
 
 namespace {
 
-/// ALLOC_REG lowering: bmu.alloc_reg -> bmu.intr.__{buf}_alloc
-/// Parameter order: (size, seg, pipe) — matches BiSheng-CCE ArgNames.
+/// ALLOC_REG lowering: bmu.alloc_reg -> bmu.intr.hivm.BUF.ALLOC.REG.{BUF}
+/// Parameter order: (size, seg, pipe) — matches the A6 contract.
 ///
 /// The wrapper produces the raw allocation; the semantic result is a memref (or
 /// an i64 scalar for BT), so the wrapper result type comes from the buffer
@@ -303,7 +303,7 @@ struct BMUAllocRegLowering : public ConvertOpToLLVMPattern<BMUAllocRegOp> {
   }
 };
 
-/// ALLOC_IMM lowering: bmu.alloc_imm -> bmu.intr.__{buf}_alloci
+/// ALLOC_IMM lowering: bmu.alloc_imm -> bmu.intr.hivm.BUF.ALLOC.IMM.{BUF}
 /// Parameter order: (size, seg, pipe) — all immediates.
 struct BMUAllocImmLowering : public ConvertOpToLLVMPattern<BMUAllocImmOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -343,9 +343,9 @@ struct BMUAllocImmLowering : public ConvertOpToLLVMPattern<BMUAllocImmOp> {
   }
 };
 
-/// FREE_REG lowering: bmu.free_reg -> bmu.intr.__{buf}_free
-/// Parameter order: (addr, size, pipe) — no seg (BiSheng-CCE BUF_FREE has no
-/// seg).
+/// FREE_REG lowering: bmu.free_reg -> bmu.intr.hivm.BUF.FREE.REG.{BUF}
+/// Parameter order: (addr, size, pipe) — no seg (the A6 BUF_FREE contract
+/// has no seg).
 struct BMUFreeRegLowering : public ConvertOpToLLVMPattern<BMUFreeRegOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -370,7 +370,7 @@ struct BMUFreeRegLowering : public ConvertOpToLLVMPattern<BMUFreeRegOp> {
   }
 };
 
-/// FREE_IMM lowering: bmu.free_imm -> bmu.intr.__{buf}_freei
+/// FREE_IMM lowering: bmu.free_imm -> bmu.intr.hivm.BUF.FREE.IMM.{BUF}
 /// Parameter order: (addr, size, pipe) — no seg.
 struct BMUFreeImmLowering : public ConvertOpToLLVMPattern<BMUFreeImmOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -398,7 +398,8 @@ struct BMUFreeImmLowering : public ConvertOpToLLVMPattern<BMUFreeImmOp> {
 
 /// design: bmu#s.3.3.6
 ///
-/// ALLOC_REGION_IMM lowering: bmu.alloc_region_imm -> bmu.intr.__{buf}_alloci
+/// ALLOC_REGION_IMM lowering: bmu.alloc_region_imm ->
+/// bmu.intr.hivm.BUF.ALLOC.IMM.{BUF}
 /// followed by llvm.ptrtoint.
 ///
 /// The region base is an i64 byte address (design 3.3.6), so the slice
@@ -439,7 +440,7 @@ struct BMUAllocRegionImmLowering
 };
 
 /// FREE_REGION_IMM lowering: bmu.free_region_imm -> llvm.inttoptr + the
-/// __{buf}_freei intrinsic. The reverse of ALLOC_REGION_IMM.
+/// BUF.FREE.IMM.{BUF} intrinsic. The reverse of ALLOC_REGION_IMM.
 struct BMUFreeRegionImmLowering
     : public ConvertOpToLLVMPattern<BMUFreeRegionImmOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -467,7 +468,7 @@ struct BMUFreeRegionImmLowering
   }
 };
 
-/// SET_SEGM lowering: bmu.set_segm -> bmu.intr.set_BMU_SEGM_{SUFFIX}
+/// SET_SEGM lowering: bmu.set_segm -> bmu.intr.hivm.SET.BMU.SEGM.{BUF}
 struct BMUSetSegmLowering : public ConvertOpToLLVMPattern<BMUSetSegmOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -485,7 +486,7 @@ struct BMUSetSegmLowering : public ConvertOpToLLVMPattern<BMUSetSegmOp> {
   }
 };
 
-/// GET_SEGM lowering: bmu.get_segm -> bmu.intr.get_BMU_SEGM_{SUFFIX}
+/// GET_SEGM lowering: bmu.get_segm -> bmu.intr.hivm.GET.BMU.SEGM.{BUF}
 struct BMUGetSegmLowering : public ConvertOpToLLVMPattern<BMUGetSegmOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
