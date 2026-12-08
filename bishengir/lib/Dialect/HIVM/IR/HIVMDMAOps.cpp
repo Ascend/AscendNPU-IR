@@ -1333,10 +1333,6 @@ void getElidedAttrs(FixpipeOp op,
   }
 }
 
-inline static bool isDualDstEnabled(FixpipeDualDstMode dualDstMode) {
-  return dualDstMode != FixpipeDualDstMode::NO_DUAL;
-}
-
 /*
 FixpipeOp assemblyFormat in HIVMC*
 ```
@@ -1651,22 +1647,52 @@ ParseResult FixpipeOp::parse(::mlir::OpAsmParser &parser,
   return ::mlir::success();
 }
 
-// NZ2DN is a cube transfer capability, independent of vector lowering.
-static bool supportsFixpipeNZ2DN(ModuleOp moduleOp) {
+// AIV sub-block count of the enclosing function: the vector part of its CV
+// ratio. Returns std::nullopt when neither hivm.core_ratio nor the target is
+// known, so the caller skips the check.
+static std::optional<int64_t> getAivSubBlockNum(func::FuncOp func) {
+  if (!func)
+    return std::nullopt;
+  if (auto ratio = getCoreRatioAttr(func)) {
+    int32_t vector = ratio.getVector();
+    // 1:0 (valid) keeps sub-block 0 legal.
+    return vector > 0 ? vector : 1;
+  }
+  auto moduleOp = func->getParentOfType<ModuleOp>();
   if (!moduleOp)
-    return false;
+    return std::nullopt;
   auto targetDevice = hacc::utils::getTargetDevice(moduleOp);
   if (!targetDevice)
-    return false;
-  auto arch = hacc::getArchitecture(*targetDevice);
-  return arch == bishengir::npu::NPUArchitectureKind::kDavC310 ||
-         arch == bishengir::npu::NPUArchitectureKind::kDav920R1;
+    return std::nullopt;
+  if (auto ratio = hacc::utils::getDefaultCoreRatio(*targetDevice))
+    return ratio->second;
+  return std::nullopt;
+}
+
+LogicalResult L12UBOp::verify() {
+  const int64_t subBlockIdx = getSubBlockIdx();
+  if (subBlockIdx < 0)
+    return emitOpError() << "sub_block_idx must be non-negative, got "
+                         << subBlockIdx;
+  return success();
+}
+
+LogicalResult
+L12UBOp::verifyCapability(llvm::function_ref<InFlightDiagnostic()> emit) {
+  const int64_t subBlockIdx = getSubBlockIdx();
+  auto func = (*this)->getParentOfType<func::FuncOp>();
+  if (auto subBlockNum = getAivSubBlockNum(func);
+      subBlockNum && subBlockIdx >= *subBlockNum)
+    return emit() << "sub_block_idx must be in [0, " << *subBlockNum
+                  << ") for this function's CV ratio, got " << subBlockIdx;
+  return success();
 }
 
 LogicalResult FixpipeOp::verify() {
-  // The pre-quant mode's src/dst element-type contract is target-independent
-  // and generated from the typed enum-case metadata. It runs before any
-  // target-aware check.
+  // Target support for DMA mode, address space, channel_split, quant_scale,
+  // and dual_dst_mode is the Fixpipe capability profile, checked by
+  // hivm-verify-capability. This verifier keeps the target-independent
+  // contracts.
   Type srcElementType = getElementTypeOrSelf(getSrc().getType());
   Type dstElementType = getElementTypeOrSelf(getDst().getType());
   if (failed(verifyFixpipePreQuantSignature(getPreQuant(), srcElementType,
@@ -1674,54 +1700,13 @@ LogicalResult FixpipeOp::verify() {
                                             [&] { return emitOpError(); })))
     return failure();
 
-  auto moduleOp = this->getOperation()->getParentOfType<mlir::ModuleOp>();
-  bool isAscend950 = moduleOp && hacc::utils::isAscend950(moduleOp);
-  bool isAscend960 = moduleOp && hacc::utils::isAscend960(moduleOp);
-  auto dmaMode = getDmaMode();
-  auto dstScope = getOptionalHIVMAddressSpace(getDst().getType());
-
-  bool supportsNZ2DN = supportsFixpipeNZ2DN(moduleOp);
-  if (dmaMode == FixpipeDMAMode::NZ2DN && !supportsNZ2DN) {
-    return emitOpError("NZ2DN requires dav-c310 or dav-920r1 architecture");
-  }
-
-  // Other modes do not imply support for channel splitting or dual
-  // destinations. Ascend960 reuses the Ascend910_95 fixpipe pipeline, so the
-  // same DMA modes and channel splitting are permitted there.
-  if (!isAscend950 && !isAscend960) {
-    // dst=UB is only supported on Ascend950/Ascend960 (dav-920r1).
-    if (dstScope.has_value() && dstScope.value() == hivm::AddressSpace::UB) {
-      return emitOpError("dst=UB is only supported on Ascend950/Ascend960!");
-    }
-    if (getChannelSplit())
-      return emitOpError("The current hardware does not support channel split");
-  }
-
-  // check src and dst of dual_dst_mode
   auto dualDstModeAttr = getDualDstModeAttr();
-  if (!dualDstModeAttr) {
-    return success();
-  }
-  auto dualDstMode = dualDstModeAttr.getDualDstMode();
-  if (dualDstMode != FixpipeDualDstMode::NO_DUAL && getSubBlockIdxAttr()) {
+  if (dualDstModeAttr &&
+      dualDstModeAttr.getDualDstMode() != FixpipeDualDstMode::NO_DUAL &&
+      getSubBlockIdxAttr()) {
     return emitOpError(
         "sub_block_idx must not be set when dual_dst_mode is enabled!");
   }
-  if (!isDualDstEnabled(dualDstMode)) {
-    return success();
-  }
-  // dual_dst_mode can only be enabled on Ascend950/Ascend960.
-  if (!isAscend950 && !isAscend960) {
-    return emitOpError(
-        "dual_dst_mode is only supported on Ascend950/Ascend960!");
-  }
-
-  auto srcScope = getOptionalHIVMAddressSpace(getSrc().getType());
-  bool hasScopeValue = srcScope.has_value() && dstScope.has_value();
-  if (hasScopeValue && (srcScope != hivm::AddressSpace::L0C ||
-                        dstScope != hivm::AddressSpace::UB))
-    return emitOpError("if dual_dst_mode is enabled, the data movement must "
-                       "be performed from L0C to UB!");
 
   return success();
 }

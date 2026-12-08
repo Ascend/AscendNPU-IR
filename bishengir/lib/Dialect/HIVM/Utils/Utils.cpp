@@ -1409,6 +1409,16 @@ Value createNestedIndexModular(OpBuilder &builder, LoopLikeOpInterface loopOp,
                        : adapter->getModuloIndex(builder, modular);
 }
 
+Block *findInnermostEnclosingBlock(ArrayRef<Block *> candidates, Block *block) {
+  for (Block *enclosing = block; enclosing;) {
+    if (llvm::is_contained(candidates, enclosing))
+      return enclosing;
+    Operation *parentOp = enclosing->getParentOp();
+    enclosing = parentOp ? parentOp->getBlock() : nullptr;
+  }
+  return nullptr;
+}
+
 Value createNestedIndexForOp(OpBuilder &builder, Operation *operation) {
   LoopLikeOpInterface parentLoop =
       operation->getParentOfType<LoopLikeOpInterface>();

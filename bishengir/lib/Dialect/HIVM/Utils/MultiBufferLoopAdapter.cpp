@@ -50,10 +50,9 @@ Block *getLoopBodyBlock(LoopLikeOpInterface loop, Operation *anchor,
   if (auto forOp = dyn_cast<scf::ForOp>(op))
     return forOp.getBody();
   if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-    Region *region = anchor ? anchor->getParentRegion()
-                            : insertionBlock
-                                  ? insertionBlock->getParent()
-                                  : nullptr;
+    Region *region = anchor           ? anchor->getParentRegion()
+                     : insertionBlock ? insertionBlock->getParent()
+                                      : nullptr;
     if (region) {
       while (region && region->getParentOp() != whileOp.getOperation())
         region = region->getParentOp()->getParentRegion();
@@ -98,11 +97,11 @@ MultiBufferLoopAdapter::create(LoopLikeOpInterface loop) {
 
 void MultiBufferLoopAdapter::ensureCounterMaterialized(OpBuilder &builder,
                                                        Operation *anchor) {
-  Block *body =
-      getLoopBodyBlock(loop_, anchor, builder.getInsertionBlock());
+  Block *body = getLoopBodyBlock(loop_, anchor, builder.getInsertionBlock());
   if (!body)
-    llvm::report_fatal_error("ensureCounterMaterialized only valid for scf.for / "
-                     "scf.while; adapter::create gates on this invariant.");
+    llvm::report_fatal_error(
+        "ensureCounterMaterialized only valid for scf.for / "
+        "scf.while; adapter::create gates on this invariant.");
   if (cachedCounter_) {
     // Cached counter must dominate the call site; only reuse when it lives in
     // the resolved body block (same while region / for body).
@@ -152,7 +151,17 @@ Value MultiBufferLoopAdapter::getModuloIndex(OpBuilder &builder,
   // getIterationCounter). slot = counter mod modular, where counter is
   // lowered to a monotonically increasing function-scoped alloca counter.
   ensureCounterMaterialized(builder, anchor);
-  Location loc = loop_->getLoc();
+  return modularIndex(builder, cachedCounter_, modular, loop_->getLoc());
+}
+
+Value MultiBufferLoopAdapter::findCounterValue(Block *block) {
+  if (auto counter = findExistingCounterOp(block))
+    return counter.getResult();
+  return {};
+}
+
+Value MultiBufferLoopAdapter::modularIndex(OpBuilder &builder, Value counter,
+                                           int64_t modular, Location loc) {
   Type i64Ty = builder.getI64Type();
 #if !defined(__LLVM_MAJOR_VERSION_22_COMPATIBLE__) &&                          \
     !defined(BSPUB_DAVINCI_BISHENGIR_A5)
@@ -162,7 +171,7 @@ Value MultiBufferLoopAdapter::getModuloIndex(OpBuilder &builder,
   Value modVal =
       builder.create<arith::ConstantIntOp>(loc, i64Ty, /*value=*/modular);
 #endif
-  Value remui = builder.create<arith::RemUIOp>(loc, cachedCounter_, modVal);
+  Value remui = builder.create<arith::RemUIOp>(loc, counter, modVal);
   // Cast i64 -> index for parity with the prior affine.apply API.
   return builder.create<arith::IndexCastOp>(loc, builder.getIndexType(), remui);
 }

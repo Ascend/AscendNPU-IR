@@ -67,7 +67,7 @@ def MmadMx : CapabilityKey<MmadMxSchema> {
   let DocNote = "L1 mmadmx. Typed fp8 rows leave both formats absent. "
                 "Format rows accept i8 storage or matching fp8 A/B types. "
                 "Scale A and scale B are "
-                "the same IR integer type in every row. Every C310 row "
+                "the same IR integer type in every row. Every catalogued row "
                 "requires k_multiple_of_64. HF32 and i4 are not fields.";
 }
 

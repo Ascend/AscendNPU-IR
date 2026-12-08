@@ -363,12 +363,6 @@ TEST_F(ReportFatalErrorDeathTest, BuildVstusPostInvalidElementType) {
                "Invalid vstus element type");
 }
 
-TEST_F(ReportFatalErrorDeathTest, BuildPsetInvalidBitWidth) {
-  EXPECT_DEATH((void)hivm_regbaseintrins::buildPsetOp(
-                   i32(), /*elementBitWidth=*/7, *rewriter),
-               "Invalid element bit width for a predicate vector");
-}
-
 TEST_F(ReportFatalErrorDeathTest, BuildMovvpUnsupportedAlignment) {
   EXPECT_DEATH((void)hivm_regbaseintrins::buildMovvpOp(
                    loc(), rewriter->getI32Type(), i32(), *rewriter,

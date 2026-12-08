@@ -24,12 +24,14 @@ This feature uses Multi-Buffering optimization, which increases UB space usage. 
 
 ## Pipelining Mode
 
-CV Pipelining currently supports two main pipeline modes:
+CV Pipelining currently supports two pipelining modes, Unroll and Preload:
 
 | Mode | Feature | Applicable Scenario |
 |------|------|----------|
 | Unroll mode | Unrolls the original loop according to the configured depth, and generates an inner loop for each Work Item | Standard CV pipelining scenarios |
 | Preload mode | Uses the Skew approach to achieve cross-iteration overlapping execution through iteration offset | CV fusion scenarios such as FlashAttention |
+
+On Ascend 950PR/Ascend 950DT, the Preload mode can use the PipelineV2 implementation by enabling `--use-pipelinev2`: it also uses the Skew approach for cross-iteration overlapping execution, and additionally supports loops with complex control flow and cross-iteration dependencies; even without `--use-pipelinev2`, unregistered-shape MIX operators with `--enable-preload` on still attempt PipelineV2 after the default implementation, while registered-shape ones use only the default implementation.
 
 **Preload mode principle**: Organizes the Cube/Vector computations in the original loop into multiple Preload stages, so that data movement and computation of different iterations are interleaved and scheduled. By executing the data loading of subsequent iterations in advance, it hides memory access and synchronization latency and improves C/V core utilization. Each code segment is wrapped by `scope` and marked with `preload_number`, which indicates the number of physical loop beats by which it is advanced relative to the final consumption stage.
 
@@ -127,11 +129,12 @@ scf.for %i = 0 to N+max_preload_num step S {
 
 | Option | Default Value | Meaning |
 |------|--------|------|
-| `set-workspace-multibuffer` | 2 (RegBase) | The number of software pipelining stages, which is also the number of Multi-Buffering. It is forced to 0 when `--cv-pipeline-mode=Off` |
+| `set-workspace-multibuffer` | 4 / 2 (Ascend 950PR/Ascend 950DT) | The number of software pipelining stages, which is also the number of Multi-Buffering. It is forced to 0 when `--set-cv-pipeline-mode=off`. This number can also be expressed as `gm=N` in `--multibuffer-mode`; when `--multibuffer-mode` is explicitly set with `gm>1` it overrides this option (`gm=1` disables GM Workspace multi-buffering; use `--set-cv-pipeline-mode=off` to disable CV software pipelining entirely), so migrating to `--multibuffer-mode` is recommended |
 | `--enable-lazy-loading` | false | Enables the Lazy Load feature in CV Pipelining, allowing Load and ND2NZ ops to be cloned into multiple Work Items to reduce intermediate buffer expansion |
 | `--set-depth-in-unroll-mode` | -1 | Specifies the pipelining depth in Unroll mode |
-| `--cv-pipeline-mode` | Unroll | CV pipelining mode: `Off`/`Unroll`/`Skew`. `Skew` corresponds to the Preload mode |
-| `--enable-preload` | false | Enables the Preload mode, equivalent to setting `--cv-pipeline-mode=Skew`. |
+| `--set-cv-pipeline-mode` | unroll | CV pipelining mode: `off`/`unroll`/`skew`. `skew` corresponds to the Preload mode |
+| `--enable-preload` | false / true (Ascend 950PR/Ascend 950DT) | Enables the Preload mode, equivalent to setting `--set-cv-pipeline-mode=skew`. |
+| `--use-pipelinev2` | false | Enables PipelineV2 (Ascend 950PR/Ascend 950DT only), replacing the default `CVPipelining` implementation; `--set-cv-pipeline-mode`, `--enable-preload` and other options then only affect the default implementation, and `off` does not disable PipelineV2 |
 
 You can also enable the Lazy Load feature for a specified tensor on the operator side through the `cv_pipeline_lazy_load` compilation hint:
 
@@ -142,25 +145,31 @@ extension.compile_hint(t, "cv_pipeline_lazy_load", True)
 ## Usage Constraints
 
 1. In loops that support pipeline processing, only the `scf.for` and `scf.if` ops may contain regions/blocks, and only cube or vector instructions are allowed inside the regions of these ops.
-2. Data dependencies between iterations must be separable into independent Work Items.
-    - Scenario where CV-Pipelining cannot be enabled: if `v0` and `v1` cannot be extracted into the same Work Item (because of a Cube dependency in between), while the parameter `arg0` is defined by `v1` but used by `v0`.
-    - Scenario where CV-Pipelining takes effect normally: if Cube does not use `v0`, then `v0` can be sunk into the Work Item where `v1` resides, and CV-Pipelining takes effect normally.
+2. The default implementation requires cross-iteration data dependencies to be separable into independent Work Items; cross-iteration dependencies spanning Cube and Vector that cannot be separated require PipelineV2 (`--use-pipelinev2`).
+3. PipelineV2 skips loops containing `scf.if` with a core op in a branch or nested `scf.if`, or region ops that cannot be classified into a single core type (such as `scf.while`); for pure homogeneous bodies (only Cube / only Vector / no core ops) it performs no CV partitioning and only annotates the loop with `hivm.loop_core_type`.
 
-Code example:
+For example, the following loop-carried dependency scenario cannot be pipelined by the default implementation but is supported by PipelineV2:
 
 ```mlir
 scf.for iter_args(%arg0 = %init) {
+    // Cross-iteration dependency chain (arg0->v0->c1->v1): three ops merge into one scope
     %v0 = Vector(%arg0)
-    %c = Cube(%v0)
-    %v1 = Vector(%c)
+    %c1 = Cube(%v0)
+    %v1 = Vector(%c1)
+    // Classic Cube->Vector pair: two ops merge into another scope
+    %c2 = Cube(%v1)
+    %v2 = Vector(%c2)
     yield %v1
 }
 ```
 
 ## Future Evolution
 
-The currently implemented Preload mode is based on a fixed stage partitioning strategy. More flexible scheduling optimizations will be supported in the future:
+The current Preload mode (corresponding to `--set-cv-pipeline-mode=skew`)
+already supports per-loop depth (independent depth per loop rather than a
+globally fixed value), Preload rollback, nested for loops, and NormalizeMatmul
+counter compatibility. Building on this, scheduling optimizations will
+continue to be enhanced in the future:
 
 - **Dynamic scheduling mode**: Through a Cost Model, Profiling, or user-provided Hints, the optimal pipeline depth and number of buffers are dynamically selected based on factors such as the Cube/Vector load ratio, stage duration, communication volume, and on-chip memory capacity.
 - **Adaptive strategy selection**: For different workload characteristics (compute-intensive, memory-intensive, etc.), automatically switch between Unroll and Preload modes to maximize performance gains.
-- **Cross-iteration dependency support**: Extend support for more complex dependency patterns to handle scenarios that cannot be enabled under the current constraints.

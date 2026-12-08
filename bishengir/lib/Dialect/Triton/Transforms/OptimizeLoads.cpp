@@ -15,6 +15,8 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/TypeUtilities.h"
+#include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -755,11 +757,118 @@ struct MoveLoadsAsLateAsPossiblePattern
   }
 };
 
+// Summing zero-extended predicates produces a count in [0, axis size].
+// Only use this fact if all intermediate sums fit in signed i32.
+static std::optional<ConstantIntRanges>
+getPredicateCountRange(mlir::triton::ReduceOp reduce) {
+  if (reduce->getNumOperands() != 1 || reduce->getNumResults() != 1)
+    return std::nullopt;
+  auto ext = reduce->getOperand(0).getDefiningOp<ExtUIOp>();
+  if (!ext || !getElementTypeOrSelf(ext.getIn()).isInteger(1) ||
+      !getElementTypeOrSelf(ext.getOut()).isInteger(32))
+    return std::nullopt;
+  auto type = cast<RankedTensorType>(ext.getType());
+  int64_t size = type.getDimSize(reduce.getAxis());
+  if (size <= 0 || size > INT32_MAX)
+    return std::nullopt;
+  Block &body = reduce->getRegion(0).front();
+  if (body.getNumArguments() != 2 || !llvm::hasNItems(body, 2))
+    return std::nullopt;
+  auto add = dyn_cast<AddIOp>(body.front());
+  if (!add || body.getTerminator()->getNumOperands() != 1 ||
+      body.getTerminator()->getOperand(0) != add.getResult() ||
+      !((add.getLhs() == body.getArgument(0) &&
+         add.getRhs() == body.getArgument(1)) ||
+        (add.getLhs() == body.getArgument(1) &&
+         add.getRhs() == body.getArgument(0))))
+    return std::nullopt;
+  return ConstantIntRanges::fromSigned(APInt(32, 0), APInt(32, size));
+}
+
+// Track a range covering every lane. Unknown values remain unbounded, and
+// arith's range interface accounts for wraparound at the operand bit width.
+static void foldProvenTileBounds(ModuleOp module) {
+  DenseMap<Value, ConstantIntRanges> ranges;
+  SmallVector<std::pair<Operation *, APInt>> constants;
+  module.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (op->getNumResults() != 1)
+      return;
+    Value result = op->getResult(0);
+    if (!isa<IntegerType>(getElementTypeOrSelf(result)))
+      return;
+    if (auto constant = dyn_cast<ConstantOp>(op)) {
+      Attribute value = constant.getValue();
+      if (auto integer = dyn_cast<IntegerAttr>(value))
+        ranges.try_emplace(result,
+                           ConstantIntRanges::constant(integer.getValue()));
+      else if (auto dense = dyn_cast<DenseIntElementsAttr>(value);
+               dense && dense.isSplat())
+        ranges.try_emplace(
+            result, ConstantIntRanges::constant(dense.getSplatValue<APInt>()));
+      return;
+    }
+    if (auto range = dyn_cast<mlir::triton::MakeRangeOp>(op)) {
+      int32_t start = range.getStart(), end = range.getEnd();
+      if (start < end)
+        ranges.try_emplace(result, ConstantIntRanges::fromSigned(
+                                       APInt(32, start), APInt(32, end - 1)));
+      return;
+    }
+    if (auto reduce = dyn_cast<mlir::triton::ReduceOp>(op)) {
+      if (auto range = getPredicateCountRange(reduce))
+        ranges.try_emplace(result, *range);
+      return;
+    }
+    if (auto splat = dyn_cast<mlir::triton::SplatOp>(op)) {
+      auto it = ranges.find(splat.getSrc());
+      if (it != ranges.end()) {
+        auto range = it->second;
+        ranges.try_emplace(result, range);
+      }
+      return;
+    }
+    if (!isa<AddIOp, SubIOp, MulIOp, MinSIOp, CmpIOp>(op))
+      return;
+    auto lhs = ranges.find(op->getOperand(0)),
+         rhs = ranges.find(op->getOperand(1));
+    if (lhs == ranges.end() || rhs == ranges.end())
+      return;
+    cast<InferIntRangeInterface>(op).inferResultRanges(
+        {lhs->second, rhs->second},
+        [&](Value value, const ConstantIntRanges &range) {
+          ranges.try_emplace(value, range);
+          if (isa<MinSIOp, CmpIOp>(op))
+            if (auto constant = range.getConstantValue())
+              constants.emplace_back(op, *constant);
+        });
+  });
+  IRRewriter rewriter(module.getContext());
+  for (auto &[op, value] : constants) {
+    Type type = op->getResult(0).getType();
+    auto scalar = rewriter.getIntegerAttr(getElementTypeOrSelf(type), value);
+    TypedAttr attr = scalar;
+    if (auto shaped = dyn_cast<ShapedType>(type)) {
+      if (!shaped.hasStaticShape())
+        continue;
+      attr = DenseElementsAttr::get(shaped, scalar);
+    }
+    rewriter.setInsertionPoint(op);
+    rewriter.replaceOpWithNewOp<ConstantOp>(op, attr);
+  }
+}
+
 class OptimizeLoadsPass : public impl::OptimizeLoadsBase<OptimizeLoadsPass> {
+  bool foldTileBounds;
+
 public:
+  explicit OptimizeLoadsPass(bool foldTileBounds)
+      : foldTileBounds(foldTileBounds) {}
+
   void runOnOperation() override {
     MLIRContext *context = &getContext();
     auto module = getOperation();
+    if (foldTileBounds)
+      foldProvenTileBounds(module);
     llvm::StringRef myPassName = this->getArgument();
     int digit = mlir::triton::util::getPassColumnDigit(module, myPassName);
     if (digit != 0) {
@@ -781,7 +890,11 @@ public:
 } // namespace
 
 std::unique_ptr<mlir::Pass> createOptimizeLoadsPass() {
-  return std::make_unique<OptimizeLoadsPass>();
+  return createOptimizeLoadsPass(/*foldTileBounds=*/false);
+}
+
+std::unique_ptr<mlir::Pass> createOptimizeLoadsPass(bool foldTileBounds) {
+  return std::make_unique<OptimizeLoadsPass>(foldTileBounds);
 }
 
 } // namespace triton

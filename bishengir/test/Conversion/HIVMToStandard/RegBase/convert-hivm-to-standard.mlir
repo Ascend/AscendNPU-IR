@@ -313,3 +313,19 @@ module {
     return
   }
 }
+
+// -----
+module {
+  // CHECK-DAG: func.func private @vshl_2d_int16_t(memref<{{.*}}>, memref<{{.*}}>, memref<{{.*}}>)
+  // CHECK-DAG: func.func private @vshr_2d_int16_t(memref<{{.*}}>, memref<{{.*}}>, memref<{{.*}}>)
+  func.func @test_binary_vector_vv_2d_int16() attributes {hacc.function_kind = #hacc.function_kind<DEVICE>} {
+    %ubA = memref.alloc() : memref<3x16xi16>
+    %ubShift = memref.alloc() : memref<3x16xi16>
+    %ubB = memref.alloc() : memref<3x16xi16>
+    // CHECK: call @vshl_2d_int16_t
+    hivm.hir.vshl ins(%ubA, %ubShift : memref<3x16xi16>, memref<3x16xi16>) outs(%ubB : memref<3x16xi16>)
+    // CHECK: call @vshr_2d_int16_t
+    hivm.hir.vshr ins(%ubA, %ubShift : memref<3x16xi16>, memref<3x16xi16>) outs(%ubB : memref<3x16xi16>)
+    return
+  }
+}

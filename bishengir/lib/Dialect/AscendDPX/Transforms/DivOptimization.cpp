@@ -142,6 +142,8 @@ struct DPXDivOptimizationPass
   // try get operands of remainder operation, and return whether or not op
   // is a remainder operation
   bool tryGetRemIn1In2(Operation *op, Value &in1, Value &in2) {
+    if (op->hasAttr("bishengir.guarded_native_urem") && isa<LLVM::URemOp>(op))
+      return false;
     if (auto llvmOp = dyn_cast<LLVM::SRemOp>(op)) {
       in1 = llvmOp.getLhs();
       in2 = llvmOp.getRhs();

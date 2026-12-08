@@ -67,6 +67,93 @@ enum class EvictionPolicy : uint32_t { EvictFirst = 0, EvictLast = 1 };
 
 enum class AtomicKind : uint32_t { None = 0, Add = 1, Max = 2, Min = 3 };
 
+/// Performs one atomic read-modify-write on a GM element and reports whether
+/// it could. Used by the scalar store fallback, which has no other way to be
+/// atomic.
+///
+/// There are three distinct atomic facilities in play, and they do not
+/// substitute for one another:
+///
+///   * the MTE3 atomic mode (`set_atomic_kind` / `set_atomic_none`), which
+///     applies to DMA stores only;
+///   * the scalar store's `set_st_atomic_cfg` configuration register, which
+///     `st_dev` does *not* observe (measured: configuring it leaves every
+///     written value bit-identical to a plain store);
+///   * the ATOM/RED instructions reached through this builtin family, which
+///     carry the operation in the instruction itself.
+///
+/// Only the third one makes an individual scalar write atomic, so the fallback
+/// has to issue the atomic store rather than configure a plain one. These are
+/// the same builtins that back `atomicAdd`/`atomicMin`/`atomicMax` in CANN's
+/// `__clang_cce_simt_atomic.h`; the backend lowers them to a hardware ATOM or
+/// RED instruction where one exists and to a CAS loop otherwise, so the
+/// semantics hold either way.
+///
+/// Returns false, leaving GM untouched, when the (element type, kind) pair has
+/// no builtin, in which case the caller must fall back to the plain write and
+/// keep its previous -- non-atomic -- behaviour. The gaps are the 8- and
+/// 16-bit integers and the FP8 types, which have no atomic suffix on any
+/// target, and every type on a target without the facility.
+///
+/// The trailing builtin argument is the L2 cache hint; 0 is
+/// `L2_CACHE_HINT_NORMAL_FV`, the value the CANN header defaults to.
+#if BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN
+#define BISHENG_TPL_ATOM_OPS(CTYPE, SUFFIX)                                    \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_add(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_add_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }                                                                            \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_max(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_max_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }                                                                            \
+  __aiv__ inline __attribute__((always_inline)) void store_gm_atomic_min(      \
+      __gm__ CTYPE *gm_ptr, CTYPE value, uint32_t l2_hint) {                   \
+    (void)__builtin_cce_atom_min_G_##SUFFIX(gm_ptr, value, l2_hint);           \
+  }
+
+BISHENG_TPL_ATOM_OPS(float, fp32)
+BISHENG_TPL_ATOM_OPS(half, fp16)
+BISHENG_TPL_ATOM_OPS(bfloat16_t, bf16)
+BISHENG_TPL_ATOM_OPS(int32_t, s32)
+BISHENG_TPL_ATOM_OPS(uint32_t, u32)
+BISHENG_TPL_ATOM_OPS(int64_t, s64)
+BISHENG_TPL_ATOM_OPS(uint64_t, u64)
+#undef BISHENG_TPL_ATOM_OPS
+#endif
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) bool
+store_gm_atomic(__gm__ T *gm_ptr, T value, AtomicKind atomic_kind) {
+#if !BISHENG_TPL_HAS_GM_ATOMIC_BUILTIN
+  return false;
+#else
+  constexpr uint32_t kL2Hint = 0;
+  if constexpr (std::is_same<T, float>::value || std::is_same<T, half>::value ||
+                std::is_same<T, bfloat16_t>::value ||
+                std::is_same<T, int32_t>::value ||
+                std::is_same<T, uint32_t>::value ||
+                std::is_same<T, int64_t>::value ||
+                std::is_same<T, uint64_t>::value) {
+    switch (atomic_kind) {
+    case AtomicKind::Add:
+      store_gm_atomic_add(gm_ptr, value, kL2Hint);
+      return true;
+    case AtomicKind::Max:
+      store_gm_atomic_max(gm_ptr, value, kL2Hint);
+      return true;
+    case AtomicKind::Min:
+      store_gm_atomic_min(gm_ptr, value, kL2Hint);
+      return true;
+    default:
+      return false;
+    }
+  } else {
+    return false;
+  }
+#endif
+}
+
 template <typename T>
 __aiv__ __attribute__((always_inline)) bool isStrideAligned(int64_t s) {
   constexpr int64_t bytes = sizeof(T);
@@ -646,7 +733,8 @@ load_gm_to_ubuf_3d_by_scalar_brc_pad(memref_t<__gm__ T, 3> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
-                              memref_t<__gm__ T, 1> *dst) {
+                              memref_t<__gm__ T, 1> *dst,
+                              AtomicKind atomic_kind = AtomicKind::None) {
   constexpr int bytes = sizeof(T);
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
@@ -655,6 +743,11 @@ store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
   for (int i = 0; i < src->sizes[0]; i++) {
     __gm__ T *gm_ptr = dst_ptr + i * dst->strides[0];
     __ubuf__ T *ub_ptr = src_ptr + i * src->strides[0];
+    // The MTE3 atomic mode does not reach the scalar pipe, so an atomic
+    // store has to be issued as such. Falls through to the plain write when
+    // the element type has no atomic builtin.
+    if (store_gm_atomic<T>(gm_ptr, *ub_ptr, atomic_kind))
+      continue;
 #if BISHENG_TPL_REGBASE
     if constexpr (bytes == BYTES_B32 || bytes == BYTES_B64) {
       INTRINSIC(st_dev, (T)*ub_ptr, (__gm__ T *)gm_ptr, 0);
@@ -681,7 +774,8 @@ store_ubuf_to_gm_1d_by_scalar(memref_t<__ubuf__ T, 1> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_2d_by_scalar(memref_t<__ubuf__ T, 2> *src,
-                              memref_t<__gm__ T, 2> *dst) {
+                              memref_t<__gm__ T, 2> *dst,
+                              AtomicKind atomic_kind = AtomicKind::None) {
   constexpr int bytes = sizeof(T);
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
@@ -691,6 +785,11 @@ store_ubuf_to_gm_2d_by_scalar(memref_t<__ubuf__ T, 2> *src,
     for (int j = 0; j < src->sizes[1]; j++) {
       __gm__ T *gm_ptr = dst_ptr + i * dst->strides[0] + j * dst->strides[1];
       __ubuf__ T *ub_ptr = src_ptr + i * src->strides[0] + j * src->strides[1];
+      // The MTE3 atomic mode does not reach the scalar pipe, so an atomic
+      // store has to be issued as such. Falls through to the plain write when
+      // the element type has no atomic builtin.
+      if (store_gm_atomic<T>(gm_ptr, *ub_ptr, atomic_kind))
+        continue;
 #if BISHENG_TPL_REGBASE
       if constexpr (bytes == BYTES_B32 || bytes == BYTES_B64) {
         INTRINSIC(st_dev, (T)*ub_ptr, (__gm__ T *)gm_ptr, 0);
@@ -2137,8 +2236,19 @@ copy_ubuf_to_cbuf_3d_core_with_contiguous_last_dim(
 
 #if BISHENG_TPL_920R1
 // Common <=32-bit emitter shared by the A6 forms: the ordinary load, the
-// broadcast load and the in-row padded (span) load. span changes only loop0's
-// count and DMA origin. A3/A5 build their descriptors in place below.
+// broadcast load and the in-row padded (span) load. span changes only the
+// DMA origin of loop0. A3/A5 build their descriptors in place below.
+//
+// A loop_desc holds one count per level, and that count applies to both
+// sides of the transfer, so it has to be the extent of the source. For an
+// ordinary load, and for one with a fused transpose, the extent of the
+// destination can still be the extent of the full untrimmed tile. With a
+// count taken from there, the transfer extends past the end of the source
+// window, and the padding that the caller placed around the valid region is
+// overwritten. A broadcast axis is the one exception. On such an axis the
+// source extent is 1, as required by the validity check, and the source
+// step is 0, so the single element is repeated across the destination. The
+// count on a broadcast axis is therefore the extent of the destination.
 template <typename T, size_t Rank>
 __aiv__ __attribute__((always_inline)) void
 load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
@@ -2160,11 +2270,12 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
   auto *dp = reinterpret_cast<__ubuf__ DmaType *>(dst->aligned + dst->offset -
                                                   (span ? 0 : lp));
   nddma_desc::loop_desc loop0(
-      span ? src->sizes[Rank - 1] : dst->sizes[Rank - 1],
+      (axes & (1u << (Rank - 1))) ? dst->sizes[Rank - 1] : src->sizes[Rank - 1],
       dst->strides[Rank - 1],
       (axes & (1u << (Rank - 1))) ? 0 : src->strides[Rank - 1], lp, rp);
   nddma_desc::loop_desc loop1(
-      dst->sizes[Rank - 2], dst->strides[Rank - 2],
+      (axes & (1u << (Rank - 2))) ? dst->sizes[Rank - 2] : src->sizes[Rank - 2],
+      dst->strides[Rank - 2],
       (axes & (1u << (Rank - 2))) ? 0 : src->strides[Rank - 2]);
   if constexpr (Rank == 2) {
     nddma_desc desc(loop1, loop0);
@@ -2175,7 +2286,8 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
                 cache);
     }
   } else {
-    nddma_desc::loop_desc loop2(dst->sizes[0], dst->strides[0],
+    nddma_desc::loop_desc loop2((axes & 1) ? dst->sizes[0] : src->sizes[0],
+                                dst->strides[0],
                                 (axes & 1) ? 0 : src->strides[0]);
     nddma_desc desc(loop2, loop1, loop0);
     if (first_elem) {
@@ -2222,19 +2334,31 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
   //
   // The per-loop placement of the fill (whole-transfer vs per-iteration) is
   // also unconfirmed, so a padded call is sound only when each row's padded
-  // span stays inside the row itself. The caller must guarantee:
+  // span stays inside the row itself. loop0 counts src->sizes[1], so the
+  // span is CEIL_FACTOR(lp + src->sizes[1], 32B/sizeof(T)), and the caller
+  // must guarantee:
   //   1) dst->strides[0] * sizeof(T) is 32B aligned, and
-  //   2) CEIL_FACTOR(lp + sizes[1], 32B/sizeof(T)) <= dst->strides[0].
+  //   2) CEIL_FACTOR(lp + src->sizes[1], 32B/sizeof(T)) <= dst->strides[0].
   // Under both, either fill placement yields identical UB contents (the
   // per-row overlap regions are gaps written with the same pad constant);
   // load_gm_to_ubuf_2d_core enforces exactly these gates.
+  //
+  // Both the gate and the span are therefore measured with the extent of the
+  // source. A destination extent below that one is a violation of the
+  // contract of the copy, which hivm.hir.load rejects only when the two
+  // extents are static (HIVMDMAOps.cpp, "dst last dimension cannot be less
+  // than src's"). This path reads no further than the gate admits, so a
+  // dynamic extent pair in breach of the contract is bounded by the gate
+  // rather than by the relation between the two extents.
   constexpr int64_t npb = UB_ALIGN_BYTES / sizeof(T);
   int64_t lp = 0;
   int64_t rp = 0;
   if (left_padding_num != 0 &&
       (pad_mode == PadMode::Null || pad_mode == PadMode::Value)) {
     lp = left_padding_num;
-    int64_t span = lp + dst->sizes[1];
+    // src->sizes[1] elements are transferred on loop0, so the block
+    // rounding applies to a padded span measured with that same extent.
+    int64_t span = lp + src->sizes[1];
     rp = CEIL_FACTOR(span, npb) - span;
   }
   uint32_t nddma_pad_val = 0;
@@ -2267,9 +2391,11 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
 #else
     // A3/A5 keep the descriptor built in place, exactly as before the A6
     // shared emitter existed.
-    nddma_desc::loop_desc loop0(dst->sizes[1], dst->strides[1], src->strides[1],
+    // One count per loop level applies to both sides, so every count is the
+    // extent of the source. See the note on the A6 emitter above.
+    nddma_desc::loop_desc loop0(src->sizes[1], dst->strides[1], src->strides[1],
                                 lp, rp);
-    nddma_desc::loop_desc loop1(dst->sizes[0], dst->strides[0],
+    nddma_desc::loop_desc loop1(src->sizes[0], dst->strides[0],
                                 src->strides[0]);
     nddma_desc desc(loop1, loop0);
 
@@ -2289,9 +2415,9 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
     __gm__ T32 *src_32 = reinterpret_cast<__gm__ T32 *>(src_ptr);
     __ubuf__ T32 *dst_32 = reinterpret_cast<__ubuf__ T32 *>(dst_ptr);
 
-    nddma_desc::loop_desc loop0(dst->sizes[1] * 2, dst->strides[1] * 2,
+    nddma_desc::loop_desc loop0(src->sizes[1] * 2, dst->strides[1] * 2,
                                 src->strides[1] * 2, lp * 2, rp * 2);
-    nddma_desc::loop_desc loop1(dst->sizes[0] * 2, dst->strides[0] * 2,
+    nddma_desc::loop_desc loop1(src->sizes[0] * 2, dst->strides[0] * 2,
                                 src->strides[0] * 2);
     nddma_desc desc(loop1, loop0);
 
@@ -2335,11 +2461,11 @@ load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
 #else
     // A3/A5 keep the descriptor built in place, exactly as before the A6
     // shared emitter existed.
-    nddma_desc::loop_desc loop0(dst->sizes[2], dst->strides[2],
+    nddma_desc::loop_desc loop0(src->sizes[2], dst->strides[2],
                                 src->strides[2]);
-    nddma_desc::loop_desc loop1(dst->sizes[1], dst->strides[1],
+    nddma_desc::loop_desc loop1(src->sizes[1], dst->strides[1],
                                 src->strides[1]);
-    nddma_desc::loop_desc loop2(dst->sizes[0], dst->strides[0],
+    nddma_desc::loop_desc loop2(src->sizes[0], dst->strides[0],
                                 src->strides[0]);
     nddma_desc desc(loop2, loop1, loop0);
 
@@ -2354,11 +2480,11 @@ load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
     __gm__ T32 *src_32 = reinterpret_cast<__gm__ T32 *>(src_ptr);
     __ubuf__ T32 *dst_32 = reinterpret_cast<__ubuf__ T32 *>(dst_ptr);
 
-    nddma_desc::loop_desc loop0(dst->sizes[2] * 2, dst->strides[2] * 2,
+    nddma_desc::loop_desc loop0(src->sizes[2] * 2, dst->strides[2] * 2,
                                 src->strides[2] * 2);
-    nddma_desc::loop_desc loop1(dst->sizes[1] * 2, dst->strides[1] * 2,
+    nddma_desc::loop_desc loop1(src->sizes[1] * 2, dst->strides[1] * 2,
                                 src->strides[1] * 2);
-    nddma_desc::loop_desc loop2(dst->sizes[0] * 2, dst->strides[0] * 2,
+    nddma_desc::loop_desc loop2(src->sizes[0] * 2, dst->strides[0] * 2,
                                 src->strides[0] * 2);
     nddma_desc desc(loop2, loop1, loop0);
 

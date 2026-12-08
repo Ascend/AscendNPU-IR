@@ -921,7 +921,7 @@ def HIVM_AxisKindAttr : HIVM_I32EnumAttr<"axis_kind", HIVM_AxisKindEnum> {
 
 def DimX : I64EnumAttrCase<"DimX", 0, "x">;
 
-def MappingIdEnum : I64EnumAttr<"MappingId", "Mapping ids for loop mapping", [DimX]> {
+def HIVM_MappingIdEnum : I64EnumAttr<"MappingId", "Mapping ids for loop mapping", [DimX]> {
   let cppNamespace = "::mlir::hivm";
 }
 
@@ -938,7 +938,7 @@ def HIVM_BlockMappingAttr
 def HIVM_SubBlockMappingAttr : HIVM_Attr<"HIVMSubBlockMapping", "sub_block", [
   DeclareAttrInterfaceMethods<DeviceMappingAttrInterface>
 ]> {
-  let parameters = (ins EnumParameter<MappingIdEnum>:$sub_block);
+  let parameters = (ins EnumParameter<HIVM_MappingIdEnum>:$sub_block);
   let assemblyFormat = "`<` params `>`";
   let description = [{
     HIVM sub block mapping attribute for the cv block dim ratio of mix func.
@@ -1013,6 +1013,8 @@ def HIVM_FIXPIPEPREQUANT_F322BF16 :
     HIVM_FixpipePreQuantCase<"F322BF16", 16, [Sig_F32_BF16]>;
 def HIVM_FIXPIPEPREQUANT_QF322F16_PRE :
     HIVM_FixpipePreQuantCase<"QF322F16_PRE", 32, [Sig_F32_F16]>;
+def HIVM_FIXPIPEPREQUANT_QF322BF16_PRE :
+    HIVM_FixpipePreQuantCase<"QF322BF16_PRE", 34, [Sig_F32_BF16]>;
 
 def HIVM_FixpipePreQuantModeEnum
     : HIVM_I32Enum<"FixpipePreQuantMode", "HIVM fixpipe pre_quant mode",
@@ -1020,7 +1022,8 @@ def HIVM_FixpipePreQuantModeEnum
                     HIVM_FIXPIPEPREQUANT_F322F16,
                     HIVM_FIXPIPEPREQUANT_QF322F32_PRE,
                     HIVM_FIXPIPEPREQUANT_F322BF16,
-                    HIVM_FIXPIPEPREQUANT_QF322F16_PRE]>;
+                    HIVM_FIXPIPEPREQUANT_QF322F16_PRE,
+                    HIVM_FIXPIPEPREQUANT_QF322BF16_PRE]>;
 
 def HIVM_FixpipePreQuantModeAttr : HIVM_I32EnumAttr<
   "fixpipe_pre_quant_mode", HIVM_FixpipePreQuantModeEnum> {

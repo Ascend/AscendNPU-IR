@@ -83,7 +83,7 @@ In addition, multi-buffer changes the synchronization structure (both the intra-
 
 Enabling multi-buffer consists of four steps, each handled by a different Pass:
 
-1. **Marking**: `-hivm-mark-multi-buffer` identifies candidate buffers by memory hierarchy and generates `annotation.mark {hivm.multi_buffer = N}` at their allocation points. For local buffers, N is fixed at 2; for GM Workspace, N is specified by `--set-workspace-multibuffer`.
+1. **Marking**: `-hivm-mark-multi-buffer` identifies candidate buffers by memory hierarchy and generates `annotation.mark {hivm.multi_buffer = N}` at their allocation points. The value of N for each level is specified per gm/l1/l0c/ub by `--multibuffer-mode`, falling back to platform defaults when not explicitly set; `--set-workspace-multibuffer` remains only a legacy entry point/compatibility option for the GM level.
 2. **Address allocation**: PlanMemory allocates N addresses for marked buffers and generates `hivm.hir.pointer_cast` carrying multiple offsets.
 3. **Synchronization insertion**: Automatic synchronization assigns flag IDs and event IDs in a slot-rotating manner, ensuring that producers and consumers of the same slot are matched in pairs.
 4. **Slot selection**: `-hivm-enable-multi-buffer` introduces the iteration counter `hivm.hir.multi_buffer_counter`, which takes the modulo of N to select the address actually used in the current iteration.
@@ -110,45 +110,65 @@ When troubleshooting whether multi-buffer actually takes effect, search the IR f
 
 | Option Name | Description | Type | Default Value |
 |--------|------|------|--------|
-| --enable-auto-multi-buffer | Master switch for automatic multi-buffer. When disabled, the following three options do not take effect | bool | true |
-| --limit-auto-multi-buffer-only-for-local-buffer | Restricts multi-buffer to on-chip local buffers (UB, L1, L0C) only. When set to `true`, skips multi-buffer marking for GM Workspace, that is, disables CV cross-core pipelining | bool | false |
-| --limit-auto-multi-buffer-of-local-buffer=\<value> | Restricts the multi-buffer scope of local buffers. `no-l0c` means multi-buffer is not enabled for L0C; `no-limit` means no restriction | enum | no-l0c |
-| --limit-auto-multi-buffer-buffer=\<value> | Restricts the side on which multi-buffer takes effect in MIX operators. `only-cube` means only the Cube side (L1, L0C); `only-vector` means only the Vector side (UB); `no-limit` means no restriction | enum | See the description below |
+| --multibuffer-mode=\<value> | Specifies multi-buffer counts per memory hierarchy. Syntax: `[(gm, N), (l1, N), (l0c, N), (ub, N)]`. `N>1` enables multi-buffer for that level with N physical slots, `N=1` disables it for that level, and `N=0` is invalid and causes a compilation error. All four levels must be present, and level names are case-insensitive. When non-empty, it overrides the three `limit`-type options below; `gm>1` also sets `--set-workspace-multibuffer` (the CV software pipeline depth) to `gm`, while `gm=1` disables GM Workspace multi-buffering (equivalent to `--limit-auto-multi-buffer-only-for-local-buffer=true`) | std::string | empty (preserves the legacy `limit` behavior and platform defaults) |
+| --enable-auto-multi-buffer | Master switch for automatic multi-buffer. When disabled, automatic marking does not take effect at all (preload marking is the exception) | bool | true |
+| --limit-auto-multi-buffer-only-for-local-buffer | **Deprecated; will be removed in BiShengIR 1.4.0**. Restricts multi-buffer to on-chip local buffers (UB, L1, L0C); the equivalent is setting `gm` to 1 in `--multibuffer-mode` | bool | false |
+| --limit-auto-multi-buffer-of-local-buffer=\<value> | **Deprecated; will be removed in BiShengIR 1.4.0**. `no-l0c` is equivalent to `l0c=1` of `--multibuffer-mode`; `no-limit` is equivalent to `l0c>1` | enum | no-l0c |
+| --limit-auto-multi-buffer-buffer=\<value> | **Deprecated; will be removed in BiShengIR 1.4.0**. `only-cube` is equivalent to `ub=1` of `--multibuffer-mode`; `only-vector` is equivalent to `l1=1` and `l0c=1`; `no-limit` means no restriction | enum | See the description below |
+
+When `--multibuffer-mode` is empty, the default count for each level depends on the target hardware:
+
+<!-- npu="950" id1 -->
+- Ascend 950PR&950DT (RegBase architecture): `[(gm, 2), (l1, 2), (l0c, 1), (ub, 2)]`
+<!-- end id1 -->
+<!-- npu="A3,910b" id2 -->
+- Atlas A3 products, Atlas A2 products (MemBase architecture): `[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]`
+<!-- end id2 -->
 
 The default value of `--limit-auto-multi-buffer-buffer` depends on the target hardware:
 
-<!-- npu="950" id1 -->
+<!-- npu="950" id3 -->
 - Ascend 950PR&950DT: `no-limit`
-<!-- end id1 -->
-<!-- npu="A3,910b" id2 -->
+<!-- end id3 -->
+<!-- npu="A3,910b" id4 -->
 - Atlas A3 products, Atlas A2 products: `only-cube`
-<!-- end id2 -->
+<!-- end id4 -->
 
 When this option is explicitly passed, the user-specified value takes precedence.
 
-Related multi-buffer count option: `--set-workspace-multibuffer` specifies the multi-buffer count for GM Workspace. It defaults to 2 on Ascend 950PR/Ascend 950DT and to 4 on Atlas A3 product series and Atlas A2 product series.
+Option precedence (from highest to lowest):
+
+1. The `-hivm-mark-multi-buffer` pass options `disable-multi-buffer-on-l1`, `disable-multi-buffer-on-l0c`, and `disable-multi-buffer-on-ub` take effect last and force the corresponding level to 1.
+2. The `-hivm-mark-multi-buffer` pass options `gm-multi-buffer-num`, `l1-multi-buffer-num`, `l0c-multi-buffer-num`, and `ub-multi-buffer-num` override `--multibuffer-mode` per level.
+3. An explicit `--multibuffer-mode` overrides the three legacy `limit`-type options; `gm>1` also sets `--set-workspace-multibuffer` (the CV software pipeline depth) to `gm`, while `gm=1` disables GM Workspace multi-buffering.
+4. When `--enable-auto-multi-buffer=false`, automatic marking does not take effect at all (preload marking is the exception).
+
+Related multi-buffer count option: `--set-workspace-multibuffer` specifies the multi-buffer count for GM Workspace. It defaults to 2 on Ascend 950PR/Ascend 950DT and to 4 on Atlas A3 product series and Atlas A2 product series; when `--multibuffer-mode` is explicitly set and `gm>1`, this value is overridden by `gm`; `gm=1` disables GM Workspace multi-buffering.
 
 Configuration example:
 
 ```bash
+# Per-level configuration: enable 3 buffers only for L1, and disable GM, L0C, and UB.
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 1), (l1, 3), (l0c, 1), (ub, 1)]"
+
 # Disable all multi-buffer for performance comparison or issue localization.
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 1), (l1, 1), (l0c, 1), (ub, 1)]"
+
+# Enable all on-chip multi-buffer (including L0C) and keep 2 buffers for GM.
+bishengir-compile input.mlir --multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 2), (ub, 2)]"
+
+# You can also disable the automatic multi-buffer master switch directly (still a supported option).
 bishengir-compile input.mlir --enable-auto-multi-buffer=false
 
-# Keep only on-chip multi-buffer and disable CV cross-core pipelining on GM Workspace.
+# The following are compatibility forms of the deprecated legacy options (removed in BiShengIR 1.4.0); see the migration table below for equivalences.
 bishengir-compile input.mlir --limit-auto-multi-buffer-only-for-local-buffer=true
-
-# Enable all on-chip multi-buffer, including L0C.
 bishengir-compile input.mlir --limit-auto-multi-buffer-of-local-buffer=no-limit
-
-# Enable multi-buffer only for the UB on the Vector side of MIX operators.
 bishengir-compile input.mlir --limit-auto-multi-buffer-buffer=only-vector
 ```
 
-## Future Evolution
+## Migrating from Legacy Options
 
-The three `limit`-type options above each constrain a portion of the memory hierarchy. Their semantics overlap with one another and are all expressed in a "restriction" manner, which makes them poorly readable: they can neither directly express "enable multi-buffer only for L1" nor specify different buffer counts for different levels.
-
-In the future, the three options `--limit-auto-multi-buffer-only-for-local-buffer`, `--limit-auto-multi-buffer-of-local-buffer`, and `--limit-auto-multi-buffer-buffer` are planned to be deprecated and merged into a single positively-expressed `--multibuffer-mode` option, which directly specifies the multi-buffer count enabled for each of the four levels GM, L1, L0C, and UB:
+`--multibuffer-mode` is now generally available and replaces the three `limit`-type options `--limit-auto-multi-buffer-only-for-local-buffer`, `--limit-auto-multi-buffer-of-local-buffer`, and `--limit-auto-multi-buffer-buffer`. The latter each constrain a portion of the memory hierarchy, and their semantics overlap with one another while all being expressed in a "restriction" manner: they can neither directly express "enable multi-buffer only for L1" nor specify different buffer counts for different levels. `--multibuffer-mode` positively specifies the multi-buffer count enabled for each of GM, L1, L0C, and UB:
 
 ```bash
 --multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 2), (ub, 2)]"
@@ -156,17 +176,18 @@ In the future, the three options `--limit-auto-multi-buffer-only-for-local-buffe
 
 Value conventions:
 
-- Greater than 1: multi-buffer is enabled for this level, and the count is the number of physical slots.
+- Greater than 1: multi-buffer is enabled for this level, and the count is the number of physical slots; it can be any integer greater than 1.
 - Equal to 1: multi-buffer is disabled for this level (only one buffer exists).
 - Equal to 0: invalid configuration, resulting in a compilation error.
+- All four levels gm, l1, l0c, and ub must be present; level names are case-insensitive; duplicate levels, unknown levels, negative values, or values outside the int32 range cause an error.
 
 For example, to enable multi-buffer only for L1:
 
 ```bash
---multibuffer-mode="[(gm, 2), (l1, 2), (l0c, 1), (ub, 1)]"
+--multibuffer-mode="[(gm, 1), (l1, 2), (l0c, 1), (ub, 1)]"
 ```
 
-The equivalence between the new and old options is as follows, which can be used to migrate existing configurations. The following table uses Ascend 950PR/Ascend 950DT as the baseline, that is, the target is a MIX operator and the other options remain at their defaults (the GM count takes the default value 2 of `--set-workspace-multibuffer`):
+The equivalence between the new and old options is as follows, which can be used to migrate existing configurations. The table uses Ascend 950PR/Ascend 950DT (RegBase architecture, default `gm=2`, `ub=2`) as the baseline; the default for Atlas A3 products and Atlas A2 products (MemBase architecture) is `[(gm, 4), (l1, 2), (l0c, 1), (ub, 1)]`. When `--multibuffer-mode` is explicitly specified, the three legacy `limit`-type options are ignored and a warning is printed.
 
 | Configuration | Equivalent `--multibuffer-mode` |
 |-----|-----|
@@ -177,11 +198,9 @@ The equivalence between the new and old options is as follows, which can be used
 | `--limit-auto-multi-buffer-buffer=only-cube` | `[(gm, 2), (l1, 2), (l0c, 1), (ub, 1)]` |
 | `--limit-auto-multi-buffer-buffer=only-vector` | `[(gm, 2), (l1, 1), (l0c, 1), (ub, 2)]` |
 
-> Note: `--multibuffer-mode` is not yet available. This section is only intended to illustrate the evolution direction. A one-version compatibility period will be retained when the option is switched, and it will be synchronized in the release notes at that time.
-
 ## Usage Constraints
 
-- `--limit-auto-multi-buffer-only-for-local-buffer` and `--limit-auto-multi-buffer-buffer` take effect only for functions whose core type is MIX. Pure Cube or pure Vector operators have no GM Workspace handover and no Cube-side/Vector-side division, so configuring these two options does not change their behavior.
+- GM Workspace multi-buffer (the `gm` level of `--multibuffer-mode`, or the legacy `--limit-auto-multi-buffer-only-for-local-buffer` and `--limit-auto-multi-buffer-buffer`) takes effect only for functions whose core type is MIX. Pure Cube or pure Vector operators have no GM Workspace handover and no Cube-side/Vector-side division, so the related configuration does not change their behavior.
 - A multi-buffer candidate must be located inside a loop, and all ancestor loops from the Buffer allocation point to the outermost loop must be `scf.for` or `scf.while`. Buffers located inside loops such as `scf.parallel` and `scf.forall` do not satisfy the premise of "rotating one slot per iteration" and will not be marked.
-- The number of multi-buffers for a local Buffer is fixed at 2 and cannot be adjusted through compilation options; only the number of GM Workspaces can be configured through `--set-workspace-multibuffer`.
+- The number of multi-buffers for local buffers is no longer fixed: GM, L1, L0C, and UB can all be configured separately through `--multibuffer-mode`, and N can be any integer greater than or equal to 1. The larger N is, the more memory is occupied, growing linearly with N.
 - Users must ensure that the N-fold Buffer usage does not exceed the capacity limit of the corresponding memory space; otherwise, PlanMemory reports an overflow. For the error form and the workaround, see [Memory Management - Usage Constraints](./plan_memory.md#usage-constraints).

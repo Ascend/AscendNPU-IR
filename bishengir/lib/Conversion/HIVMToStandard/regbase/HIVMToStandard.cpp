@@ -1098,8 +1098,8 @@ public:
                                 PatternRewriter &rewriter) const final {
     SmallVector<Value> operands;
     operands.append(op->getOperands().begin(), op->getOperands().end());
-    operands.push_back(rewriter.create<arith::ConstantIntOp>(
-        op.getLoc(), op.getGroups(), 64));
+    operands.push_back(
+        rewriter.create<arith::ConstantIntOp>(op.getLoc(), op.getGroups(), 64));
     replaceWithLibCall(rewriter, op,
                        cast<OpWithLibraryFunction>(op.getOperation())
                            .getOpLibraryCallName(/*isOpsAligned=*/std::nullopt),
@@ -1128,10 +1128,14 @@ class L12UBOpToLibraryCallPattern : public OpRewritePattern<hivm::L12UBOp> {
   LogicalResult matchAndRewrite(hivm::L12UBOp op,
                                 PatternRewriter &rewriter) const final {
     // TODO: merge this with L12UBOpToLibraryCallPattern
+    SmallVector<Value> libCallOperands = op->getOperands();
+    // The template receives the target AIV sub-block as its last argument.
+    libCallOperands.push_back(rewriter.create<arith::ConstantIntOp>(
+        op->getLoc(), op.getSubBlockIdx(), 64));
     replaceWithLibCall(rewriter, op,
                        cast<OpWithLibraryFunction>(op.getOperation())
                            .getOpLibraryCallName(/*isOpsAligned=*/std::nullopt),
-                       op->getOperands(), {});
+                       libCallOperands, {});
     return success();
   }
 };
@@ -1510,18 +1514,17 @@ public:
             op.getPadModeAttr().getPadmode() != PadMode::PadNull) ||
            op.getPadValue() || op.getLeftPaddingNum() ||
            op.getRightPaddingNum()))
-        return op.emitOpError(
-            "broadcast_axes cannot be combined with padding in the legacy load form");
+        return op.emitOpError("broadcast_axes cannot be combined with padding "
+                              "in the legacy load form");
       if (op.isSpanPaddedLoad()) {
         // The span templates are instantiated for rank 2/3 only, and the
         // element-type set they register excludes 64-bit types.
         Type elementType = srcType.getElementType();
-        bool supportedType = elementType.isInteger(8) ||
-                             elementType.isInteger(16) ||
-                             elementType.isInteger(32) || elementType.isF16() ||
-                             elementType.isBF16() || elementType.isF32() ||
-                             elementType.isFloat8E4M3FN() ||
-                             elementType.isFloat8E5M2();
+        bool supportedType =
+            elementType.isInteger(8) || elementType.isInteger(16) ||
+            elementType.isInteger(32) || elementType.isF16() ||
+            elementType.isBF16() || elementType.isF32() ||
+            elementType.isFloat8E4M3FN() || elementType.isFloat8E5M2();
         if ((rank != 2 && rank != 3) || !supportedType)
           return op.emitOpError(
               "span padding is only available for rank 2/3 loads of the "
@@ -1721,7 +1724,6 @@ private:
               axes |= 1u << axis;
           inputOperands.push_back(
               this->constantI32(rewriter, op.getLoc(), axes));
-
         }
       }
     }

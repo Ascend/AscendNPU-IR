@@ -220,7 +220,9 @@ func.func @test_reduce_with_index(%arg0 : tensor<256x64xf32>, %arg1 : tensor<256
   %true = arith.constant true
   %0 = tensor.empty() : tensor<256xf32>
   %1 = tensor.empty() : tensor<256xi32>
-  //CHECK:  %[[REDUCED:.*]]:2 = hfusion.reduce_with_index {tie_break_left = true} <max> ins(%[[INPUT0:.*]] : tensor<256x64xf32>) outs(%[[INIT0:.*]], %[[INIT1:.*]] : tensor<256xf32>, tensor<256xi32>) dimensions = [1] -> tensor<256xf32>, tensor<256xi32>
+  // A non-positional index operand is authoritative: it carries the indices the
+  // reduction must return and has to be kept.
+  //CHECK:  %[[REDUCED:.*]]:2 = hfusion.reduce_with_index {tie_break_left = true} <max> ins(%[[INPUT0:.*]], %[[INPUT1:.*]] : tensor<256x64xf32>, tensor<256x64xi32>) outs(%[[INIT0:.*]], %[[INIT1:.*]] : tensor<256xf32>, tensor<256xi32>) dimensions = [1] -> tensor<256xf32>, tensor<256xi32>
   %reduced:2 = linalg.reduce ins(%arg0, %arg1 : tensor<256x64xf32>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xf32>, tensor<256xi32>) dimensions = [1]  {reduce_mode = "max_with_index", tie_break_left = "true"}
     (%in: f32, %in_1: i32, %init: f32, %init_1: i32) {
       %7 = arith.cmpf ogt, %in, %init : f32
@@ -370,7 +372,7 @@ func.func @test_atomic_min_ui8(%arg0 : memref<?xi8> {tt.divisibility = 16 : i32}
 func.func @test_ui8_reduce_with_index(%arg0 : tensor<256x64xi8>, %arg1 : tensor<256x64xi32>) -> tensor<256xi8> {
   %0 = tensor.empty() : tensor<256xi8>
   %1 = tensor.empty() : tensor<256xi32>
-  // CHECK:  %[[REDUCED:.*]]:2 = hfusion.reduce_with_index {tie_break_left = true} <maxui> ins(%arg0 : tensor<256x64xi8>) outs(%0, %1 : tensor<256xi8>, tensor<256xi32>) dimensions = [1] -> tensor<256xi8>, tensor<256xi32>
+  // CHECK:  %[[REDUCED:.*]]:2 = hfusion.reduce_with_index {tie_break_left = true} <maxui> ins(%arg0, %arg1 : tensor<256x64xi8>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xi8>, tensor<256xi32>) dimensions = [1] -> tensor<256xi8>, tensor<256xi32>
   // CHECK:  return %[[REDUCED]]#0 : tensor<256xi8>
   %reduced:2 = linalg.reduce ins(%arg0, %arg1 : tensor<256x64xi8>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xi8>, tensor<256xi32>) dimensions = [1]  {reduce_mode = "max_with_index", tie_break_left = "true"}
       (%in: i8, %in_2: i32, %init: i8, %init_3: i32) {
@@ -384,4 +386,112 @@ func.func @test_ui8_reduce_with_index(%arg0 : tensor<256x64xi8>, %arg1 : tensor<
         linalg.yield %16, %17 : i8, i32
       }
   return %reduced#0 : tensor<256xi8>
+}
+
+// -----
+// RegBase: an index built from an arange along the reduced axis (broadcast
+// along the other dims) only carries positions, so it is marked positional and
+// keeps the no-materialize fast path.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_positional_arange
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_positional_arange(
+      %arg0: tensor<16x64xf32>) -> (tensor<16xf32>, tensor<16xi32>) {
+    %c1 = arith.constant 1 : index
+    %e1 = tensor.empty() : tensor<64xi32>
+    %idx1d = hfusion.arange strides[%c1] outs(%e1 : tensor<64xi32>) -> tensor<64xi32>
+    %e2 = tensor.empty() : tensor<16x64xi32>
+    %idx = linalg.broadcast ins(%idx1d : tensor<64xi32>) outs(%e2 : tensor<16x64xi32>) dimensions = [0]
+    %0 = tensor.empty() : tensor<16xf32>
+    %1 = tensor.empty() : tensor<16xi32>
+    // CHECK: hfusion.reduce_with_index {index_operand_is_position,
+    // CHECK-SAME: ins(%{{.*}}, %{{.*}} : tensor<16x64xf32>, tensor<16x64xi32>)
+    %2:2 = linalg.reduce ins(%arg0, %idx : tensor<16x64xf32>, tensor<16x64xi32>) outs(%0, %1 : tensor<16xf32>, tensor<16xi32>) dimensions = [1] {reduce_mode = "max_with_index", unsigned_src = "false"}
+      (%in: f32, %in_1: i32, %init: f32, %init_1: i32) {
+        %c = arith.cmpf ogt, %in, %init : f32
+        %v = arith.select %c, %in, %init : f32
+        %i = arith.select %c, %in_1, %init_1 : i32
+        linalg.yield %v, %i : f32, i32
+      }
+    return %2#0, %2#1 : tensor<16xf32>, tensor<16xi32>
+  }
+}
+
+// -----
+// RegBase: broadcasting the index along the reduced axis makes it constant
+// there, so it never equals the position and must stay authoritative (no
+// positional marker).
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_broadcast_along_reduce
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_broadcast_along_reduce(
+      %arg0: tensor<16x64xf32>) -> (tensor<16xf32>, tensor<16xi32>) {
+    %c1 = arith.constant 1 : index
+    %e1 = tensor.empty() : tensor<16xi32>
+    %idx1d = hfusion.arange strides[%c1] outs(%e1 : tensor<16xi32>) -> tensor<16xi32>
+    %e2 = tensor.empty() : tensor<16x64xi32>
+    %idx = linalg.broadcast ins(%idx1d : tensor<16xi32>) outs(%e2 : tensor<16x64xi32>) dimensions = [1]
+    %0 = tensor.empty() : tensor<16xf32>
+    %1 = tensor.empty() : tensor<16xi32>
+    // CHECK: hfusion.reduce_with_index {tie_break_left = true, unsigned_src = false} <max> ins(%{{.*}}, %{{.*}} : tensor<16x64xf32>, tensor<16x64xi32>)
+    // CHECK-NOT: index_operand_is_position
+    %2:2 = linalg.reduce ins(%arg0, %idx : tensor<16x64xf32>, tensor<16x64xi32>) outs(%0, %1 : tensor<16xf32>, tensor<16xi32>) dimensions = [1] {reduce_mode = "max_with_index", unsigned_src = "false"}
+      (%in: f32, %in_1: i32, %init: f32, %init_1: i32) {
+        %c = arith.cmpf ogt, %in, %init : f32
+        %v = arith.select %c, %in, %init : f32
+        %i = arith.select %c, %in_1, %init_1 : i32
+        linalg.yield %v, %i : f32, i32
+      }
+    return %2#0, %2#1 : tensor<16xf32>, tensor<16xi32>
+  }
+}
+
+// -----
+// RegBase: an expand_shape that folds several non-unit dims into one turns the
+// arange into a linear index (16*i+j), not the position along the reduced axis,
+// so the operand stays authoritative.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_linear_index
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_linear_index(
+      %arg0: tensor<4x16xf32>) -> (tensor<4xf32>, tensor<4xi32>) {
+    %c1 = arith.constant 1 : index
+    %e1 = tensor.empty() : tensor<64xi32>
+    %idx1d = hfusion.arange strides[%c1] outs(%e1 : tensor<64xi32>) -> tensor<64xi32>
+    %idx = tensor.expand_shape %idx1d [[0, 1]] output_shape [4, 16] : tensor<64xi32> into tensor<4x16xi32>
+    %0 = tensor.empty() : tensor<4xf32>
+    %1 = tensor.empty() : tensor<4xi32>
+    // CHECK: hfusion.reduce_with_index {tie_break_left = true, unsigned_src = false} <max> ins(%{{.*}}, %{{.*}} : tensor<4x16xf32>, tensor<4x16xi32>)
+    // CHECK-NOT: index_operand_is_position
+    %2:2 = linalg.reduce ins(%arg0, %idx : tensor<4x16xf32>, tensor<4x16xi32>) outs(%0, %1 : tensor<4xf32>, tensor<4xi32>) dimensions = [1] {reduce_mode = "max_with_index", unsigned_src = "false"}
+      (%in: f32, %in_1: i32, %init: f32, %init_1: i32) {
+        %c = arith.cmpf ogt, %in, %init : f32
+        %v = arith.select %c, %in, %init : f32
+        %i = arith.select %c, %in_1, %init_1 : i32
+        linalg.yield %v, %i : f32, i32
+      }
+    return %2#0, %2#1 : tensor<4xf32>, tensor<4xi32>
+  }
+}
+
+// -----
+// RegBase: a constant-0 index is positional only when the reduced axis holds a
+// single element (there the position is always 0); with a longer axis it stays
+// authoritative.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_fill_unit_axis
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_fill_unit_axis(
+      %arg0: tensor<16x1xf32>) -> (tensor<16xf32>, tensor<16xi32>) {
+    %c0 = arith.constant 0 : i32
+    %e1 = tensor.empty() : tensor<16x1xi32>
+    %idx = linalg.fill ins(%c0 : i32) outs(%e1 : tensor<16x1xi32>) -> tensor<16x1xi32>
+    %0 = tensor.empty() : tensor<16xf32>
+    %1 = tensor.empty() : tensor<16xi32>
+    // CHECK: hfusion.reduce_with_index {index_operand_is_position,
+    %2:2 = linalg.reduce ins(%arg0, %idx : tensor<16x1xf32>, tensor<16x1xi32>) outs(%0, %1 : tensor<16xf32>, tensor<16xi32>) dimensions = [1] {reduce_mode = "max_with_index", unsigned_src = "false"}
+      (%in: f32, %in_1: i32, %init: f32, %init_1: i32) {
+        %c = arith.cmpf ogt, %in, %init : f32
+        %v = arith.select %c, %in, %init : f32
+        %i = arith.select %c, %in_1, %init_1 : i32
+        linalg.yield %v, %i : f32, i32
+      }
+    return %2#0, %2#1 : tensor<16xf32>, tensor<16xi32>
+  }
 }

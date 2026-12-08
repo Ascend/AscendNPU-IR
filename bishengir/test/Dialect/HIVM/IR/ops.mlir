@@ -27,6 +27,36 @@ func.func @test_set_cond() {
 }
 
 // -----
+// CHECK-LABEL: get_next_task
+func.func @test_get_next_task() {
+  hivm.hir.get_next_task
+  return
+}
+
+// -----
+// CHECK-LABEL: wait_prev_task
+func.func @test_wait_prev_task() {
+  %c1 = arith.constant 1 : i64
+  hivm.hir.wait_prev_task[%c1] : i64
+  return
+}
+
+// -----
+// CHECK-LABEL: get_cond_taskid
+func.func @test_get_cond_taskid() {
+  %0 = hivm.hir.get_cond_taskid -> i64
+  return
+}
+
+// -----
+// CHECK-LABEL: set_cond_taskid
+func.func @test_set_cond_taskid() {
+  %c64 = arith.constant 64 : i64
+  hivm.hir.set_cond_taskid %c64 : i64
+  return
+}
+
+// -----
 // CHECK-LABEL: test_mmadL0
 func.func @test_mmadL0() {
   %ma = memref.alloc() : memref<256x128xf16>

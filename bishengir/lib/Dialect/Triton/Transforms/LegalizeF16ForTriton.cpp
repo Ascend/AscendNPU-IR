@@ -82,21 +82,6 @@ static void createF32ElementTypeOp(Op f16Op, PatternRewriter &rewriter) {
       castedResults.push_back(res);
   }
 
-  // For all arith.extf on the original op result,
-  // replace them with the result of the new F32 op
-  for (auto [newRes, oldRes] :
-       llvm::zip(newOp->getResults(), op->getResults())) {
-    SmallVector<Operation *> redundantCasts;
-    for (Operation *user : oldRes.getUsers()) {
-      if (arith::ExtFOp ext = dyn_cast<arith::ExtFOp>(user))
-        if (ext.getResult().getType() == newRes.getType())
-          redundantCasts.push_back(user);
-    }
-
-    for (Operation *cast : redundantCasts)
-      rewriter.replaceOp(cast, newRes);
-  }
-
   rewriter.replaceOp(op, castedResults);
 }
 

@@ -1067,17 +1067,13 @@ __aiv__ __attribute__((always_inline)) void move_memref_to_aligned_3d(memref_t<_
 
 template <typename T, size_t DIM>
 __aiv__ __attribute__((always_inline)) bool
-need_broadcast(memref_t<__ubuf__ T, DIM> *src0, memref_t<__ubuf__ T, DIM> *src1,
-               memref_t<__ubuf__ T, DIM> *dst) {
-  for (size_t i = 0; i < DIM; ++i) {
-    int64_t src0_size = src0 == nullptr ? 0 : src0->sizes[i];
-    int64_t src1_size = src1 == nullptr ? 0 : src1->sizes[i];
-    if (src0_size != dst->sizes[i] && src0_size == 1 ||
-        src1_size != dst->sizes[i] && src1_size == 1) {
-      return true;
-    }
-  }
-  return false;
+eltwise_has_unsupported_stride(memref_t<__ubuf__ T, DIM> *src,
+                               memref_t<__ubuf__ T, DIM> *dst, size_t dim) {
+  if (src == nullptr)
+    return false;
+  bool is_broadcast = src->sizes[dim] == 1 && dst->sizes[dim] != 1;
+  return !is_broadcast && !isSizeAlignedToBlock<T>(src->strides[dim]) &&
+         src->strides[dim] != 1;
 }
 
 // Get the number of elements that need to be processed using scalar operations.
@@ -1093,24 +1089,23 @@ eltwise_get_element_nums_on_scalar(memref_t<__ubuf__ T, DIM> *src0,
   auto src0_last_stride = src0 == nullptr ? 1 : src0->strides[DIM - 1];
   auto src1_last_stride = src1 == nullptr ? 1 : src1->strides[DIM - 1];
   auto dst_last_stride = dst->strides[DIM - 1];
-  bool broadcast_cond = need_broadcast<T, DIM>(src0, src1, dst);
-
   if (src0_last_stride != 1 || src1_last_stride != 1 || dst_last_stride != 1) {
     return dst->sizes[DIM - 1];
   }
 
-  if (!broadcast_cond) {
-    // Check if all other dimensions' strides are aligned to block size
-    for (size_t i = 0; i < DIM - 1; ++i) {
-      auto src0_stride = src0 == nullptr ? 0 : src0->strides[i];
-      auto src1_stride = src1 == nullptr ? 0 : src1->strides[i];
-      auto dst_stride = dst->strides[i];
-      if ((!isSizeAlignedToBlock<T>(src0_stride) && src0_stride != 1) ||
-          (!isSizeAlignedToBlock<T>(src1_stride) && src1_stride != 1) ||
-          (!isSizeAlignedToBlock<T>(dst_stride) && dst_stride != 1)) {
-        return dst->sizes[DIM - 1];
-      }
-    }
+  // A broadcast stride may be ignored only for the operand broadcasting that
+  // dimension. Other operands and the destination must still be vector-safe.
+  for (size_t i = 0; i < DIM - 1; ++i) {
+    // Every loop and repeat count in the vector path is derived from the
+    // destination sizes, so a dimension of extent 1 is never iterated and no
+    // operand's stride for it participates in addressing.
+    if (dst->sizes[i] == 1)
+      continue;
+    if (eltwise_has_unsupported_stride<T, DIM>(src0, dst, i) ||
+        eltwise_has_unsupported_stride<T, DIM>(src1, dst, i))
+      return dst->sizes[DIM - 1];
+    if (!isSizeAlignedToBlock<T>(dst->strides[i]) && dst->strides[i] != 1)
+      return dst->sizes[DIM - 1];
   }
 
   // Check offset alignment

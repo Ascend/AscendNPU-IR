@@ -31,3 +31,16 @@ llvm.func @ordinary_call(%arg: i32) -> i32 {
   %result = llvm.call @ordinary(%arg) : (i32) -> i32
   llvm.return %result : i32
 }
+
+// Every SIMT library call carries the calling convention on the call site, not
+// only on the callee declaration.
+llvm.func @atan_call(%x: f32) -> f32 {
+  // MLIR-LABEL: llvm.func @atan_call
+  // MLIR: llvm.call @_mlir_ciface_simt_atan_float
+  // MLIR-SAME: hivm_regbaseintrins.cconv = #hivm_regbaseintrins.simt_callable
+  // LLVM-LABEL: define float @atan_call(
+  // LLVM: %[[ATAN:.*]] = call simt_callable float @_mlir_ciface_simt_atan_float(float %0)
+  // LLVM: ret float %[[ATAN]]
+  %r = ascend_dpx.atan %x : (f32) -> f32
+  llvm.return %r : f32
+}

@@ -29,13 +29,17 @@ namespace mlir {
 
 namespace arith {
 
+/// Convert tensor selects with scalar conditions to scf.if.
+std::unique_ptr<Pass> createConvertTensorSelectToIfPass();
+
 /// Pass to normalizes arith ops to meet HIVM requirements.
 std::unique_ptr<Pass> createNormalizeArithPass();
 
 /// Pass to lift arith.index_cast to simplify vector instr lowering
 std::unique_ptr<Pass> createLiftArithIndexCastPass();
 
-/// Move up arith op to prevent fusable operations from being blocked by arith op.
+/// Move up arith op to prevent fusable operations from being blocked by arith
+/// op.
 std::unique_ptr<Pass> createMoveUpArithPass();
 
 //===----------------------------------------------------------------------===//

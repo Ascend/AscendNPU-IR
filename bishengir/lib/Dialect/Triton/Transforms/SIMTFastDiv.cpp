@@ -8,15 +8,18 @@
 //
 // For each 32-bit integer division whose divisor is a function argument or an
 // arith.constant (or a tt.splat of either), this pass replaces the division
-// with:
+// with the following sequence, except for explicitly negated signed dividends
+// with constant divisors:
 //
 //   shift = _mlir_ciface_simt_div_magic_shift_uint32_t(divisor)
 //   magic = _mlir_ciface_simt_div_magic_mul_uint32_t(divisor, shift)
 //   hi    = upper_32_bits( zero_extend(dividend) * zero_extend(magic) )
-//   result= hi >> shift
+//   result= (dividend + hi) >> shift
 //
-// The two scalar computations are hoisted to the very start of the function
-// entry block via ascend_dpx.call_scalar ops, each backed by a
+// Nonzero, non-power-of-two unsigned literals instead use compile-time
+// descriptors and an exact i32 evaluator. Other selected uses keep the legacy
+// path above. Its two scalar computations are hoisted to the function entry
+// block via ascend_dpx.call_scalar ops, each backed by a
 // ttg.local_alloc shared-memory buffer sized for one i32 (= return type size).
 //
 // The shared-memory results are pulled back via ttg.local_load ops placed
@@ -41,9 +44,12 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLExtras.h"
 
 namespace bishengir {
 namespace triton {
@@ -102,6 +108,91 @@ static std::optional<int32_t> getI32ConstDivisor(Value divisor) {
     if (auto intAttr = dyn_cast<IntegerAttr>(constOp.getValue()))
       return static_cast<int32_t>(intAttr.getInt());
   return std::nullopt;
+}
+
+struct LiteralUnsignedInfo {
+  uint32_t magic;
+  unsigned shift;
+};
+
+/// Match only nonzero, non-power-of-two literals already accepted by the pass.
+/// Compute the unchanged helper descriptor in APInt, not signed host
+/// arithmetic.
+static std::optional<LiteralUnsignedInfo>
+getLiteralUnsignedInfo(int32_t constant) {
+  llvm::APInt divisor(32, static_cast<uint32_t>(constant));
+  if (divisor.isZero() || divisor.isPowerOf2())
+    return std::nullopt;
+  unsigned shift = divisor.ceilLogBase2();
+  llvm::APInt base = llvm::APInt(64, 1).shl(32);
+  llvm::APInt scale = llvm::APInt(64, 1).shl(shift);
+  llvm::APInt wideDivisor = divisor.zext(64);
+  llvm::APInt magic = (base * (scale - wideDivisor)).udiv(wideDivisor) + 1;
+  return LiteralUnsignedInfo{static_cast<uint32_t>(magic.getZExtValue()),
+                             shift};
+}
+
+static Value createI32LikeConstant(OpBuilder &builder, Location loc, Type type,
+                                   uint32_t bits) {
+  Value scalar = builder.create<arith::ConstantOp>(
+      loc, IntegerAttr::get(builder.getI32Type(), llvm::APInt(32, bits)));
+  if (auto tensorType = dyn_cast<RankedTensorType>(type))
+    return builder.create<SplatOp>(loc, tensorType, scalar);
+  return scalar;
+}
+
+/// For even magic, B + magic = 2 * (B/2 + magic/2), where B = 2^32.
+/// Otherwise h <= n makes h + ((n - h) >> 1) = floor((n + h)/2) fit i32.
+/// Non-power-of-two u32 divisors have 1 <= shift <= 32, so shift - 1 is safe.
+static Value createLiteralUnsignedQuotient(OpBuilder &builder, Location loc,
+                                           Value dividend,
+                                           LiteralUnsignedInfo info,
+                                           bool isTensor) {
+  bool evenMagic = (info.magic & 1) == 0;
+  uint32_t multiplier =
+      evenMagic ? (uint32_t{1} << 31) + (info.magic >> 1) : info.magic;
+  Value magic =
+      createI32LikeConstant(builder, loc, dividend.getType(), multiplier);
+  Value hi =
+      isTensor
+          ? builder.create<triton::MulhiUIOp>(loc, dividend, magic).getResult()
+          : builder
+                .create<ascend_dpx::UmulhiOp>(loc, dividend.getType(), dividend,
+                                              magic)
+                .getResult();
+  Value average = hi;
+  if (!evenMagic) {
+    Value one = createI32LikeConstant(builder, loc, dividend.getType(), 1);
+    Value delta = builder.create<arith::SubIOp>(loc, dividend, hi);
+    Value halfDelta = builder.create<arith::ShRUIOp>(loc, delta, one);
+    average = builder.create<arith::AddIOp>(loc, hi, halfDelta);
+  }
+  Value shift =
+      createI32LikeConstant(builder, loc, dividend.getType(), info.shift - 1);
+  return builder.create<arith::ShRUIOp>(loc, average, shift);
+}
+
+/// Recognize explicit negation without inferring a sign or tracing arbitrary
+/// arithmetic. Keep both spellings because canonicalization may use 0 - x.
+static bool isExplicitlyNegated(Value value) {
+  if (auto splat = value.getDefiningOp<SplatOp>())
+    value = splat.getSrc();
+  auto isMinusOne = [](Value operand) {
+    if (auto splat = operand.getDefiningOp<SplatOp>())
+      operand = splat.getSrc();
+    llvm::APInt constant;
+    return matchPattern(operand, m_ConstantInt(&constant)) &&
+           constant.isAllOnes();
+  };
+  if (auto mul = value.getDefiningOp<arith::MulIOp>())
+    return isMinusOne(mul.getLhs()) || isMinusOne(mul.getRhs());
+  if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
+    Value lhs = sub.getLhs();
+    if (auto splat = lhs.getDefiningOp<SplatOp>())
+      lhs = splat.getSrc();
+    return matchPattern(lhs, m_Zero());
+  }
+  return false;
 }
 
 /// Insert a private llvm.func declaration in the module if it does not exist.
@@ -203,6 +294,7 @@ public:
       bool isRem;               ///< true for remainder, false for division
       BlockArgument divisorArg; ///< valid when !isConst
       int32_t constVal;         ///< valid when isConst
+      std::optional<LiteralUnsignedInfo> literalUnsigned;
     };
     SmallVector<DivRemWork> work;
 
@@ -222,6 +314,13 @@ public:
       } else
         return;
 
+      // Temporary containment: the unsigned magic sequence is not valid for
+      // arbitrary signed dividends. Leave explicitly negated constant-divisor
+      // cases to the backend, without changing the other legacy fast paths.
+      if (isa<arith::DivSIOp, arith::RemSIOp>(op) &&
+          getI32ConstDivisor(divisor) && isExplicitlyNegated(op->getOperand(0)))
+        return;
+
       bool isTensor = false;
       if (auto tt = dyn_cast<RankedTensorType>(divisor.getType())) {
         if (!tt.getElementType().isInteger(32))
@@ -232,9 +331,14 @@ public:
       }
 
       if (auto arg = getI32FuncArgDivisor(divisor))
-        work.push_back({op, isTensor, /*isConst=*/false, isRem, arg, 0});
-      else if (auto cv = getI32ConstDivisor(divisor))
-        work.push_back({op, isTensor, /*isConst=*/true, isRem, {}, *cv});
+        work.push_back({op, isTensor, /*isConst=*/false, isRem, arg, 0, {}});
+      else if (auto cv = getI32ConstDivisor(divisor)) {
+        auto literalUnsigned = isa<arith::DivUIOp, arith::RemUIOp>(op)
+                                   ? getLiteralUnsignedInfo(*cv)
+                                   : std::nullopt;
+        work.push_back(
+            {op, isTensor, /*isConst=*/true, isRem, {}, *cv, literalUnsigned});
+      }
     });
 
     if (work.empty())
@@ -255,10 +359,13 @@ public:
             ? (unsigned)mod->getAttrOfType<IntegerAttr>(AttrNumWarpsName)
                   .getInt()
             : 1u;
-    ensureDecl(builder, mod, loc, kMagicShiftFn,
-               FunctionType::get(ctx, {i32Ty}, {i32Ty}));
-    ensureDecl(builder, mod, loc, kMagicMulFn,
-               FunctionType::get(ctx, {i32Ty, i32Ty}, {i32Ty}));
+    if (llvm::any_of(work,
+                     [](const DivRemWork &d) { return !d.literalUnsigned; })) {
+      ensureDecl(builder, mod, loc, kMagicShiftFn,
+                 FunctionType::get(ctx, {i32Ty}, {i32Ty}));
+      ensureDecl(builder, mod, loc, kMagicMulFn,
+                 FunctionType::get(ctx, {i32Ty, i32Ty}, {i32Ty}));
+    }
 
     // ------------------------------------------------------------------
     // 3. For each unique (divisor, rank) pair, emit local_alloc +
@@ -300,6 +407,8 @@ public:
     };
 
     for (auto &d : work) {
+      if (d.literalUnsigned)
+        continue;
       unsigned rank = 1;
       if (d.isTensor)
         rank = cast<RankedTensorType>(d.op->getResultTypes()[0]).getRank();
@@ -331,9 +440,12 @@ public:
       unsigned rank = 1;
       if (d.isTensor)
         rank = cast<RankedTensorType>(d.op->getResultTypes()[0]).getRank();
-      MagicInfo &mi = d.isConst
-                          ? constToMagic[{d.constVal, rank}]
-                          : argToMagic[{d.divisorArg.getArgNumber(), rank}];
+      // Corrected literals have no descriptor entry, even when a legacy signed
+      // use shares their constant/rank. Only legacy users consult these maps.
+      MagicInfo *mi = nullptr;
+      if (!d.literalUnsigned)
+        mi = d.isConst ? &constToMagic[{d.constVal, rank}]
+                       : &argToMagic[{d.divisorArg.getArgNumber(), rank}];
       builder.setInsertionPoint(d.op);
       // Keep the source location of the original division so the expanded
       // magic-multiply sequence is attributed to the original line instead
@@ -367,18 +479,23 @@ public:
       // subtraction, so only the latter keeps the original op's location.
       Location quotientLoc = d.isRem ? innerLoc : opLoc;
       Value quotient;
-      if (!d.isTensor) {
+      if (d.literalUnsigned) {
+        quotient = createLiteralUnsignedQuotient(
+            builder, innerLoc, dividend, *d.literalUnsigned, d.isTensor);
+        if (!d.isRem)
+          quotient.getDefiningOp()->setLoc(opLoc);
+      } else if (!d.isTensor) {
         // ---- Scalar i32 ------------------------------------------------
         auto loadTy =
             buildLoadType(ctx, /*enc=*/nullptr, rank, threadsPerWarp, numWarps);
-        builder.create<LocalLoadOp>(innerLoc, loadTy, mi.shmShift);
-        builder.create<LocalLoadOp>(innerLoc, loadTy, mi.shmMul);
+        builder.create<LocalLoadOp>(innerLoc, loadTy, mi->shmShift);
+        builder.create<LocalLoadOp>(innerLoc, loadTy, mi->shmMul);
 
         Value hi32 = builder.create<mlir::ascend_dpx::UmulhiOp>(
-            innerLoc, i32Ty, dividend, mi.magicScalar);
+            innerLoc, i32Ty, dividend, mi->magicScalar);
         Value sum = builder.create<arith::AddIOp>(innerLoc, hi32, dividend);
         quotient =
-            builder.create<arith::ShRUIOp>(quotientLoc, sum, mi.shiftScalar)
+            builder.create<arith::ShRUIOp>(quotientLoc, sum, mi->shiftScalar)
                 .getResult();
 
       } else {
@@ -388,9 +505,9 @@ public:
 
         auto loadTy = buildLoadType(ctx, enc, resTy.getRank());
         Value magicLoad =
-            builder.create<LocalLoadOp>(innerLoc, loadTy, mi.shmMul);
+            builder.create<LocalLoadOp>(innerLoc, loadTy, mi->shmMul);
         Value shiftLoad =
-            builder.create<LocalLoadOp>(innerLoc, loadTy, mi.shmShift);
+            builder.create<LocalLoadOp>(innerLoc, loadTy, mi->shmShift);
 
         Value magicTensor =
             builder.create<BroadcastOp>(innerLoc, resTy, magicLoad);

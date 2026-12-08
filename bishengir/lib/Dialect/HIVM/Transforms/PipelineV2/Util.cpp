@@ -8,6 +8,7 @@
 
 #include "Util.h"
 
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -18,6 +19,8 @@
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -95,9 +98,22 @@ Value traceValueDef(Value v) {
                   memref::ReinterpretCastOp, memref::ReshapeOp, memref::ViewOp,
                   memref::SubViewOp>([](auto op) { return op->getOperand(0); })
             .Case([](tensor::InsertSliceOp insert) { return insert.getDest(); })
-            .Case([result](LoopLikeOpInterface loop) {
-              return loop.getTiedLoopInit(result)->get();
+            .Case([result](LoopLikeOpInterface loop) -> Value {
+              OpOperand *init = loop.getTiedLoopInit(result);
+              return init ? init->get() : Value();
             })
+            .Case([result](ScopeOp scope) -> Value {
+              Region &region = scope.getRegion();
+              if (region.empty())
+                return Value();
+              auto retOp =
+                  dyn_cast<scope::ReturnOp>(region.front().getTerminator());
+              unsigned resIdx = result.getResultNumber();
+              return (retOp && resIdx < retOp.getNumOperands())
+                         ? retOp.getOperand(resIdx)
+                         : Value();
+            })
+            .Case([](ViewLikeOpInterface view) { return view.getViewSource(); })
             .Default([](Operation *) { return nullptr; });
     if (srcVal)
       return traceValueDef(srcVal);
@@ -120,7 +136,9 @@ Value traceValueDef(Value v) {
 
 memref::AllocOp traceAlloc(Value v) {
   Value maybeAlloc = traceValueDef(v);
-  return dyn_cast_if_present<memref::AllocOp>(maybeAlloc.getDefiningOp());
+  return maybeAlloc
+             ? dyn_cast_if_present<memref::AllocOp>(maybeAlloc.getDefiningOp())
+             : nullptr;
 }
 
 bool isCrossCoreCopy(Operation *copy) {
@@ -137,6 +155,313 @@ bool isCrossCoreCopy(Operation *copy) {
     return false;
 
   return memSpaceAttr.getAddressSpace() == AddressSpace::L1;
+}
+
+void getLoadLikeSrcMemRefs(Operation *op, SmallVectorImpl<Value> &srcs) {
+  if (!op)
+    return;
+  auto pushIfMemRef = [&](Value v) {
+    if (v && isa<BaseMemRefType>(v.getType()))
+      srcs.push_back(v);
+  };
+  TypeSwitch<Operation *>(op)
+      .Case<LoadOp, ND2NZOp, LoadMXScaleOp, NCHW2NC1HWC0Op, NCHW2C1HWNC0Op,
+            StrideLoadOp, IndirectLoadOp, GatherTOp, EmbeddingGatherOp, CopyOp>(
+          [&](auto loadOp) { pushIfMemRef(loadOp.getSrc()); })
+      .Case(
+          [&](GatherLoadOp gatherLoad) { pushIfMemRef(gatherLoad.getBase()); })
+      .Case([&](CustomOp customOp) {
+        if (customOp.getName() ==
+            CustomOp::kBuiltinSparseGatherLoadToL1BufferName) {
+          for (Value input : customOp.getInputs())
+            pushIfMemRef(input);
+        }
+      });
+}
+
+bool isLoadLikeOp(Operation *op) {
+  SmallVector<Value, 2> srcs;
+  getLoadLikeSrcMemRefs(op, srcs);
+  return !srcs.empty();
+}
+
+Value getStoreLikeDstMemRef(Operation *op) {
+  if (!op)
+    return Value();
+  Value dst =
+      TypeSwitch<Operation *, Value>(op)
+          .Case<StoreOp, FixpipeOp, NZ2NDOp, StrideStoreOp, IndirectStoreOp,
+                IndexPutOp, ScatterTOp, AtomicRMWOp, AtomicCasOp, AtomicXchgOp,
+                CopyOp>([](auto storeOp) { return storeOp.getDst(); })
+          .Case([](ScatterStoreOp scatterStore) {
+            return scatterStore.getBase();
+          })
+          .Default([](Operation *) { return Value(); });
+  return (dst && isa<BaseMemRefType>(dst.getType())) ? dst : Value();
+}
+
+bool isStoreLikeOp(Operation *op) {
+  return static_cast<bool>(getStoreLikeDstMemRef(op));
+}
+
+BlockArgument traceFuncArgMemRef(Value v, func::FuncOp funcOp) {
+  if (!v || !isa<BaseMemRefType>(v.getType()))
+    return BlockArgument();
+  Value root = traceValueDef(v);
+  auto blkArg = dyn_cast_if_present<BlockArgument>(root);
+  if (!blkArg || !isa<BaseMemRefType>(blkArg.getType()))
+    return BlockArgument();
+  auto ownerFunc =
+      dyn_cast_if_present<func::FuncOp>(blkArg.getOwner()->getParentOp());
+  if (!ownerFunc || (funcOp && ownerFunc != funcOp))
+    return BlockArgument();
+  return blkArg;
+}
+
+void collectFuncArgLoadStoreAccesses(Operation *root,
+                                     SmallVectorImpl<BlockArgument> &loadArgs,
+                                     SmallVectorImpl<BlockArgument> &storeArgs,
+                                     func::FuncOp funcOp) {
+  if (!root)
+    return;
+  if (!funcOp)
+    funcOp = root->getParentOfType<func::FuncOp>();
+  if (!funcOp)
+    return;
+
+  SmallPtrSet<Value, 4> seenLoads;
+  SmallPtrSet<Value, 4> seenStores;
+  root->walk([&](Operation *op) {
+    SmallVector<Value, 2> srcs;
+    getLoadLikeSrcMemRefs(op, srcs);
+    for (Value src : srcs) {
+      if (BlockArgument arg = traceFuncArgMemRef(src, funcOp)) {
+        if (seenLoads.insert(arg).second)
+          loadArgs.push_back(arg);
+      }
+    }
+    if (Value dst = getStoreLikeDstMemRef(op)) {
+      if (BlockArgument arg = traceFuncArgMemRef(dst, funcOp)) {
+        if (seenStores.insert(arg).second)
+          storeArgs.push_back(arg);
+      }
+    }
+  });
+}
+
+void collectFuncArgMemEffects(Operation *root,
+                              SmallVectorImpl<BlockArgument> &readArgs,
+                              SmallVectorImpl<BlockArgument> &writeArgs,
+                              func::FuncOp funcOp) {
+  if (!root)
+    return;
+  if (!funcOp)
+    funcOp = root->getParentOfType<func::FuncOp>();
+  if (!funcOp)
+    return;
+
+  SmallPtrSet<Value, 4> seenReads;
+  SmallPtrSet<Value, 4> seenWrites;
+  auto recordArg = [&](Value v, bool isWrite) {
+    BlockArgument arg = traceFuncArgMemRef(v, funcOp);
+    if (!arg)
+      return;
+    if (isWrite) {
+      if (seenWrites.insert(arg).second)
+        writeArgs.push_back(arg);
+    } else {
+      if (seenReads.insert(arg).second)
+        readArgs.push_back(arg);
+    }
+  };
+
+  root->walk([&](Operation *op) {
+    if (op->hasTrait<OpTrait::IsTerminator>() || isa<annotation::MarkOp>(op))
+      return;
+    if (op != root && op->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
+      return;
+    if (op == root && op->getNumRegions() > 0 &&
+        op->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
+      return;
+
+    SmallVector<Value, 2> loadSrcs;
+    getLoadLikeSrcMemRefs(op, loadSrcs);
+    for (Value src : loadSrcs)
+      recordArg(src, /*isWrite=*/false);
+    if (Value storeDst = getStoreLikeDstMemRef(op))
+      recordArg(storeDst, /*isWrite=*/true);
+
+    if (auto iface = dyn_cast<MemoryEffectOpInterface>(op)) {
+      SmallVector<MemoryEffects::EffectInstance> effects;
+      iface.getEffects(effects);
+      for (const MemoryEffects::EffectInstance &e : effects) {
+        Value v = e.getValue();
+        if (!v)
+          continue;
+        if (isa<MemoryEffects::Write, MemoryEffects::Free>(e.getEffect()))
+          recordArg(v, /*isWrite=*/true);
+        else if (isa<MemoryEffects::Read>(e.getEffect()))
+          recordArg(v, /*isWrite=*/false);
+      }
+      return;
+    }
+    if (auto dps = dyn_cast<DestinationStyleOpInterface>(op)) {
+      for (OpOperand &opnd : op->getOpOperands())
+        recordArg(opnd.get(), dps.isDpsInit(&opnd));
+      return;
+    }
+    for (Value opnd : op->getOperands()) {
+      recordArg(opnd, /*isWrite=*/false);
+      recordArg(opnd, /*isWrite=*/true);
+    }
+  });
+}
+
+bool hasFuncArgLoadStoreHazard(Operation *opA, Operation *opB,
+                               func::FuncOp funcOp) {
+  if (!opA || !opB)
+    return false;
+  if (!funcOp)
+    funcOp = opA->getParentOfType<func::FuncOp>();
+  if (!funcOp)
+    return false;
+
+  SmallVector<BlockArgument, 4> loadsA, storesA, loadsB, storesB;
+  collectFuncArgLoadStoreAccesses(opA, loadsA, storesA, funcOp);
+  if (loadsA.empty() && storesA.empty())
+    return false;
+  collectFuncArgLoadStoreAccesses(opB, loadsB, storesB, funcOp);
+  if (loadsB.empty() && storesB.empty())
+    return false;
+
+  SmallPtrSet<Value, 4> loadSetB(loadsB.begin(), loadsB.end());
+  SmallPtrSet<Value, 4> storeSetB(storesB.begin(), storesB.end());
+  for (BlockArgument w : storesA) {
+    if (loadSetB.contains(w) || storeSetB.contains(w))
+      return true;
+  }
+  for (BlockArgument r : loadsA) {
+    if (storeSetB.contains(r))
+      return true;
+  }
+  return false;
+}
+
+bool hasFuncArgMemHazard(Operation *opA, Operation *opB, func::FuncOp funcOp) {
+  if (!opA || !opB)
+    return false;
+  if (!funcOp)
+    funcOp = opA->getParentOfType<func::FuncOp>();
+  if (!funcOp)
+    return false;
+
+  SmallVector<BlockArgument, 4> readsA, writesA, readsB, writesB;
+  collectFuncArgMemEffects(opA, readsA, writesA, funcOp);
+  if (readsA.empty() && writesA.empty())
+    return false;
+  collectFuncArgMemEffects(opB, readsB, writesB, funcOp);
+  if (readsB.empty() && writesB.empty())
+    return false;
+
+  SmallPtrSet<Value, 4> readSetB(readsB.begin(), readsB.end());
+  SmallPtrSet<Value, 4> writeSetB(writesB.begin(), writesB.end());
+  for (BlockArgument w : writesA) {
+    if (readSetB.contains(w) || writeSetB.contains(w))
+      return true;
+  }
+  for (BlockArgument r : readsA) {
+    if (writeSetB.contains(r))
+      return true;
+  }
+  return false;
+}
+
+SmallVector<BlockArgument> collectLoopCarriedFuncArgs(scf::ForOp forOp) {
+  SmallVector<BlockArgument> result;
+  if (!forOp)
+    return result;
+  SmallVector<BlockArgument> loadArgs;
+  SmallVector<BlockArgument> storeArgs;
+  collectFuncArgLoadStoreAccesses(forOp, loadArgs, storeArgs);
+  if (loadArgs.empty() || storeArgs.empty())
+    return result;
+  SmallPtrSet<Value, 4> loadSet(loadArgs.begin(), loadArgs.end());
+  for (BlockArgument arg : storeArgs) {
+    if (loadSet.contains(arg))
+      result.push_back(arg);
+  }
+  return result;
+}
+
+bool hasLoopCarriedDep(Operation *op, scf::ForOp forOp) {
+  if (!op || !forOp)
+    return false;
+
+  SmallVector<BlockArgument> lcdFuncArgs = collectLoopCarriedFuncArgs(forOp);
+  if (!lcdFuncArgs.empty()) {
+    SmallPtrSet<Value, 4> lcdSet(lcdFuncArgs.begin(), lcdFuncArgs.end());
+    SmallVector<BlockArgument> opLoads;
+    SmallVector<BlockArgument> opStores;
+    collectFuncArgLoadStoreAccesses(op, opLoads, opStores,
+                                    forOp->getParentOfType<func::FuncOp>());
+    if (llvm::any_of(opLoads,
+                     [&](BlockArgument a) { return lcdSet.contains(a); }) ||
+        llvm::any_of(opStores,
+                     [&](BlockArgument a) { return lcdSet.contains(a); }))
+      return true;
+  }
+
+  Block *loopBody = forOp.getBody();
+  if (!loopBody)
+    return false;
+  auto yieldOp = dyn_cast<scf::YieldOp>(loopBody->getTerminator());
+  if (!yieldOp || forOp.getNumRegionIterArgs() == 0)
+    return false;
+
+  for (auto [idx, iterArg] : llvm::enumerate(forOp.getRegionIterArgs())) {
+    if (yieldOp.getOperand(idx) == iterArg)
+      continue;
+    if (llvm::any_of(iterArg.getUses(), [&](OpOperand &use) {
+          return op->isAncestor(use.getOwner());
+        }))
+      return true;
+  }
+
+  SmallVector<Value, 8> worklist(op->result_begin(), op->result_end());
+  SmallPtrSet<Value, 8> visited(worklist.begin(), worklist.end());
+  while (!worklist.empty()) {
+    Value cur = worklist.pop_back_val();
+    for (OpOperand &use : cur.getUses()) {
+      Operation *user = use.getOwner();
+      if (user == yieldOp.getOperation())
+        return true;
+      if (!forOp->isProperAncestor(user))
+        continue;
+      if (auto retOp = dyn_cast<scope::ReturnOp>(user)) {
+        if (auto parentScope = dyn_cast<ScopeOp>(retOp->getParentOp());
+            parentScope && forOp->isProperAncestor(parentScope)) {
+          unsigned idx = use.getOperandNumber();
+          if (idx < parentScope.getNumResults() &&
+              visited.insert(parentScope.getResult(idx)).second)
+            worklist.push_back(parentScope.getResult(idx));
+        }
+      } else if (auto ifYield = dyn_cast<scf::YieldOp>(user)) {
+        if (auto ifOp = dyn_cast<scf::IfOp>(ifYield->getParentOp());
+            ifOp && forOp->isProperAncestor(ifOp)) {
+          unsigned idx = use.getOperandNumber();
+          if (idx < ifOp.getNumResults() &&
+              visited.insert(ifOp.getResult(idx)).second)
+            worklist.push_back(ifOp.getResult(idx));
+        }
+      } else if (!isa<ScopeOp, scf::ForOp>(user)) {
+        for (Value res : user->getResults()) {
+          if (visited.insert(res).second)
+            worklist.push_back(res);
+        }
+      }
+    }
+  }
+  return false;
 }
 
 bool areCompatibleCoreTypes(TCoreType ct1, TCoreType ct2) {
@@ -879,6 +1204,33 @@ struct DOTScopeDepGraphInfo {
               pushVal(r);
           }
         }
+      }
+    }
+
+    // Add loop-carried dependencies between store-like writers and load-like
+    // readers accessing the same enclosing function BlockArgument memref.
+    if (auto funcOp = loop->getParentOfType<func::FuncOp>()) {
+      llvm::MapVector<BlockArgument, std::pair<SmallVector<ScopeDepNode *>,
+                                               SmallVector<ScopeDepNode *>>>
+          funcArgAccesses;
+      for (const auto &node : nodes) {
+        SmallVector<BlockArgument> loadArgs;
+        SmallVector<BlockArgument> storeArgs;
+        collectFuncArgLoadStoreAccesses(node->scopeOp, loadArgs, storeArgs,
+                                        funcOp);
+        for (BlockArgument arg : storeArgs)
+          funcArgAccesses[arg].first.push_back(node.get());
+        for (BlockArgument arg : loadArgs)
+          funcArgAccesses[arg].second.push_back(node.get());
+      }
+      for (const auto &[funcArg, rw] : funcArgAccesses) {
+        if (rw.first.empty() || rw.second.empty())
+          continue;
+        std::string label =
+            llvm::formatv("LCD({0})", formatValue(funcArg)).str();
+        for (ScopeDepNode *writer : rw.first)
+          for (ScopeDepNode *reader : rw.second)
+            writer->addEdge(reader, label, /*loopCarried=*/true);
       }
     }
   }

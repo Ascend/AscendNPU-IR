@@ -46,3 +46,38 @@ module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
     return %res0, %res1 : tensor<1xi64>, tensor<1xi64>
   }
 }
+
+// -----
+// Each function is lowered by its own pass run, possibly concurrently. Lock
+// offsets must therefore start from zero in every function; if the counters
+// were shared mutable state between runs, later functions would get shifted
+// offsets (and the runs would race).
+
+// CHECK-LABEL: func.func @sync_lock_func_a
+// CHECK-DAG: %[[A_OFF0:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[A_OFF64:.*]] = arith.constant 64 : index
+// CHECK-DAG: memref.view %{{.*}}[%[[A_OFF0]]][] : memref<?xi8> to memref<1xi64>
+// CHECK-DAG: memref.view %{{.*}}[%[[A_OFF64]]][] : memref<?xi8> to memref<1xi64>
+// CHECK-NOT: arith.constant 128 : index
+// CHECK-LABEL: func.func @sync_lock_func_b
+// CHECK-DAG: %[[B_OFF0:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[B_OFF64:.*]] = arith.constant 64 : index
+// CHECK-DAG: memref.view %{{.*}}[%[[B_OFF0]]][] : memref<?xi8> to memref<1xi64>
+// CHECK-DAG: memref.view %{{.*}}[%[[B_OFF64]]][] : memref<?xi8> to memref<1xi64>
+// CHECK-NOT: arith.constant 128 : index
+module {
+  func.func @sync_lock_func_a(%arg0: memref<?xi8>) -> (tensor<1xi64>, tensor<1xi64>) {
+    %lock0 = hivm.hir.create_sync_block_lock from %arg0 : from memref<?xi8> to memref<1xi64>
+    %lock1 = hivm.hir.create_sync_block_lock from %arg0 : from memref<?xi8> to memref<1xi64>
+    %res0 = bufferization.to_tensor %lock0 restrict writable : memref<1xi64>
+    %res1 = bufferization.to_tensor %lock1 restrict writable : memref<1xi64>
+    return %res0, %res1 : tensor<1xi64>, tensor<1xi64>
+  }
+  func.func @sync_lock_func_b(%arg0: memref<?xi8>) -> (tensor<1xi64>, tensor<1xi64>) {
+    %lock0 = hivm.hir.create_sync_block_lock from %arg0 : from memref<?xi8> to memref<1xi64>
+    %lock1 = hivm.hir.create_sync_block_lock from %arg0 : from memref<?xi8> to memref<1xi64>
+    %res0 = bufferization.to_tensor %lock0 restrict writable : memref<1xi64>
+    %res1 = bufferization.to_tensor %lock1 restrict writable : memref<1xi64>
+    return %res0, %res1 : tensor<1xi64>, tensor<1xi64>
+  }
+}

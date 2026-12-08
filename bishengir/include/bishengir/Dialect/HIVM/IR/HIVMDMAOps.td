@@ -256,6 +256,8 @@ def StoreOp : HIVM_DmaOp<"store", [
     I16, UI16, F16, BF16, I32, UI32, F32, UI64, I64]>,
   DeclareOpInterfaceMethods<HIVMStructuredOpInterface, ["getIndexingMaps"]>,
   DeclareOpInterfaceMethods<StoreLikeOpInterface>,
+  DeclareOpInterfaceMethods<BiShengIRAggregatedOpInterface,
+                           ["decomposeOperation", "getDecomposePhase"]>,
 ]> {
   let summary = "HIVM data store operation";
   let description = [{
@@ -454,7 +456,7 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
 
   let hasCustomAssemblyFormat = 1;
   let hasFolder = 1;
-  let hasVerifier = 1; // verify parameter according to hardware version
+  let hasVerifier = 1; // target-independent constraints; hardware support is the capability profile
   let extraClassDeclaration = DmaOpBaseDecl # [{
     int getFixpipeState();
     int needFixpipePreFuse();
@@ -543,8 +545,15 @@ def L12UBOp : HIVM_DmaOp<"l12ub",
      HIVMCoreTypeInterface, CubeCoreTypeTrait
     ]> {
   let summary = "HIVM data copy operation from L1 to UB Memory with NZ2ND conversion";
-  let description = [{ NZ2ND does data movement from L1 to UB with NZ2ND conversion. }];
-  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst);
+  let description = [{
+    NZ2ND does data movement from L1 to UB with NZ2ND conversion.
+
+    #### `sub_block_idx`
+    Selects which AIV sub-block's UB the copy targets when the kernel is split
+    1:N across sub-blocks (0 or 1). Defaults to 0.
+  }];
+  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
+                       DefaultValuedOptionalAttr<I64Attr, "0">:$sub_block_idx);
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let assemblyFormat = [{
     attr-dict
@@ -552,7 +561,14 @@ def L12UBOp : HIVM_DmaOp<"l12ub",
     `outs` `(` $dst `:` type($dst) `)`
     (`->` type($result_tensor)^)?
   }];
-  let extraClassDeclaration = DmaOpBaseDecl;
+  let hasVerifier = 1;
+  let extraClassDeclaration = DmaOpBaseDecl # [{
+    /// CV-ratio bound for `sub_block_idx`. Writes a diagnostic through
+    /// `emit` and returns failure when the index is outside the function
+    /// ratio, or the target ratio when the function has none.
+    ::mlir::LogicalResult verifyCapability(
+        ::llvm::function_ref<::mlir::InFlightDiagnostic()> emit);
+  }];
 }
 
 def LoadMXScaleOp : HIVM_DmaOp<"load_scale", [

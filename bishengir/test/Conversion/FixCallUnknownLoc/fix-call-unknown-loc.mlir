@@ -61,7 +61,33 @@ func.func @test_call_with_proper_loc() {
 
 // -----
 
-// Test 5: llvm.call with a proper non-UnknownLoc - pass preserves it.
+// Test 5: all callers in a module are fixed by a single module-level walk.
+// Each call must inherit the location of its own result user, not a location
+// from a function processed in the same run.
+
+func.func private @shared_callee() -> f32
+
+// CHECK-LABEL: func.func @caller_a
+func.func @caller_a() -> f32 {
+  %0 = func.call @shared_callee() : () -> f32 loc(unknown)
+  // CHECK: call @shared_callee() : () -> f32 loc(#[[A_LOC:.*]])
+  %1 = arith.addf %0, %0 : f32 loc("caller_a_file":10:1)
+  // CHECK: arith.addf %0, %0 : f32 loc(#[[A_LOC]])
+  return %1 : f32
+}
+
+// CHECK-LABEL: func.func @caller_b
+func.func @caller_b() -> f32 {
+  %0 = func.call @shared_callee() : () -> f32 loc(unknown)
+  // CHECK: call @shared_callee() : () -> f32 loc(#[[B_LOC:.*]])
+  %1 = arith.addf %0, %0 : f32 loc("caller_b_file":20:1)
+  // CHECK: arith.addf %0, %0 : f32 loc(#[[B_LOC]])
+  return %1 : f32
+}
+
+// -----
+
+// Test 6: llvm.call with a proper non-UnknownLoc - pass preserves it.
 
 llvm.func @llvm_callee2() -> f32
 
@@ -75,7 +101,7 @@ func.func @test_llvm_call_with_proper_loc() {
 
 // -----
 
-// Test 6: An external func.func declaration whose own loc is unknown inherits
+// Test 7: An external func.func declaration whose own loc is unknown inherits
 // a location from its call site (caller's enclosing func loc). This is the
 // key case for library function declarations (func.func private @ciface_...)
 // which have no body and would otherwise be skipped by the body-walk.
@@ -91,7 +117,7 @@ func.func @test_fix_func_decl_from_caller() {
 
 // -----
 
-// Test 7: A func.call whose loc is a NameLoc wrapping UnknownLoc is treated
+// Test 8: A func.call whose loc is a NameLoc wrapping UnknownLoc is treated
 // as effectively unknown and fixed by inheriting from the result user. This
 // mirrors how LLVMDIScope::extractFileLoc unwraps NameLoc to reach the inner
 // UnknownLoc; the pass must recognize such wrappers and fix them.
@@ -110,7 +136,7 @@ func.func @test_fix_nameloc_wrapping_unknown() {
 
 // -----
 
-// Test 8: A func.func declaration whose own loc is a NameLoc wrapping UnknownLoc
+// Test 9: A func.func declaration whose own loc is a NameLoc wrapping UnknownLoc
 // is treated as effectively unknown and fixed by inheriting from its caller.
 
 func.func private @extern_void_callee8() -> () loc("wrapped_decl8")
@@ -124,7 +150,7 @@ func.func @test_fix_func_decl_nameloc_wrapping_unknown() {
 
 // -----
 
-// Test 9: CallSiteLoc and FusedLoc wrapping unknown are treated as effectively
+// Test 10: CallSiteLoc and FusedLoc wrapping unknown are treated as effectively
 // unknown. Both call ops are fixed from their result users.
 
 func.func private @callee_cs() -> f32

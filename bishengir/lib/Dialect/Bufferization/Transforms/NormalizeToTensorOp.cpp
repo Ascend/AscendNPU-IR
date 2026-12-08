@@ -43,6 +43,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/Bufferization/Transforms/Passes.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -52,12 +53,9 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Interfaces/CopyOpInterface.h"
-#include "mlir/Interfaces/DestinationStyleOpInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-
-#include "llvm/Support/ErrorHandling.h"
 
 namespace bishengir::bufferization {
 using namespace mlir;
@@ -100,27 +98,31 @@ struct IsolateToTensorMemspacePattern : public OpRewritePattern<ToTensorOp> {
 /// enqueue the values it aliases (the source of a view-like op, or both arms of
 /// a select). Abort on any other defining op, since the write trace cannot
 /// reason about it.
-void verifyAndCollectDefChain(Value current, SmallVector<Value> &worklist) {
+void verifyAndCollectDefChain(SmallVector<Value> &worklist) {
+  auto current = worklist.back();
   if (auto bbArg = dyn_cast<BlockArgument>(current)) {
     auto *ownerOp = bbArg.getOwner()->getParentOp();
     if (!isa<func::FuncOp>(ownerOp)) {
-      llvm::dbgs() << current << "\n";
-      llvm::report_fatal_error(
+      utils::reportFatalError(
+          current,
           "unexpected value when check memref written before to_tensor");
     }
   } else {
     auto *defOp = current.getDefiningOp();
     if (!llvm::isa<bishengir::memref_ext::AllocWorkspaceOp, memref::AllocOp,
                    arith::SelectOp, ViewLikeOpInterface>(defOp)) {
-      defOp->dump();
-      llvm::report_fatal_error(
-          "unexpected defOp when check memref written before to_tensor");
+      utils::reportFatalError(
+          current,
+          "unexpected value when check memref written before to_tensor");
     }
-    if (auto viewLikeOp = llvm::dyn_cast<ViewLikeOpInterface>(defOp))
+    if (auto viewLikeOp = llvm::dyn_cast<ViewLikeOpInterface>(defOp)) {
       worklist.push_back(viewLikeOp.getViewSource());
-    else if (auto selectOp = llvm::dyn_cast<arith::SelectOp>(defOp)) {
+      verifyAndCollectDefChain(worklist);
+    } else if (auto selectOp = llvm::dyn_cast<arith::SelectOp>(defOp)) {
       worklist.push_back(selectOp.getTrueValue());
+      verifyAndCollectDefChain(worklist);
       worklist.push_back(selectOp.getFalseValue());
+      verifyAndCollectDefChain(worklist);
     }
   }
 }
@@ -134,15 +136,15 @@ void verifyAndCollectDefChain(Value current, SmallVector<Value> &worklist) {
 /// breaks the `restrict` contract.
 bool isMemrefWrittenBeforeToTensor(Value memref, Operation *toTensor) {
   SmallVector<Value> worklist = {memref};
+  verifyAndCollectDefChain(worklist);
+
   DenseSet<Value> visited;
   bool needExpose = false;
-
   while (!worklist.empty()) {
     Value current = worklist.pop_back_val();
     if (!visited.insert(current).second)
       continue;
 
-    verifyAndCollectDefChain(current, worklist);
     for (OpOperand &use : current.getUses()) {
       Operation *user = use.getOwner();
       if (user == toTensor)
@@ -161,17 +163,16 @@ bool isMemrefWrittenBeforeToTensor(Value memref, Operation *toTensor) {
             "SCF users are not supported in memref-level IR before to_tensor");
       }
       bool memrefWritten = false;
-      if (auto dpsOp = dyn_cast<DestinationStyleOpInterface>(user)) {
-        if (dpsOp.isDpsInit(&use))
-          memrefWritten = true;
-      } else if (auto copyOp = dyn_cast<CopyOpInterface>(user)) {
-        if (copyOp.getTarget() == use.get())
-          memrefWritten = true;
-      } else if (auto storeOp = dyn_cast<memref::StoreOp>(user)) {
-        if (storeOp.getMemRef() == use.get())
-          memrefWritten = true;
-      } else if (isa<ViewLikeOpInterface, arith::SelectOp>(user)) {
+      if (isa<ViewLikeOpInterface, arith::SelectOp>(user)) {
         worklist.push_back(user->getResult(0));
+      } else if (isa<annotation::MarkOp>(user)) {
+        // Ignore annotation markers without querying their memory effects.
+      } else if (isa<func::CallOp>(user)) {
+        // Calls do not implement MemoryEffectOpInterface; conservatively assume
+        // a write.
+        memrefWritten = true;
+      } else if (hasEffect<OpOperand *, MemoryEffects::Write>(user, &use)) {
+        memrefWritten = true;
       }
 
       if (!memrefWritten)

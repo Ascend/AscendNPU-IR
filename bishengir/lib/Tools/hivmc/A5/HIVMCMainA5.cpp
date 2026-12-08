@@ -263,6 +263,25 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
   std::string archArg = "--cce-aicore-arch=" + archBase + archSuffix;
   arguments.push_back(archArg);
   arguments.push_back("--cce-aicore-only");
+
+  // Early-start auto-insertion is mutually exclusive with frontend-emitted
+  // wait_prev_task: if the kernel already contains an explicit
+  // wait_prev_task, disable the backend pass to avoid duplicate/coarser
+  // insertion; otherwise let the backend insert it automatically.
+  if (hacc::utils::isAscend960(config.getTargetBackend())) {
+    bool hasWaitPrevTask = false;
+    if (llvmModule) {
+      for (const llvm::Function &func : *llvmModule) {
+        if (func.getName() == "llvm.hivm.WAIT.PREV.TASK" && !func.use_empty()) {
+          hasWaitPrevTask = true;
+          break;
+        }
+      }
+    }
+    arguments.push_back(hasWaitPrevTask ? "--early-start-enable=false"
+                                        : "--early-start-enable=true");
+  }
+
   if (config.shouldEnableDebugVariables()) {
     arguments.push_back("-O0");
   } else {
@@ -307,6 +326,15 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
     arguments.push_back("-mllvm");
     arguments.push_back("-enable-deps-filter=off");
     // InjectBarrierAll should also inject barrier-all in the VF
+    arguments.push_back("-mllvm");
+    arguments.push_back("--cce-vf-mem-bar-all=true");
+  }
+  // msdebug: when compiling with debug variables, force VF memory barriers
+  // so the debugger observes a consistent VF-local memory state. This mirrors
+  // the barrier-all path above; skip it there to avoid a duplicate
+  // (last-wins) option.
+  if (config.shouldEnableDebugVariables() &&
+      !config.shouldInjectBarrierAllSync()) {
     arguments.push_back("-mllvm");
     arguments.push_back("--cce-vf-mem-bar-all=true");
   }
@@ -468,6 +496,13 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
       extraOpts.push_back("-enable-deps-filter=off");
       extraOpts.push_back("--cce-vf-mem-bar-all=true");
     }
+    // 4b. msdebug: when compiling with debug variables, force VF memory
+    //     barriers so the debugger observes a consistent VF-local memory
+    //     state. Same as process mode; skipped under bar-all to avoid a
+    //     duplicate (last-wins) option.
+    if (config.shouldEnableDebugVariables() &&
+        !config.shouldInjectBarrierAllSync())
+      extraOpts.push_back("--cce-vf-mem-bar-all=true");
     // 5. -cce-aicore-dcci-insert-for-scalar=false (manual -mllvm)
     extraOpts.push_back("-cce-aicore-dcci-insert-for-scalar=false");
     // 6. -enable-module-inliner (manual -mllvm)

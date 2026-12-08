@@ -39,7 +39,8 @@ check_inputs_of_copy_cbuf_to_ub_5d_to_3d_core(memref_t<__cbuf__ T, 5> *src,
 template <typename T>
 __aicore__ __attribute__((always_inline)) void
 copy_cbuf_to_ub_4d_to_2d_core(memref_t<__cbuf__ T, 4> *src,
-                              memref_t<__ubuf__ T, 2> *dst) {
+                              memref_t<__ubuf__ T, 2> *dst,
+                              int64_t subblock_idx = 0) {
   check_inputs_of_copy_cbuf_to_ub_4d_to_2d_core(src, dst);
 
   __cbuf__ T *src_ptr = src->aligned + src->offset;
@@ -71,7 +72,7 @@ copy_cbuf_to_ub_4d_to_2d_core(memref_t<__cbuf__ T, 4> *src,
                              // divisible by 32
           // TODO: use nBurst to simplify the loop
           INTRINSIC(copy_cbuf_to_ubuf, cur_dst, cur_src,
-                    0,                        // sid
+                    subblock_idx,             // sid: AIV sub-block idx
                     1,                        // nBurst
                     size3 * sizeof(T) / unit, // lenBurst
                     0,                        // srcGap
@@ -88,7 +89,8 @@ copy_cbuf_to_ub_4d_to_2d_core(memref_t<__cbuf__ T, 4> *src,
 template <typename T>
 __aicore__ __attribute__((always_inline)) void
 copy_cbuf_to_ub_5d_to_3d_core(memref_t<__cbuf__ T, 5> *src,
-                              memref_t<__ubuf__ T, 3> *dst) {
+                              memref_t<__ubuf__ T, 3> *dst,
+                              int64_t subblock_idx = 0) {
   check_inputs_of_copy_cbuf_to_ub_5d_to_3d_core(src, dst);
 
   __cbuf__ T *src_ptr = src->aligned + src->offset;
@@ -103,7 +105,7 @@ copy_cbuf_to_ub_5d_to_3d_core(memref_t<__cbuf__ T, 5> *src,
   int64_t stride2 = src->strides[2];
   int64_t stride3 = src->strides[3];
   int64_t stride4 = src->strides[4];
-  for (int64_t i = 0; i < size0; i ++) {
+  for (int64_t i = 0; i < size0; i++) {
     memref_t<__cbuf__ T, 4> src_4d = {src->allocated,
                                       src->aligned,
                                       src->offset + i * stride0,
@@ -114,7 +116,7 @@ copy_cbuf_to_ub_5d_to_3d_core(memref_t<__cbuf__ T, 5> *src,
                                       dst->offset + i * dst->strides[0],
                                       {dst->sizes[1], dst->sizes[2]},
                                       {dst->strides[1], dst->strides[2]}};
-    copy_cbuf_to_ub_4d_to_2d_core(&src_4d, &dst_2d);
+    copy_cbuf_to_ub_4d_to_2d_core(&src_4d, &dst_2d, subblock_idx);
   }
 }
 

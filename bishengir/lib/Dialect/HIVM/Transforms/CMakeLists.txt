@@ -38,6 +38,7 @@ configure_file(HIVMVectorize/HIVMVectorize.inc.in HIVMVectorize/HIVMVectorize.in
 add_bishengir_dialect_library(BiShengIRHIVMTransforms
   PromoteL1Gather.cpp
   OptimizeRowLoads.cpp
+  LoopInvariantCodeMotion.cpp
   ${Mix_PASSES}
   ${ALIGN_BUFFER}
   ${BUBBLE_UP_EXTRACT_SLICE}

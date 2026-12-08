@@ -618,6 +618,7 @@ HIVMCMainConfig HIVMCFromBiShengIRConfig(BiShengIRCompileMainConfig &config,
   hivmcConfig.enableAutoCVBalance(true);
   hivmcConfig.setUseDPX(true);
   hivmcConfig.onlyRunHIVMPipeline(config.getOnlyRunHIVMPipeline());
+  hivmcConfig.relocateBinary(config.getEnableBinRelocation());
 
   hivmcConfig.appendBishengOptions(config.getAppendBishengOptions());
   hivmcConfig.compileTriton(config.getEnableTritonKernelCompile());

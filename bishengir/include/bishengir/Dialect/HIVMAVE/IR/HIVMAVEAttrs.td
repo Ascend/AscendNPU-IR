@@ -305,7 +305,7 @@ def COMBINING_KIND_UMIN : I32EnumAttrCase<"UMIN", 4, "umin">;
 def COMBINING_KIND_UMAX : I32EnumAttrCase<"UMAX", 5, "umax">;
 
 
-def CombiningKind : I32EnumAttr<
+def AVE_CombiningKind : I32EnumAttr<
     "CombiningKind",
     "Kind of combining function for reductions",
     [COMBINING_KIND_ADD, COMBINING_KIND_MIN, COMBINING_KIND_MAX, COMBINING_KIND_XORI, COMBINING_KIND_UMIN, COMBINING_KIND_UMAX]> {
@@ -314,7 +314,7 @@ def CombiningKind : I32EnumAttr<
 }
 
 /// An attribute that specifies the combining function for `ave.reduction`.
-def AVE_CombiningKindAttr : EnumAttr<AVE_Dialect, CombiningKind, "kind"> {
+def AVE_CombiningKindAttr : EnumAttr<AVE_Dialect, AVE_CombiningKind, "kind"> {
   let assemblyFormat = "`<` $value `>`";
 }
 

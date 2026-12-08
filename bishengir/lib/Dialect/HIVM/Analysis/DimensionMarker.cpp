@@ -19,6 +19,7 @@
 #include "bishengir/Dialect/HIVM/Analysis/DimensionAnalyzer.h"
 #include "bishengir/Dialect/HIVM/IR/CustomOp/CustomOpUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -239,11 +240,42 @@ void DimensionAnalyzer::processPreOrderWalk() {
   });
 }
 
+void DimensionAnalyzer::bindGMView(Value gm, GMViewMap &views,
+                                   const GMViewMap &peers) {
+  auto def = traceDefOp<memref::ReinterpretCastOp>(gm);
+  if (!def)
+    return;
+  auto view = cast<memref::ReinterpretCastOp>(*def);
+  auto base = dyn_cast<BlockArgument>(view.getSource());
+  if (!base || base.getOwner()->getParentOp() != op_ ||
+      (view.getType().getMemorySpace() &&
+       getOptionalHIVMAddressSpace(view.getType()) != AddressSpace::GM))
+    return;
+
+  auto [entry, inserted] =
+      views.try_emplace(mlir::utils::getGMViewLayout(view), view);
+  auto peer = peers.find(entry->first);
+  if (peer != peers.end() && view.getResult() != peer->second) {
+    processValue(view, peer->second);
+    joinValueGroup(view, peer->second);
+  }
+}
+
 bool DimensionAnalyzer::processOperation(Operation *op, Value current) {
   LDBG("Processing operation: " << *op);
   startTransaction(op);
   auto processingResult =
       TypeSwitch<Operation *, bool>(op)
+          .Case<hivm::LoadOp>([this, current](auto load) {
+            processParallelOp(load, current);
+            bindGMView(load.getSrc(), loadViews, storeViews);
+            return true;
+          })
+          .Case<hivm::StoreOp>([this, current](auto store) {
+            processParallelOp(store, current);
+            bindGMView(store.getDst(), storeViews, loadViews);
+            return true;
+          })
           .Case<hivm::VBrcOp>([this](auto op) {
             processVBrcOp(op);
             return true;
@@ -1121,6 +1153,45 @@ void DimensionAnalyzer::combineInferable() {
   }
 }
 
+void DimensionAnalyzer::markPartialLoopTile(scf::ForOp loop) {
+  if (!loop->hasAttrOfType<UnitAttr>(kTileCubeVectorLoopAttrName))
+    return;
+  auto dimAttr = loop->getAttrOfType<IntegerAttr>(kTilingDimAttrName);
+  if (!dimAttr || dimAttr.getInt() < 0)
+    return;
+
+  // TileCubeVectorLoop emits zero-based loops. Require an exact division to
+  // split the same axis again without introducing a dynamically sized tile.
+  auto ub = getConstantIntValue(loop.getUpperBound());
+  auto step = getConstantIntValue(loop.getStep());
+  if (ub && step && *step > 0 && *ub % *step == 0)
+    return;
+
+  uint64_t dim = dimAttr.getInt();
+  Value iv = loop.getInductionVar();
+  for (Operation *user : iv.getUsers()) {
+    Value fullTile;
+    if (auto extract = dyn_cast<tensor::ExtractSliceOp>(user))
+      fullTile = extract.getSource();
+    else if (auto insert = dyn_cast<tensor::InsertSliceOp>(user))
+      fullTile = insert.getDest();
+    else if (auto subview = dyn_cast<memref::SubViewOp>(user))
+      fullTile = subview.getSource();
+    else
+      continue;
+
+    auto offsets = cast<OffsetSizeAndStrideOpInterface>(user).getMixedOffsets();
+    if (dim >= offsets.size() || dyn_cast<Value>(offsets[dim]) != iv ||
+        !valueToDimIndicesIndex_.contains(fullTile))
+      continue;
+    auto idx = getValueDimIndices(fullTile)[dim];
+    tilingDimKindMapForCollapser[structuralDsu_->find(idx)] =
+        TilingDimensionKind::PartialLoopTile;
+    tilingDimKindMapForShape[equivalentDsu_->find(idx)] =
+        TilingDimensionKind::PartialLoopTile;
+  }
+}
+
 void DimensionAnalyzer::markDimensions() {
   requiredUbCounts.clear();
   requiredUbBuffers.clear();
@@ -1206,6 +1277,10 @@ void DimensionAnalyzer::markDimensions() {
 
   op_->walk<WalkOrder::PreOrder>([&](Operation *op) {
     TypeSwitch<Operation *>(op)
+        .Case<scf::ForOp>([this](scf::ForOp loop) {
+          if (!isRegbased)
+            markPartialLoopTile(loop);
+        })
         .Case<hivm::VReduceOp>([&](auto op) {
           // By default reduce would connect with each other
           LDBG("Trying to mark this reduce op " << op);

@@ -60,6 +60,30 @@ def SetCondInstrOp : HIVM_IntrinOp<
   let arguments = (ins I<64>:$cond);
 }
 
+def GetNextTaskInstrOp : HIVM_IntrinOp<
+                         /*string opName=*/"hivm.GET.NEXT.TASK",
+                         /*list<int> overloadedOperands=*/[],
+                         /*list<Trait> traits=*/[],
+                         /*int numResults=*/0>;
+
+def WaitPrevTaskInstrOp : HIVM_IntrinOp<
+                          /*string opName=*/"hivm.WAIT.PREV.TASK",
+                          /*list<int> overloadedOperands=*/[],
+                          /*list<Trait> traits=*/[],
+                          /*int numResults=*/0> {
+  let arguments = (ins I<64>:$pipe_id);
+}
+
+def GetCondTaskIdInstrOp : HIVM_IntrinOp<"hivm.GET.COND.TASKID">;
+
+def SetCondTaskIdInstrOp : HIVM_IntrinOp<
+                           /*string opName=*/"hivm.SET.COND.TASKID",
+                           /*list<int> overloadedOperands=*/[],
+                           /*list<Trait> traits=*/[],
+                           /*int numResults=*/0> {
+  let arguments = (ins I<64>:$task_id);
+}
+
 class SetWaitFlag_InstrOp<string mnemonic, int numResults = 0>
     : HIVM_IntrinOp<
           /*string opName=*/mnemonic,

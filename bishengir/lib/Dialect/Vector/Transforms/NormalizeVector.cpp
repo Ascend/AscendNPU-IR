@@ -1142,6 +1142,73 @@ class TransferReadToGatheringLoadPattern
     : public OpRewritePattern<vector::TransferReadOp> {
   using OpRewritePattern::OpRewritePattern;
 
+  /// Read packed i1 values through a byte alias when every addressed bit is
+  /// the low bit of its byte. There is no native i1 gather.
+  LogicalResult rewriteByteAlignedI1Read(vector::TransferReadOp read,
+                                         PatternRewriter &rewriter,
+                                         MemRefType memrefType,
+                                         int64_t bitStride) const {
+    auto vecType = read.getVectorType();
+    auto memorySpace = memrefType.getMemorySpace();
+    SmallVector<int64_t> sourceStrides;
+    int64_t bitOffset;
+    // The offset must be statically byte-aligned to select the low bit.
+    if (!memrefType.hasStaticShape() ||
+        failed(getStridesAndOffset(memrefType, sourceStrides, bitOffset)) ||
+        ShapedType::isDynamic(bitOffset) || bitOffset < 0 ||
+        bitOffset % BITS_PER_BYTE != 0 || bitStride % BITS_PER_BYTE != 0 ||
+        memorySpace != hivm::AddressSpaceAttr::get(rewriter.getContext(),
+                                                   hivm::AddressSpace::UB) ||
+        !matchPattern(read.getPadding(), m_Zero()) ||
+        isa<vector::MaskOp>(read->getParentOp()))
+      return rewriter.notifyMatchFailure(
+          read, "requires a byte-aligned UB view and false padding outside "
+                "vector.mask");
+
+    int64_t byteStride = bitStride / BITS_PER_BYTE;
+    int64_t numElements = memrefType.getDimSize(0);
+    int64_t numLanes = vecType.getNumElements();
+    // The B8 gather path uses a single register of unsigned i16 indices here.
+    // Bounding the byte view as well also keeps its size arithmetic in range.
+    if (numElements == 0 || numLanes > VL_B16 ||
+        std::max(numElements, numLanes) - 1 >
+            std::numeric_limits<uint16_t>::max() / byteStride)
+      return rewriter.notifyMatchFailure(read,
+                                         "exceeds B8 gather index limits");
+
+    int64_t byteOffset = bitOffset / BITS_PER_BYTE;
+    int64_t byteSpan = (numElements - 1) * byteStride + 1;
+
+    Location loc = read.getLoc();
+    auto i8Type = rewriter.getI8Type();
+    Value ptr = rewriter.create<memref::ExtractAlignedPointerAsIndexOp>(
+        loc, read.getSource());
+    Value addr =
+        rewriter.create<arith::IndexCastUIOp>(loc, rewriter.getI64Type(), ptr);
+    // pointer_cast's LLVM lowering requires a contiguous descriptor. The
+    // subview applies the original offset and stride in bytes to that alias.
+    auto storageType = MemRefType::get({byteOffset + byteSpan}, i8Type,
+                                       AffineMap(), memorySpace);
+    Value storage =
+        rewriter.create<hivm::PointerCastOp>(loc, storageType, addr);
+    Value bytes = rewriter.create<memref::SubViewOp>(
+        loc, storage, ArrayRef<int64_t>{byteOffset},
+        ArrayRef<int64_t>{numElements}, ArrayRef<int64_t>{byteStride});
+    auto byteVecType = vecType.clone(i8Type);
+    Value zero =
+        rewriter.create<arith::ConstantOp>(loc, rewriter.getI8IntegerAttr(0));
+    Value loaded = rewriter.create<vector::TransferReadOp>(
+        loc, byteVecType, bytes, read.getIndices(), read.getPermutationMap(),
+        zero, read.getMask(), read.getInBoundsAttr());
+    Value one = rewriter.create<arith::ConstantOp>(
+        loc, byteVecType,
+        DenseElementsAttr::get(byteVecType, rewriter.getI8IntegerAttr(1)));
+    Value lowBit = rewriter.create<arith::AndIOp>(loc, loaded, one);
+    rewriter.replaceOpWithNewOp<arith::CmpIOp>(read, arith::CmpIPredicate::eq,
+                                               lowBit, one);
+    return success();
+  }
+
   /// Decide whether `readop` can be rewritten as a gather and, if so, collect
   /// what the rewrite needs: the source and destination types, the physical
   /// `strides`, and the mask description (`isFullMask`, `constantMaskBounds`).
@@ -1576,6 +1643,14 @@ class TransferReadToGatheringLoadPattern
                                    strides)))
       return failure();
 
+    if (memrefType.getElementType().isInteger(1)) {
+      if (!permMap.isIdentity() || memrefType.getRank() != 1)
+        return rewriter.notifyMatchFailure(
+            readop, "requires a rank-one identity read for packed i1");
+      return rewriteByteAlignedI1Read(readop, rewriter, memrefType,
+                                      strides.front());
+    }
+
     SmallVector<APInt, 0> gatherIndices;
     SmallVector<bool, 0> gatherMasks;
     int64_t firstEnabledBit{-1}, lastEnabledBit{-1}, firstDisabledBit{-1},
@@ -1715,6 +1790,38 @@ static Value materializeScalarAsVector(PatternRewriter &rewriter, Location loc,
       .getResult(0);
 }
 
+template <typename... OpTypes> struct ScalarToVectorOpList {
+  template <template <typename> class Pattern>
+  static void addPatterns(RewritePatternSet &patterns) {
+    patterns.add<Pattern<OpTypes>...>(patterns.getContext());
+  }
+  static bool contains(Operation *op) { return isa<OpTypes...>(op); }
+};
+
+/// The scalar ops this pass rewrites to vector form
+using UnaryScalarToVectorOps =
+    ScalarToVectorOpList<math::AbsFOp, math::LogOp, math::RoundOp>;
+using BinaryScalarToVectorOps =
+    ScalarToVectorOpList<mathExt::DivFHPOp, arith::AndIOp, arith::XOrIOp,
+                         arith::MulFOp, arith::SubFOp, arith::CmpFOp>;
+
+/// Whether one of this pass' scalar-to-vector patterns also rewrites `op` to
+/// vector form, so that a vector result feeding it needs no cast back to
+/// scalar
+static bool isVectorizable(Operation *op) {
+  if (UnaryScalarToVectorOps::contains(op) ||
+      BinaryScalarToVectorOps::contains(op))
+    return true;
+  // FmaOpScalarToVectorPattern is not a list entry: it only fires when every
+  // operand is f32, so repeat that guard here.
+  if (auto fma = dyn_cast<math::FmaOp>(op)) {
+    auto types = fma.getOperandTypes();
+    return std::all_of(types.begin(), types.end(),
+                       [](Type t) { return t.isF32(); });
+  }
+  return false;
+}
+
 /// Before conversion:
 /// ```mlir
 ///    %17 = arith.cmpf oeq, %arg3, %arg10 : f32
@@ -1743,6 +1850,16 @@ struct BinaryScalarOpToVectorPattern : public OpRewritePattern<BinaryOpType> {
     int numOperands = static_cast<int>(op.getNumOperands());
     if (numOperands != 2)
       return failure();
+    // Reject if any user is neither a broadcast, a conversion cast inserted
+    // by sibling patterns, nor an op this pass will vectorize: the cast-back
+    // we'd emit cannot be folded (its producer is a vector op) and leaks to
+    // LLVM lowering, where the AIC vec backend cannot select it.
+    for (auto user : op->getUsers()) {
+      if (isa<vector::BroadcastOp, UnrealizedConversionCastOp>(user))
+        continue;
+      if (!isVectorizable(user))
+        return failure();
+    }
     Value leftOperand = op.getOperand(0);
     Value rightOperand = op.getOperand(1);
 
@@ -1892,7 +2009,7 @@ struct UnaryScalarOpToVectorPattern : public OpRewritePattern<UnaryOpType> {
       }
       if (isa<UnrealizedConversionCastOp>(user))
         continue;
-      if (!isVectorizableByThisPass(user))
+      if (!isVectorizable(user))
         return failure();
     }
 
@@ -1916,23 +2033,6 @@ struct UnaryScalarOpToVectorPattern : public OpRewritePattern<UnaryOpType> {
       rewriter.replaceOp(op, castOp.getResult(0));
     }
     return success();
-  }
-
-  // Whether `user` is rewritten to vector form by this pass, so the cast-back
-  // feeding it folds. Mirrors the op list in
-  // NormalizeVectorPass::runOnOperation.
-  static bool isVectorizableByThisPass(Operation *user) {
-    if (isa<math::AbsFOp, math::LogOp, math::RoundOp>(user))
-      return true;
-    if (isa<mathExt::DivFHPOp, arith::AndIOp, arith::XOrIOp, arith::MulFOp,
-            arith::SubFOp, arith::CmpFOp>(user))
-      return true;
-    if (auto fma = dyn_cast<math::FmaOp>(user)) {
-      auto types = fma.getOperandTypes();
-      return std::all_of(types.begin(), types.end(),
-                         [](Type t) { return t.isF32(); });
-    }
-    return false;
   }
 
   void copyRoundAttributes(Operation *src, Operation *dst) const {
@@ -2143,19 +2243,14 @@ void NormalizeVectorPass::runOnOperation() {
                ConvertCreateMaskTo1D, ConvertConstantMaskTo1D,
                TruncfScalarToVector, FixBitTypeBroadcastTransferReadPattern>(
       patterns.getContext());
-  if (funcOp->hasAttr(hivm::VectorFunctionAttr::name))
+  if (funcOp->hasAttr(hivm::VectorFunctionAttr::name)) {
+    UnaryScalarToVectorOps::addPatterns<UnaryScalarOpToVectorPattern>(patterns);
+    BinaryScalarToVectorOps::addPatterns<BinaryScalarOpToVectorPattern>(
+        patterns);
     patterns
-        .add<UnaryScalarOpToVectorPattern<math::AbsFOp>,
-             UnaryScalarOpToVectorPattern<math::LogOp>,
-             UnaryScalarOpToVectorPattern<math::RoundOp>,
-             BinaryScalarOpToVectorPattern<mathExt::DivFHPOp>,
-             BinaryScalarOpToVectorPattern<arith::AndIOp>,
-             BinaryScalarOpToVectorPattern<arith::XOrIOp>,
-             BinaryScalarOpToVectorPattern<arith::MulFOp>,
-             BinaryScalarOpToVectorPattern<arith::SubFOp>,
-             BinaryScalarOpToVectorPattern<arith::CmpFOp>,
-             FmaOpScalarToVectorPattern, ScalarChainBroadcastToVectorPattern>(
+        .add<FmaOpScalarToVectorPattern, ScalarChainBroadcastToVectorPattern>(
             patterns.getContext());
+  }
   patterns.add<TransferReadToGatheringLoadPattern>(patterns.getContext());
   vector::ExtractOp::getCanonicalizationPatterns(patterns, ctx);
   vector::ShapeCastOp::getCanonicalizationPatterns(patterns, ctx);

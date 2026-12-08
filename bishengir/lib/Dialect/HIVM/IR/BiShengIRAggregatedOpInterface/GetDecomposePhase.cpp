@@ -57,6 +57,16 @@ DecomposePhase LoadOp::getDecomposePhase() {
 }
 
 //===----------------------------------------------------------------------===//
+// StoreOp
+//===----------------------------------------------------------------------===//
+
+DecomposePhase StoreOp::getDecomposePhase() {
+  // The rewrite reads the address spaces that InferHIVMMemScope sets, and it
+  // runs before the stride alignment.
+  return DecomposePhase::BEFORE_HIVM_STRIDE_ALIGNMENT;
+}
+
+//===----------------------------------------------------------------------===//
 // ND2NZOp
 //===----------------------------------------------------------------------===//
 

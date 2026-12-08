@@ -181,6 +181,7 @@ static void hivmCrossCoreAutoSyncPipeline(OpPassManager &pm,
 void buildV2PostBufferizationPhase(OpPassManager &pm,
                                    const V2PipelineOptions &options) {
   regbase::registerKernelKindPassesForRegbase();
+  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
   addFuncPass(pm, createLiftZeroRankPass());
   addFuncPass(pm, scf::createMapForToForallPass());
   addFuncPass(pm, createHIVMMapForallToBlocksPass());
@@ -190,6 +191,7 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   pm.addPass(createInferHIVMMemScopePass());
   addFuncPass(pm, createHIVMDecomposeOpPass());
 
+  // Plain stores with an unaligned UB source are decomposed in this phase.
   HIVMAggregatedDecomposeOpOptions decomposeOptions;
   decomposeOptions.decomposePhase =
       bishengir::DecomposePhase::BEFORE_HIVM_STRIDE_ALIGNMENT;
@@ -223,6 +225,10 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   addFuncPass(pm, createLiftLowestStridePass());
   addFuncPass(pm, createAllocExtraBufferPass());
   pm.addPass(createInferHIVMMemScopePass());
+  // Must run before sync passes (and before PlanMemory): rewrites 1-element
+  // vector/DMA ops to scalar memref load/store (PIPE_S), which changes their
+  // pipe type.
+  addFuncPass(pm, createHIVMOptSinglePointPass());
   canonicalizationHIVMPipeline(pm);
 
   // GLOBAL workspace plan on the unsplit MIX.

@@ -20,17 +20,17 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) bool simt_isfinite(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) bool simt_isfinite(TYPE src) {
   return __isfinite(src);
 }
 
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) bool simt_isinf(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) bool simt_isinf(TYPE src) {
   return __isinf(src);
 }
 
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) bool simt_isnan(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) bool simt_isnan(TYPE src) {
   return __isnan(src);
 }
 

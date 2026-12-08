@@ -29,8 +29,10 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
@@ -59,8 +61,12 @@ FailureOr<bool> isCoreTypeOp(Operation *op, enum TCoreType coreType) {
 }
 
 // mark the operands if the defining op is of given core type
-void annotateOpOperand(OpBuilder builder, Operation *op,
-                       enum TCoreType coreType) {
+void annotateOpOperandImpl(OpBuilder builder, Operation *op,
+                           enum TCoreType coreType,
+                           llvm::DenseSet<Operation *> &visited) {
+  if (!visited.insert(op).second)
+    return;
+
   size_t numInputOperands;
 
   if (auto dpsOp = dyn_cast<DestinationStyleOpInterface>(op))
@@ -68,7 +74,8 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
   else
     numInputOperands = op->getNumOperands();
 
-  auto propagateAnnotation = [&coreType, &builder](Value val) -> void {
+  auto propagateAnnotation = [&coreType, &builder,
+                              &visited](Value val) -> void {
     Operation *definingOp = val.getDefiningOp();
     if (!definingOp)
       return;
@@ -79,7 +86,7 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
       builder.setInsertionPointAfter(definingOp);
       builder.create<annotation::MarkOp>(definingOp->getLoc(), val);
     } else if (opCoreType.value() == TCoreType::CUBE_OR_VECTOR) {
-      annotateOpOperand(builder, definingOp, coreType);
+      annotateOpOperandImpl(builder, definingOp, coreType, visited);
     }
   };
 
@@ -106,6 +113,12 @@ void annotateOpOperand(OpBuilder builder, Operation *op,
   }
 }
 
+void annotateOpOperand(OpBuilder builder, Operation *op,
+                       enum TCoreType coreType) {
+  llvm::DenseSet<Operation *> visited;
+  annotateOpOperandImpl(builder, op, coreType, visited);
+}
+
 static bool isDefinedOutside(Value value, Region &region) {
   if (Operation *defOp = value.getDefiningOp()) {
     return !region.isAncestor(defOp->getParentRegion());
@@ -114,6 +127,42 @@ static bool isDefinedOutside(Value value, Region &region) {
     return !region.isAncestor(arg.getOwner()->getParent());
   }
   return false;
+}
+
+/// When a filtered region (`scope.scope` or uniform-core `scf.if`) yields a
+/// view (`memory_space_cast`, `to_tensor`, static reshape/cast/subview) of a
+/// tightly-coupled buffer whose root `memref.alloc` is already defined outside
+/// `filteredRegion`, clone that pure view chain at `builder` so the opposite
+/// core still consumes the shared TCB instead of an empty stub.
+static Value tryRematerializeTightlyCoupledView(OpBuilder &builder,
+                                                Value yieldedVal,
+                                                Region &filteredRegion) {
+  if (!isTightlyCoupledValue(yieldedVal))
+    return Value();
+
+  SmallVector<Operation *> viewChain;
+  Value cur = yieldedVal;
+  while (cur && !isDefinedOutside(cur, filteredRegion)) {
+    Operation *defOp = cur.getDefiningOp();
+    if (!defOp)
+      return Value();
+    Value src = getTightlyCoupledViewSource(defOp);
+    if (!src)
+      return Value();
+    for (Value operand : defOp->getOperands()) {
+      if (operand != src && !isDefinedOutside(operand, filteredRegion))
+        return Value();
+    }
+    viewChain.push_back(defOp);
+    cur = src;
+  }
+  if (!cur || !isTightlyCoupledValue(cur))
+    return Value();
+
+  IRMapping mapping;
+  for (Operation *viewOp : llvm::reverse(viewChain))
+    builder.clone(*viewOp, mapping);
+  return mapping.lookupOrDefault(yieldedVal);
 }
 
 static Value createZeroOrEmptyStub(OpBuilder &builder, Location loc,
@@ -309,9 +358,14 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
       if (isDefinedOutside(yieldedVal, scopeOp.getRegion())) {
         outVals.push_back(yieldedVal);
       } else {
-        // Insert stub immediately before the scope op so it is visible to
-        // all users of the scope result after the scope is erased.
+        // Insert view rematerialization or stub immediately before the scope op
+        // so it is visible to all users of the scope result after erasure.
         OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
+        if (Value remat = tryRematerializeTightlyCoupledView(
+                localBuilder, yieldedVal, scopeOp.getRegion())) {
+          outVals.push_back(remat);
+          continue;
+        }
         Value stub = createZeroOrEmptyStub(localBuilder, scopeOp.getLoc(),
                                            result.getType());
         if (!stub)
@@ -325,7 +379,8 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
   }
 
   // Uniform-core scf.if (cube_only / vec_only): same idea as scope — reuse
-  // yielded values defined outside the if, otherwise stub before the if.
+  // yielded values defined outside the if (or rematerialize hoisted TCB views),
+  // otherwise stub before the if.
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     SmallVector<Value> outVals;
     for (auto [index, result] : llvm::enumerate(ifOp.getResults())) {
@@ -333,19 +388,39 @@ static SmallVector<Value> getOutOperands(Operation *op, bool opIsPreserved) {
         outVals.push_back(Value());
         continue;
       }
+      OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
       Value thenVal = ifOp.thenYield().getOperand(index);
-      if (isDefinedOutside(thenVal, ifOp.getThenRegion())) {
-        outVals.push_back(thenVal);
-        continue;
-      }
+      Value thenOut = isDefinedOutside(thenVal, ifOp.getThenRegion())
+                          ? thenVal
+                          : tryRematerializeTightlyCoupledView(
+                                localBuilder, thenVal, ifOp.getThenRegion());
+      Value elseOut;
       if (!ifOp.getElseRegion().empty()) {
         Value elseVal = ifOp.elseYield().getOperand(index);
-        if (isDefinedOutside(elseVal, ifOp.getElseRegion())) {
-          outVals.push_back(elseVal);
-          continue;
-        }
+        elseOut = isDefinedOutside(elseVal, ifOp.getElseRegion())
+                      ? elseVal
+                      : tryRematerializeTightlyCoupledView(
+                            localBuilder, elseVal, ifOp.getElseRegion());
       }
-      OpBuilder localBuilder(op->getBlock(), Block::iterator(op));
+      if (thenOut && elseOut) {
+        if (thenOut == elseOut ||
+            !isa<TensorType, IntegerType, IndexType, FloatType>(
+                result.getType())) {
+          outVals.push_back(thenOut);
+        } else {
+          outVals.push_back(localBuilder.create<arith::SelectOp>(
+              ifOp.getLoc(), ifOp.getCondition(), thenOut, elseOut));
+        }
+        continue;
+      }
+      if (thenOut) {
+        outVals.push_back(thenOut);
+        continue;
+      }
+      if (elseOut) {
+        outVals.push_back(elseOut);
+        continue;
+      }
       Value stub =
           createZeroOrEmptyStub(localBuilder, ifOp.getLoc(), result.getType());
       if (!stub)
@@ -553,10 +628,40 @@ static bool isLoopOfCoreType(scf::ForOp forOp, TCoreType coreType) {
          coreType == inferredCoreType.value();
 }
 
-static bool isPreloadScope(scope::ScopeOp scopeOp) {
-  return scopeOp->hasAttr(hivm::PreloadNumAttr::name) ||
-         scopeOp->hasAttr(hivm::MaxPreloadNumAttr::name) ||
-         scopeOp->hasAttr(hivm::kPipelinedLoopCoreTypeAttrName);
+/// A `PIPE_ALL` barrier drains the pipes of whichever core runs it, so it
+/// carries no core placement of its own. When every core-typed op left in the
+/// barrier's block belongs to `filterCoreType`, the barrier only fences work
+/// that this clone is about to drop — e.g. the VECTOR atomic store/reload pair
+/// of an in-loop accumulate. Keeping it would leave the opposite kernel
+/// draining its pipes for work it no longer contains, so it is dropped along
+/// with that work. Anything ambiguous (no core-typed sibling, or siblings on
+/// both cores) is left to the normal filtering walk.
+static llvm::DenseSet<Operation *>
+collectBarriersOfFilteredCore(func::FuncOp mixedFunc,
+                              TCoreType filterCoreType) {
+  llvm::DenseSet<Operation *> barriersToErase;
+  mixedFunc.walk([&](hivm::PipeBarrierOp barrierOp) {
+    FailureOr<TCoreType> barrierCore = getCoreType(barrierOp);
+    if (failed(barrierCore) || *barrierCore != TCoreType::CUBE_OR_VECTOR)
+      return;
+
+    std::optional<bool> shouldDropBarrier;
+    for (Operation &sibling : *barrierOp->getBlock()) {
+      if (&sibling == barrierOp.getOperation())
+        continue;
+      FailureOr<TCoreType> siblingCore = getCoreType(&sibling);
+      if (failed(siblingCore) || *siblingCore == TCoreType::CUBE_OR_VECTOR)
+        continue;
+      if (*siblingCore != filterCoreType) {
+        shouldDropBarrier = false;
+        return;
+      }
+      shouldDropBarrier = true;
+    }
+    if (shouldDropBarrier.has_value() && shouldDropBarrier.value())
+      barriersToErase.insert(barrierOp.getOperation());
+  });
+  return barriersToErase;
 }
 
 static bool shouldPreserveForSplit(Operation *op) {
@@ -567,7 +672,7 @@ static bool shouldPreserveForSplit(Operation *op) {
   if (isa<hivm::AnchorOp, LoopLikeOpInterface>(op))
     return true;
   if (auto scopeOp = dyn_cast<scope::ScopeOp>(op))
-    return isPreloadScope(scopeOp);
+    return hivm::isPreloadScope(scopeOp);
   return false;
 }
 
@@ -589,7 +694,7 @@ static void filterEmptyScopesPreOrder(OpBuilder &builder,
       }
     }
 
-    if (isPreloadScope(scopeOp))
+    if (hivm::isPreloadScope(scopeOp))
       return WalkResult::advance();
 
     if (scopeOp->getNumResults() != 0)
@@ -621,10 +726,20 @@ void SplitMixKernelPass::filterMixFunc(OpBuilder &builder,
   resolveFlexibleCoreTypes(mixedFunc, /*specializeBoth=*/true);
   filterEmptyScopesPreOrder(builder, mixedFunc, coreType);
 
+  // `PIPE_ALL` barriers carry no placement of their own; drop the ones that
+  // only fence work this clone is about to lose.
+  llvm::DenseSet<Operation *> barriersToErase =
+      collectBarriersOfFilteredCore(mixedFunc, filterCoreType);
+
   mixedFunc.walk<WalkOrder::PostOrder>([&](Operation *op) {
     LDBG("filterMixFunc visiting: " << *op);
     if (isa<hivm::AnchorOp>(op))
       return WalkResult::advance();
+
+    if (barriersToErase.contains(op)) {
+      op->erase();
+      return WalkResult::advance();
+    }
 
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
       if (isLoopOfCoreType(forOp, filterCoreType))

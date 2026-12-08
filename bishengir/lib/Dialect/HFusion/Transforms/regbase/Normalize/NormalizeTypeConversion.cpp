@@ -1228,11 +1228,12 @@ struct HFusionReduceWithIndexNormalizeToTargetTypeTraits
                                           hfusion::ReduceWithIndexOp op,
                                           SmallVector<Value> &newInputs,
                                           SmallVector<Value> &newOutputs) {
-    return rewriter.create<hfusion::ReduceWithIndexOp>(
+    auto newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
         loc, TypeRange{newOutputs[0].getType(), newOutputs[1].getType()},
-        newInputs, newOutputs, op.getReduceKindAttr(),
-        op.getUnsignedSrcAttr(), op.getTieBreakLeftAttr(),
-        op.getDimensionsAttr());
+        newInputs, newOutputs, op.getReduceKindAttr(), op.getUnsignedSrcAttr(),
+        op.getTieBreakLeftAttr(), op.getDimensionsAttr());
+    copyIndexOperandIsPositionMarker(op, newOp);
+    return newOp;
   }
 
   static void replaceResults(PatternRewriter &rewriter,

@@ -73,6 +73,12 @@ namespace hivm {
 std::unique_ptr<Pass>
 createOptimizeRowLoadsPass(const OptimizeRowLoadsOptions &options = {});
 
+/// Create a pass to hoist loop-invariant code. Admission is upstream
+/// `loop-invariant-code-motion`'s rule, with one restriction: an operation
+/// whose result is consumed inside the loop as an `inplace_outs` operand stays
+/// in the loop, because that consumer writes the operand's storage.
+std::unique_ptr<Pass> createLoopInvariantCodeMotionPass();
+
 /// Create a pass to infer the core type of each function.
 std::unique_ptr<Pass>
 createInferFuncCoreTypePass(const InferFuncCoreTypeOptions &options = {});
@@ -568,8 +574,8 @@ createV2VerifyStagePass(const V2VerifyStageOptions &options = {});
 /// Build and preserve `ModuleTargetAnalysis` for the current pipeline anchor.
 std::unique_ptr<Pass> createCacheModuleTargetPass();
 
-/// Check registered HIVM capability patterns. Fixpipe is the first pattern.
-/// Not part of the default pipeline. `strict` accepts only native.
+/// Check registered HIVM capability patterns immediately before
+/// convert-hivm-to-std. `strict` accepts only native.
 std::unique_ptr<Pass> createVerifyCapabilityPass();
 
 //===----------------------------------------------------------------------===//

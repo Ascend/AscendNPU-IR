@@ -20,6 +20,21 @@
 
 include "mlir/Pass/PassBase.td"
 
+def ConvertTensorSelectToIf
+    : Pass<"convert-tensor-select-to-if", "func::FuncOp"> {
+  let summary = "Convert tensor selects with scalar conditions to scf.if";
+  let description = [{
+    Convert tensor-valued arith.select with scalar i1 conditions into scf.if
+    with one yielded value per branch. This exposes mutually exclusive aliases
+    before bufferization analysis. Scalar results, tensor conditions, and
+    functions using SSBuffer (dynamic CV pipelining) are left unchanged. Run
+    before tensor-copy-insertion and avoid canonicalization between these
+    passes, which may convert the if operations back to selects.
+  }];
+  let constructor = "mlir::arith::createConvertTensorSelectToIfPass()";
+  let dependentDialects = ["arith::ArithDialect", "scf::SCFDialect"];
+}
+
 def NormalizeArith
     : Pass<"normalize-arith", "func::FuncOp"> {
   let summary = "Normalize arith simd op";

@@ -5,6 +5,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+// This file contains code from the LLVM Project.
+// Original License: Apache License v2.0 with LLVM Exceptions
+// Original Copyright: NA
+// Original Source:
+// https://github.com/llvm/llvm-project/blob/main/mlir/lib/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.cpp
+//===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -16,25 +22,140 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/Bufferize.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Dialect.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 
 using namespace mlir;
 using namespace mlir::bufferization;
 using namespace mlir::scf;
 
+namespace {
+bool isNotConflictingForLoop(Operation *op, OpOperand *uRead, OpOperand *uWrite,
+                             const AnalysisState &state) {
+  return uRead->getOwner() != uWrite->getOwner() &&
+         op->isAncestor(uRead->getOwner()) &&
+         op->isAncestor(uWrite->getOwner());
+}
+
+/// Snapshot the init when an alias defined outside the loop is used inside
+/// it. An in-place write to a loop-carried argument updates that buffer,
+/// while the loop's isNotConflicting implementation hides conflicts within
+/// the loop.
+///
+/// Exclude the corresponding yield operand: forwarding an external tensor is
+/// not a read that requires a snapshot. Otherwise, repeated copy insertion
+/// would copy the fresh init again.
+LogicalResult copyLoopInitIfNeeded(LoopLikeOpInterface loopOp,
+                                   OpOperand &initOperand,
+                                   OpOperand &yieldOperand,
+                                   RewriterBase &rewriter,
+                                   const OneShotAnalysisState &oneShotState) {
+  Value initValue = initOperand.get();
+  bool definedOutsideAndUsedInside = false;
+  oneShotState.applyOnAliases(initValue, [&](Value alias) {
+    if (!loopOp.isDefinedOutsideOfLoop(alias))
+      return;
+    if (llvm::any_of(alias.getUses(), [&](OpOperand &use) {
+          return use != yieldOperand &&
+                 loopOp->isProperAncestor(use.getOwner());
+        }))
+      definedOutsideAndUsedInside = true;
+  });
+  if (!definedOutsideAndUsedInside)
+    return success();
+
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPoint(loopOp);
+  FailureOr<Value> alloc = allocateTensorForShapedValue(
+      rewriter, loopOp->getLoc(), initValue, oneShotState.getOptions());
+  if (failed(alloc))
+    return failure();
+  rewriter.modifyOpInPlace(loopOp, [&]() { initOperand.set(alloc.value()); });
+  return success();
+}
+
+/// Helper function for loop bufferization. Return the indices of all values
+/// that have a tensor type.
+DenseSet<int64_t> getTensorIndices(ValueRange values) {
+  DenseSet<int64_t> result;
+  for (const auto &it : llvm::enumerate(values))
+    if (isa<TensorType>(it.value().getType()))
+      result.insert(it.index());
+  return result;
+}
+
+/// change copy insertion point for preload, like the following:
+/// scf.for ... {
+///     %0 = scope.scope ... {
+///         ...
+///         scope.return %2
+///     }
+///     ...
+///     memref.copy %0, %1
+///     scf.yield %1
+/// }
+
+/// After change insertion point, the IR will be like the following:
+
+/// scf.for ... {
+///     %0 = scope.scope ... {
+///         ...
+///         memref.copy %2, %3
+///         scope.return %3
+///     }
+///     ...
+///     scf.yield %0
+/// }
+void moveCopiesIntoScopesIfNeeded(scf::YieldOp yieldOp, OpOperand &yieldOperand,
+                                  RewriterBase &rewriter) {
+  OpBuilder::InsertionGuard g(rewriter);
+  auto allocTensor = llvm::dyn_cast_if_present<bufferization::AllocTensorOp>(
+      yieldOperand.get().getDefiningOp());
+  if (!allocTensor) {
+    return;
+  }
+  auto allocTensorVal = allocTensor.getResult();
+  auto copySrc = allocTensor.getCopy();
+  if (!copySrc)
+    utils::reportFatalError(allocTensorVal, "must have a copy if it's yielded");
+
+  auto scopeOp = dyn_cast_if_present<scope::ScopeOp>(copySrc.getDefiningOp());
+  if (!scopeOp || !scopeOp->hasAttr(hivm::PreloadNumAttr::name)) {
+    return;
+  }
+  if (!allocTensor->hasOneUse())
+    utils::reportFatalError(allocTensorVal, "must only have one use");
+  // Move the existing copy into the scope. Erasing it would invalidate
+  // values retained by OneShotAnalysisState: the enclosing loop still
+  // queries those aliases when resolving its conflicts.
+  rewriter.modifyOpInPlace(yieldOp, [&]() { yieldOperand.set(copySrc); });
+  auto *returnOp = scopeOp.getBody()->getTerminator();
+  rewriter.moveOpBefore(allocTensor, returnOp);
+
+  auto returnOpIdx = cast<OpResult>(copySrc).getResultNumber();
+  auto returnValue = returnOp->getOperand(returnOpIdx);
+  rewriter.modifyOpInPlace(
+      allocTensor, [&]() { allocTensor.getCopyMutable().assign(returnValue); });
+  rewriter.modifyOpInPlace(
+      returnOp, [&]() { returnOp->setOperand(returnOpIdx, allocTensorVal); });
+}
+
+} // namespace
+
 namespace ConditionOpInterfaceForOpReuseInPlanMemory {
 AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
                                     const AnalysisState &state) {
-  if (auto whileOp = dyn_cast<scf::WhileOp>(op->getParentOp())) {
-    auto args = cast<scf::ConditionOp>(op).getArgs();
-    auto argIndex = llvm::find(args, opOperand.get()) - args.begin();
+  auto whileOp = dyn_cast<scf::WhileOp>(op->getParentOp());
+  if (whileOp && opOperand.getOperandNumber() > 0) {
+    auto argIndex = opOperand.getOperandNumber() - 1;
     AliasingValueList aliases;
     aliases.addAlias(AliasingValue(whileOp.getAfterArguments()[argIndex],
+                                   BufferRelation::Equivalent,
+                                   /*isDefinite=*/false));
+    aliases.addAlias(AliasingValue(whileOp->getResult(argIndex),
                                    BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
     return aliases;
@@ -44,82 +165,107 @@ AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
 } // namespace ConditionOpInterfaceForOpReuseInPlanMemory
 
 namespace WhileOpInterfaceForOpReuseInPlanMemory {
-static BufferRelation bufferRelation(Operation *op, OpResult opResult,
-                                     const AnalysisState &state) {
-  unsigned int resultNumber = opResult.getResultNumber();
-  auto whileOp = cast<scf::WhileOp>(op);
+static bool areWhileArgumentsAliasing(scf::WhileOp whileOp,
+                                      unsigned beforeIndex, unsigned afterIndex,
+                                      const AnalysisState &state) {
+  Value beforeArg = whileOp.getBeforeArguments()[beforeIndex];
+  Value afterArg = whileOp.getAfterArguments()[afterIndex];
+  if (!isa<TensorType>(beforeArg.getType()) ||
+      !isa<TensorType>(afterArg.getType()))
+    return false;
 
-  if (resultNumber >= whileOp.getBeforeArguments().size())
-    return BufferRelation::Unknown;
-  if (opResult.getType() !=
-      whileOp.getBeforeArguments()[resultNumber].getType())
-    return BufferRelation::Unknown;
-
-  auto conditionOp = whileOp.getConditionOp();
-  BlockArgument beforeBbArg = whileOp.getBeforeArguments()[resultNumber];
-  Value conditionOperand = conditionOp.getArgs()[resultNumber];
-  auto yieldOp = whileOp.getYieldOp();
-  BlockArgument afterBbArg = whileOp.getAfterArguments()[resultNumber];
-  Value yieldOperand = yieldOp.getOperand(resultNumber);
-
-  bool equivCondition = false;
-  auto &oneShotState = static_cast<const OneShotAnalysisState &>(state);
-  oneShotState.applyOnAliases(conditionOperand,
-                              [&equivCondition, beforeBbArg](Value alias) {
-                                if (alias == beforeBbArg)
-                                  equivCondition = true;
-                              });
-  bool equivYield = false;
-  oneShotState.applyOnAliases(yieldOperand,
-                              [&equivYield, afterBbArg](Value alias) {
-                                if (alias == afterBbArg)
-                                  equivYield = true;
-                              });
-  return equivCondition || equivYield ? BufferRelation::Equivalent
-                                      : BufferRelation::Unknown;
+  OpOperand &conditionOperand =
+      whileOp.getConditionOp().getArgsMutable()[afterIndex];
+  OpOperand &yieldOperand = whileOp.getYieldOp()->getOpOperand(beforeIndex);
+  bool aliasesCondition =
+      state.isInPlace(conditionOperand) &&
+      state.areAliasingBufferizedValues(conditionOperand.get(), beforeArg);
+  bool aliasesYield =
+      state.isInPlace(yieldOperand) &&
+      state.areAliasingBufferizedValues(yieldOperand.get(), afterArg);
+  return aliasesCondition || aliasesYield;
 }
 
-// Reads and writes of two distinct ops that are both nested inside the loop
-// region do not conflict at the loop boundary. Same rule as scf.for.
+/// Reads and writes of two distinct ops that are both nested inside the loop
+/// region do not conflict at the loop boundary. Same rule as scf.for.
 bool isNotConflicting(Operation *op, OpOperand *uRead, OpOperand *uWrite,
                       const AnalysisState &state) {
-  return uRead->getOwner() != uWrite->getOwner() &&
-         op->isAncestor(uRead->getOwner()) &&
-         op->isAncestor(uWrite->getOwner());
+  return isNotConflictingForLoop(op, uRead, uWrite, state);
 }
 
 LogicalResult resolveConflicts(Operation *op, RewriterBase &rewriter,
                                const AnalysisState &state) {
   auto bufferizableOp = cast<BufferizableOpInterface>(op);
-  return bufferizableOp.resolveTensorOpOperandConflicts(rewriter, state);
+  if (failed(bufferizableOp.resolveTensorOpOperandConflicts(rewriter, state)))
+    return failure();
+  if (!state.getOptions().enforceAliasingInvariants)
+    return success();
+
+  auto whileOp = cast<scf::WhileOp>(op);
+  DenseSet<int64_t> indices = getTensorIndices(whileOp.getInits());
+  auto yieldOp = whileOp.getYieldOp();
+  auto &oneShotState = static_cast<const OneShotAnalysisState &>(state);
+
+  for (auto &yieldOperand : yieldOp->getOpOperands()) {
+    auto idx = yieldOperand.getOperandNumber();
+    if (!indices.contains(idx)) {
+      continue;
+    }
+    if (failed(copyLoopInitIfNeeded(whileOp, whileOp->getOpOperand(idx),
+                                    yieldOperand, rewriter, oneShotState)))
+      return failure();
+  }
+  return success();
 }
 
 AliasingOpOperandList getAliasingOpOperands(Operation *op, Value value,
                                             const AnalysisState &state) {
-
-  if (auto opResult = llvm::dyn_cast<OpResult>(value))
+  if (isa<OpResult>(value))
     return bufferization::detail::defaultGetAliasingOpOperands(value, state);
-  // value need to be blockArgument.
+
+  auto whileOp = cast<scf::WhileOp>(op);
   auto bbArg = cast<BlockArgument>(value);
-  auto whileOp = dyn_cast<scf::WhileOp>(op);
-  auto opResult = cast<OpResult>(whileOp.getResult(bbArg.getArgNumber()));
-  BufferRelation relation = bufferRelation(op, opResult, state);
+  unsigned argIndex = bbArg.getArgNumber();
+
+  AliasingOpOperandList aliases;
   if (bbArg.getOwner() == whileOp.getBeforeBody()) {
-    auto conditionOp = whileOp.getConditionOp();
-    auto &conditionOperand = conditionOp.getArgsMutable()[bbArg.getArgNumber()];
-    return {{&conditionOperand, relation,
-             /*isDefinite=*/relation == BufferRelation::Equivalent}};
+    // conditionOperand is always alias with after bbArg
+    for (auto [afterIndex, conditionOpOperand] :
+         llvm::enumerate(whileOp.getConditionOp().getArgsMutable())) {
+      if (areWhileArgumentsAliasing(whileOp, argIndex, afterIndex, state))
+        aliases.addAlias({&conditionOpOperand, BufferRelation::Equivalent,
+                          /*isDefinite=*/false});
+    }
   } else {
-    auto yieldOp = whileOp.getYieldOp();
-    auto &yieldOperand = yieldOp->getOpOperand(bbArg.getArgNumber());
-    return {{&yieldOperand, relation,
-             /*isDefinite=*/relation == BufferRelation::Equivalent}};
+    // yieldOperand is always alias with before bbArg
+    for (auto [beforeIndex, yieldOpOperand] :
+         llvm::enumerate(whileOp.getYieldOp()->getOpOperands())) {
+      if (areWhileArgumentsAliasing(whileOp, beforeIndex, argIndex, state))
+        aliases.addAlias({&yieldOpOperand, BufferRelation::Equivalent,
+                          /*isDefinite=*/false});
+    }
   }
+  return aliases;
+}
+
+AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
+                                    const AnalysisState &state) {
+  auto whileOp = cast<scf::WhileOp>(op);
+  unsigned beforeIndex = opOperand.getOperandNumber();
+
+  AliasingValueList aliases;
+  for (OpResult result : whileOp->getResults()) {
+    if (areWhileArgumentsAliasing(whileOp, beforeIndex,
+                                  result.getResultNumber(), state))
+      aliases.addAlias(
+          {result, BufferRelation::Equivalent, /*isDefinite=*/false});
+  }
+  return aliases;
 }
 } // namespace WhileOpInterfaceForOpReuseInPlanMemory
 
 namespace ForOpInterfaceForOpReuseInPlanMemory {
-// getOwnerOfValue ensure that value should be opResult or bbArg
+/// getOwnerOfValue ensure that value should be opResult or bbArg
 AliasingOpOperandList getAliasingOpOperands(Operation *op, Value value,
                                             const AnalysisState &state) {
 
@@ -132,114 +278,66 @@ AliasingOpOperandList getAliasingOpOperands(Operation *op, Value value,
   return {{yieldOpOperand, BufferRelation::Equivalent}};
 }
 
-// Reads and writes of two distinct ops that are both nested inside the loop
-// region do not conflict at the loop boundary.
+/// Reads and writes of two distinct ops that are both nested inside the loop
+/// region do not conflict at the loop boundary.
 bool isNotConflicting(Operation *op, OpOperand *uRead, OpOperand *uWrite,
                       const AnalysisState &state) {
-  return uRead->getOwner() != uWrite->getOwner() &&
-         op->isAncestor(uRead->getOwner()) &&
-         op->isAncestor(uWrite->getOwner());
+  return isNotConflictingForLoop(op, uRead, uWrite, state);
 }
 
-/// Helper function for loop bufferization. Return the indices of all values
-/// that have a tensor type.
-static DenseSet<int64_t> getTensorIndices(ValueRange values) {
-  DenseSet<int64_t> result;
-  for (const auto &it : llvm::enumerate(values))
-    if (isa<TensorType>(it.value().getType()))
-      result.insert(it.index());
-  return result;
-}
-
-//===----------------------------------------------------------------------===//
-// This file contains code from the LLVM Project.
-// Original License: Apache License v2.0 with LLVM Exceptions
-// Original Copyright: NA
-// Original Source:
-// https://github.com/llvm/llvm-project/blob/main/mlir/lib/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.cpp
-//===----------------------------------------------------------------------===//
 LogicalResult resolveConflicts(Operation *op, RewriterBase &rewriter,
                                const AnalysisState &state) {
   auto bufferizableOp = cast<BufferizableOpInterface>(op);
   if (failed(bufferizableOp.resolveTensorOpOperandConflicts(rewriter, state)))
     return failure();
 
-  if (!state.getOptions().enforceAliasingInvariants)
-    return success();
-
-  // According to the `getAliasing...` implementations, a bufferized OpResult
-  // may alias only with the corresponding bufferized init_arg (or with a
-  // newly allocated buffer) and not with other buffers defined outside of the
-  // loop. I.e., the i-th OpResult may alias with the i-th init_arg;
-  // but not with any other OpOperand.
   auto forOp = cast<scf::ForOp>(op);
   auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-  OpBuilder::InsertionGuard g(rewriter);
-
   // Indices of all iter_args that have tensor type. These are the ones that
   // are bufferized.
   DenseSet<int64_t> indices = getTensorIndices(forOp.getInitArgs());
-  // For every yielded value, does it alias with something defined outside of
-  // the loop?
+  for (auto &yieldOperand : yieldOp->getOpOperands()) {
+    if (!indices.contains(yieldOperand.getOperandNumber())) {
+      continue;
+    }
+    moveCopiesIntoScopesIfNeeded(yieldOp, yieldOperand, rewriter);
+  }
+  if (!state.getOptions().enforceAliasingInvariants)
+    return success();
+
+  OpBuilder::InsertionGuard g(rewriter);
   auto iterArgs = forOp.getRegionIterArgs();
+  // Note: `state` is guaranteed to be a `OneShotAnalysisState`, but this
+  // type cannot be used in the signature of `resolveConflicts` because the
+  // op interface is in the "IR" build unit and the `OneShotAnalysisState`
+  // is defined in the "Transforms" build unit.
   auto &oneShotState = static_cast<const OneShotAnalysisState &>(state);
-  for (const auto it : llvm::enumerate(yieldOp.getResults())) {
-    // Note: `state` is guaranteed to be a `OneShotAnalysisState`, but this
-    // type cannot be used in the signature of `resolveConflicts` because the
-    // op interface is in the "IR" build unit and the `OneShotAnalysisState`
-    // is defined in the "Transforms" build unit.
-    if (!indices.contains(it.index())) {
+  for (auto &yieldOperand : yieldOp->getOpOperands()) {
+    auto idx = yieldOperand.getOperandNumber();
+    auto yieldValue = yieldOperand.get();
+    if (!indices.contains(idx)) {
       continue;
     }
 
     bool conflict = false;
-    oneShotState.applyOnAliases(it.value(), [&](Value alias) {
-      if (alias != iterArgs[it.index()] && llvm::is_contained(iterArgs, alias))
+    oneShotState.applyOnAliases(yieldValue, [&](Value alias) {
+      if (alias != iterArgs[idx] && llvm::is_contained(iterArgs, alias))
         conflict = true;
     });
     if (conflict) {
       rewriter.setInsertionPoint(yieldOp);
       FailureOr<Value> alloc = allocateTensorForShapedValue(
-          rewriter, yieldOp.getLoc(), it.value(), state.getOptions());
+          rewriter, yieldOp.getLoc(), yieldValue, state.getOptions());
       if (failed(alloc))
         return failure();
       rewriter.modifyOpInPlace(
-          yieldOp, [&]() { yieldOp.setOperand(it.index(), alloc.value()); });
+          yieldOp, [&]() { yieldOp.setOperand(idx, alloc.value()); });
       continue;
     }
 
-    // Snapshot the init when a dominating alias is read in the body. An
-    // in-place write of the iter arg on the first iteration updates that
-    // buffer, and ForOp::isNotConflicting hides the conflict when the read
-    // is also inside the loop.
-    //
-    // The yield itself is not such a read. Once the yield is tied to the
-    // init, an external tensor yielded in place shows up in this alias set
-    // and its only use inside the loop is this yield. Treating that use as
-    // a read copies the init in front of the loop, and the next
-    // tensor-copy-insertion sees the same pattern on the fresh copy.
-    bool definedOutLoopAndUsedInLoop = false;
-    auto initValue = forOp.getInitArgs()[it.index()];
-    DominanceInfo domInfo(forOp->getParentOfType<func::FuncOp>());
-    oneShotState.applyOnAliases(initValue, [&](Value alias) {
-      if (!domInfo.properlyDominates(alias, forOp))
-        return;
-      if (llvm::any_of(alias.getUses(), [&](OpOperand &usedOperand) {
-            return usedOperand != yieldOp->getOpOperand(it.index()) &&
-                   forOp->isProperAncestor(usedOperand.getOwner());
-          }))
-        definedOutLoopAndUsedInLoop = true;
-    });
-    if (definedOutLoopAndUsedInLoop) {
-      rewriter.setInsertionPoint(forOp);
-      FailureOr<Value> alloc = allocateTensorForShapedValue(
-          rewriter, forOp.getLoc(), initValue, state.getOptions());
-      if (failed(alloc))
-        return failure();
-      rewriter.modifyOpInPlace(forOp, [&]() {
-        forOp.getInitArgsMutable()[it.index()].assign(alloc.value());
-      });
-    }
+    if (failed(copyLoopInitIfNeeded(forOp, forOp.getInitArgsMutable()[idx],
+                                    yieldOperand, rewriter, oneShotState)))
+      return failure();
   }
 
   return success();
@@ -255,37 +353,36 @@ bool bufferizesToMemoryWrite(Operation *op, OpOperand &opOperand,
 AliasingValueList getAliasingValues(Operation *op, OpOperand &opOperand,
                                     const AnalysisState &state) {
   AliasingValueList aliases;
-  auto opResult = op->getParentOp()->getResult(opOperand.getOperandNumber());
+  auto idx = opOperand.getOperandNumber();
   if (isa<scf::IfOp>(op->getParentOp())) {
+    auto opResult = op->getParentOp()->getResult(idx);
     aliases.addAlias(AliasingValue(opResult, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
   } else if (auto forOp = dyn_cast<scf::ForOp>(op->getParentOp())) {
-    auto iterArg = forOp.getTiedLoopRegionIterArg(opResult);
+    // The scf.for yield operand aliases the corresponding iter_arg, init_arg,
+    // and scf.for result.
+    auto iterArg = forOp.getRegionIterArgs()[idx];
     aliases.addAlias(AliasingValue(iterArg, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
-    // Tie the yield to the init as well as the result. The result is already
-    // tied to the init by ForOp; the init edge makes an outside yielded
-    // tensor show up in the init's alias set.
-    Value initArg = forOp.getTiedLoopInit(opResult)->get();
+    Value initArg = forOp.getTiedLoopInit(iterArg)->get();
     aliases.addAlias(AliasingValue(initArg, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
+    auto opResult = forOp->getResult(idx);
     aliases.addAlias(AliasingValue(opResult, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
   } else if (auto whileOp = dyn_cast<scf::WhileOp>(op->getParentOp())) {
-    // The before arg is the iter arg, and the init occupies the same slot.
-    // WhileOp does not expose loop results through
-    // LoopLikeOpInterface::getLoopResults, so the init is the while operand.
-    unsigned idx = opOperand.getOperandNumber();
+    // The scf.while result is forwarded by scf.condition and aliases the
+    // condition operand and after-region argument. The scf.yield operand only
+    // aliases the init operand and before-region argument.
     auto beforeArg = whileOp.getBeforeArguments()[idx];
     aliases.addAlias(AliasingValue(beforeArg, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
     Value initArg = whileOp.getInits()[idx];
     aliases.addAlias(AliasingValue(initArg, BufferRelation::Equivalent,
                                    /*isDefinite=*/false));
-    // The while result is the value forwarded by scf.condition, so it aliases
-    // the condition operand and the after arg. It does not alias this yield.
   } else if (isa<scf::ExecuteRegionOp>(op->getParentOp())) {
-    aliases.addAlias(AliasingValue(opResult, BufferRelation::Equivalent));
+    aliases.addAlias(AliasingValue(op->getParentOp()->getResult(idx),
+                                   BufferRelation::Equivalent));
   }
   return aliases;
 }
@@ -324,74 +421,6 @@ bool isNotConflicting(Operation *op, OpOperand *uRead, OpOperand *uWrite,
          !state.isInPlace(*uRead);
 }
 
-/// change copy insertion point for preload, like the following:
-/// scf.for ... {
-///     %0 = scope.scope ... {
-///         ...
-///         scope.return %2
-///     }
-///     ...
-///     memref.copy %0, %1
-///     scf.yield %1
-/// }
-
-/// After change insertion point, the IR will be like the following:
-
-/// scf.for ... {
-///     %0 = scope.scope ... {
-///         ...
-///         memref.copy %2, %3
-///         scope.return %3
-///     }
-///     ...
-///     scf.yield %0
-/// }
-LogicalResult resolveConflicts(Operation *op, RewriterBase &rewriter,
-                               const AnalysisState &state) {
-  auto bufferizableOp = cast<BufferizableOpInterface>(op);
-  if (failed(bufferizableOp.resolveTensorOpOperandConflicts(rewriter, state)))
-    return failure();
-  if (!isa<scf::ForOp>(op->getParentOp()))
-    return success();
-
-  OpBuilder::InsertionGuard g(rewriter);
-  auto yieldOp = cast<scf::YieldOp>(op);
-  for (const auto &pair : llvm::enumerate(yieldOp->getOperands())) {
-    auto allocTensor = llvm::dyn_cast_if_present<bufferization::AllocTensorOp>(
-        pair.value().getDefiningOp());
-    if (!allocTensor) {
-      continue;
-    }
-    auto allocTensorVal = allocTensor.getResult();
-    auto copySrc = allocTensor.getCopy();
-    if (!copySrc)
-      utils::reportFatalError(allocTensorVal,
-                              "must have a copy if it's yielded");
-
-    auto scopeOp = dyn_cast_if_present<scope::ScopeOp>(copySrc.getDefiningOp());
-    if (!scopeOp || !scopeOp->hasAttr(hivm::PreloadNumAttr::name)) {
-      continue;
-    }
-    if (!allocTensor->hasOneUse())
-      utils::reportFatalError(allocTensorVal, "must only have one use");
-    // Move the existing copy into the scope. Erasing it would invalidate
-    // values retained by OneShotAnalysisState: the enclosing loop still
-    // queries those aliases when resolving its conflicts.
-    rewriter.modifyOpInPlace(
-        yieldOp, [&]() { yieldOp.setOperand(pair.index(), copySrc); });
-    auto *returnOp = scopeOp.getBody()->getTerminator();
-    rewriter.moveOpBefore(allocTensor, returnOp);
-
-    auto returnOpIdx = cast<OpResult>(copySrc).getResultNumber();
-    auto returnValue = returnOp->getOperand(returnOpIdx);
-    rewriter.modifyOpInPlace(allocTensor, [&]() {
-      allocTensor.getCopyMutable().assign(returnValue);
-    });
-    rewriter.modifyOpInPlace(
-        returnOp, [&]() { returnOp->setOperand(returnOpIdx, allocTensorVal); });
-  }
-  return success();
-}
 } // namespace YieldOpInterfaceForOpReuseInPlanMemory
 
 RegisterOpInterfaceOverride(
@@ -419,12 +448,6 @@ RegisterOpInterfaceOverride(
     &YieldOpInterfaceForOpReuseInPlanMemory::isNotConflicting);
 
 RegisterOpInterfaceOverride(
-    /*Op=*/scf::YieldOp, /*Interface=*/BufferizableOpInterface,
-    /*InterfaceMethod=*/resolveConflicts,
-    /*Impl=*/
-    &YieldOpInterfaceForOpReuseInPlanMemory::resolveConflicts);
-
-RegisterOpInterfaceOverride(
     /*Op=*/scf::ForOp, /*Interface=*/BufferizableOpInterface,
     /*InterfaceMethod=*/getAliasingOpOperands,
     /*Impl=*/
@@ -447,6 +470,12 @@ RegisterOpInterfaceOverride(
     /*InterfaceMethod=*/getAliasingValues,
     /*Impl=*/
     &ConditionOpInterfaceForOpReuseInPlanMemory::getAliasingValues);
+
+RegisterOpInterfaceOverride(
+    /*Op=*/scf::WhileOp, /*Interface=*/BufferizableOpInterface,
+    /*InterfaceMethod=*/getAliasingValues,
+    /*Impl=*/
+    &WhileOpInterfaceForOpReuseInPlanMemory::getAliasingValues);
 
 RegisterOpInterfaceOverride(
     /*Op=*/scf::WhileOp, /*Interface=*/BufferizableOpInterface,

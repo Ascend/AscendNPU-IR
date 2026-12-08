@@ -1,10 +1,10 @@
 # UNSUPPORTED: bishengir_published
 # RUN: python3 %s 2>&1 | FileCheck %s
 
-from bishengir.ir import *
-from bishengir.passmanager import *
+from npuir.ir import *
+from npuir.passmanager import *
 
-from bishengir._mlir_libs._bishengirRegisterEverything import *
+from npuir._mlir_libs._bishengirRegisterEverything import *
 
 
 def run(f):

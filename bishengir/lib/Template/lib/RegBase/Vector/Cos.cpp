@@ -22,7 +22,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_cos(TYPE src) {
   float x = src;
   x = __fma(x, 0.0f, x);
   if (__fabsf(x) <= 1.0f) {
@@ -282,7 +282,7 @@ simtCosCompute(__ubuf__ DTYPE *src, __ubuf__ DTYPE *dst, const int64_t total,
 
 // Rank-generic kernel: the element offset is reconstructed from the memref
 // sizes/strides, so non-unit innermost strides and non-contiguous views are
-// handled. Only used for rank >= 2; rank 1 keeps the cheaper contiguous
+// handled. Used for non-contiguous rank >= 2; contiguous views use the linear
 // kernel above. Dimensions above RANK are passed as extent 1 / stride 0.
 template <typename DTYPE, int RANK>
 __simt_vf__ LAUNCH_BOUND(COS_SIMT_THREAD_NUM)
@@ -348,16 +348,21 @@ cosSimtImpl(memref_t<__ubuf__ DTYPE, RANK> *src,
     int64_t total = 1;
     for (int dim = 0; dim < RANK; ++dim)
       total *= src->sizes[dim];
-    cce::async_invoke<simtCosComputeND<DTYPE, RANK>>(
-        cce::dim3{COS_SIMT_THREAD_NUM}, srcPtr, dstPtr, total,
-        cosSimtExtent<RANK>(src, 0), cosSimtExtent<RANK>(src, 1),
-        cosSimtExtent<RANK>(src, 2), cosSimtExtent<RANK>(src, 3),
-        cosSimtExtent<RANK>(src, 4), cosSimtStride<RANK>(src, 0),
-        cosSimtStride<RANK>(src, 1), cosSimtStride<RANK>(src, 2),
-        cosSimtStride<RANK>(src, 3), cosSimtStride<RANK>(src, 4),
-        cosSimtStride<RANK>(dst, 0), cosSimtStride<RANK>(dst, 1),
-        cosSimtStride<RANK>(dst, 2), cosSimtStride<RANK>(dst, 3),
-        cosSimtStride<RANK>(dst, 4), tblPtr);
+    if (simtIsContiguous<RANK>(src) && simtIsContiguous<RANK>(dst)) {
+      cce::async_invoke<simtCosCompute<DTYPE>>(cce::dim3{COS_SIMT_THREAD_NUM},
+                                               srcPtr, dstPtr, total, tblPtr);
+    } else {
+      cce::async_invoke<simtCosComputeND<DTYPE, RANK>>(
+          cce::dim3{COS_SIMT_THREAD_NUM}, srcPtr, dstPtr, total,
+          cosSimtExtent<RANK>(src, 0), cosSimtExtent<RANK>(src, 1),
+          cosSimtExtent<RANK>(src, 2), cosSimtExtent<RANK>(src, 3),
+          cosSimtExtent<RANK>(src, 4), cosSimtStride<RANK>(src, 0),
+          cosSimtStride<RANK>(src, 1), cosSimtStride<RANK>(src, 2),
+          cosSimtStride<RANK>(src, 3), cosSimtStride<RANK>(src, 4),
+          cosSimtStride<RANK>(dst, 0), cosSimtStride<RANK>(dst, 1),
+          cosSimtStride<RANK>(dst, 2), cosSimtStride<RANK>(dst, 3),
+          cosSimtStride<RANK>(dst, 4), tblPtr);
+    }
   }
 }
 

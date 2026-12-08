@@ -282,15 +282,14 @@ load_l1_to_l0b(__cb__ SRC_TYPE *l0b_buf, memref_t<__cbuf__ SRC_TYPE, 4> *mb,
                                          k_part_actual, n_ceil, bk);
     }
   } else if (sizeof(SRC_TYPE) == 1) {
-    uint16_t n_ceil =
-        (sizeof(SRC_TYPE) == 1 && n < 32) ? 32 : static_cast<uint16_t>(n);
     if constexpr (TB) {
       // The function internally handles n_ceil.
       load_l1_to_l0b_with_trans<SRC_TYPE>(l0b_buf, mb, src_part_offset_b,
                                           k_part_ceil, n);
     } else {
-      // L1: n1, k1, k0, n0, where k0 = 16, n0 = 32
-      uint16_t n_ceil = CEIL_FACTOR(n, /*32*/ elem_num_per_block);
+      // L1: n1, k1, k0, n0 (k0 = 16, n0 = 32); L0B: k1', n1', n0' = 16, k0'
+      // = 32.
+      uint16_t n_ceil = CEIL_FACTOR(n, /*16*/ FRACTAL_BLOCK_NUM);
       load2d_transpose_b8<__cb__ int8_t>(
           reinterpret_cast<__cb__ int8_t *>(l0b_buf),
           reinterpret_cast<__cbuf__ int8_t *>(mb_ptr + src_part_offset_b),
@@ -378,10 +377,9 @@ mma_tile(memref_t<__cbuf__ SRC_TYPE, 4> *ma, memref_t<__cbuf__ SRC_TYPE, 4> *mb,
 
   int64_t n_ceil = n;
   if constexpr ((sizeof(SRC_TYPE) == 1) && !I4) {
-    // i8L1(TB):  k1, n1, n0, k0, where n0 = 16, k0 = 32
-    // i8L1    :  n1, k1, k0, n0, where k0 = 16, n0 = 32
-    n_ceil = TB ? CEIL_FACTOR(n_ceil, /*16*/ FRACTAL_BLOCK_NUM)
-                : CEIL_FACTOR(n_ceil, /*32*/ elem_num_per_block);
+    // L0B (nZ) and L0C (zN) both have n0 = 16 for int8 (load2d_transpose_b8
+    // packs !TB L1 n0 = 32 into n0' = 16 blocks), so align n_ceil to 16.
+    n_ceil = CEIL_FACTOR(n_ceil, /*16*/ FRACTAL_BLOCK_NUM);
   }
   n_ceil = k_direction_align ? CEIL_FACTOR(n, 16) : n_ceil;
 

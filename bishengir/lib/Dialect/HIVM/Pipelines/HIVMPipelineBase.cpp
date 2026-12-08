@@ -18,11 +18,11 @@
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMPipelineBase.h"
 #include "bishengir/Conversion/Passes.h"
 #include "bishengir/Dialect/Arith/Transforms/Passes.h"
-#include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/MemRef/Transforms/Passes.h"
 #include "bishengir/Dialect/SCF/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
@@ -36,12 +36,8 @@ void canonicalizationHIVMPipeline(OpPassManager &pm) {
   pm.addPass(bishengir::createExtendedCanonicalizerPass());
   pm.addPass(createSCFForLoopCanonicalizationPass());
   pm.addPass(createCSEPass());
-  // No canonicalizer between cse and single-point: its folds are subsumed by
-  // the trailing canonicalizer of this cluster.
-  pm.nest<func::FuncOp>().addPass(createHIVMOptSinglePointPass());
-  // No canonicalizer between single-point and dead store elimination:
-  // dead-store matching does not depend on its rewrites, and the trailing
-  // canonicalizer subsumes them.
+  // No canonicalizer between cse and dead store elimination: its folds are
+  // subsumed by the trailing canonicalizer of this cluster.
   pm.nest<func::FuncOp>().addPass(memref::createDeadStoreEliminationPass());
   pm.nest<func::FuncOp>().addPass(bishengir::createExtendedCanonicalizerPass());
 }

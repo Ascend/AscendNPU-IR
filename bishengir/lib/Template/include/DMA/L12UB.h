@@ -22,11 +22,12 @@
   __aicore__ __attribute__((always_inline)) void                               \
       _mlir_ciface_l12ub_##src_dim##d_to_##dst_dim##d_##type(                  \
           memref_t<__cbuf__ type, src_dim> *src,                               \
-          memref_t<__ubuf__ type, dst_dim> *dst)
+          memref_t<__ubuf__ type, dst_dim> *dst, int64_t subblock_idx)
 
 #define REGISTER_L12UB(type, src_dim, dst_dim)                                 \
   DECLARE_L12UB(type, src_dim, dst_dim) {                                      \
-    copy_cbuf_to_ub_##src_dim##d_to_##dst_dim##d_core<type>(src, dst);         \
+    copy_cbuf_to_ub_##src_dim##d_to_##dst_dim##d_core<type>(src, dst,          \
+                                                            subblock_idx);     \
   }
 
 extern "C" {

@@ -145,9 +145,12 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
 // -----
 
 // CHECK-LABEL: @test_NormalizeReduceWithIndexInitsAndInputs_fill_to_empty
+// A constant-0 index tensor is only positional when the reduced axis holds a
+// single element; here it holds 6, so the operand is authoritative and must be
+// kept instead of being replaced by an empty tensor.
+// CHECK: %[[IDX:.*]] = linalg.fill {{.*}} outs({{.*}} : tensor<1x6x1xi32>)
 // CHECK: %[[OUT0:.*]] = tensor.empty() : tensor<1x1xi32>
 // CHECK: %[[OUT1:.*]] = tensor.empty() : tensor<1x1xi32>
-// CHECK: %[[IDX:.*]] = tensor.empty() : tensor<1x6x1xi32>
 // CHECK: hfusion.reduce_with_index {tie_break_left = true, unsigned_src = false} <max> ins(%arg0, %[[IDX]] : tensor<1x6x1xi32>, tensor<1x6x1xi32>) outs(%[[OUT0]], %[[OUT1]] : tensor<1x1xi32>, tensor<1x1xi32>) dimensions = [1]
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 32 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 32 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 64 : i32>, #dlti.dl_entry<"UB_SIZE", 2097152 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>, hacc.target = #hacc.target<"Ascend950PR_9589">, ttg.global_scratch_memory_alignment = 1 : i32, ttg.global_scratch_memory_size = 0 : i32, "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.shared = 0 : i32, ttg.target = "cuda:89", ttg.tensor_memory_size = 0 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.total-num-warps" = 4 : i32} {
   func.func @test_NormalizeReduceWithIndexInitsAndInputs_fill_to_empty(%arg0: tensor<1x6x1xi32>) -> (tensor<1x1xi32>, tensor<1x1xi32>) {

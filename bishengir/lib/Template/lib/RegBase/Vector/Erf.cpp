@@ -20,7 +20,7 @@
 
 #if BISHENG_TPL_REGBASE
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_erf(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_erf(TYPE src) {
   float a1 = 0.254829592f;
   float a2 = -0.284496736f;
   float a3 = 1.421413741f;

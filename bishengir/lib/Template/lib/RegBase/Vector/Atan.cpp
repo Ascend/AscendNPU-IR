@@ -21,7 +21,7 @@
 #if BISHENG_TPL_REGBASE
 
 // High-precision Taylor series for atan, up to 13th order
-__aicore__ __attribute__((always_inline)) static float
+__simt_callee__ __attribute__((always_inline)) static float
 do_taylor_series(float val) {
   float val_sq = val * val;
   float result = val;
@@ -37,7 +37,7 @@ do_taylor_series(float val) {
 }
 
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_atan(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_atan(TYPE src) {
   float x = static_cast<float>(src);
 
   // Step 1: Clamp input to avoid overflow

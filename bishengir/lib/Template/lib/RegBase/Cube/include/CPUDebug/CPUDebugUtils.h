@@ -105,6 +105,7 @@ typedef enum {
   QF322F32_PRE = 15,
   F322BF16 = 16,
   QF322F16_PRE = 32,
+  QF322BF16_PRE = 34,
 } QuantMode_t;
 
 typedef enum {

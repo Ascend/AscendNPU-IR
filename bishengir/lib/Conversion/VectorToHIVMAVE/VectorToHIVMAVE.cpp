@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/VectorToHIVMAVE/VectorToHIVMAVE.h"
+#include "bishengir/Conversion/VectorToHIVMAVE/PartialStridedStore.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -833,13 +834,19 @@ lowerStridedTransferWrite(vector::TransferWriteOp write, Value flatData,
       hivm::getOptionalHIVMAddressSpace(memref) == hivm::AddressSpace::UB ||
       (numericSpace &&
        numericSpace.getInt() == static_cast<int64_t>(hivm::AddressSpace::UB));
+  bool isAscend960 =
+      hacc::utils::isAscend960(write->getParentOfType<ModuleOp>());
   if (!inUB || (bits != 16 && bits != 32) ||
-      !memref.getElementType().isIntOrFloat() ||
-      !hacc::utils::isAscend960(write->getParentOfType<ModuleOp>()) ||
-      type.isScalable() ||
-      type.getNumElements() != hivm::util::VL_BITS / bits ||
-      !write.getPermutationMap().isMinorIdentity() || write.hasOutOfBoundsDim())
+      !memref.getElementType().isIntOrFloat() || (bits == 16 && !isAscend960) ||
+      type.isScalable() || !write.getPermutationMap().isMinorIdentity() ||
+      write.hasOutOfBoundsDim())
     return std::nullopt;
+
+  if (type.getNumElements() != hivm::util::VL_BITS / bits) {
+    if (!isAscend960)
+      return std::nullopt;
+    return hivmave::vector_lowering::lowerPartialStridedStore(write, rewriter);
+  }
 
   SmallVector<int64_t> physicalStrides;
   int64_t offset;
@@ -1201,13 +1208,14 @@ struct VecGatherOpPattern : public OpRewritePattern<vector::GatherOp> {
     Type resultElementType = resultType.getElementType();
 
     if (!mask) {
-      // If the TransferWrite op does not have a mask, create one
       mask = hivmave::createMaskByPGE(resultType, rewriter, loc);
-    } else {
-      if (!op->hasAttr("secondary_index") &&
-          utils::getAnnotateOpWithAttr(mask, utils::maskOpIdx)) {
-        mask = hivmave::findReuseableMaskOrCreateOne(op, resultType, rewriter);
-      }
+    } else if (!op->hasAttr("secondary_index") &&
+               utils::getAnnotateOpWithAttr(mask, utils::maskOpIdx)) {
+      Value inferredMask =
+          hivmave::findReuseableMaskOrCreateOne(op, resultType, rewriter);
+      // An all-true predicate must not widen the gather's explicit reads.
+      if (inferredMask != mask && !isAllTrueGatherMask(inferredMask))
+        mask = inferredMask;
     }
 
     // handle passthrough; if it is constant zero, do nothing
@@ -1253,6 +1261,14 @@ struct VecGatherOpPattern : public OpRewritePattern<vector::GatherOp> {
   }
 
 private:
+  static bool isAllTrueGatherMask(Value mask) {
+    if (auto pge = mask.getDefiningOp<hivmave::VFPgeOp>())
+      return pge.getPattern() == hivmave::PgePattern::ALL;
+    if (auto constant = mask.getDefiningOp<vector::ConstantMaskOp>())
+      return constant.isAllOnesMask();
+    return matchPattern(mask, m_One());
+  }
+
   static FailureOr<ConstantMaskInfo> getPgeMaskInfo(Value mask,
                                                     int64_t numLanes) {
     auto pge = mask.getDefiningOp<hivmave::VFPgeOp>();

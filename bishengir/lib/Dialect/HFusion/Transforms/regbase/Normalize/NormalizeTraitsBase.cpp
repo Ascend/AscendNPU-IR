@@ -436,10 +436,12 @@ Operation *mlir::hfusion::NormalizeTraitsBase::createReduceWithIndexOp(
   for (Value init : newInits)
     resultTypes.push_back(init.getType());
 
-  return rewriter.create<hfusion::ReduceWithIndexOp>(
+  auto newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
       loc, resultTypes, newInputs, newInits, op.getReduceKindAttr(),
       op.getUnsignedSrcAttr(), op.getTieBreakLeftAttr(),
       op.getDimensionsAttr());
+  copyIndexOperandIsPositionMarker(op, newOp);
+  return newOp;
 }
 
 Value mlir::hfusion::NormalizeTraitsBase::castReduceIndexTensor(

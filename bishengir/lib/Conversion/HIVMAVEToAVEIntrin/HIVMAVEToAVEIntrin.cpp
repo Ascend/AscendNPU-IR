@@ -762,7 +762,8 @@ using BinaryRegistry = BinaryRegistryImpl<
                    /*U32*/ VaddUXInstrOp, /*BF16*/ VaddSXInstrOp>,
     BinaryRegEntry</*OpTy*/ VFMulOp, /*F16*/ VmulSXInstrOp,
                    /*S16*/ VmulSXInstrOp, /*U16*/ VmulUXInstrOp,
-                   /*S8*/ VmulSXInstrOp, /*U8*/ VmulUXInstrOp,
+                   /*S8*/ VunsupportedBinaryInstrOp,
+                   /*U8*/ VunsupportedBinaryInstrOp,
                    /*F32*/ VmulSXInstrOp, /*S32*/ VmulSXInstrOp,
                    /*U32*/ VmulUXInstrOp, /*BF16*/ VmulSXInstrOp>,
     BinaryRegEntry</*OpTy*/ VFSubOp, /*F16*/ VsubSXInstrOp,
@@ -1546,6 +1547,24 @@ struct HIVMLoadOpLowering : public ConvertOpToLLVMPattern<VFLoadOp> {
   }
 };
 
+// ONEPT limits the payload to one element, but does not prove that lane zero
+// is active. Only recognized always-on predicates may discard the write mask.
+static bool isFirstStoreLaneAlwaysActive(Value mask) {
+  Operation *def = mask.getDefiningOp();
+  if (auto pge = dyn_cast_or_null<VFPgeOp>(def))
+    return pge.getPattern() == PgePattern::VL1 ||
+           pge.getPattern() == PgePattern::ALL;
+  // Predicate producers may already have been converted by this pass. The
+  // first physical predicate bit is lane zero for every PGE element width.
+  if (isa_and_nonnull<hivm_regbaseintrins::PgeB8, hivm_regbaseintrins::PgeB16,
+                      hivm_regbaseintrins::PgeB32>(def)) {
+    auto pattern = getConstantIntValue(def->getOperand(0));
+    return pattern && (*pattern == static_cast<int64_t>(PgePattern::VL1) ||
+                       *pattern == static_cast<int64_t>(PgePattern::ALL));
+  }
+  return false;
+}
+
 struct HIVMStoreOpLowering : public ConvertOpToLLVMPattern<VFMaskedStoreOp> {
   explicit HIVMStoreOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<VFMaskedStoreOp>(converter) {}
@@ -1641,7 +1660,7 @@ struct HIVMStoreOpLowering : public ConvertOpToLLVMPattern<VFMaskedStoreOp> {
       return success();
     }
     if (archIs910_95 && store->hasAttr("hivm.is_continuous") &&
-        isONEPTDist(dist)) {
+        isONEPTDist(dist) && isFirstStoreLaneAlwaysActive(store.getMask())) {
       // use vstus + vstas to access onept
       int32_t sizeInBytes =
           static_cast<int32_t>(dElemType.getIntOrFloatBitWidth() / 8);
@@ -2523,9 +2542,34 @@ private:
     };
     Type v64i32Ty =
         hivm_regbaseintrins::createVLVectorType(rewriter.getI32Type());
+    Type v128i16Ty =
+        hivm_regbaseintrins::createVLVectorType(rewriter.getI16Type());
+    auto createAllTrueMask = [&](auto opTag) -> Value {
+      using OpTy = typename decltype(opTag)::type;
+      return rewriter.create<OpTy>(loc, mask.getType(), cstValue(0),
+                                   cstValue(0));
+    };
+    // V121 has no 8-bit vcgaddv2. Extend both parts to 16 bits first; the
+    // conversion zeros masked-off lanes, so they can be combined under an
+    // all-true B16 predicate and reduced through the native 16-bit path.
     if (elementType.isUnsignedInteger(8)) {
+      Value even = rewriter
+                       .create<VcvtiiU82U16InstrOp>(
+                           loc, v128i16Ty, src, mask,
+                           cstValue(hivmave::VCVT_PartType::PART_EVEN))
+                       ->getResult(0);
+      Value odd = rewriter
+                      .create<VcvtiiU82U16InstrOp>(
+                          loc, v128i16Ty, src, mask,
+                          cstValue(hivmave::VCVT_PartType::PART_ODD))
+                      ->getResult(0);
+      Value b16Mask = createAllTrueMask(OpTag<PgeB16>{});
+      Value widened =
+          rewriter.create<VaddUXInstrOp>(loc, v128i16Ty, even, odd, b16Mask)
+              ->getResult(0);
       Value group =
-          rewriter.create<VcgaddV2V256U8XInstrOp>(loc, v64i32Ty, src, mask)
+          rewriter
+              .create<VcgaddV2V128U16XInstrOp>(loc, v64i32Ty, widened, b16Mask)
               ->getResult(0);
       Value folded =
           rewriter.create<VcaddV2V64U32XInstrOp>(loc, v64i32Ty, group)
@@ -2538,8 +2582,23 @@ private:
           ->getResult(0);
     }
     if (elementType.isSignedInteger(8) || elementType.isSignlessInteger(8)) {
+      Value even = rewriter
+                       .create<VcvtiiS82S16InstrOp>(
+                           loc, v128i16Ty, src, mask,
+                           cstValue(hivmave::VCVT_PartType::PART_EVEN))
+                       ->getResult(0);
+      Value odd = rewriter
+                      .create<VcvtiiS82S16InstrOp>(
+                          loc, v128i16Ty, src, mask,
+                          cstValue(hivmave::VCVT_PartType::PART_ODD))
+                      ->getResult(0);
+      Value b16Mask = createAllTrueMask(OpTag<PgeB16>{});
+      Value widened =
+          rewriter.create<VaddSXInstrOp>(loc, v128i16Ty, even, odd, b16Mask)
+              ->getResult(0);
       Value group =
-          rewriter.create<VcgaddV2V256S8XInstrOp>(loc, v64i32Ty, src, mask)
+          rewriter
+              .create<VcgaddV2V128S16XInstrOp>(loc, v64i32Ty, widened, b16Mask)
               ->getResult(0);
       Value folded =
           rewriter.create<VcaddV2V64S32XInstrOp>(loc, v64i32Ty, group)
@@ -4581,7 +4640,7 @@ using BinaryVectorScalarRegistry = BinaryVectorScalarRegistryImpl<
     BinaryVectorScalarRegEntry<
         /*OpTy*/ VFMulsOp, /*F16*/ VmulsSXInstrOp,
         /*S16*/ VmulsSXInstrOp, /*U16*/ VmulsUXInstrOp,
-        /*S8*/ VmulsSXInstrOp, /*U8*/ VmulsUXInstrOp,
+        /*S8*/ VunsupportedBinaryInstrOp, /*U8*/ VunsupportedBinaryInstrOp,
         /*F32*/ VmulsSXInstrOp, /*S32*/ VmulsSXInstrOp,
         /*U32*/ VmulsUXInstrOp>,
     BinaryVectorScalarRegEntry<
@@ -5686,6 +5745,17 @@ struct HIVMAVEToAVEIntrinPass
     LLVMConversionTarget target(getContext());
     target.addLegalOp<LLVM::BitcastOp>();
     target.addLegalDialect<hivm_regbaseintrins::HIVMRegbaseIntrinsDialect>();
+    // AVENormalizeOps expands byte multiplication, whose 8-bit instruction is
+    // unusable, so none may reach this point. Marking the registry slots
+    // unsupported alone would leave the AVE operation behind and defer the
+    // failure, so reject it here instead.
+    target.addDynamicallyLegalOp<VFMulOp, VFMulsOp>(
+        [](Operation *op) -> std::optional<bool> {
+          auto type = dyn_cast<VectorType>(op->getResult(0).getType());
+          if (type && type.getElementType().isInteger(8))
+            return false;
+          return std::nullopt;
+        });
     target.addIllegalOp<PregPackOp, PregUnpackOp, PregInterleaveOp,
                         PregDeinterleaveOp, VFRegisterGatherOp,
                         GroupReductionOp, VFBlockGatherOp, VFScatterOp>();

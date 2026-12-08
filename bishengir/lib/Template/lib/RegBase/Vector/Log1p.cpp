@@ -25,7 +25,7 @@
 ///  is normalized to
 ///  y = linalg.elemwise_unary {log}(x + 1)
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_log1p(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_log1p(TYPE src) {
   return (TYPE)(__logf(1 + src));
 }
 

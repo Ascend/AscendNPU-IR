@@ -66,6 +66,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -161,7 +162,7 @@ static void modifyOpToSliced(RewriterBase &rewriter, OpOperand *operand,
                              SmallVector<OpFoldResult, 4> mixedOffsets,
                              SmallVector<OpFoldResult, 4> mixedSize,
                              SmallVector<OpFoldResult, 4> mixedStrides,
-                             SmallVector<int64_t, 4> newShape) {
+                             int64_t tilingDim) {
   auto operandValue = operand->get();
   auto loc = operandValue.getLoc();
 
@@ -170,12 +171,12 @@ static void modifyOpToSliced(RewriterBase &rewriter, OpOperand *operand,
     auto slicedValue = rewriter.create<tensor::ExtractSliceOp>(
         loc, operandValue, mixedOffsets, mixedSize, mixedStrides);
     operand->set(slicedValue);
-    markCreatedExtractSliceOp(rewriter, slicedValue);
+    markCreatedExtractSliceOp(rewriter, slicedValue, tilingDim);
   } else if (isa<MemRefType>(newType)) {
     auto slicedValue = rewriter.create<memref::SubViewOp>(
         loc, operandValue, mixedOffsets, mixedSize, mixedStrides);
     operand->set(slicedValue);
-    markCreatedExtractSliceOp(rewriter, slicedValue);
+    markCreatedExtractSliceOp(rewriter, slicedValue, tilingDim);
   }
 }
 
@@ -205,7 +206,6 @@ LogicalResult modifyStoreCopyOp(OpType Op, int64_t tilingDim, OpOperand *srcOpr,
                                 PatternRewriter &rewriter) {
   auto loc = Op->getLoc();
   auto src = srcOpr->get();
-  auto srcType = cast<ShapedType>(src.getType());
   auto maybeSingleTileSize =
       getSingleTileSize(rewriter, loc, src, tilingDim, containingLoop);
   if (failed(maybeSingleTileSize))
@@ -220,7 +220,7 @@ LogicalResult modifyStoreCopyOp(OpType Op, int64_t tilingDim, OpOperand *srcOpr,
   SmallVector<OpFoldResult, 4> mixedStrides, mixedOffsets, mixedSize;
   SmallVector<int64_t, 4> newShape;
   if (failed(findCorrespondingSizesOffsetsStrides(
-          rewriter, srcType, tilingDim, offsetAtTileDim,
+          rewriter, src, tilingDim, offsetAtTileDim,
           maybeSingleTileSize.value(), mixedStrides, mixedOffsets, mixedSize,
           newShape)))
     return failure();
@@ -231,7 +231,7 @@ LogicalResult modifyStoreCopyOp(OpType Op, int64_t tilingDim, OpOperand *srcOpr,
     rewriter.setInsertionPointAfterValue(offsetAtTileDim.template get<Value>());
   }
   modifyOpToSliced(rewriter, srcOpr, mixedOffsets, mixedSize, mixedStrides,
-                   newShape);
+                   tilingDim);
   if (containingLoop.getRegion().isAncestor(dstOpr->get().getParentRegion())) {
     rewriter.setInsertionPointAfterValue(dstOpr->get());
   } else {
@@ -242,7 +242,7 @@ LogicalResult modifyStoreCopyOp(OpType Op, int64_t tilingDim, OpOperand *srcOpr,
         rewriter, dstOpr, mixedOffsets, mixedSize, newShape, tilingDim);
   } else {
     modifyOpToSliced(rewriter, dstOpr, mixedOffsets, mixedSize, mixedStrides,
-                     newShape);
+                     tilingDim);
   }
   rewriter.modifyOpInPlace(Op, [&]() {
     if (Op->getNumResults() > 0)
@@ -277,7 +277,7 @@ static LogicalResult modifyIndirectStoreOp(hivm::IndirectStoreOp op,
   SmallVector<OpFoldResult, 4> mixedStrides, mixedOffsets, mixedSize;
   SmallVector<int64_t, 4> newShape;
   if (failed(findCorrespondingSizesOffsetsStrides(
-          rewriter, srcType, tilingDim, offsetAtTileDim,
+          rewriter, srcVal, tilingDim, offsetAtTileDim,
           maybeSingleTileSize.value(), mixedStrides, mixedOffsets, mixedSize,
           newShape)))
     return failure();
@@ -290,7 +290,7 @@ static LogicalResult modifyIndirectStoreOp(hivm::IndirectStoreOp op,
           offsetAtTileDim.template get<Value>());
     }
     modifyOpToSliced(rewriter, opr, mixedOffsets, mixedSize, mixedStrides,
-                     newShape);
+                     tilingDim);
   };
 
   sliceOperandLikeSrc(&op.getSrcMutable());
@@ -329,7 +329,7 @@ static LogicalResult modifyStrideStoreOp(hivm::StrideStoreOp op,
   SmallVector<OpFoldResult, 4> mixedStrides, mixedOffsets, mixedSize;
   SmallVector<int64_t, 4> newShape;
   if (failed(findCorrespondingSizesOffsetsStrides(
-          rewriter, srcType, tilingDim, offsetAtTileDim,
+          rewriter, srcVal, tilingDim, offsetAtTileDim,
           maybeSingleTileSize.value(), mixedStrides, mixedOffsets, mixedSize,
           newShape)))
     return failure();
@@ -344,7 +344,7 @@ static LogicalResult modifyStrideStoreOp(hivm::StrideStoreOp op,
     rewriter.setInsertionPoint(op);
   }
   modifyOpToSliced(rewriter, srcOperand, mixedOffsets, mixedSize, mixedStrides,
-                   newShape);
+                   tilingDim);
 
   rewriter.setInsertionPoint(op);
   Type indexType = op.getOffset().getType();
@@ -380,6 +380,29 @@ static LogicalResult modifyStrideStoreOp(hivm::StrideStoreOp op,
 }
 
 namespace {
+
+/// Consume kSyncAfterTiledGMStore from an op and, when the hazard needs
+/// ordering, emit the cross-sub-block barrier. Callers must invoke this before
+/// erasing the marked op.
+static void syncAfterGmHazard(RewriterBase &rewriter, Operation *op,
+                              bool emitBarrier) {
+  if (!op->hasAttr(kSyncAfterTiledGMStore))
+    return;
+  if (emitBarrier) {
+    PatternRewriter::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointAfter(op);
+    rewriter.create<hivm::SyncBlockOp>(
+        op->getLoc(),
+        rewriter.getAttr<hivm::SyncBlockModeAttr>(
+            hivm::SyncBlockMode::ALL_SUB_VECTOR),
+        rewriter.getI64IntegerAttr(kInterSubBlockRawSyncFlagId), Value{},
+        hivm::PipeAttr{}, hivm::PipeAttr{},
+        rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE3),
+        rewriter.getAttr<hivm::PipeAttr>(hivm::PIPE::PIPE_MTE2));
+  }
+  rewriter.modifyOpInPlace(op,
+                           [&]() { op->removeAttr(kSyncAfterTiledGMStore); });
+}
 
 /// try to tile storeOp and copyOp and bind sub block mapping
 template <typename OpType>
@@ -470,6 +493,8 @@ public:
         return failure();
       }
     }
+
+    syncAfterGmHazard(rewriter, Op, /*emitBarrier=*/true);
 
     LDBG("Success");
     return success();
@@ -765,13 +790,13 @@ private:
     SmallVector<OpFoldResult, 4> mixedOffsets, mixedSizes, mixedStrides;
     SmallVector<int64_t, 4> newShape;
     if (failed(findCorrespondingSizesOffsetsStrides(
-            rewriter, srcType, tilingDim, offsetAtTileDim,
+            rewriter, op.getSrc(), tilingDim, offsetAtTileDim,
             maybeSingleTileSize.value(), mixedStrides, mixedOffsets, mixedSizes,
             newShape)))
       return failure();
 
     modifyOpToSliced(rewriter, &op.getSrcMutable(), mixedOffsets, mixedSizes,
-                     mixedStrides, newShape);
+                     mixedStrides, tilingDim);
 
     rewriter.modifyOpInPlace(
         op, [&]() { op->setAttr(tiledOp, rewriter.getUnitAttr()); });
@@ -833,7 +858,8 @@ static void modifyDebugOpToSliced(RewriterBase &rewriter, hivm::DebugOp debugOp,
                                   SmallVector<OpFoldResult, 4> mixedOffsets,
                                   SmallVector<OpFoldResult, 4> mixedSize,
                                   SmallVector<OpFoldResult, 4> mixedStrides,
-                                  SmallVector<int64_t, 4> newShape) {
+                                  SmallVector<int64_t, 4> newShape,
+                                  int64_t tilingDim) {
   auto rankType = cast<RankedTensorType>(debugOp.getArg().getType());
   auto loc = debugOp->getLoc();
 
@@ -842,7 +868,7 @@ static void modifyDebugOpToSliced(RewriterBase &rewriter, hivm::DebugOp debugOp,
   auto slicedDebug = rewriter.create<tensor::ExtractSliceOp>(
       loc, newType, debugOp->getOperand(0), mixedOffsets, mixedSize,
       mixedStrides);
-  markCreatedExtractSliceOp(rewriter, slicedDebug);
+  markCreatedExtractSliceOp(rewriter, slicedDebug, tilingDim);
   rewriter.modifyOpInPlace(debugOp, [&]() {
     debugOp->setOperand(0, slicedDebug);
     debugOp->setAttr(tiledOp, UnitAttr::get(debugOp->getContext()));
@@ -913,7 +939,7 @@ private:
     }
     auto sliceOp = rewriter.create<tensor::ExtractSliceOp>(loc, source, offsets,
                                                            sizes, strides);
-    markCreatedExtractSliceOp(rewriter, sliceOp);
+    markCreatedExtractSliceOp(rewriter, sliceOp, dim);
     return sliceOp;
   }
 
@@ -955,13 +981,13 @@ public:
     auto rankType = cast<ShapedType>(debugOp.getArg().getType());
     assert(!ShapedType::isDynamicShape(rankType.getShape()));
     if (failed(findCorrespondingSizesOffsetsStrides(
-            rewriter, rankType, tilingDim, offsetAtTileDim,
+            rewriter, debugOp.getArg(), tilingDim, offsetAtTileDim,
             maybeSingleTileSize.value(), mixedStrides, mixedOffsets, mixedSize,
             newShape)))
       return failure();
 
     modifyDebugOpToSliced(rewriter, debugOp, mixedOffsets, mixedSize,
-                          mixedStrides, newShape);
+                          mixedStrides, newShape, tilingDim);
 
     return success();
   }
@@ -1010,7 +1036,7 @@ public:
       auto rankType = cast<ShapedType>(res.getType());
       assert(!ShapedType::isDynamicShape(rankType.getShape()));
       if (failed(findCorrespondingSizesOffsetsStrides(
-              rewriter, rankType, tilingDim, offsetAtTileDim,
+              rewriter, res, tilingDim, offsetAtTileDim,
               maybeSingleTileSize.value(), mixedStrides, mixedOffsets,
               mixedSize, newShape)))
         continue;
@@ -1018,7 +1044,7 @@ public:
       auto newType = RankedTensorType::get(newShape, rankType.getElementType());
       auto slicedValue = rewriter.create<tensor::ExtractSliceOp>(
           loc, newType, res, mixedOffsets, mixedSize, mixedStrides);
-      markCreatedExtractSliceOp(rewriter, slicedValue);
+      markCreatedExtractSliceOp(rewriter, slicedValue, tilingDim);
 
       auto mark = rewriter.create<annotation::MarkOp>(loc, slicedValue);
       mark->setAttr(tileAndBindLeaf, rewriter.getUnitAttr());
@@ -1045,7 +1071,9 @@ public:
 template <typename OpType>
 struct LimitUniqueSubBlockIdToStoreCopy : public OpRewritePattern<OpType> {
 public:
-  using OpRewritePattern<OpType>::OpRewritePattern;
+  LimitUniqueSubBlockIdToStoreCopy(MLIRContext *context, bool emitHazardSync)
+      : OpRewritePattern<OpType>(context, /*benefit=*/1),
+        emitHazardSync(emitHazardSync) {}
 
   LogicalResult matchAndRewrite(OpType op,
                                 PatternRewriter &rewriter) const override {
@@ -1102,6 +1130,9 @@ public:
     if (op->getResults().empty()) {
       // case 1: store op without results
       auto ifOp = rewriter.create<scf::IfOp>(loc, TypeRange(), cond, false);
+      // Consume the marker before cloning so the copy inside the guard does not
+      // inherit it.
+      syncAfterGmHazard(rewriter, op, emitHazardSync);
       auto thenBodyBuilder = ifOp.getThenBodyBuilder(rewriter.getListener());
       thenBodyBuilder.clone(*op.getOperation());
       rewriter.replaceOp(op, ifOp);
@@ -1131,6 +1162,9 @@ public:
 
     auto ifOp =
         rewriter.create<scf::IfOp>(loc, op->getResultTypes(), cond, true);
+    // Consume the marker before cloning so the copy inside the guard does not
+    // inherit it.
+    syncAfterGmHazard(rewriter, op, emitHazardSync);
     // then block
     {
       PatternRewriter::InsertionGuard insertionGuard(rewriter);
@@ -1148,26 +1182,31 @@ public:
       ifOp->setAttr(kLimitedSubBlockOpAttrName,
                     UnitAttr::get(ifOp->getContext()));
     });
+
     rewriter.replaceOp(op, ifOp.getResults());
     return success();
   }
+
+private:
+  bool emitHazardSync;
 };
 
 } // namespace
 
-LogicalResult mlir::hivm::limitUniqueSubBlockToStore(func::FuncOp funcOp) {
+LogicalResult mlir::hivm::limitUniqueSubBlockToStore(func::FuncOp funcOp,
+                                                     bool emitHazardSync) {
   RewritePatternSet patterns(funcOp.getContext());
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::StoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::CopyOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::IndirectStoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::StrideStoreOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   patterns.add<LimitUniqueSubBlockIdToStoreCopy<hivm::CustomOp>,
                LimitUniqueSubBlockIdToStoreCopy<hivm::CustomMacroOp>>(
-      funcOp.getContext());
+      funcOp.getContext(), emitHazardSync);
   GreedyRewriteConfig config;
   config.maxIterations = kMaxIterations;
   return applyPatternsGreedily(funcOp, std::move(patterns), config);
@@ -1487,8 +1526,7 @@ TileAndBindSubBlockPass::attemptBindSubBlock(func::FuncOp func) {
                                           newFunc->getParentOfType<ModuleOp>());
 
   LogicalResult bubbleUpResult = pm2.run(newFunc);
-  if (bubbleUpResult.failed() || newFunc.verify().failed() ||
-      newFunc.verifyBody().failed() || newFunc.verifyRegions().failed()) {
+  if (failed(bubbleUpResult) || failed(mlir::verify(newFunc))) {
     llvm::errs() << "[hivm-bind-sub-block] revert " << newFunc.getSymName()
                  << ": bubble-up or verification failed\n";
     failAndRevert(newFunc);
@@ -1517,7 +1555,8 @@ TileAndBindSubBlockPass::attemptBindSubBlock(func::FuncOp func) {
   RewritePatternSet patternsPost(&getContext());
   patternsPost.add<mlir::hivm::detail::BubbleUpSubviewFromTiling>(
       &getContext());
-  if (failed(applyPatternsGreedily(newFunc, std::move(patternsPost)))) {
+  if (failed(applyPatternsGreedily(newFunc, std::move(patternsPost))) ||
+      failed(mlir::verify(newFunc))) {
     llvm::errs() << "[hivm-bind-sub-block] revert " << newFunc.getSymName()
                  << ": post tiling cleanup failed\n";
     failAndRevert(newFunc);
@@ -1580,9 +1619,11 @@ static bool shouldLimitAllAivToSubBlock0(ArrayRef<func::FuncOp> aivFunctions,
 /// unique block to store.
 void TileAndBindSubBlockPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
-  // Ensure temporary tiling-dim mapping marks are removed on every exit path.
-  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit(
-      [moduleOp]() { removeTilingDimMappingMarksFromModule(moduleOp); });
+  auto removeTilingDimMappingMarksOnExit = llvm::make_scope_exit([moduleOp]() {
+    removeTilingDimMappingMarksFromModule(moduleOp);
+    moduleOp->walk(
+        [](Operation *op) { op->removeAttr(kSyncAfterTiledGMStore); });
+  });
 
   if (moduleOp->hasAttr("hivm.disable_auto_tile_and_bind_subblock")) {
     return;
@@ -1601,7 +1642,8 @@ void TileAndBindSubBlockPass::runOnOperation() {
   auto limitAllAivToSubBlock0 = [this, &aivFunctions]() -> LogicalResult {
     for (func::FuncOp aivFunc : aivFunctions) {
       auto symNameStr = aivFunc.getSymNameAttr().str();
-      if (failed(limitUniqueSubBlockToStore(aivFunc))) {
+      if (failed(limitUniqueSubBlockToStore(aivFunc,
+                                            /*emitHazardSync=*/false))) {
         LLVM_DEBUG(DBGS() << "Failed to limit unique subblock: " << symNameStr
                           << "\n");
         signalPassFailure();
@@ -1617,10 +1659,7 @@ void TileAndBindSubBlockPass::runOnOperation() {
     return;
   }
 
-  // Different GM views at the same offset may choose incompatible sub-block
-  // partitions for a load and store.
-  // Intra-core synchronization cannot order those cross-sub-block accesses.
-  // Preserve the membase guard and reject these view hazards on regbase.
+  // Mark forward GM hazards for a post-store sync; reject unsupported pairs.
   if (areLoadAndStoreSameAddress(
           aivFunctions,
           /*checkRegbaseHazards=*/hacc::utils::isRegBasedArch(moduleOp))) {
@@ -1652,7 +1691,8 @@ void TileAndBindSubBlockPass::runOnOperation() {
       removeTilingDimMappingMarksFromModule(
           originalFunc->getParentOfType<ModuleOp>());
       if (failed(res)) {
-        if (failed(limitUniqueSubBlockToStore(originalFunc))) {
+        if (failed(limitUniqueSubBlockToStore(originalFunc,
+                                              /*emitHazardSync=*/false))) {
           LLVM_DEBUG(DBGS() << "Failed to limit unique subblock: " << symNameStr
                             << "\n");
           signalPassFailure();

@@ -2786,6 +2786,7 @@ struct NormalizeArgMinMaxOp
         /*input*/ inputVals,
         /*outputValue&Index*/
         ValueRange{srcNanVals, srcNanIdxs}, kind, leftTie, dims);
+    copyIndexOperandIsPositionMarker(op, srcNanReduceOp);
     srcNanVals = srcNanReduceOp.getResults()[0];
     srcNanIdxs = srcNanReduceOp.getResults()[1];
 
@@ -3700,16 +3701,12 @@ private:
         .getResult(0);
   }
 
-  // Match the A5 signed i32 result for all rounding modes: positive/0
-  // saturates to INT_MAX, negative/0 to INT_MIN, and 0/0 is zero.
+  // For all rounding modes, division by zero returns INT_MIN for negative
+  // dividends and INT_MAX for nonnegative dividends.
   Value buildZeroDivisor(Value a) {
-    Value zero = intConstant(0);
-    Value positive = compare(CompareFn::vgt, a, zero);
-    Value negative = compare(CompareFn::vlt, a, zero);
-    Value nonpositive = select(
-        negative, intConstant(std::numeric_limits<int32_t>::min()), zero);
-    return select(positive, intConstant(std::numeric_limits<int32_t>::max()),
-                  nonpositive);
+    Value negative = compare(CompareFn::vlt, a, intConstant(0));
+    return select(negative, intConstant(std::numeric_limits<int32_t>::min()),
+                  intConstant(std::numeric_limits<int32_t>::max()));
   }
 
   Value buildConstantDivisor(Value a, Value b, RoundMode mode) {
@@ -5102,6 +5099,18 @@ public:
   }
 };
 
+/// Unsigned integer compare predicates and their signed counterparts. The
+/// unsigned predicates have no floating point lowering at all (buildCompareFn
+/// in HFusionOps.cpp calls llvm::report_fatal_error on them), so they must be
+/// replaced whenever the operands are promoted to a floating point type. Shared
+/// by the i1 and the i8/i32 compare normalization below.
+static DenseMap<hfusion::CompareFn, hfusion::CompareFn> cmpFnMap = {
+    {hfusion::CompareFn::vule, hfusion::CompareFn::vle},
+    {hfusion::CompareFn::vult, hfusion::CompareFn::vlt},
+    {hfusion::CompareFn::vuge, hfusion::CompareFn::vge},
+    {hfusion::CompareFn::vugt, hfusion::CompareFn::vgt},
+};
+
 /// normalize int32 compare op, Supports lt, le, gt, ge.
 ///   a >= b  <==>  max(a, b) == a
 ///   a <= b  <==>  max(a, b) == b
@@ -5200,13 +5209,6 @@ public:
         utils::selectRoundMode<hfusion::RoundMode>(lhsElemType, targetType);
 
     Value castLhs, castRhs;
-    static DenseMap<hfusion::CompareFn, hfusion::CompareFn> cmpFnMap = {
-        {hfusion::CompareFn::vule, hfusion::CompareFn::vle},
-        {hfusion::CompareFn::vult, hfusion::CompareFn::vlt},
-        {hfusion::CompareFn::vuge, hfusion::CompareFn::vge},
-        {hfusion::CompareFn::vugt, hfusion::CompareFn::vgt},
-    };
-
     if (lhsElemType.isInteger(32) && cmpFn != hfusion::CompareFn::vne &&
         cmpFn != hfusion::CompareFn::veq && !cmpFnMap.contains(cmpFn)) {
       return enableOptimizationIntCmp(op, rewriter);
@@ -6154,8 +6156,13 @@ public:
         normalizeSrcToTargetType<bool, Float16Type>(rewriter, inputs);
     Value newLhs = newInputs[0];
     Value newRhs = newInputs[1];
-    auto *newOp =
-        createCmpOp(rewriter, op->getLoc(), newLhs, newRhs, op.getCompareFn());
+    // The operands were just normalized to f16, which cannot express the
+    // unsigned integer predicates. i1 only holds 0/1, so the signed predicate
+    // is equivalent.
+    hfusion::CompareFn cmpFn = op.getCompareFn();
+    if (auto it = cmpFnMap.find(cmpFn); it != cmpFnMap.end())
+      cmpFn = it->second;
+    auto *newOp = createCmpOp(rewriter, op->getLoc(), newLhs, newRhs, cmpFn);
     rewriter.replaceOp(op, newOp);
 
     return success();
@@ -6398,10 +6405,17 @@ public:
         normalizeSrcToTargetType<bool, Float16Type>(rewriter, inputs);
     auto newInits =
         normalizeSrcToTargetType<bool, Float16Type>(rewriter, inits);
+    auto kind = op.getReduceKindAttr().getReduceWithIndexKind();
+    if (kind == ReduceWithIndexKind::MINUI)
+      kind = ReduceWithIndexKind::MIN;
+    else if (kind == ReduceWithIndexKind::MAXUI)
+      kind = ReduceWithIndexKind::MAX;
     Operation *newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
         op.getLoc(), TypeRange{newInits[0].getType(), newInits[1].getType()},
-        newInputs, newInits, op.getReduceKindAttr(), op.getTieBreakLeftAttr(),
-        op.getDimensionsAttr());
+        newInputs, newInits,
+        ReduceWithIndexKindAttr::get(rewriter.getContext(), kind),
+        op.getTieBreakLeftAttr(), op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     replaceI1ResultsWithTargetType(op->getResults(), newOp->getResults(),
                                    rewriter);
 
@@ -6453,6 +6467,7 @@ public:
         op.getLoc(), TypeRange{newInits[0].getType(), newInits[1].getType()},
         newInputs, newInits, newKindAttr, op.getTieBreakLeftAttr(),
         op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     rewriter.modifyOpInPlace(newOp, [&]() {
       newOp->setAttr(kAlreadyInitalizeInit, UnitAttr::get(newOp->getContext()));
     });
@@ -6495,6 +6510,7 @@ public:
         op.getLoc(), TypeRange{newInits[0].getType(), newInits[1].getType()},
         newInputs, newInits, op.getReduceKindAttr(), op.getTieBreakLeftAttr(),
         op.getDimensionsAttr());
+    hfusion::copyIndexOperandIsPositionMarker(op, newOp);
     Value oldValResult = op->getResult(0);
     Value newValResult = newOp->getResult(0);
     rewriter.replaceAllUsesWith(oldValResult, newValResult);

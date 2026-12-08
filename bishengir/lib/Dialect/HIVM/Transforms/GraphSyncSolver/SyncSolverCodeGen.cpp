@@ -29,6 +29,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -147,7 +148,7 @@ Location CodeGenerator::getProperLoc(OperationBase *opBase) {
       assert(placeHolderOp->afterOp->op != nullptr);
       return placeHolderOp->afterOp->op->getLoc();
     } else if (placeHolderOp->scopeBegin != nullptr ||
-              placeHolderOp->scopeEnd != nullptr) {
+               placeHolderOp->scopeEnd != nullptr) {
       // Empty-falseScope placeholder (no block, no before/after links):
       // fall back to the enclosing Condition's scf.if location.
       if (opBase->parentOp != nullptr) {
@@ -740,8 +741,7 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
   assert(isa<SetFlagOp>(syncOp) || isa<WaitFlagOp>(syncOp));
   if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp)) {
     auto recordSetEvent = [&](Value &eventSlot) {
-      Value newEvent =
-          getEventIdValue(rewriter, setFlagOp, mmadl1Op->getLoc());
+      Value newEvent = getEventIdValue(rewriter, setFlagOp, mmadl1Op->getLoc());
       if (eventSlot && isa<hivm::BatchMmadL1Op>(mmadl1Op)) {
         // BatchMmadL1 has only one MTE1->MTE2 event operand for each of A
         // and B. Buffer reuse can nevertheless create multiple release
@@ -756,8 +756,8 @@ llvm::LogicalResult CodeGenerator::handleMmadL1SyncOps(IRRewriter &rewriter,
         auto *ctx = funcOp->getContext();
         auto setPipe = PipeAttr::get(ctx, setFlagOp->pipeSrc);
         auto waitPipe = PipeAttr::get(ctx, setFlagOp->pipeDst);
-        rewriter.create<hivm::SetFlagOp>(mmadl1Op->getLoc(), setPipe,
-                                         waitPipe, EventAttr{}, eventSlot);
+        rewriter.create<hivm::SetFlagOp>(mmadl1Op->getLoc(), setPipe, waitPipe,
+                                         EventAttr{}, eventSlot);
       }
       eventSlot = newEvent;
     };
@@ -877,17 +877,34 @@ void CodeGenerator::insertPipeMPipeMte1OuterBwdPairs(IRRewriter &rewriter) {
 
 // Create and propagate sync args into MmadL1 op arguments.
 void CodeGenerator::insertMmadL1SyncArgs(IRRewriter &rewriter) {
-  for (auto &[mmadL1Op, syncArgs] : mmadl1SyncArgsMap) {
+  SmallVector<Operation *> mmadOps;
+  funcOp.walk([&](Operation *op) {
+    if (isa<hivm::MmadL1Op, hivm::BatchMmadL1Op>(op))
+      mmadOps.push_back(op);
+  });
+  if (mmadOps.empty())
+    return;
+
+  // Shared -1 default for every arg the solver did not record.
+  rewriter.setInsertionPointToStart(&funcOp.getBody().front());
+  auto defaultValue = rewriter.create<arith::ConstantIntOp>(
+      funcOp->getLoc(), rewriter.getI64Type(), -1);
+
+  for (Operation *mmadL1Op : mmadOps) {
+    // Rewrite all seven args on every MmadL1/BatchMmadL1: recorded ids where
+    // available, -1 otherwise, plus the M->MTE1 ids below. Keeping a stale -1
+    // would make the template set those events a second time.
+    auto recorded = mmadl1SyncArgsMap.find(mmadL1Op);
+    MmadL1SyncArgs syncArgs;
+    if (recorded != mmadl1SyncArgsMap.end())
+      syncArgs = recorded->second;
+
     rewriter.setInsertionPoint(mmadL1Op);
-#ifndef BSPUB_DAVINCI_BISHENGIR_A5
-    auto defaultValue = rewriter.create<arith::ConstantIntOp>(
-        mmadL1Op->getLoc(), -1, rewriter.getI64Type());
-#else
-    auto defaultValue = rewriter.create<arith::ConstantIntOp>(
-        mmadL1Op->getLoc(), rewriter.getI64Type(), -1);
-#endif
     if (options.isMemBasedArch) {
-      syncArgs.kLoopDBCond = getLoopDBCond(rewriter, mmadL1Op);
+      // Only ops with recorded edges read kLoopDBCond; computing it otherwise
+      // just creates an unused loop counter.
+      if (recorded != mmadl1SyncArgsMap.end())
+        syncArgs.kLoopDBCond = getLoopDBCond(rewriter, mmadL1Op);
       syncArgs.bwdPipeMPipeMTE1Event0 = rewriter.create<arith::ConstantIntOp>(
           mmadL1Op->getLoc(), static_cast<int64_t>(EVENT::EVENT_ID0),
           static_cast<unsigned>(64));
@@ -911,9 +928,8 @@ void CodeGenerator::insertMmadL1SyncArgs(IRRewriter &rewriter) {
     if (auto mmol = dyn_cast<hivm::MmadL1Op>(mmadL1Op)) {
       mmol.getSyncRelatedArgsMutable().assign(newArgs);
     } else {
-      cast<hivm::BatchMmadL1Op>(mmadL1Op)
-          .getSyncRelatedArgsMutable()
-          .assign(newArgs);
+      cast<hivm::BatchMmadL1Op>(mmadL1Op).getSyncRelatedArgsMutable().assign(
+          newArgs);
     }
   }
 }
@@ -994,6 +1010,11 @@ void CodeGenerator::insertBarrierAllBeforeReturn(IRRewriter &rewriter) {
   if (!hacc::utils::isDeviceEntry(funcOp)) {
     return;
   }
+  // Ascend960 hands the kernel tail off through the early-start task queue, so
+  // a barrier-all before the return would serialize the next kernel's start.
+  if (hacc::utils::isAscend960(funcOp->getParentOfType<ModuleOp>())) {
+    return;
+  }
   auto returnOp = utils::getAssumedUniqueReturnOp(funcOp);
   assert(returnOp != nullptr);
   rewriter.setInsertionPoint(returnOp);
@@ -1052,6 +1073,10 @@ void CodeGenerator::generateResultOps() {
     handleUnitFlagEnabledOps(rewriter);
     insertBarrierAllBeforeReturn(rewriter);
   }
+
+  // Every slot value exists now, so a stage counter can take over the reads
+  // made inside it.
+  retargetStageCounters();
 }
 
 // Insert generated sync ops into funcIr (in-memory IR) for testing/inspection.

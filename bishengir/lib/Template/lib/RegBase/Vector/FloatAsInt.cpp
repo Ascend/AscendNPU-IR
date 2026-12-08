@@ -21,15 +21,15 @@
 #if BISHENG_TPL_REGBASE
 
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) int32_t simt_float_as_int(TYPE x)
-{
-    union {
-        float f_val;
-        int32_t i_val;
-    } bit_conv;
-    bit_conv.f_val = x;
+__simt_callee__ __attribute__((always_inline)) int32_t
+simt_float_as_int(TYPE x) {
+  union {
+    float f_val;
+    int32_t i_val;
+  } bit_conv;
+  bit_conv.f_val = x;
 
-    return bit_conv.i_val;
+  return bit_conv.i_val;
 }
 
 extern "C" {

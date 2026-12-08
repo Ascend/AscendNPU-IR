@@ -91,6 +91,14 @@ def EnableBf16 : FeatureControlOptions<
   let passGroup = ["HFUSION"];
 }
 
+def ForceExplicitLoadTranspose : FeatureControlOptions<
+  "Sink TA-marked load transposes through tensor elementwise ops.",
+  "bool",
+  "false"
+> {
+  let optionScope = ["A5_ONLY"];
+}
+
 def EnableTlaCvPipelining : FeatureControlOptions<
   "Expand staged TLA loops through native preload in affinity mode.",
   "bool",
@@ -196,7 +204,6 @@ def EnableBinRelocation : FeatureControlOptions<
   "bool",
   "true"
 > {
-  let emitGetterSetter = 0;
   bit isSharedWithDownstreamToolchain = 1;
 }
 

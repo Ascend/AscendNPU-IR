@@ -88,6 +88,9 @@ enum class PlanMemoryUBCopyBankMode {
 static constexpr llvm::StringLiteral kMappingAttrName = "mapping";
 static constexpr llvm::StringLiteral kMapForToForallAttrName =
     "map_for_to_forall";
+constexpr llvm::StringLiteral kTileCubeVectorLoopAttrName =
+    "hivm.tile_cube_vector_loop";
+constexpr llvm::StringLiteral kTilingDimAttrName = "hivm.tiling_dim";
 // Marks the serial loop created by SIMTVFSubTiling so generic HIVM tiling
 // helpers can treat it like other tiling loops.
 constexpr llvm::StringLiteral kSimtVFTileLoopAttrName =
@@ -283,6 +286,23 @@ FailureOr<scf::ForOp> findContainingSubblockLoop(Operation *op);
 /// Get parent loop of val.
 /// If val is yielded by the parent loop, need to get parent of parent loop.
 LoopLikeOpInterface getParentLoop(Value val);
+
+/// Attribute the front end tags a compute/vector block guard with.
+inline constexpr llvm::StringLiteral kSsbufferIfAttr = "ssbuffer.if";
+
+/// Attribute carrying the record id on the mark the sync pass leaves on a
+/// multi-buffered cast: the uses of that cast in the marked block and its
+/// sub-blocks follow the counter with that id. The counter itself sits in
+/// whichever block holds it, not necessarily the marked one.
+inline constexpr llvm::StringLiteral kMultiBufferIdAttr = "hivm.multibuffer_id";
+
+/// Attribute listing on a counter op the record ids assigned to it.
+inline constexpr llvm::StringLiteral kMultiBufferIdsAttr =
+    "hivm.multibuffer_ids";
+
+/// The innermost block of \p candidates that is \p block or encloses it, or
+/// null when none does.
+Block *findInnermostEnclosingBlock(ArrayRef<Block *> candidates, Block *block);
 
 // Get tied loop block argument for opoperand
 BlockArgument getTiedBlockArgument(LoopLikeOpInterface loopOp,
