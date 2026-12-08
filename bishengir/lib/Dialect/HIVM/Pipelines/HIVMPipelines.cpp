@@ -558,8 +558,7 @@ void buildOptimizeHIVMPipeline(OpPassManager &pm,
   fixCallLocOptions.assumeDebugInfo = options.enableSanitizer ||
                                       options.enableDebugInfo ||
                                       options.enableDebugVariables;
-  pm.nest<func::FuncOp>().addPass(
-      createFixCallUnknownLocPass(fixCallLocOptions));
+  pm.addPass(createFixCallUnknownLocPass(fixCallLocOptions));
 }
 
 //===----------------------------------------------------------------------===//

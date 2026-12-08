@@ -45,19 +45,23 @@ using namespace mlir::hivm;
 #define DEBUG_TYPE "hivm-lower-create-sync-block-lock"
 
 namespace {
+// Counters record the number of ordered and unordered locks already processed.
+// On each match, the offset of the current op is computed based on these
+// counters (which represent the locks preceding it). They are owned by a single
+// pass run instead of being process-wide statics, so that concurrent pass runs
+// on different functions do not race on the same storage.
+struct SyncBlockLockCounters {
+  size_t orderedCount = 0;
+  size_t unorderedCount = 0;
+  size_t totalOrderedCount = 0;
+};
+
 class LowerCreateSyncBlockLock
     : public OpRewritePattern<hivm::CreateSyncBlockLockOp> {
 public:
-  explicit LowerCreateSyncBlockLock(MLIRContext *context)
-      : OpRewritePattern(context) {}
-
-  // Use two static counters to record the number of ordered and unordered
-  // locks already processed. On each match, the offset of the current op
-  // is computed based on these counters (which represent the locks preceding
-  // it).
-  inline static size_t orderedCount = 0;
-  inline static size_t unorderedCount = 0;
-  inline static size_t totalOrderedCount = 0;
+  LowerCreateSyncBlockLock(MLIRContext *context,
+                           SyncBlockLockCounters &counters)
+      : OpRewritePattern(context), counters(counters) {}
 
   LogicalResult matchAndRewrite(hivm::CreateSyncBlockLockOp op,
                                 PatternRewriter &rewriter) const override {
@@ -87,18 +91,21 @@ public:
       Value unorderedStride = rewriter.create<arith::MulIOp>(
           loc, participantCacheLines, cacheLineBytesVal);
       Value unorderedIndex = rewriter.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(unorderedCount), 64);
+          loc, static_cast<int64_t>(counters.unorderedCount), 64);
       Value unorderedPart =
           rewriter.create<arith::MulIOp>(loc, unorderedStride, unorderedIndex);
       Value orderedRegion = rewriter.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(totalOrderedCount) * cacheLineBytes, 64);
+          loc,
+          static_cast<int64_t>(counters.totalOrderedCount) * cacheLineBytes,
+          64);
       totalByte =
           rewriter.create<arith::AddIOp>(loc, orderedRegion, unorderedPart);
-      ++unorderedCount;
+      ++counters.unorderedCount;
     } else {
       totalByte = rewriter.create<arith::ConstantIntOp>(
-          loc, static_cast<int64_t>(orderedCount) * cacheLineBytes, 64);
-      ++orderedCount;
+          loc, static_cast<int64_t>(counters.orderedCount) * cacheLineBytes,
+          64);
+      ++counters.orderedCount;
     }
 
     Value offsetIndex = rewriter.create<arith::IndexCastOp>(
@@ -112,6 +119,9 @@ public:
     rewriter.replaceOp(op, viewOp);
     return success();
   }
+
+private:
+  SyncBlockLockCounters &counters;
 };
 
 struct LowerCreateSyncBlockLockPass
@@ -127,17 +137,16 @@ void LowerCreateSyncBlockLockPass::runOnOperation() {
 
   RewritePatternSet patterns(&getContext());
 
-  // Reset static counters
-  LowerCreateSyncBlockLock::orderedCount = 0;
-  LowerCreateSyncBlockLock::unorderedCount = 0;
-  LowerCreateSyncBlockLock::totalOrderedCount = 0;
-  funcOp.walk([](hivm::CreateSyncBlockLockOp op) {
+  // Counters are local to this pass run so concurrent runs on different
+  // functions do not share mutable state.
+  SyncBlockLockCounters counters;
+  funcOp.walk([&counters](hivm::CreateSyncBlockLockOp op) {
     if (getSyncBlockLockOrdering(op.getMemref()) !=
         SyncBlockLockOrdering::Unordered)
-      ++LowerCreateSyncBlockLock::totalOrderedCount;
+      ++counters.totalOrderedCount;
   });
 
-  patterns.add<LowerCreateSyncBlockLock>(&getContext());
+  patterns.add<LowerCreateSyncBlockLock>(&getContext(), counters);
   (void)applyPatternsGreedily(funcOp, std::move(patterns));
 }
 
