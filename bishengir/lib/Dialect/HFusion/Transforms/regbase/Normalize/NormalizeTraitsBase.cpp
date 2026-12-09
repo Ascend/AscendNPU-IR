@@ -42,6 +42,10 @@ bool mlir::hfusion::NormalizeTraitsBase::isAscend950() {
   return hfusion::isAscend950;
 }
 
+bool mlir::hfusion::NormalizeTraitsBase::isMembasedArch() {
+  return hfusion::isMembasedArch;
+}
+
 Value mlir::hfusion::NormalizeTraitsBase::createIsNanOp(
     PatternRewriter &rewriter, Location loc, Value src) {
   auto isNanResultTensorType =
