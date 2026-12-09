@@ -218,7 +218,7 @@ static void stageScopes(scf::ForOp &loopOp, int maxPipelineMultibuffer) {
         compactStages.push_back(std::move(stage));
     }
 
-    int32_t maxPreloadNum = compactStages.size();
+    int32_t maxPreloadNum = static_cast<int32_t>(compactStages.size());
     int32_t preloadNum = maxPreloadNum - 1;
     IntegerType i32Ty = IntegerType::get(loopOp->getContext(), 32);
     for (Stage &stage : compactStages) {

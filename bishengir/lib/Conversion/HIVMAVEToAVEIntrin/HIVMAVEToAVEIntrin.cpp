@@ -1271,9 +1271,10 @@ preparePackedPrefixStore(Value data, Value mask, Value ptr, int width,
     return rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32Type(), n);
   };
   auto constant = mlir::getConstantIntValue(prefix);
-  unsigned maxBytes = constant
-                          ? llvm::divideCeil(*constant, util::BITS_PER_BYTE)
-                          : util::VL_BITS / width / util::BITS_PER_BYTE;
+  unsigned maxBytes =
+      constant
+          ? llvm::divideCeil(*constant, util::BITS_PER_BYTE)
+          : util::VL_BITS / static_cast<unsigned>(width) / util::BITS_PER_BYTE;
   Value packed = packPredicateBytes(data, width, maxBytes, rewriter);
   if (constant && *constant % util::BITS_PER_BYTE == 0)
     return {packed, i32(maxBytes)};

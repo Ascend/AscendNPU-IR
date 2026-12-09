@@ -320,7 +320,8 @@ static LogicalResult convertViewAccessOp(OpTy viewOp,
   // copies.
   int64_t alignmentElements = std::max<int64_t>(1, 32 / elementBytes);
   SmallVector<int64_t> tempShape(viewInfo.tileShape);
-  tempShape.back() = llvm::alignTo(tempShape.back(), alignmentElements);
+  tempShape.back() =
+      static_cast<int64_t>(llvm::alignTo(tempShape.back(), alignmentElements));
   auto tempType = MemRefType::get(tempShape, elementType,
                                   MemRefLayoutAttrInterface{}, ubSpace);
   Value tempBuffer = rewriter.create<memref::AllocOp>(

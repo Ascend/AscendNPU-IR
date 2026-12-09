@@ -166,7 +166,8 @@ bool hasNotAlignedLastAxis(Operation *op, int64_t alignBytes) {
     if (!shapedType || shapedType.getRank() < 1)
       continue;
     int64_t lastSize = shapedType.getShape().back();
-    int64_t lastBits = lastSize * shapedType.getElementTypeBitWidth();
+    int64_t lastBits =
+        lastSize * static_cast<int64_t>(shapedType.getElementTypeBitWidth());
     int64_t lastBytes =
         static_cast<int64_t>(llvm::divideCeil(lastBits, kBitsPerByte));
     if (lastBytes % alignBytes != 0)
@@ -980,7 +981,7 @@ DiagnosedSilenceableFailure HIVMVectorizeOp::apply(TransformRewriter &,
   }
 
   VectorizeOptions options;
-  options.vectorLength = getVectorLength();
+  options.vectorLength = static_cast<int64_t>(getVectorLength());
   auto maxAxes = getMaxVectorizeAxesAttr();
   options.maxVectorizeAxes = maxAxes ? maxAxes.getInt() : -1;
 
