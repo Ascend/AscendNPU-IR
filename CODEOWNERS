@@ -92,6 +92,9 @@
 /bishengir/lib/Dialect/HIVM/Transforms/PipelineV2/ @gaofangfrank @li-yangguang525 @huangyujun123 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/PipelineV2/ @gaofangfrank @li-yangguang525 @huangyujun123 @hid90099092 @tanshengshun
 
+# Schedule dialect.
+/bishengir/**/Dialect/Schedule/ @gaofangfrank @li-yangguang525 @huangyujun123 @wangtao489 @hid90099092 @tanshengshun @cxtjjcz
+
 # Split mix kernel.
 /bishengir/**/SplitMixKernel.* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/SplitKernelUtils.* @hocky @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun

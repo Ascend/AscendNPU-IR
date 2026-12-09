@@ -1,0 +1,7 @@
+set(LLVM_TARGET_DEFINITIONS ScheduleOps.td)
+mlir_tablegen(ScheduleDialect.h.inc -gen-dialect-decls -dialect=sched)
+mlir_tablegen(ScheduleDialect.cpp.inc -gen-dialect-defs -dialect=sched)
+mlir_tablegen(ScheduleOps.h.inc -gen-op-decls)
+mlir_tablegen(ScheduleOps.cpp.inc -gen-op-defs)
+add_public_tablegen_target(BiShengIRScheduleIncGen)
+add_bishengir_doc(ScheduleOps ScheduleDialect Dialects/ -gen-dialect-doc -dialect=sched)
