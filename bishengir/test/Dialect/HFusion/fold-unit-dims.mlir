@@ -86,9 +86,10 @@ func.func @triton_ldst_and_totensor_03(%arg2: memref<?xf32>, %arg3: memref<?xf32
 // -----
 
 // CHECK-LABEL: triton_ldst_and_totensor_04
-// CHECK: %[[EXTRACT:.*]] = tensor.extract_slice %[[ARG0:.*]][0, 0] [%[[ARG2:.*]], 1] [1, 2] : tensor<341x2xf32> to tensor<?xf32>
-// CHECK: %[[SUBVIEW:.*]] = memref.subview %[[ARG1:.*]][0, 0] [%[[ARG3:.*]], 1] [1, 1] : memref<341x2xf32, strided<[2, 1]>> to memref<?x1xf32, strided<[2, 1]>>
-// CHECK: memref.collapse_shape %[[SUBVIEW]] {{\[\[}}0, 1]] : memref<?x1xf32, strided<[2, 1]>> into memref<?xf32, strided<[2]>>
+// CHECK: %[[BUF:.*]] = memref.reinterpret_cast {{.*}} sizes: [341, 2], strides: [2, 1]
+// CHECK: %[[EXTRACT:.*]] = tensor.extract_slice %{{.*}}[0, 0, 0] [1, %{{.*}}, 1] [1, 1, 2] : tensor<1x341x2xf32> to tensor<?xf32>
+// CHECK: %[[SUBVIEW:.*]] = memref.subview %[[BUF]][0, 0] [%{{.*}}, 1] [1, 1] : memref<341x2xf32, strided<[2, 1]>> to memref<?xf32, strided<[2]>>
+// CHECK: bufferization.materialize_in_destination %[[EXTRACT]] in writable %[[SUBVIEW]]
 func.func @triton_ldst_and_totensor_04(%arg0: tensor<1x341x2xf32>, %arg1: memref<?xf32>, %arg2: index, %arg3: index) {
   %extracted_slice = tensor.extract_slice %arg0[0, 0, 0] [1, %arg2, 1] [1, 1, 2] : tensor<1x341x2xf32> to tensor<1x?xf32>
   %reinterpret_cast_1 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [1, 341, 2], strides: [682, 2, 1] : memref<?xf32> to memref<1x341x2xf32, strided<[682, 2, 1]>>
@@ -148,11 +149,11 @@ func.func @triton_ldst_and_totensor_05(%arg3: memref<?xf32>, %arg4: memref<?xf32
 // CHECK: %[[CST1:.*]] = arith.constant 1 : index
 // CHECK: %[[VAL0:.*]] = arith.minsi %[[ARG2:.*]], %[[CST1]] : index
 // CHECK: %[[VAL1:.*]] = arith.minsi %[[ARG3:.*]], %[[ARG4:.*]] : index
-// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<2x10x64xf32>
 // CHECK: %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0:.*]] to offset: [%[[ARG1:.*]]], sizes: [2, 10, 64], strides: [640, 64, 1] : memref<?xf32> to memref<2x10x64xf32, strided<[640, 64, 1], offset: ?>>
 // CHECK: %[[VAL2:.*]] = arith.muli %[[VAL0]], %[[VAL1]] : index
 // CHECK: %[[VAL3:.*]] = arith.muli %[[VAL2]], %[[VAL0]] : index
 // CHECK: %[[SUBVIEW:.*]] = memref.subview %[[CAST]][0, 0, 0] [%[[VAL3]], 10, 64] [1, 1, 1] : memref<2x10x64xf32, strided<[640, 64, 1], offset: ?>> to memref<?x10x64xf32, strided<[640, 64, 1], offset: ?>>
+// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<2x10x64xf32>
 // CHECK: %[[SUBVIEW0:.*]] = memref.subview %[[ALLOC]][0, 0, 0] [%[[VAL3]], 10, 64] [1, 1, 1] : memref<2x10x64xf32> to memref<?x10x64xf32, strided<[640, 64, 1]>>
 // CHECK: memref.copy %[[SUBVIEW]], %[[SUBVIEW0]] : memref<?x10x64xf32, strided<[640, 64, 1], offset: ?>> to memref<?x10x64xf32, strided<[640, 64, 1]>>
 func.func @triton_ldst_and_totensor_06(%arg2: memref<?xf32>, %15: index, %19: index, %20: index, %25: index) {
@@ -173,10 +174,10 @@ func.func @triton_ldst_and_totensor_06(%arg2: memref<?xf32>, %15: index, %19: in
 // CHECK: %[[CST1:.*]] = arith.constant 1 : index
 // CHECK: %[[VAL0:.*]] = arith.minsi %[[ARG2:.*]], %[[CST1]] : index
 // CHECK: %[[VAL1:.*]] = arith.minsi %[[ARG3:.*]], %[[ARG4:.*]] : index
-// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<2x10x64xf32>
 // CHECK: %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0:.*]] to offset: [%[[ARG1:.*]]], sizes: [2, 10, 64], strides: [640, 64, 1] : memref<?xf32> to memref<2x10x64xf32, strided<[640, 64, 1], offset: ?>>
 // CHECK: %[[VAL2:.*]] = arith.muli %[[VAL0]], %[[VAL1]] : index
 // CHECK: %[[SUBVIEW:.*]] = memref.subview %[[CAST]][0, 0, 0] [%[[VAL2]], 10, 64] [1, 1, 1] : memref<2x10x64xf32, strided<[640, 64, 1], offset: ?>> to memref<?x10x64xf32, strided<[640, 64, 1], offset: ?>>
+// CHECK: %[[ALLOC:.*]] = memref.alloc() : memref<2x10x64xf32>
 // CHECK: %[[SUBVIEW0:.*]] = memref.subview %[[ALLOC]][0, 0, 0] [%[[VAL2]], 10, 64] [1, 1, 1] : memref<2x10x64xf32> to memref<?x10x64xf32, strided<[640, 64, 1]>>
 // CHECK: memref.copy %[[SUBVIEW]], %[[SUBVIEW0]] : memref<?x10x64xf32, strided<[640, 64, 1], offset: ?>> to memref<?x10x64xf32, strided<[640, 64, 1]>>
 func.func @triton_ldst_and_totensor_07(%arg2: memref<?xf32>, %15: index, %19: index, %20: index, %25: index) {
@@ -219,9 +220,8 @@ func.func @triton_ldst_and_totensor_08(%arg2: memref<?xi16>, %arg3: memref<?xi32
 // -----
 
 // CHECK-LABEL: triton_split
-// CHECK: %[[EXTRACTED:.*]] = tensor.extract_slice
-// CHECK: %[[EXPANDED:.*]] = tensor.expand_shape %[[EXTRACTED]] [] output_shape [1] : tensor<i32> into tensor<1xi32>
-// CHECK: bufferization.materialize_in_destination %[[EXPANDED]]
+// CHECK: %[[EXTRACTED:.*]] = tensor.extract_slice %arg0[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 2] : tensor<1x1x1x2xi32> to tensor<1xi32>
+// CHECK-NEXT: bufferization.materialize_in_destination %[[EXTRACTED]]
 func.func @triton_split(%arg0: tensor<1x1x1x2xi32>, %arg1: memref<?xi32>) {
   %extracted_slice = tensor.extract_slice %arg0[0, 0, 0, 0] [1, 1, 1, 1] [1, 1, 1, 2] : tensor<1x1x1x2xi32> to tensor<1x1x1xi32>
   %reinterpret_cast_1 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [1, 1, 1], strides: [1, 1, 1] : memref<?xi32> to memref<1x1x1xi32, strided<[1, 1, 1]>>
@@ -392,8 +392,10 @@ func.func @store_with_memref_cast2(%arg0: tensor<?x?xf32>, %arg1: memref<?x?xf32
 
 // -----
 
-// CHECK-LABEL: func.func @insert_slice_fallback_unit_dims
-// CHECK: tensor.insert_slice %{{.*}} into %{{.*}}[0, 0] [2, 2] [1, 1] : tensor<2x2xf32> into tensor<2x3xf32>
+// CHECK-LABEL: func.func @insert_slice_fallback_unit_dims(
+// CHECK-SAME: [[SRC:%[^: ]+]]: tensor<2x1x2xf32>, [[DST:%[^: ]+]]: tensor<2x1x3xf32>
+// CHECK-NEXT: [[RESULT:%[^ ]+]] = tensor.insert_slice [[SRC]] into [[DST]][0, 0, 0] [2, 1, 2] [1, 1, 1]
+// CHECK-NEXT: return [[RESULT]] : tensor<2x1x3xf32>
 func.func @insert_slice_fallback_unit_dims(%arg0: tensor<2x1x2xf32>, %arg1: tensor<2x1x3xf32>) -> tensor<2x1x3xf32> {
   %0 = tensor.insert_slice %arg0 into %arg1[0, 0, 0] [2, 1, 2] [1, 1, 1]
     : tensor<2x1x2xf32> into tensor<2x1x3xf32>
@@ -402,8 +404,10 @@ func.func @insert_slice_fallback_unit_dims(%arg0: tensor<2x1x2xf32>, %arg1: tens
 
 // -----
 
-// CHECK-LABEL: func.func @insert_slice_dropped_dims
-// CHECK: tensor.insert_slice %{{.*}} into %{{.*}}[0, 0] [2, 2] [1, 1] : tensor<2x2xf32> into tensor<2x3xf32>
+// CHECK-LABEL: func.func @insert_slice_dropped_dims(
+// CHECK-SAME: [[REDUCED_SRC:%[^: ]+]]: tensor<2x2xf32>, [[REDUCED_DST:%[^: ]+]]: tensor<2x1x3x1xf32>
+// CHECK-NEXT: [[REDUCED_RESULT:%[^ ]+]] = tensor.insert_slice [[REDUCED_SRC]] into [[REDUCED_DST]][0, 0, 0, 0] [2, 1, 2, 1] [1, 1, 1, 1]
+// CHECK-NEXT: return [[REDUCED_RESULT]] : tensor<2x1x3x1xf32>
 func.func @insert_slice_dropped_dims(%arg0: tensor<2x2xf32>, %arg1: tensor<2x1x3x1xf32>) -> tensor<2x1x3x1xf32> {
   // dst has unit dim at position 1, src does not - this is a dropped dims case
   %0 = tensor.insert_slice %arg0 into %arg1[0, 0, 0, 0] [2, 1, 2, 1] [1, 1, 1, 1]
@@ -414,8 +418,10 @@ func.func @insert_slice_dropped_dims(%arg0: tensor<2x2xf32>, %arg1: tensor<2x1x3
 // -----
 
 // CHECK-LABEL: func.func @insert_slice_defined_static_source
-// CHECK-NOT: tensor<64x2x1xf32>
-// CHECK: tensor.insert_slice %{{.*}} into %{{.*}}[0, 0] [64, 1] [1, 1] : tensor<64xf32> into tensor<64x2xf32>
+// CHECK: %[[FILLED:.*]] = linalg.fill {{.*}} -> tensor<64xf32>
+// CHECK-NEXT: %[[DST:.*]] = tensor.expand_shape %arg0 {{.*}} into tensor<64x2xf32>
+// CHECK-NEXT: %[[INSERT:.*]] = tensor.insert_slice %[[FILLED]] into %[[DST]][0, 0] [64, 1] [1, 1] : tensor<64xf32> into tensor<64x2xf32>
+// CHECK-NEXT: return %[[INSERT]]
 func.func @insert_slice_defined_static_source(%arg0: tensor<128xf32>) -> tensor<64x2xf32> {
   %cst = arith.constant 0.0 : f32
   %empty = tensor.empty() : tensor<64xf32>
@@ -446,8 +452,21 @@ func.func @deinterleave_trailing_unit_dim(%arg0: tensor<64x2xf32>) -> tensor<64x
 
 // -----
 
+// CHECK-LABEL: func.func @deinterleave_unproven_channel_width(
+// CHECK-NEXT: %[[DYN:.*]] = hfusion.deinterleave %arg0 channel<0> : tensor<64x?xf32> -> tensor<64x1xf32>
+// CHECK-NEXT: %[[WIDE:.*]] = hfusion.deinterleave %arg1 channel<0> : tensor<64x4xf32> -> tensor<64x1xf32>
+// CHECK-NEXT: return %[[DYN]], %[[WIDE]]
+func.func @deinterleave_unproven_channel_width(%dynamic: tensor<64x?xf32>, %wide: tensor<64x4xf32>) -> (tensor<64x1xf32>, tensor<64x1xf32>) {
+  %a = hfusion.deinterleave %dynamic channel<0> : tensor<64x?xf32> -> tensor<64x1xf32>
+  %b = hfusion.deinterleave %wide channel<0> : tensor<64x4xf32> -> tensor<64x1xf32>
+  return %a, %b : tensor<64x1xf32>, tensor<64x1xf32>
+}
+
+// -----
+
 // CHECK-LABEL: func.func @rank_reduce_insert_slice
-// CHECK: tensor.insert_slice %{{.*}} into %{{.*}}[0, 0, 0] [1, 2, 1] [1, 1, 1] : tensor<2xf32> into tensor<3x2x4xf32>
+// CHECK-NEXT: %[[RESULT:.*]] = tensor.insert_slice %arg0 into %arg1[0, 0, 0] [1, 2, 1] [1, 1, 1] : tensor<1x2x1xf32> into tensor<3x2x4xf32>
+// CHECK-NEXT: return %[[RESULT]]
 func.func @rank_reduce_insert_slice(%arg0: tensor<1x2x1xf32>, %arg1: tensor<3x2x4xf32>) -> tensor<3x2x4xf32> {
   %0 = tensor.insert_slice %arg0 into %arg1[0, 0, 0] [1, 2, 1] [1, 1, 1]
     : tensor<1x2x1xf32> into tensor<3x2x4xf32>
@@ -493,7 +512,7 @@ func.func @should_interleave(%arg0: memref<?xi8> {hacc.arg_type = #hacc.arg_type
 
 // CHECK-LABEL: func.func @store_with_dropped_dims
 // CHECK: %[[DST:.*]] = tensor.extract_slice {{.*}}[0] [{{.*}}] [1] : tensor<64xf32> to tensor<?xf32>
-// CHECK: hivm.hir.store ins(%[[DST]] : tensor<?xf32>) outs({{.*}} : memref<?xf32, strided<[1], offset: ?>>) atomic = <add>
+// CHECK: hivm.hir.store ins(%[[DST]] : tensor<?xf32>) outs({{.*}} : memref<?xf32, strided<[1]>>) atomic = <add>
 func.func @store_with_dropped_dims(%arg0: tensor<1x64xf32>, %arg1: memref<?x?xf32>, %arg2: index) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -545,9 +564,9 @@ func.func @keep_hfusion_depthwise_conv2d_unit_channel(
 // CHECK-LABEL: func.func @test_moe_sum_reduce_minimized(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<?xf16>, %[[ARG1:.*]]: index, %[[ARG2:.*]]: index, %[[ARG3:.*]]: index, %[[ARG4:.*]]: index, %[[ARG5:.*]]: index, %[[ARG6:.*]]: index, %[[ARG7:.*]]: index)
 // CHECK:      %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0]] to offset: [%[[ARG1]]], sizes: [2048], strides: [1] : memref<?xf16> to memref<2048xf16, strided<[1], offset: ?>>
-// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<2048xf16>
 // CHECK:      %[[MUL:.*]] = arith.muli %[[ARG4]], %[[ARG5]] : index
 // CHECK:      %[[SRC:.*]] = memref.subview %[[CAST]][0] [%[[MUL]]] [1] : memref<2048xf16, strided<[1], offset: ?>> to memref<?xf16, strided<[1], offset: ?>>
+// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<2048xf16>
 // CHECK:      %[[DST:.*]] = memref.subview %[[ALLOC]][%[[ARG7]]] [%[[MUL]]] [1] : memref<2048xf16> to memref<?xf16, strided<[1], offset: ?>>
 // CHECK:      memref.copy %[[SRC]], %[[DST]] : memref<?xf16, strided<[1], offset: ?>> to memref<?xf16, strided<[1], offset: ?>>
 // CHECK:      return
@@ -578,9 +597,9 @@ func.func @test_moe_sum_reduce_minimized(
 // CHECK-LABEL: func.func @test_materialize_destination(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<?xf16>, %[[ARG1:.*]]: index, %[[ARG2:.*]]: index, %[[ARG3:.*]]: tensor<1x2048xf16>, %[[ARG4:.*]]: index, %[[ARG5:.*]]: index, %[[ARG6:.*]]: index, %[[ARG7:.*]]: index)
 // CHECK:      %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0]] to offset: [%[[ARG1]]], sizes: [2048], strides: [1] : memref<?xf16> to memref<2048xf16, strided<[1], offset: ?>>
-// CHECK:      %[[COLLAPSE:.*]] = tensor.collapse_shape %[[ARG3]] {{\[}}[0, 1]] : tensor<1x2048xf16> into tensor<2048xf16>
+// CHECK:      %[[FLAT:.*]] = tensor.extract_slice %[[ARG3]][0, 0] [1, 2048] [1, 1] : tensor<1x2048xf16> to tensor<2048xf16>
 // CHECK:      %[[MUL:.*]] = arith.muli %[[ARG6]], %[[ARG7]] : index
-// CHECK:      %[[SLICE:.*]] = tensor.extract_slice %[[COLLAPSE]][%[[ARG5]]] [%[[MUL]]] [1] : tensor<2048xf16> to tensor<?xf16>
+// CHECK:      %[[SLICE:.*]] = tensor.extract_slice %[[FLAT]][%[[ARG5]]] [%[[MUL]]] [1] : tensor<2048xf16> to tensor<?xf16>
 // CHECK:      %[[SUBVIEW:.*]] = memref.subview %[[CAST]][0] [%[[MUL]]] [1] : memref<2048xf16, strided<[1], offset: ?>> to memref<?xf16, strided<[1], offset: ?>>
 // CHECK:      bufferization.materialize_in_destination %[[SLICE]] in writable %[[SUBVIEW]] : (tensor<?xf16>, memref<?xf16, strided<[1], offset: ?>>) -> ()
 // CHECK:      return
@@ -641,20 +660,14 @@ func.func @shared_slice(%src: memref<?xf32>, %dst1: memref<?xf32>, %dst2: memref
 
 // -----
 
-// When a squeezed subview flows directly into a compute operator that has not
-// yet been transformed (Phase 2), the lookahead engine cannot safely bypass the
-// wrappers. It must cleanly materialize canonical fallback expand_shape ops to
-// preserve the expected multi-dimensional compute iteration domain.
+// The generic consumes both windows with their original row stride.
 // CHECK-LABEL: func.func @test_linalg_generic(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<?xf32>, %[[ARG1:.*]]: index, %[[ARG2:.*]]: index)
-// CHECK:      %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0]] to offset: [0], sizes: [8], strides: [1] : memref<?xf32> to memref<8xf32, strided<[1]>>
-// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<8xf32>
-// CHECK:      %[[MUL:.*]] = arith.muli %[[ARG1]], %[[ARG2]] : index
-// CHECK:      %[[SRC_SUB:.*]] = memref.subview %[[CAST]][0] [%[[MUL]]] [1] : memref<8xf32, strided<[1]>> to memref<?xf32, strided<[1]>>
-// CHECK:      %[[SRC_EXP:.*]] = memref.expand_shape %[[SRC_SUB]] {{\[\[}}0, 1]] output_shape [%[[ARG1]], %[[ARG2]]] : memref<?xf32, strided<[1]>> into memref<?x?xf32>
-// CHECK:      %[[DST_SUB:.*]] = memref.subview %[[ALLOC]][0] [%[[MUL]]] [1] : memref<8xf32> to memref<?xf32, strided<[1]>>
-// CHECK:      %[[DST_EXP:.*]] = memref.expand_shape %[[DST_SUB]] {{\[\[}}0, 1]] output_shape [%[[ARG1]], %[[ARG2]]] : memref<?xf32, strided<[1]>> into memref<?x?xf32>
-// CHECK:      linalg.generic {indexing_maps = [{{#.*}}, {{#.*}}], iterator_types = ["parallel", "parallel"]} ins(%[[SRC_EXP]] : memref<?x?xf32>) outs(%[[DST_EXP]] : memref<?x?xf32>)
+// CHECK:      %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0]] to offset: [0], sizes: [1, 8], strides: [8, 1] : memref<?xf32> to memref<1x8xf32, strided<[8, 1]>>
+// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<1x8xf32>
+// CHECK:      %[[SRC_SUB:.*]] = memref.subview %[[CAST]][0, 0] [%[[ARG1]], %[[ARG2]]] [1, 1] : memref<1x8xf32, strided<[8, 1]>> to memref<?x?xf32, strided<[8, 1]>>
+// CHECK:      %[[DST_SUB:.*]] = memref.subview %[[ALLOC]][0, 0] [%[[ARG1]], %[[ARG2]]] [1, 1] : memref<1x8xf32> to memref<?x?xf32, strided<[8, 1]>>
+// CHECK:      linalg.generic {indexing_maps = [{{#.*}}, {{#.*}}], iterator_types = ["parallel", "parallel"]} ins(%[[SRC_SUB]] : memref<?x?xf32, strided<[8, 1]>>) outs(%[[DST_SUB]] : memref<?x?xf32, strided<[8, 1]>>)
 // CHECK:      return
 #map = affine_map<(d0, d1) -> (d0, d1)>
 func.func @test_linalg_generic(%arg0: memref<?xf32>, %row: index, %cols: index) {
@@ -679,8 +692,8 @@ func.func @test_linalg_generic(%arg0: memref<?xf32>, %row: index, %cols: index) 
 // CHECK-LABEL: func.func @test_subview_rank1_collapse(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<?xf16>)
 // CHECK:      %[[CAST:.*]] = memref.reinterpret_cast %[[ARG0]] to offset: [0], sizes: [128], strides: [1] : memref<?xf16> to memref<128xf16, strided<[1]>>
-// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<128xf16>
 // CHECK:      %[[SRC:.*]] = memref.subview %[[CAST]][0] [1] [1] : memref<128xf16, strided<[1]>> to memref<1xf16, strided<[1]>>
+// CHECK:      %[[ALLOC:.*]] = memref.alloc() : memref<128xf16>
 // CHECK:      %[[DST:.*]] = memref.subview %[[ALLOC]][0] [1] [1] : memref<128xf16> to memref<1xf16, strided<[1]>>
 // CHECK:      memref.copy %[[SRC]], %[[DST]] : memref<1xf16, strided<[1]>> to memref<1xf16, strided<[1]>>
 // CHECK:      return
@@ -704,10 +717,9 @@ func.func @test_subview_rank1_collapse(
 
 // CHECK-LABEL: func.func @triton_reduction_collapse(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<1x4x5x7xi32>) -> tensor<140xi32>
-// CHECK:      %[[MEM_COLLAPSE:.*]] = memref.collapse_shape %[[ARG0]] {{\[\[}}0, 1], [2], [3]] : memref<1x4x5x7xi32> into memref<4x5x7xi32>
-// CHECK:      %[[TENSOR:.*]] = bufferization.to_tensor %[[MEM_COLLAPSE]] restrict writable : memref<4x5x7xi32>
-// CHECK:      %[[TENS_COLLAPSE:.*]] = tensor.collapse_shape %[[TENSOR]] {{\[\[}}0, 1, 2]] : tensor<4x5x7xi32> into tensor<140xi32>
-// CHECK:      return %[[TENS_COLLAPSE]] : tensor<140xi32>
+// CHECK-NEXT: %[[MEM:.*]] = memref.collapse_shape %[[ARG0]] {{\[\[}}0, 1, 2, 3]] : memref<1x4x5x7xi32> into memref<140xi32>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[MEM]] restrict writable : memref<140xi32>
+// CHECK-NEXT: return %[[T]] : tensor<140xi32>
 func.func @triton_reduction_collapse(%alloc: memref<1x4x5x7xi32>) -> tensor<140xi32> {
   %0 = bufferization.to_tensor %alloc restrict writable : memref<1x4x5x7xi32>
   %collapsed = tensor.collapse_shape %0 [[0, 1, 2, 3]] : tensor<1x4x5x7xi32> into tensor<140xi32>
@@ -718,10 +730,9 @@ func.func @triton_reduction_collapse(%alloc: memref<1x4x5x7xi32>) -> tensor<140x
 
 // CHECK-LABEL: func.func @reassoc_overlap(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<1x2x1x3xf32>) -> tensor<1x2x3xf32>
-// CHECK:      %[[MEM_COLLAPSE:.*]] = memref.collapse_shape %[[ARG0]] {{\[\[}}0, 1, 2], [3]] : memref<1x2x1x3xf32> into memref<2x3xf32>
-// CHECK:      %[[TENSOR:.*]] = bufferization.to_tensor %[[MEM_COLLAPSE]] restrict writable : memref<2x3xf32>
-// CHECK:      %[[TENS_EXPAND:.*]] = tensor.expand_shape %[[TENSOR]] {{\[\[}}0, 1], [2]] output_shape [1, 2, 3] : tensor<2x3xf32> into tensor<1x2x3xf32>
-// CHECK:      return %[[TENS_EXPAND]] : tensor<1x2x3xf32>
+// CHECK-NEXT: %[[MEM:.*]] = memref.collapse_shape %[[ARG0]] {{\[\[}}0], [1], [2, 3]] : memref<1x2x1x3xf32> into memref<1x2x3xf32>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[MEM]] restrict writable : memref<1x2x3xf32>
+// CHECK-NEXT: return %[[T]] : tensor<1x2x3xf32>
 func.func @reassoc_overlap(%src: memref<1x2x1x3xf32>) -> tensor<1x2x3xf32> {
   %t = bufferization.to_tensor %src restrict writable : memref<1x2x1x3xf32>
   %c = tensor.collapse_shape %t [[0], [1], [2, 3]] : tensor<1x2x1x3xf32> into tensor<1x2x3xf32>
@@ -732,16 +743,500 @@ func.func @reassoc_overlap(%src: memref<1x2x1x3xf32>) -> tensor<1x2x3xf32> {
 
 // CHECK-LABEL: func.func @fallback_dominance(
 // CHECK-SAME:    %[[ARG0:.*]]: memref<1x4x5x7xf32>) -> tensor<140xf32>
-// CHECK:      %[[MEM_COLLAPSE:.*]] = memref.collapse_shape %[[ARG0]] {{\[\[}}0, 1], [2], [3]] : memref<1x4x5x7xf32> into memref<4x5x7xf32>
-// CHECK:      %[[SQUEEZED_TENSOR:.*]] = bufferization.to_tensor %[[MEM_COLLAPSE]] restrict writable : memref<4x5x7xf32>
-// CHECK:      %[[FALLBACK_EXPAND:.*]] = tensor.expand_shape %[[SQUEEZED_TENSOR]] {{\[\[}}0, 1], [2], [3]] output_shape [1, 4, 5, 7] : tensor<4x5x7xf32> into tensor<1x4x5x7xf32>
-// CHECK:      call @consume(%[[FALLBACK_EXPAND]]) : (tensor<1x4x5x7xf32>) -> ()
-// CHECK:      %[[FINAL_COLLAPSE:.*]] = tensor.collapse_shape %[[SQUEEZED_TENSOR]] {{\[\[}}0, 1, 2]] : tensor<4x5x7xf32> into tensor<140xf32>
-// CHECK:      return %[[FINAL_COLLAPSE]] : tensor<140xf32>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[ARG0]] restrict writable : memref<1x4x5x7xf32>
+// CHECK-NEXT: call @consume(%[[T]]) : (tensor<1x4x5x7xf32>) -> ()
+// CHECK-NEXT: %[[FLAT:.*]] = tensor.collapse_shape %[[T]] {{\[\[}}0, 1, 2, 3]] : tensor<1x4x5x7xf32> into tensor<140xf32>
+// CHECK-NEXT: return %[[FLAT]] : tensor<140xf32>
 func.func private @consume(tensor<1x4x5x7xf32>)
 func.func @fallback_dominance(%src: memref<1x4x5x7xf32>) -> tensor<140xf32> {
   %t = bufferization.to_tensor %src restrict writable : memref<1x4x5x7xf32>
   func.call @consume(%t) : (tensor<1x4x5x7xf32>) -> ()
   %c = tensor.collapse_shape %t [[0, 1, 2, 3]] : tensor<1x4x5x7xf32> into tensor<140xf32>
   return %c : tensor<140xf32>
+}
+
+// -----
+
+// Flattening this memref would read padding between rows. Keep the collapse
+// on the tensor side of the conversion.
+// CHECK-LABEL: func.func @gapped_buffer_conversion(
+// CHECK-SAME: %[[BUF:.*]]: memref<1x2x3xf32, strided<[10, 5, 1]>>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[BUF]]
+// CHECK-NEXT: %[[FLAT:.*]] = tensor.collapse_shape %[[T]] {{.*}} into tensor<6xf32>
+// CHECK-NEXT: return %[[FLAT]]
+func.func @gapped_buffer_conversion(%src: memref<1x2x3xf32, strided<[10, 5, 1]>>) -> tensor<6xf32> {
+  %t = bufferization.to_tensor %src restrict : memref<1x2x3xf32, strided<[10, 5, 1]>>
+  %flat = tensor.collapse_shape %t [[0, 1, 2]] : tensor<1x2x3xf32> into tensor<6xf32>
+  return %flat : tensor<6xf32>
+}
+
+// -----
+
+// The first column of the second row begins at 512, even though the copy
+// drops the size-one row axis.
+// CHECK-LABEL: func.func @copy_second_row(
+// CHECK-SAME: %[[SRC:.*]]: memref<2x512xf32>, %[[DST:.*]]: memref<1x512xf32>
+// CHECK: %[[ROW:.*]] = memref.subview %[[SRC]][1, 0] [1, 512] [1, 1] : memref<2x512xf32> to memref<512xf32, strided<[1], offset: 512>>
+// CHECK: memref.copy %[[ROW]], %{{.*}} : memref<512xf32, strided<[1], offset: 512>> to memref<512xf32>
+func.func @copy_second_row(%src: memref<2x512xf32>, %dst: memref<1x512xf32>) {
+  %row = memref.subview %src[1, 0] [1, 512] [1, 1]
+      : memref<2x512xf32> to memref<1x512xf32, strided<[512, 1], offset: 512>>
+  memref.copy %row, %dst : memref<1x512xf32, strided<[512, 1], offset: 512>> to memref<1x512xf32>
+  return
+}
+
+// -----
+
+// The length of the flat source cannot recover the individual factors m and n.
+// CHECK-LABEL: func.func @tensor_dynamic_expand(
+// CHECK-SAME: %[[SRC:[^:]+]]: tensor<?xf32>, %[[M:[^:]+]]: index, %[[N:[^:]+]]: index
+// CHECK-NEXT: %[[E:.*]] = tensor.expand_shape %[[SRC]] {{.*}} output_shape [%[[M]], %[[N]]]
+// CHECK-NEXT: return %[[E]]
+func.func @tensor_dynamic_expand(%src: tensor<?xf32>, %m: index, %n: index) -> tensor<?x?xf32> {
+  %e = tensor.expand_shape %src [[0, 1, 2]] output_shape [1, %m, %n] : tensor<?xf32> into tensor<1x?x?xf32>
+  %r = tensor.collapse_shape %e [[0, 1], [2]] : tensor<1x?x?xf32> into tensor<?x?xf32>
+  return %r : tensor<?x?xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @memref_dynamic_expand(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<2x?xf32>, %[[M:[^:]+]]: index, %[[N:[^:]+]]: index
+// CHECK-NEXT: %[[E:.*]] = memref.expand_shape %[[SRC]] {{\[\[}}0], [1, 2]] output_shape [2, %[[M]], %[[N]]]
+// CHECK-NEXT: return %[[E]]
+func.func @memref_dynamic_expand(%src: memref<2x?xf32>, %m: index, %n: index) -> memref<2x?x?xf32> {
+  %e = memref.expand_shape %src [[0], [1, 2, 3]] output_shape [2, 1, %m, %n] : memref<2x?xf32> into memref<2x1x?x?xf32>
+  %r = memref.collapse_shape %e [[0], [1, 2], [3]] : memref<2x1x?x?xf32> into memref<2x?x?xf32>
+  return %r : memref<2x?x?xf32>
+}
+
+// -----
+
+// Folding the broadcast exposes a rank-1 use of the converted buffer.
+// CHECK-LABEL: func.func @broadcast_after_to_tensor(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<64xf32>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[SRC]] restrict writable : memref<64xf32>
+// CHECK-NEXT: %[[INIT:.*]] = tensor.empty() : tensor<8x64xf32>
+// CHECK-NEXT: %[[B:.*]] = linalg.broadcast ins(%[[T]] : tensor<64xf32>) outs(%[[INIT]] : tensor<8x64xf32>) dimensions = [0]
+// CHECK-NEXT: return %[[B]]
+func.func @broadcast_after_to_tensor(%src: memref<64xf32>) -> tensor<8x64xf32> {
+  %e = memref.expand_shape %src [[0, 1]] output_shape [1, 64] : memref<64xf32> into memref<1x64xf32>
+  %t = bufferization.to_tensor %e restrict writable : memref<1x64xf32>
+  %init = tensor.empty() : tensor<1x8x64xf32>
+  %b = linalg.broadcast ins(%t : tensor<1x64xf32>) outs(%init : tensor<1x8x64xf32>) dimensions = [1]
+  %r = tensor.collapse_shape %b [[0, 1], [2]] : tensor<1x8x64xf32> into tensor<8x64xf32>
+  return %r : tensor<8x64xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @collapse_singleton_alloc_to_scalar(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<1xi8>
+// CHECK: %[[BUF:.*]] = memref.alloc() : memref<1xi8>
+// CHECK: memref.copy %[[SRC]], %[[BUF]]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[BUF]] restrict writable : memref<1xi8>
+// CHECK: %[[SCALAR:.*]] = tensor.collapse_shape %[[T]] [] : tensor<1xi8> into tensor<i8>
+// CHECK: return %[[SCALAR]] : tensor<i8>
+func.func @collapse_singleton_alloc_to_scalar(%src: memref<1xi8>) -> tensor<i8> {
+  %buf = memref.alloc() : memref<1xi8>
+  memref.copy %src, %buf : memref<1xi8> to memref<1xi8>
+  %t = bufferization.to_tensor %buf restrict writable : memref<1xi8>
+  %scalar = tensor.collapse_shape %t [] : tensor<1xi8> into tensor<i8>
+  return %scalar : tensor<i8>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @cancel_scalar_buffer_expansion(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<i8>
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[SRC]] restrict writable : memref<i8>
+// CHECK-NEXT: return %[[T]] : tensor<i8>
+func.func @cancel_scalar_buffer_expansion(%src: memref<i8>) -> tensor<i8> {
+  %expanded = memref.expand_shape %src [] output_shape [1] : memref<i8> into memref<1xi8>
+  %t = bufferization.to_tensor %expanded restrict writable : memref<1xi8>
+  %scalar = tensor.collapse_shape %t [] : tensor<1xi8> into tensor<i8>
+  return %scalar : tensor<i8>
+}
+
+// -----
+
+func.func private @consume_matrix(tensor<1x?x?x1xf32>)
+
+// Both dynamic factors must survive at the call, including when either is zero.
+// CHECK-LABEL: func.func @dynamic_contiguous_copy(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<?xf32>, %[[OFF:[^:]+]]: index, %[[M:[^:]+]]: index, %[[N:[^:]+]]: index
+// CHECK-NEXT: %[[LEN:.*]] = arith.muli %[[M]], %[[N]]
+// CHECK-NEXT: %[[VIEW:.*]] = memref.reinterpret_cast %[[SRC]] to offset: [%[[OFF]]], sizes: [%[[LEN]]], strides: [1]
+// CHECK-NEXT: %[[A:.*]] = memref.alloc(%[[LEN]]) {alignment = 32 : i64} : memref<?xf32>
+// CHECK-NEXT: memref.copy %[[VIEW]], %[[A]]
+// CHECK-NEXT: %[[T:.*]] = bufferization.to_tensor %[[A]] restrict writable : memref<?xf32>
+// CHECK-NEXT: %[[FULL:.*]] = tensor.expand_shape %[[T]] {{.*}} output_shape [1, %[[M]], %[[N]], 1]
+// CHECK-NEXT: call @consume_matrix(%[[FULL]])
+// CHECK-NEXT: return %[[T]] : tensor<?xf32>
+func.func @dynamic_contiguous_copy(%src: memref<?xf32>, %off: index, %m: index, %n: index) -> tensor<?xf32> {
+  %v = memref.reinterpret_cast %src to offset: [%off], sizes: [1, %m, %n, 1], strides: [7, %n, 1, 9]
+      : memref<?xf32> to memref<1x?x?x1xf32, strided<[7, ?, 1, 9], offset: ?>>
+  %a = memref.alloc(%m, %n) {alignment = 32 : i64} : memref<1x?x?x1xf32>
+  memref.copy %v, %a : memref<1x?x?x1xf32, strided<[7, ?, 1, 9], offset: ?>> to memref<1x?x?x1xf32>
+  %t = bufferization.to_tensor %a restrict writable : memref<1x?x?x1xf32>
+  func.call @consume_matrix(%t) : (tensor<1x?x?x1xf32>) -> ()
+  %matrix = tensor.collapse_shape %t [[0, 1], [2, 3]] : tensor<1x?x?x1xf32> into tensor<?x?xf32>
+  %flat = tensor.collapse_shape %matrix [[0, 1]] : tensor<?x?xf32> into tensor<?xf32>
+  return %flat : tensor<?xf32>
+}
+
+// -----
+
+// A separately supplied row pitch can leave gaps between consecutive rows.
+// CHECK-LABEL: func.func @dynamic_copy_unknown_pitch(
+// CHECK-SAME: %[[SRC:[^:]+]]: memref<?xf32>, %[[M:[^:]+]]: index, %[[N:[^:]+]]: index, %[[PITCH:[^:]+]]: index
+// CHECK: %[[VIEW:.*]] = memref.reinterpret_cast %[[SRC]] {{.*}} sizes: [%[[M]], %[[N]]], strides: [%[[PITCH]], 1]
+// CHECK: %[[A:.*]] = memref.alloc(%[[M]], %[[N]]) : memref<?x?xf32>
+// CHECK: memref.copy %[[VIEW]], %[[A]] : memref<?x?xf32, strided<[?, 1]>> to memref<?x?xf32>
+func.func @dynamic_copy_unknown_pitch(%src: memref<?xf32>, %m: index, %n: index, %pitch: index) -> tensor<?xf32> {
+  %v = memref.reinterpret_cast %src to offset: [0], sizes: [%m, %n], strides: [%pitch, 1]
+      : memref<?xf32> to memref<?x?xf32, strided<[?, 1]>>
+  %a = memref.alloc(%m, %n) : memref<?x?xf32>
+  memref.copy %v, %a : memref<?x?xf32, strided<[?, 1]>> to memref<?x?xf32>
+  %t = bufferization.to_tensor %a restrict writable : memref<?x?xf32>
+  %flat = tensor.collapse_shape %t [[0, 1]] : tensor<?x?xf32> into tensor<?xf32>
+  return %flat : tensor<?xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @extract_strided_row(
+// CHECK-SAME: [[SRC:%[^: ]+]]: tensor<8x16xf32>, [[ROW:%[^: ]+]]: index
+// CHECK-NEXT: [[SLICE:%[^ ]+]] = tensor.extract_slice [[SRC]]{{\[}}[[ROW]], 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<1x8xf32>
+// CHECK-NEXT: return [[SLICE]] : tensor<1x8xf32>
+func.func @extract_strided_row(%src: tensor<8x16xf32>, %row: index) -> tensor<1x8xf32> {
+  %slice = tensor.extract_slice %src[%row, 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<1x8xf32>
+  return %slice : tensor<1x8xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @collapse_strided_row(
+// CHECK-SAME: [[SRC:%[^: ]+]]: tensor<8x16xf32>, [[ROW:%[^: ]+]]: index
+// CHECK-NEXT: [[SLICE:%[^ ]+]] = tensor.extract_slice [[SRC]]{{\[}}[[ROW]], 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<8xf32>
+// CHECK-NEXT: call @consume_flat_row([[SLICE]])
+// CHECK-NEXT: return [[SLICE]] : tensor<8xf32>
+func.func @collapse_strided_row(%src: tensor<8x16xf32>, %row: index) -> tensor<8xf32> {
+  %slice = tensor.extract_slice %src[%row, 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<1x8xf32>
+  %flat = tensor.collapse_shape %slice [[0, 1]] : tensor<1x8xf32> into tensor<8xf32>
+  func.call @consume_flat_row(%flat) : (tensor<8xf32>) -> ()
+  %also_flat = tensor.collapse_shape %slice [[0, 1]] : tensor<1x8xf32> into tensor<8xf32>
+  return %also_flat : tensor<8xf32>
+}
+
+func.func private @consume_flat_row(tensor<8xf32>)
+
+// CHECK-LABEL: func.func @mixed_strided_row(
+// CHECK-DAG: %[[ROW:.*]] = tensor.extract_slice %arg0[%arg1, 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<1x8xf32>
+// CHECK-DAG: %[[FLAT:.*]] = tensor.extract_slice %arg0[%arg1, 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<8xf32>
+// CHECK: call @consume_flat_row(%[[FLAT]])
+// CHECK-NEXT: return %[[ROW]]
+func.func @mixed_strided_row(%src: tensor<8x16xf32>, %i: index) -> tensor<1x8xf32> {
+  %row = tensor.extract_slice %src[%i, 1] [1, 8] [1, 2] : tensor<8x16xf32> to tensor<1x8xf32>
+  %flat = tensor.collapse_shape %row [[0, 1]] : tensor<1x8xf32> into tensor<8xf32>
+  func.call @consume_flat_row(%flat) : (tensor<8xf32>) -> ()
+  return %row : tensor<1x8xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @parallel_rows(
+// CHECK-SAME: %[[ROW:[^: ]+]]: tensor<1x8xf32>, %[[FLAT:[^: ]+]]: tensor<8xf32>
+// CHECK-NEXT: {{.*}}scf.forall
+// CHECK-NEXT: scf.forall.in_parallel
+// CHECK-NEXT: tensor.parallel_insert_slice %[[ROW]] {{.*}} : tensor<1x8xf32> into tensor<4x8xf32>
+// CHECK-NEXT: tensor.parallel_insert_slice %[[FLAT]] {{.*}} {test.tag} : tensor<8xf32> into tensor<4x8xf32>
+func.func @parallel_rows(%row: tensor<1x8xf32>, %flat: tensor<8xf32>, %dst: tensor<4x8xf32>)
+    -> (tensor<4x8xf32>, tensor<4x8xf32>) {
+  %expanded = tensor.expand_shape %flat [[0, 1]] output_shape [1, 8] : tensor<8xf32> into tensor<1x8xf32>
+  %r:2 = scf.forall (%i) in (4) shared_outs(%a = %dst, %b = %dst) -> (tensor<4x8xf32>, tensor<4x8xf32>) {
+    scf.forall.in_parallel {
+      tensor.parallel_insert_slice %row into %a[%i, 0] [1, 8] [1, 1] : tensor<1x8xf32> into tensor<4x8xf32>
+      tensor.parallel_insert_slice %expanded into %b[%i, 0] [1, 8] [1, 1] {test.tag} : tensor<1x8xf32> into tensor<4x8xf32>
+    }
+  }
+  return %r#0, %r#1 : tensor<4x8xf32>, tensor<4x8xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @extract_column_from_argument(
+// CHECK-NEXT: %[[COL:.*]] = tensor.extract_slice %arg0[0, 1, 0] [8, 1, 1] [1, 1, 1] : tensor<8x2x1xf32> to tensor<8xf32>
+// CHECK-NEXT: return %[[COL]]
+func.func @extract_column_from_argument(%src: tensor<8x2x1xf32>) -> tensor<8xf32> {
+  %col = tensor.extract_slice %src[0, 1, 0] [8, 1, 1] [1, 1, 1] : tensor<8x2x1xf32> to tensor<8x1x1xf32>
+  %flat = tensor.collapse_shape %col [[0, 1, 2]] : tensor<8x1x1xf32> into tensor<8xf32>
+  return %flat : tensor<8xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @collapse_full_inner_window(
+// CHECK-SAME: %[[BASE:[^: ]+]]: memref<?xf32>, %[[ROWS:[^: ]+]]: index
+// CHECK-NEXT: %[[SRC:.*]] = memref.reinterpret_cast %[[BASE]] to offset: [3], sizes: [4, 32], strides: [100, 1]
+// CHECK-NEXT: %[[WIN:.*]] = memref.subview %[[SRC]][1, 0] [%[[ROWS]], 32] [2, 1]
+// CHECK-SAME: to memref<?x32xf32, strided<[200, 1], offset: 103>>
+// CHECK-NEXT: return %[[WIN]]
+func.func @collapse_full_inner_window(%base: memref<?xf32>, %rows: index) -> memref<?x32xf32, strided<[200, 1], offset: 103>> {
+  %src = memref.reinterpret_cast %base to offset: [3], sizes: [4, 4, 8], strides: [100, 8, 1] : memref<?xf32> to memref<4x4x8xf32, strided<[100, 8, 1], offset: 3>>
+  %w = memref.subview %src[1, 0, 0] [%rows, 4, 8] [2, 1, 1] : memref<4x4x8xf32, strided<[100, 8, 1], offset: 3>> to memref<?x4x8xf32, strided<[200, 8, 1], offset: 103>>
+  %flat = memref.collapse_shape %w [[0], [1, 2]] : memref<?x4x8xf32, strided<[200, 8, 1], offset: 103>> into memref<?x32xf32, strided<[200, 1], offset: 103>>
+  return %flat : memref<?x32xf32, strided<[200, 1], offset: 103>>
+}
+
+// -----
+
+// Selecting every other column keeps the flattened step of two.
+// CHECK-LABEL: func.func @collapse_strided_inner_window(
+// CHECK: %[[WIN:.*]] = memref.subview {{.*}}[0, 0, 0] [4, 4, 4] [1, 1, 2]
+// CHECK: memref.collapse_shape %[[WIN]] {{.*}} into memref<4x16xf32, strided<[100, 2]>>
+func.func @collapse_strided_inner_window(%base: memref<?xf32>) -> memref<4x16xf32, strided<[100, 2]>> {
+  %src = memref.reinterpret_cast %base to offset: [0], sizes: [4, 4, 8], strides: [100, 8, 1] : memref<?xf32> to memref<4x4x8xf32, strided<[100, 8, 1]>>
+  %w = memref.subview %src[0, 0, 0] [4, 4, 4] [1, 1, 2] : memref<4x4x8xf32, strided<[100, 8, 1]>> to memref<4x4x4xf32, strided<[100, 8, 2]>>
+  %flat = memref.collapse_shape %w [[0], [1, 2]] : memref<4x4x4xf32, strided<[100, 8, 2]>> into memref<4x16xf32, strided<[100, 2]>>
+  return %flat : memref<4x16xf32, strided<[100, 2]>>
+}
+
+
+// -----
+
+// A zero-row window stays empty through both transfers. The destination
+// descriptor must retain the runtime offset and use the same flat length.
+// CHECK-LABEL: func.func @far_segment_provably_bounded(
+// CHECK-SAME: %[[SRC:[^: ]+]]: memref<1x2x3xf16>, %[[DST:[^: ]+]]: memref<?xf16>, %[[OFF:[^: ]+]]: index, %[[ROWS:[^: ]+]]: index
+// CHECK: %[[SIX:.*]] = arith.constant 6 : index
+// CHECK: %[[BASE:.*]] = memref.collapse_shape %[[SRC]] {{.*}} into memref<6xf16>
+// CHECK: %[[LEN:.*]] = arith.muli %[[ROWS]], %[[SIX]]
+// CHECK: %[[WINDOW:.*]] = memref.subview %[[BASE]][0] [%[[LEN]]] [1]
+// CHECK: %[[ALLOC:.*]] = memref.alloc({{.*}}) : memref<?xf16>
+// CHECK: memref.copy %[[WINDOW]], %[[ALLOC]]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[ALLOC]]
+// CHECK: %[[OUT:.*]] = memref.reinterpret_cast %[[DST]] to offset: [%[[OFF]]], sizes: [%[[LEN]]], strides: [1]
+// CHECK: bufferization.materialize_in_destination %[[T]] in writable %[[OUT]] : (tensor<?xf16>,
+func.func @far_segment_provably_bounded(%arg0: memref<1x2x3xf16>, %arg1: memref<?xf16>, %arg2: index, %arg3: index) {
+  %subview = memref.subview %arg0[0, 0, 0] [%arg3, 2, 3] [1, 1, 1] : memref<1x2x3xf16> to memref<?x2x3xf16, strided<[6, 3, 1]>>
+  %alloc = memref.alloc(%arg3) : memref<?x2x3xf16>
+  memref.copy %subview, %alloc : memref<?x2x3xf16, strided<[6, 3, 1]>> to memref<?x2x3xf16>
+  %0 = bufferization.to_tensor %alloc restrict writable : memref<?x2x3xf16>
+  %collapsed = tensor.collapse_shape %0 [[0], [1, 2]] : tensor<?x2x3xf16> into tensor<?x6xf16>
+  %reinterpret_cast = memref.reinterpret_cast %arg1 to offset: [%arg2], sizes: [%arg3, 6], strides: [6, 1] : memref<?xf16> to memref<?x6xf16, strided<[6, 1], offset: ?>>
+  bufferization.materialize_in_destination %collapsed in writable %reinterpret_cast : (tensor<?x6xf16>, memref<?x6xf16, strided<[6, 1], offset: ?>>) -> ()
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @dynamic_cancellation(
+// CHECK-NEXT: %[[LEN:.*]] = arith.muli %arg1, %arg2 : index
+// CHECK-NEXT: return %[[LEN]]
+func.func @dynamic_cancellation(%arg0: memref<?xf32>, %arg1: index, %arg2: index) -> index {
+  %0 = arith.muli %arg1, %arg2 : index
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [1, %arg1, %arg2], strides: [%0, %arg2, 1] : memref<?xf32> to memref<1x?x?xf32, strided<[?, ?, 1]>>
+  %collapse_shape = memref.collapse_shape %reinterpret_cast [[0], [1, 2]] : memref<1x?x?xf32, strided<[?, ?, 1]>> into memref<1x?xf32, strided<[?, ?]>>
+  %c1 = arith.constant 1 : index
+  %dim = memref.dim %collapse_shape, %c1 : memref<1x?xf32, strided<[?, ?]>>
+  return %dim : index
+}
+
+// -----
+
+// CHECK-LABEL: func.func @gapped_slice(
+// CHECK-NEXT: %[[BASE:.*]] = memref.alloc() : memref<8x1xf32>
+// CHECK-NEXT: %[[WIN:.*]] = memref.reinterpret_cast %[[BASE]] to offset: [1], sizes: [2, 2], strides: [4, 1]
+// CHECK: return {{.*}}, %[[BASE]]
+func.func @gapped_slice() -> (tensor<4xf32>, memref<8x1xf32>) {
+  %alloc = memref.alloc() : memref<2x4x1xf32>
+  %subview = memref.subview %alloc[0, 1, 0] [2, 2, 1] [1, 1, 1] : memref<2x4x1xf32> to memref<2x2xf32, strided<[4, 1], offset: 1>>
+  %0 = bufferization.to_tensor %subview restrict writable : memref<2x2xf32, strided<[4, 1], offset: 1>>
+  %collapsed = tensor.collapse_shape %0 [[0, 1]] : tensor<2x2xf32> into tensor<4xf32>
+  %collapse_shape = memref.collapse_shape %alloc [[0, 1], [2]] : memref<2x4x1xf32> into memref<8x1xf32>
+  return %collapsed, %collapse_shape : tensor<4xf32>, memref<8x1xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @collapse_joint_external_use_folds(
+// CHECK: %[[BUF:.*]] = memref.alloc() : memref<20xi32>
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[BUF]] restrict writable : memref<20xi32>
+// CHECK-NEXT: %[[CALL_ARG:.*]] = tensor.expand_shape %[[T]] {{.*}} into tensor<1x20xi32>
+// CHECK-NEXT: call @consume(%[[CALL_ARG]])
+// CHECK: bufferization.materialize_in_destination %[[T]]
+func.func private @consume(tensor<1x20xi32>)
+func.func @collapse_joint_external_use_folds(%arg0: memref<?xi32>, %arg1: memref<?xi32>) {
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [1, 1, 4, 5, 1], strides: [20, 20, 5, 1, 1] : memref<?xi32> to memref<1x1x4x5x1xi32, strided<[20, 20, 5, 1, 1]>>
+  %alloc = memref.alloc() : memref<1x1x4x5x1xi32>
+  memref.copy %reinterpret_cast, %alloc : memref<1x1x4x5x1xi32, strided<[20, 20, 5, 1, 1]>> to memref<1x1x4x5x1xi32>
+  %0 = bufferization.to_tensor %alloc restrict writable : memref<1x1x4x5x1xi32>
+  %collapsed = tensor.collapse_shape %0 [[0], [1, 2, 3, 4]] : tensor<1x1x4x5x1xi32> into tensor<1x20xi32>
+  call @consume(%collapsed) : (tensor<1x20xi32>) -> ()
+  %reinterpret_cast_0 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [1, 20], strides: [20, 1] : memref<?xi32> to memref<1x20xi32, strided<[20, 1]>>
+  bufferization.materialize_in_destination %collapsed in writable %reinterpret_cast_0 : (tensor<1x20xi32>, memref<1x20xi32, strided<[20, 1]>>) -> ()
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @fold_unit_in_dynamic_tensor_expand(
+// CHECK-SAME: %[[SRC:[^: ]+]]: tensor<2x?xf32>, %[[M:[^: ]+]]: index, %[[N:[^: ]+]]: index
+// CHECK-NEXT: %[[E:.*]] = tensor.expand_shape %[[SRC]] {{.*}} output_shape [2, %[[M]], %[[N]]]
+// CHECK-NEXT: return %[[E]]
+func.func @fold_unit_in_dynamic_tensor_expand(%arg0: tensor<2x?xf32>, %arg1: index, %arg2: index) -> tensor<2x?x?xf32> {
+  %expanded = tensor.expand_shape %arg0 [[0], [1, 2, 3]] output_shape [2, 1, %arg1, %arg2] : tensor<2x?xf32> into tensor<2x1x?x?xf32>
+  %collapsed = tensor.collapse_shape %expanded [[0], [1, 2], [3]] : tensor<2x1x?x?xf32> into tensor<2x?x?xf32>
+  return %collapsed : tensor<2x?x?xf32>
+}
+
+// -----
+
+func.func private @consume_buffer(memref<1x2x4xf32>)
+// CHECK-LABEL: func.func @opaque_source_folded_slice(
+// CHECK: %[[BASE:.*]] = memref.alloc() : memref<1x2x4xf32>
+// CHECK: call @consume_buffer(%[[BASE]]) : (memref<1x2x4xf32>) -> ()
+// CHECK: %[[VIEW:.*]] = memref.subview %[[BASE]][0, 0, 0] [1, 2, 1] [1, 1, 1] : {{.*}} to memref<2xf32, strided<[4]>>
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[VIEW]]
+// CHECK: return %[[T]]
+func.func @opaque_source_folded_slice() -> tensor<2xf32> {
+  %alloc = memref.alloc() : memref<1x2x4xf32>
+  call @consume_buffer(%alloc) : (memref<1x2x4xf32>) -> ()
+  %subview = memref.subview %alloc[0, 0, 0] [1, 2, 1] [1, 1, 1] : memref<1x2x4xf32> to memref<2x1xf32, strided<[4, 1]>>
+  %0 = bufferization.to_tensor %subview restrict writable : memref<2x1xf32, strided<[4, 1]>>
+  %collapsed = tensor.collapse_shape %0 [[0, 1]] : tensor<2x1xf32> into tensor<2xf32>
+  return %collapsed : tensor<2xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @dynamic_subview_joint(
+// CHECK-SAME: %[[N:[^: ]+]]: index, %[[ROW:[^: ]+]]: index, %[[COUNT:[^: ]+]]: index, %[[DST:[^: ]+]]: memref<?x8xf32>
+// CHECK: %[[BUF:.*]] = memref.alloc(%[[N]]) : memref<?x8xf32>
+// CHECK: %[[W:.*]] = memref.subview %[[BUF]]{{\[}}%[[ROW]], 0] [%[[COUNT]], 8] [1, 1]
+// CHECK: memref.copy %[[W]], %[[DST]]
+func.func @dynamic_subview_joint(%arg0: index, %arg1: index, %arg2: index, %arg3: memref<?x8xf32>) {
+  %alloc = memref.alloc(%arg0) : memref<1x?x8xf32>
+  %subview = memref.subview %alloc[0, %arg1, 0] [1, %arg2, 8] [1, 1, 1] : memref<1x?x8xf32> to memref<?x8xf32, strided<[8, 1], offset: ?>>
+  memref.copy %subview, %arg3 : memref<?x8xf32, strided<[8, 1], offset: ?>> to memref<?x8xf32>
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @slice_source_layout_conflict(
+// CHECK: %[[SRC:.*]] = memref.reinterpret_cast {{.*}}sizes: [2, 1, 8], strides: [32, 17, 1]
+// CHECK: %[[WIN:.*]] = memref.subview %[[SRC]][0, 0, 0] [1, 1, 8] [1, 1, 1] : {{.*}} to memref<8xf32, strided<[1]>>
+// CHECK: memref.copy %[[WIN]], {{.*}} : memref<8xf32, strided<[1]>> to memref<8xf32>
+func.func @slice_source_layout_conflict(%arg0: memref<64xf32>, %arg1: memref<1x8xf32>) {
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [2, 1, 8], strides: [32, 17, 1] : memref<64xf32> to memref<2x1x8xf32, strided<[32, 17, 1]>>
+  %subview = memref.subview %reinterpret_cast[0, 0, 0] [1, 1, 8] [1, 1, 1] : memref<2x1x8xf32, strided<[32, 17, 1]>> to memref<1x8xf32, strided<[17, 1]>>
+  memref.copy %subview, %arg1 : memref<1x8xf32, strided<[17, 1]>> to memref<1x8xf32>
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @fold_expand_between_copy_and_store(
+// CHECK-SAME: %[[SRC:[^: ]+]]: memref<?xf16>, %[[DST:[^: ]+]]: memref<?xf16>, %[[N:[^: ]+]]: index
+// CHECK: %[[IN:.*]] = memref.reinterpret_cast %[[SRC]] to offset: [0], sizes: [%[[N]]], strides: [1]
+// CHECK: %[[BUF:.*]] = memref.alloc(%[[N]]) : memref<?xf16>
+// CHECK: memref.copy %[[IN]], %[[BUF]]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[BUF]]
+// CHECK: %[[OUT:.*]] = memref.reinterpret_cast %[[DST]] to offset: [0], sizes: [%[[N]]], strides: [1]
+// CHECK: bufferization.materialize_in_destination %[[T]] in writable %[[OUT]]
+func.func @fold_expand_between_copy_and_store(%arg0: memref<?xf16>, %arg1: memref<?xf16>, %arg2: index) {
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [1, %arg2], strides: [1, 1] : memref<?xf16> to memref<1x?xf16, strided<[1, 1]>>
+  %alloc = memref.alloc(%arg2) : memref<1x?xf16>
+  memref.copy %reinterpret_cast, %alloc : memref<1x?xf16, strided<[1, 1]>> to memref<1x?xf16>
+  %0 = bufferization.to_tensor %alloc restrict writable : memref<1x?xf16>
+  %expanded = tensor.expand_shape %0 [[0, 1], [2]] output_shape [1, 1, %arg2] : tensor<1x?xf16> into tensor<1x1x?xf16>
+  %reinterpret_cast_0 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [1, 1, %arg2], strides: [1, 1, 1] : memref<?xf16> to memref<1x1x?xf16, strided<[1, 1, 1]>>
+  bufferization.materialize_in_destination %expanded in writable %reinterpret_cast_0 : (tensor<1x1x?xf16>, memref<1x1x?xf16, strided<[1, 1, 1]>>) -> ()
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @collapse_dynamic_slice_after_copy(
+// CHECK-SAME: %[[SRC:[^: ]+]]: memref<?xf32>, %[[M:[^: ]+]]: index, %[[N:[^: ]+]]: index
+// CHECK: %[[IN:.*]] = memref.reinterpret_cast %[[SRC]] to offset: [0], sizes: [%[[M]], %[[N]]], strides: [%[[N]], 1]
+// CHECK: %[[A:.*]] = memref.alloc(%[[M]], %[[N]]) : memref<?x?xf32>
+// CHECK: memref.copy %[[IN]], %[[A]]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[A]]
+// CHECK: %[[W:.*]] = tensor.extract_slice %[[T]][0, 0] [%[[M]], %[[N]]] [1, 1]
+// CHECK: %[[FLAT:.*]] = tensor.collapse_shape %[[W]] {{.*}} into tensor<?xf32>
+// CHECK: return %[[FLAT]]
+func.func @collapse_dynamic_slice_after_copy(%arg0: memref<?xf32>, %arg1: index, %arg2: index) -> tensor<?xf32> {
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [%arg1, 1, %arg2], strides: [%arg2, %arg2, 1] : memref<?xf32> to memref<?x1x?xf32, strided<[?, ?, 1]>>
+  %alloc = memref.alloc(%arg1, %arg2) : memref<?x1x?xf32>
+  memref.copy %reinterpret_cast, %alloc : memref<?x1x?xf32, strided<[?, ?, 1]>> to memref<?x1x?xf32>
+  %0 = bufferization.to_tensor %alloc restrict writable : memref<?x1x?xf32>
+  %extracted_slice = tensor.extract_slice %0[0, 0, 0] [%arg1, 1, %arg2] [1, 1, 1] : tensor<?x1x?xf32> to tensor<?x?xf32>
+  %collapsed = tensor.collapse_shape %extracted_slice [[0, 1]] : tensor<?x?xf32> into tensor<?xf32>
+  return %collapsed : tensor<?xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @crossing_consumer_after_mat_unsafe_narrowing(
+// CHECK-SAME: %[[IN:[^: ]+]]: memref<?xf32>, %[[OUT:[^: ]+]]: memref<?xf32>, %[[ROWS:[^: ]+]]: index
+// CHECK: %[[SRC:.*]] = memref.reinterpret_cast %[[IN]] to offset: [0], sizes: [1, 32, 1, 8], strides: [999, 1, 50, 1]
+// CHECK: %[[WIN:.*]] = memref.subview %[[SRC]][0, 0, 0, 0] [%[[ROWS]], 32, 1, 8] [1, 1, 1, 1]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[WIN]]
+// CHECK: %[[DST:.*]] = memref.reinterpret_cast %[[OUT]] to offset: [0], sizes: [1, 32, 1, 8], strides: [999, 1, 50, 1]
+// CHECK: bufferization.materialize_in_destination %[[T]] in writable %[[DST]]
+// CHECK: return %[[T]]
+func.func @crossing_consumer_after_mat_unsafe_narrowing(%arg0: memref<?xf32>, %arg1: memref<?xf32>, %arg2: index) -> tensor<?x32x1x8xf32> {
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [0], sizes: [1, 4, 8, 1, 2, 4], strides: [999, 8, 1, 50, 4, 1] : memref<?xf32> to memref<1x4x8x1x2x4xf32, strided<[999, 8, 1, 50, 4, 1]>>
+  %subview = memref.subview %reinterpret_cast[0, 0, 0, 0, 0, 0] [%arg2, 4, 8, 1, 2, 4] [1, 1, 1, 1, 1, 1] : memref<1x4x8x1x2x4xf32, strided<[999, 8, 1, 50, 4, 1]>> to memref<?x4x8x1x2x4xf32, strided<[999, 8, 1, 50, 4, 1]>>
+  %collapse_shape = memref.collapse_shape %subview [[0], [1], [2], [3], [4, 5]] : memref<?x4x8x1x2x4xf32, strided<[999, 8, 1, 50, 4, 1]>> into memref<?x4x8x1x8xf32, strided<[999, 8, 1, 50, 1]>>
+  %0 = bufferization.to_tensor %collapse_shape restrict : memref<?x4x8x1x8xf32, strided<[999, 8, 1, 50, 1]>>
+  %reinterpret_cast_0 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [1, 4, 8, 1, 8], strides: [999, 8, 1, 50, 1] : memref<?xf32> to memref<?x4x8x1x8xf32, strided<[999, 8, 1, 50, 1]>>
+  bufferization.materialize_in_destination %0 in writable %reinterpret_cast_0 : (tensor<?x4x8x1x8xf32>, memref<?x4x8x1x8xf32, strided<[999, 8, 1, 50, 1]>>) -> ()
+  %collapsed = tensor.collapse_shape %0 [[0], [1, 2], [3], [4]] : tensor<?x4x8x1x8xf32> into tensor<?x32x1x8xf32>
+  return %collapsed : tensor<?x32x1x8xf32>
+}
+
+// -----
+
+// Both halves span two rows in the split QKV/RoPE kernel.
+// CHECK-LABEL: func.func @rope_row_halves(
+// CHECK: %[[M:.*]] = tensor.expand_shape %arg0 {{.*}} into tensor<2x512xf32>
+// CHECK-DAG: %[[L:.*]] = tensor.extract_slice %[[M]][0, 0] [2, 256] [1, 1]
+// CHECK-DAG: %[[R:.*]] = tensor.extract_slice %[[M]][0, 256] [2, 256] [1, 1]
+// CHECK: return %[[L]], %[[R]]
+func.func @rope_row_halves(%flat: tensor<1024xf32>) -> (tensor<2x256xf32>, tensor<2x256xf32>) {
+  %matrix = tensor.expand_shape %flat [[0, 1]] output_shape [2, 512] : tensor<1024xf32> into tensor<2x512xf32>
+  %left = tensor.extract_slice %matrix[0, 0] [2, 256] [1, 1] : tensor<2x512xf32> to tensor<2x256xf32>
+  %right = tensor.extract_slice %matrix[0, 256] [2, 256] [1, 1] : tensor<2x512xf32> to tensor<2x256xf32>
+  return %left, %right : tensor<2x256xf32>, tensor<2x256xf32>
+}
+
+// -----
+
+// The tensor aliases the second row of the allocation returned alongside it.
+// CHECK-LABEL: func.func @contiguous_second_row_and_allocation(
+// CHECK: %[[BASE:.*]] = memref.alloc() : memref<8x1xf32>
+// CHECK: %[[ROW:.*]] = memref.reinterpret_cast %[[BASE]] to offset: [4], sizes: [4], strides: [1]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[ROW]]
+// CHECK: return %[[T]], %[[BASE]]
+func.func @contiguous_second_row_and_allocation() -> (tensor<4xf32>, memref<8x1xf32>) {
+  %alloc = memref.alloc() : memref<2x4x1xf32>
+  %row = memref.subview %alloc[1, 0, 0] [1, 4, 1] [1, 1, 1] : memref<2x4x1xf32> to memref<1x4xf32, strided<[4, 1], offset: 4>>
+  %t = bufferization.to_tensor %row restrict writable : memref<1x4xf32, strided<[4, 1], offset: 4>>
+  %values = tensor.collapse_shape %t [[0, 1]] : tensor<1x4xf32> into tensor<4xf32>
+  %base = memref.collapse_shape %alloc [[0, 1], [2]] : memref<2x4x1xf32> into memref<8x1xf32>
+  return %values, %base : tensor<4xf32>, memref<8x1xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @rank_reduce_tagged_insert(
+// CHECK: tensor.insert_slice %arg0 into %arg1[1, 0] [1, 4] [1, 1] {test.tag}
+func.func @rank_reduce_tagged_insert(%src: tensor<4xf32>, %dst: tensor<3x4xf32>) -> tensor<3x4xf32> {
+  %e = tensor.expand_shape %src [[0, 1]] output_shape [1, 4] : tensor<4xf32> into tensor<1x4xf32>
+  %r = tensor.insert_slice %e into %dst[1, 0] [1, 4] [1, 1] {test.tag} : tensor<1x4xf32> into tensor<3x4xf32>
+  return %r : tensor<3x4xf32>
 }
