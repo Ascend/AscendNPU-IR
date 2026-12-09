@@ -300,8 +300,11 @@ func.func @propagate_scf_for_yield_with_result_use() -> memref<1x7xf32, #hivm.ad
     // CHECK: scf.yield %[[YIELD_SUBVIEW]]
     scf.yield %alloc : memref<1x7xf32, #hivm.address_space<ub>>
   }
-  // CHECK: %[[RESULT_CAST:.*]] = builtin.unrealized_conversion_cast %[[FOR]] : memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>> to memref<1x7xf32, #hivm.address_space<ub>>
-  // CHECK: return %[[RESULT_CAST]]
+  // The result-side cast is materialized: remaining-cast materialization runs
+  // on membase as well, so no layout cast survives to PlanMemory.
+  // CHECK: %[[RESULT_COPY:.*]] = memref.alloc() : memref<1x7xf32, #hivm.address_space<ub>>
+  // CHECK: hivm.hir.copy ins(%[[FOR]] : memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>>) outs(%[[RESULT_COPY]] : memref<1x7xf32, #hivm.address_space<ub>>)
+  // CHECK: return %[[RESULT_COPY]]
   return %0 : memref<1x7xf32, #hivm.address_space<ub>>
 }
 
@@ -423,4 +426,24 @@ func.func @test() {
   %dst = memref.alloc() : memref<256x1x2x3x4xi8, #hivm.address_space<ub>>
   hivm.hir.vadd ins(%alloc, %alloc1 : memref<256x1x2x3x4xi8, #hivm.address_space<ub>>, memref<256x1x2x3x4xi8, #hivm.address_space<ub>>) outs(%dst : memref<256x1x2x3x4xi8, #hivm.address_space<ub>>)
   return
+}
+
+// -----
+
+// A leftover UB layout cast that the propagation could not resolve must be
+// materialized on membase as well: PlanMemory rejects operations it does not
+// know that touch a UB buffer, so a surviving cast aborts the compiler.
+// CHECK-LABEL: func @materialize_leftover_layout_cast_on_membase
+// CHECK: %[[FRESH:.*]] = memref.alloc() : memref<3x2x259xi32, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>) outs(%[[FRESH]] : memref<3x2x259xi32, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.store ins(%[[FRESH]] : memref<3x2x259xi32, #hivm.address_space<ub>>)
+// CHECK-NOT: builtin.unrealized_conversion_cast
+module {
+  func.func @materialize_leftover_layout_cast_on_membase(%out: memref<3x2x259xi32, #hivm.address_space<gm>>) {
+    %alloc = memref.alloc() {alignment = 64 : i64} : memref<3x8x259x1xi32, #hivm.address_space<ub>>
+    %view = memref.subview %alloc[0, 0, 0, 0] [3, 2, 259, 1] [1, 1, 1, 1] : memref<3x8x259x1xi32, #hivm.address_space<ub>> to memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>
+    %cast = builtin.unrealized_conversion_cast %view : memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>> to memref<3x2x259xi32, #hivm.address_space<ub>>
+    hivm.hir.store ins(%cast : memref<3x2x259xi32, #hivm.address_space<ub>>) outs(%out : memref<3x2x259xi32, #hivm.address_space<gm>>)
+    return
+  }
 }

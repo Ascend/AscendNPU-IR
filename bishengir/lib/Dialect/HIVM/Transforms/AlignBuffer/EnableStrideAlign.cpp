@@ -859,8 +859,10 @@ void EnableStrideAlignPass::runOnOperation() {
       failedPass = true;
       return WalkResult::interrupt();
     }
-    if (archIsRegbased &&
-        failed(materializeRemainingStaticUBLayoutCasts(rewriter, funcOp))) {
+    // Leftover UB layout casts are fatal on every target: PlanMemory rejects
+    // operations it does not know that touch a UB buffer, so materialize the
+    // remaining ones on membase as well instead of only on regbase.
+    if (failed(materializeRemainingStaticUBLayoutCasts(rewriter, funcOp))) {
       failedPass = true;
       return WalkResult::interrupt();
     }
