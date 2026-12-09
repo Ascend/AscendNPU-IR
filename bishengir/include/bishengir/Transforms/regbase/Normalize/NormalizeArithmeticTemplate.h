@@ -135,7 +135,8 @@ private:
     return false;
   }
 
-  // Returns whether the given value is rec-like: RecOp or DivOp with numerator of constant one.
+  // Returns whether the given value is rec-like: RecOp or DivOp with numerator
+  // of constant one.
   static std::optional<Value> matchRecLike(Value value) {
     Operation *op = value.getDefiningOp();
     if (!op)
@@ -177,7 +178,8 @@ public:
 
     Type elemType = getElementTypeOrSelf(numeratorType);
     if (elemType.isBF16() || elemType.isF32())
-      // rec accuracy is not enough for f32, and bf16 will be cast to f32 finally.
+      // rec accuracy is not enough for f32, and bf16 will be cast to f32
+      // finally.
       return failure();
 
     auto numeratorConstOp =
@@ -364,7 +366,8 @@ public:
 ///   y = add(%mul, s)
 ///
 /// When the scalar constant is zero on Ascend950, the final add is skipped.
-/// The operand order of the final add is controlled by Traits::kPlaceScalarFirstInFinalAdd.
+/// The operand order of the final add is controlled by
+/// Traits::kPlaceScalarFirstInFinalAdd.
 template <typename SubOpType, typename Traits>
 struct NormalizeSubVSToVMulAndVAddTemplate
     : public OpRewritePattern<SubOpType> {
@@ -428,31 +431,6 @@ private:
     if (auto floatAttr = dyn_cast<FloatAttr>(attr))
       return floatAttr.getValue().isZero();
     return false;
-  }
-};
-
-/// Normalizes integer `div(a, b)` / `div_unsigned(a, b)`.
-/// Two rewrite paths are tried in order, controlled by the traits:
-///   membase: casts integer operands to f32, divides in f32, truncates back.
-///   regbase: widens i8 to i16, divides in i16, then casts back (with
-///            overflow correction for -128/-1 on Ascend950).
-template <typename DivOpType, typename Traits>
-struct NormalizeDivSIandDivUIOpTemplate : public OpRewritePattern<DivOpType> {
-public:
-  using OpRewritePattern<DivOpType>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(DivOpType op,
-                                PatternRewriter &rewriter) const override {
-    if (!Traits::shouldNormalizeDivSIandDivUIOp(op))
-      return failure();
-
-    if (succeeded(Traits::rewriteDivSIandDivUIOp(op, rewriter)))
-      return success();
-
-    if (succeeded(Traits::rewriteI8IntegerDivThroughI16(op, rewriter)))
-      return success();
-
-    return failure();
   }
 };
 
