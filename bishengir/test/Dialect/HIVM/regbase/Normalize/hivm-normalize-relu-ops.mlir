@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s --hivm-normalize-ops -split-input-file | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 %s --hivm-normalize-ops -split-input-file | FileCheck %s
 
 // CHECK-LABEL: @vmax_to_vrelu_f32
 // CHECK-NOT: hivm.hir.vmax
