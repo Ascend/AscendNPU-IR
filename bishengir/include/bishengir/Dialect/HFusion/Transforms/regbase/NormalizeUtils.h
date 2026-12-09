@@ -66,11 +66,10 @@
 using namespace mlir;
 namespace mlir::hfusion {
 
+extern thread_local bool archisModFma;
 extern thread_local bool isRegbasedArch;
 extern thread_local bool isAscend950;
-extern thread_local bool archisAscend310B;
 extern thread_local bool isMembasedArch;
-extern thread_local bool archisModFma;
 
 enum class CalcMode { SIN, COS };
 
