@@ -17,6 +17,7 @@
 
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
 
+#include "bishengir/Dialect/Arith/Transforms/Passes.h"
 #include "bishengir/Dialect/Bufferization/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
@@ -77,12 +78,20 @@ void bufferizationPipelineBase(OpPassManager &pm, bool isRegBased) {
   oneShotOptions.analysisHeuristic =
       OneShotBufferizationOptions::AnalysisHeuristic::TopDown;
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
+  // Analyze only after normalization and copy decomposition have exposed
+  // memref-level writes as tensor operations. Reuse destination subsets with
+  // the same analysis options as the following tensor copy insertion.
+  pm.addPass(bishengir::bufferization::createEmptyTensorEliminationPass(
+      oneShotOptions));
+  // Expose mutually exclusive tensor aliases immediately before analysis.
+  pm.nest<func::FuncOp>().addPass(arith::createConvertTensorSelectToIfPass());
   // Copy loop inits once, before the first tensor-copy-insertion. The
   // snapshot does not alias its source, so that analysis ties a yield to the
   // copy. tensor-copy-insertion still runs twice: decompose turns the first
   // copies into aliasing ops, and the second run copies a swapped iter arg.
   pm.addPass(
       bishengir::bufferization::createInsertLoopInitCopiesPass(oneShotOptions));
+  pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());
   pm.addPass(
       bishengir::bufferization::createTensorCopyInsertionPass(oneShotOptions));
   pm.nest<func::FuncOp>().addPass(createDecomposeAllocTensorCopyPass());

@@ -13,6 +13,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "llvm/Support/Casting.h"
 #include <cassert>
@@ -25,6 +26,20 @@ namespace mlir {
 using namespace mlir;
 
 namespace {
+
+// A simt_callable call may only be issued from a SIMT function. The device
+// backend rejects one issued from a plain scalar function (e.g. the launch
+// wrapper), so only mark the call site when the enclosing function carries a
+// SIMT calling convention.
+static bool isSimtContext(Operation *op) {
+  auto func = op->getParentOfType<FunctionOpInterface>();
+  if (!func)
+    return false;
+  Attribute cc =
+      func->getAttr(hivm_regbaseintrins::kDavinciCallingConvAttrName);
+  return isa_and_nonnull<hivm_regbaseintrins::SIMT_EntryAttr,
+                         hivm_regbaseintrins::SIMT_CallableAttr>(cc);
+}
 
 // Decompose llvm.frem to sub(mul(trunc(div)))
 // a % b = a - b * trunc( a / b )
@@ -66,9 +81,13 @@ public:
       func->setAttr(
           mlir::hivm::TFuncCoreTypeAttr::name,
           hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIV));
-      func->setAttr(hivm_regbaseintrins::kDavinciCallingConvAttrName,
-                    hivm_regbaseintrins::SIMT_CallableAttr::get(ctx));
     }
+
+    // The SIMT calling convention belongs to the declaration itself, so apply
+    // it to both the freshly created and any pre-existing declaration.
+    func->setAttr(
+        hivm_regbaseintrins::kDavinciCallingConvAttrName,
+        hivm_regbaseintrins::SIMT_CallableAttr::get(builder.getContext()));
 
     auto calleeAttr = mlir::SymbolRefAttr::get(builder.getContext(), funcName);
     auto call =
@@ -82,11 +101,19 @@ public:
     auto rhs = fremOp.getRhs();
     Value fdivOp;
     auto inType = llvm::cast<FloatType>(lhs.getType());
-    assert(inType.getWidth() <= 32 && "simt currently only support FP32 and lower bitwidth");
+    assert(inType.getWidth() <= 32 &&
+           "simt currently only support FP32 and lower bitwidth");
     if (inType.isF32()) {
       fdivOp = emitOrCreateLibCall(rewriter, fremOp->getLoc(),
                                    "_mlir_ciface_simt_divrn_float",
                                    ValueRange{lhs, rhs}, lhs.getType());
+      // SIMT template entries are compiled as __simt_callee__. LLVM calls do
+      // not inherit the declaration's calling convention, so mark the call
+      // site when the caller is a SIMT function.
+      if (isSimtContext(fremOp))
+        fdivOp.getDefiningOp()->setAttr(
+            hivm_regbaseintrins::kDavinciCallingConvAttrName,
+            hivm_regbaseintrins::SIMT_CallableAttr::get(rewriter.getContext()));
     } else {
       fdivOp = rewriter.create<LLVM::FDivOp>(fremOp->getLoc(), lhs, rhs);
     }
@@ -98,7 +125,7 @@ public:
     };
     Type i32 = rewriter.getI32Type();
     auto f32 = rewriter.getF32Type();
-    if(inType.getWidth() < 32){
+    if (inType.getWidth() < 32) {
       fdivOp = rewriter.create<LLVM::FPExtOp>(fremOp->getLoc(), f32, fdivOp);
     }
 
@@ -153,8 +180,9 @@ public:
         fremOp->getLoc(), is_lt23, partial_f, fdivOp);
     Value result = rewriter.create<LLVM::SelectOp>(fremOp->getLoc(), is_lt0,
                                                    zero_f, integer_or_partial);
-    if(inType.getWidth() < 32){
-      result = rewriter.create<LLVM::FPTruncOp>(fremOp->getLoc(), lhs.getType(), result);
+    if (inType.getWidth() < 32) {
+      result = rewriter.create<LLVM::FPTruncOp>(fremOp->getLoc(), lhs.getType(),
+                                                result);
     }
     auto fmulOp = rewriter.create<LLVM::FMulOp>(fremOp->getLoc(), result, rhs);
     auto fsubOp = rewriter.create<LLVM::FSubOp>(fremOp->getLoc(), lhs, fmulOp);

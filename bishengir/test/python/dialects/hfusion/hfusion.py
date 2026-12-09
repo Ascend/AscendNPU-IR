@@ -1,9 +1,9 @@
 # RUN: python3 %s | FileCheck %s
 
-from bishengir.ir import *
-from bishengir.passmanager import *
+from npuir.ir import *
+from npuir.passmanager import *
 
-from bishengir._mlir_libs._bishengirRegisterEverything import register_dialects
+from npuir._mlir_libs._bishengirRegisterEverything import register_dialects
 
 
 def run(f):

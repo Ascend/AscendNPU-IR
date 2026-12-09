@@ -202,6 +202,17 @@ def ConvertTensorToHIVM : Pass<"convert-tensor-to-hivm"> {
 }
 
 //===----------------------------------------------------------------------===//
+// WaitPrevTaskToHIVM
+//===----------------------------------------------------------------------===//
+
+def ConvertWaitPrevTaskCallToHIVM : Pass<"convert-wait-prev-task-call",
+                                         "func::FuncOp"> {
+  let summary = "Lower wait_prev_task calls to hivm.hir.wait_prev_task";
+  let constructor = "mlir::createConvertWaitPrevTaskCallToHIVMPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "arith::ArithDialect"];
+}
+
+//===----------------------------------------------------------------------===//
 // LowerMemRefExt
 //===----------------------------------------------------------------------===//
 
@@ -430,7 +441,7 @@ def ConvertHIVMAVEToStandard : Pass<"convert-hivmave-to-std", "ModuleOp"> {
 // FixCallUnknownLoc
 //===----------------------------------------------------------------------===//
 
-def FixCallUnknownLoc : Pass<"fix-call-unknown-loc", "func::FuncOp"> {
+def FixCallUnknownLoc : Pass<"fix-call-unknown-loc", "ModuleOp"> {
   let summary = "Fix UnknownLoc on call ops by inheriting location from users or parent ops";
   let constructor = "mlir::createFixCallUnknownLocPass()";
   let dependentDialects = ["func::FuncDialect", "LLVM::LLVMDialect"];
@@ -538,6 +549,28 @@ def ConvertTensorViewToHIVM : Pass<"convert-tensor-view-to-hivm", "ModuleOp"> {
   let dependentDialects = ["tv::TensorViewDialect", "hivm::HIVMDialect",
                            "arith::ArithDialect", "memref::MemRefDialect",
                            "scf::SCFDialect", "func::FuncDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// BMUToLLVM
+//===----------------------------------------------------------------------===//
+
+def ConvertBMUToLLVM : Pass<"convert-bmu-to-llvm", "ModuleOp"> {
+  let summary = "Convert BMU semantic ops to LLVM intrinsic wrappers";
+  let description = [{
+    Lower bmu.alloc_reg, bmu.alloc_imm, bmu.free_reg, bmu.free_imm,
+    bmu.alloc_region_imm, bmu.free_region_imm, bmu.set_segm and bmu.get_segm
+    to buffer-specific bmu.intr.* intrinsic wrapper operations. BMU is an A6
+    feature, so this pass targets A6.
+
+    The planning form of a region (bmu.region_alloc, bmu.region_addr,
+    bmu.region_free) is not lowered here: run `-hivm-bmu-materialize` first,
+    which turns a member into its `bmu.alloc_region_imm` base plus offset. A
+    module that still contains the planning form is rejected with a diagnostic
+    naming the missing step.
+  }];
+  let constructor = "mlir::createConvertBMUToLLVMPass()";
+  let dependentDialects = ["LLVM::LLVMDialect", "bmu::BMUDialect"];
 }
 
 #endif // BISHENGIR_CONVERSION_PASSES_H

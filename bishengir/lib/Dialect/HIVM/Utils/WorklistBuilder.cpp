@@ -32,6 +32,8 @@
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "llvm/ADT/TypeSwitch.h"
 
+#include <atomic>
+
 #define DEBUG_TYPE "cv-pipelining"
 
 using llvm::dbgs;
@@ -1452,8 +1454,10 @@ WorklistBuilder::populateWorkItem(SmallVector<Operation *> &availableOps,
   item->core = core;
 
 #ifndef NDEBUG
-  static int id = 0;
-  item->id = id++;
+  // The pass may run concurrently on different functions, so the debug-only
+  // id generator must be atomic.
+  static std::atomic<int> id{0};
+  item->id = id.fetch_add(1, std::memory_order_relaxed);
 #endif
 
   for (Operation *op : availableOps)

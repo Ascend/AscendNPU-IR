@@ -24,12 +24,25 @@
 #include "mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
+#include "mlir/Transforms/InliningUtils.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #define GET_ATTRDEF_CLASSES
 #include "bishengir/Dialect/HFusion/IR/HFusionAttrs.cpp.inc"
 
+namespace {
+struct HFusionInlinerInterface : public mlir::DialectInlinerInterface {
+  using DialectInlinerInterface::DialectInlinerInterface;
+
+  bool isLegalToInline(mlir::Operation *op, mlir::Region *, bool,
+                       mlir::IRMapping &) const final {
+    return mlir::isa<mlir::hfusion::ReduceWithIndexOp>(op);
+  }
+};
+} // namespace
+
 void mlir::hfusion::HFusionDialect::initialize() {
+  addInterfaces<HFusionInlinerInterface>();
   addOperations<
 #define GET_OP_LIST
 #include "bishengir/Dialect/HFusion/IR/HFusionOps.cpp.inc"

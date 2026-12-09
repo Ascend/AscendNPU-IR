@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
+#include "SegmentIndex.h"
 #include "bishengir/Conversion/HFusionToHIVM/Utils.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
@@ -233,32 +234,16 @@ static bool isSignedI8DestMode(hivm::UnsignedMode mode, bool hasUniAttr) {
   return mode == hivm::UnsignedMode::SI2SI || mode == hivm::UnsignedMode::UI2SI;
 }
 
-/// Hardware has no s322s8 / s162s8. Direct s322u8 / s162u8 (and their
-/// u32/u16 counterparts) saturate outside the destination range even with
-/// the sat flag cleared. For wrap (arith.trunci), keep the low 8 bits first
-/// so the narrow is exact for signed and unsigned destinations alike; the
-/// stored i8 bit pattern matches two's-complement wrap.
+/// Wrapping narrow to 8-bit lanes. The shared helper masks the low byte first
+/// because the direct narrowing conversions saturate; see its declaration.
 static Operation *createSignedWrapTruncToI8(ConversionPatternRewriter &rewriter,
                                             Location loc, Value src, Value mask,
                                             VectorType outVecType, BoolAttr sat,
                                             VCVT_PartTypeAttr part,
                                             VCVT_PPTypeAttr pp,
                                             hivm::UnsignedModeAttr s2uAttr) {
-  auto srcVecTy = cast<VectorType>(src.getType());
-  Value scalar = rewriter.create<arith::ConstantOp>(
-      loc, rewriter.getIntegerAttr(srcVecTy.getElementType(), 0xFF));
-  Value splat =
-      hivmave::getBroadcastOp(scalar, srcVecTy, rewriter, loc)->getResult(0);
-  auto andMaskType =
-      VectorType::get({srcVecTy.getNumElements()}, rewriter.getI1Type());
-  Value andMask = rewriter.create<hivmave::VFPgeOp>(
-      loc, andMaskType,
-      hivmave::PgePatternAttr::get(rewriter.getContext(),
-                                   hivmave::PgePattern::ALL));
-  Value masked =
-      rewriter.create<VFAndOp>(loc, srcVecTy, src, splat, andMask).getResult();
-  return rewriter.create<VFTruncIOp>(loc, outVecType, masked, mask, sat, part,
-                                     pp, s2uAttr);
+  return hivmave::createSignedWrapTruncToI8(rewriter, loc, src, mask,
+                                            outVecType, sat, part, pp, s2uAttr);
 }
 
 template <typename OpToBeConverted>
@@ -640,21 +625,47 @@ struct VFTypeConvertionPattern : public OpConversionPattern<OpToBeConverted> {
       } else
         newOp = rewriter.create<VFUIntToFpOp>(loc, outVecType, in, adjustedMask,
                                               rnd, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
-      if (inElemType.isF16() && outElemType.isSignlessInteger(32))
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, nullptr, part);
-      else if (inElemType.getIntOrFloatBitWidth() ==
-               outElemType.getIntOrFloatBitWidth())
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, rewriter.getBoolAttr(true),
-                                              nullptr);
-      else
-        newOp = rewriter.create<VFFpToSIntOp>(loc, outVecType, in, adjustedMask,
-                                              rnd, sat, part);
-    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
-      newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
-                                            rnd, sat, part);
+    } else if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp> ||
+                         std::is_same_v<OpToBeConverted, arith::FPToUIOp>) {
+      // arith.fptosi / arith.fptoui truncate toward zero (IEEE 754 / C
+      // semantics), e.g. (int)1.75 == 1. These ops carry no round_mode, so
+      // the shared `rnd` above would default them to ROUND and compute 1.75
+      // as 2. Derive the default for this conversion from the project cast
+      // rules (utils::selectRoundMode), which map every float->int cast to
+      // TRUNC; an explicit round_mode on the op is still honored via `rnd`.
+      // Note: this probe only recognizes an hfusion::RoundModeAttr
+      // "round_mode". An arith.fptosi/fptoui produced on the HIVM->Arith path
+      // (HIVMToArith.cpp re-attaches a vcast's round_mode as an
+      // hivm::RoundModeAttr) is therefore treated here as having no round_mode
+      // and defaults to TRUNC. That is safe on the current pipeline because
+      // HIVMToArith only feeds HIVMToTritonGPU and never reaches
+      // ArithToHIVMAVE; if the two are ever combined, honoring an
+      // hivm::RoundModeAttr here (op->hasAttr("round_mode") + generic attr
+      // conversion) must be revisited so an explicit rint/truncwithoverflow is
+      // not silently dropped.
+      hivm::RoundModeAttr fpToIntRnd = rnd;
+      if (!op->template getAttrOfType<hfusion::RoundModeAttr>("round_mode"))
+        fpToIntRnd = hivm::RoundModeAttr::get(
+            op->getContext(),
+            hfusion_conversion_utils::mapRoundModeHFusionToHiVM(
+                mlir::utils::selectRoundMode<hfusion::RoundMode>(inElemType,
+                                                                 outElemType)));
+      if constexpr (std::is_same_v<OpToBeConverted, arith::FPToSIOp>) {
+        if (inElemType.isF16() && outElemType.isSignlessInteger(32))
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, nullptr, part);
+        else if (inElemType.getIntOrFloatBitWidth() ==
+                 outElemType.getIntOrFloatBitWidth())
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd,
+              rewriter.getBoolAttr(true), nullptr);
+        else
+          newOp = rewriter.create<VFFpToSIntOp>(
+              loc, outVecType, in, adjustedMask, fpToIntRnd, sat, part);
+      } else {
+        newOp = rewriter.create<VFFpToUIntOp>(loc, outVecType, in, adjustedMask,
+                                              fpToIntRnd, sat, part);
+      }
     } else
       return failure();
 
@@ -1833,20 +1844,22 @@ struct ConstantOpToHivmSegmentedVCILowering
       result = rewriter.create<hivmave::VFMulsOp>(
           loc, tileType, idx, makeScalar(form.innerStep), mask);
 
-    // result += gap_j * (idx / len_j) for every staircase term
-    //
-    // TODO: each term costs a vdiv plus a vmuls and a vadd.  A power-of-two
-    // `len` could use `VFShrOp` instead, once the index is known to be
-    // unsigned and the target dtype is confirmed.  Measure the instruction
-    // count and register pressure before changing this.
+    // result += gap_j * (idx / len_j) for every staircase term.
+    bool isAscend960 =
+        hacc::utils::isAscend960(constantOp->getParentOfType<ModuleOp>());
     for (const GapTerm &term : form.terms) {
-      // %seg = idx / len   (unsigned: gather indices are non-negative)
-      Value lenSplat =
-          getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
-              ->getResult(0);
-      Value seg = rewriter.create<hivmave::VFDivOp>(
-          loc, tileType, idx, lenSplat, mask,
-          TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
+      Value seg;
+      if (isAscend960)
+        seg = hivmave::vector_lowering::shiftSegmentIndex(rewriter, loc, idx,
+                                                          term.len, mask);
+      if (!seg) {
+        Value lenSplat =
+            getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
+                ->getResult(0);
+        seg = rewriter.create<hivmave::VFDivOp>(
+            loc, tileType, idx, lenSplat, mask,
+            TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
+      }
 
       Value gapTerm = seg;
       if (term.gap != 1)

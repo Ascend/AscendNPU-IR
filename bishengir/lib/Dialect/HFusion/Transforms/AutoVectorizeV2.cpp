@@ -89,24 +89,17 @@ static bool isCubeScopeOp(Operation *op) {
   return attr.getTcoretype() == mlir::hivm::TCoreType::CUBE;
 }
 
-// A fusable op is output node when its all users is NonVectorizableOp or
-// terminator op.
-static bool isFusableOutputNode(Operation *op, Block *block) {
-  if (!isFusableOp(op))
+// A candidate is an internal node while any same-block user is also planned by
+// AV2. Users outside the plan, such as hfusion.flip, and non-vectorizable ops
+// consume the result outside the outlined region and must not hide the
+// candidate from leaf planning.
+static bool isFusableOutputNode(Operation *op, const PlanContext &ctx) {
+  if (!ctx.hasOpInfo(op))
     return false;
-  if (op->getUsers().empty())
-    return true;
-  for (Operation *user : op->getUsers()) {
-    if (isa<hfusion::AssertOp>(user))
-      continue;
-    if (isa<annotation::MarkOp>(user))
-      continue;
-    if (!(isNonVectorizableOp(user) || !isOpInBlock(user, block) ||
-          isa<scf::YieldOp, func::ReturnOp, scope::ReturnOp>(user) ||
-          isa<bufferization::BufferizationDialect>(user->getDialect())))
-      return false;
-  }
-  return true;
+  return llvm::none_of(op->getUsers(), [&](Operation *user) {
+    return isOpInBlock(user, op->getBlock()) && ctx.hasOpInfo(user) &&
+           !isNonVectorizableOp(user);
+  });
 }
 
 static void interchangeForLeafNodes(SmallVector<int64_t> commonAxis,
@@ -960,7 +953,7 @@ void AutoVectorizeV2::planFuseSiblingForLeafNodes(Block *block,
   // Collect leafNodes in the block
   SmallVector<Operation *> leafNodes;
   block->walk([&](Operation *op) {
-    if (isOpInBlock(op, block) && isFusableOutputNode(op, block)) {
+    if (isOpInBlock(op, block) && isFusableOutputNode(op, ctx)) {
       leafNodes.push_back(op);
     }
   });
@@ -1454,9 +1447,11 @@ LogicalResult AutoVectorizeV2::vectorize(func::FuncOp func,
     return failure();
 
   hfusion::AutoVectorizeVerifier verifier;
+  // Report the offending operation when no further AV2 retry is available.
   return failure(
-      failed(verifier.verifyFreeVectorRegion(true).emitDiagnostics(false).check(
-          func)));
+      failed(verifier.verifyFreeVectorRegion(true)
+                 .emitDiagnostics(!retryCtx.enableMultipleConsumerFusion)
+                 .check(func)));
 }
 
 void AutoVectorizeV2::sortFunc(func::FuncOp func) {

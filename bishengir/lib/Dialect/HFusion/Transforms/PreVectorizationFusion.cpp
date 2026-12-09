@@ -287,6 +287,62 @@ static unsigned getElementwiseFusionSize(linalg::GenericOp genericOp) {
   return std::max(1u, size);
 }
 
+static bool matchesGroupedBroadcast(linalg::GenericOp producer,
+                                    linalg::GenericOp consumer,
+                                    OpOperand *operand,
+                                    RankedTensorType groupType) {
+  auto map = AffineMap::get(2, 0, getAffineDimExpr(0, consumer.getContext()));
+  // The consumer must use the same group value along the last axis.
+  if (consumer.getMatchingIndexingMap(operand) != map ||
+      !consumer.payloadUsesValueFromOperand(operand))
+    return false;
+
+  auto ranges = consumer.getStaticLoopRanges();
+  // Match the group count and require more than one element per group.
+  if (ranges[0] != groupType.getDimSize(0) || ranges[1] <= 1)
+    return false;
+
+  // Require one input, one result, and no reads from the old output.
+  if (producer.getNumDpsInputs() != 1 || producer->getNumResults() != 1 ||
+      producer.payloadUsesValueFromOperand(producer.getDpsInitOperand(0)))
+    return false;
+
+  auto *input = producer.getDpsInputOperand(0);
+  auto inputType = dyn_cast<RankedTensorType>(input->get().getType());
+  // The producer must read the input tensor at the same group index.
+  if (!inputType || inputType.getShape() != groupType.getShape() ||
+      !producer.getMatchingIndexingMap(input).isIdentity() ||
+      !producer.payloadUsesValueFromOperand(input))
+    return false;
+
+  return true;
+}
+
+static bool shouldAvoidBroadcastFusion(linalg::GenericOp producer,
+                                       linalg::GenericOp consumer,
+                                       OpOperand *operand) {
+  constexpr unsigned maxTrivialComputeOps = 2;
+
+  auto type = cast<RankedTensorType>(operand->get().getType());
+  if (consumer.getNumReductionLoops() != 0 || !type.hasStaticShape() ||
+      !matchesGroupedBroadcast(producer, consumer, operand, type))
+    return false;
+
+  Type elemType = type.getElementType();
+  if (!elemType.isIntOrFloat() || elemType.getIntOrFloatBitWidth() < 8 ||
+      type.getNumElements() < mlir::utils::getVectorSizeByElementType(elemType))
+    return false;
+
+  auto isNonTrivialOp = [](Operation &op) {
+    return !op.hasTrait<OpTrait::ConstantLike>() &&
+           !isa<CastOpInterface, arith::CmpIOp, arith::CmpFOp, arith::SelectOp,
+                linalg::IndexOp>(&op);
+  };
+  auto computeOps =
+      llvm::count_if(producer.getBody()->without_terminator(), isNonTrivialOp);
+  return computeOps > maxTrivialComputeOps;
+}
+
 // issue 1174
 static bool flowsToCubeCopy(mlir::Operation *startOp, int maxDepth = 6) {
   llvm::SmallVector<std::pair<mlir::Operation *, int>, 8> worklist;
@@ -368,6 +424,10 @@ bool ElemwiseOpFuseControlFn(OpOperand *operand, int maxFusedElementwiseOps,
   if (isYieldGeneric(producerGen, operand)) {
     return true;
   }
+  // Avoid repeating producer computations across broadcast dimensions.
+  if (shouldAvoidBroadcastFusion(producerGen, consumerGen, operand))
+    return false;
+
   // 4. consumer cannot be producer's ancestor, then if the following
   // is correct, meaning producer & consumer are not under the same for scope.
   auto consumerFor = consumerOp->getParentOfType<scf::ForOp>();

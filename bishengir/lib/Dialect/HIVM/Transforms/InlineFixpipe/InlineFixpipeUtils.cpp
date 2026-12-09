@@ -27,9 +27,11 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir;
@@ -45,23 +47,203 @@ bool isInsideVectorScope(Operation *op) {
   return coreTypeAttr && coreTypeAttr.getTcoretype() == hivm::TCoreType::VECTOR;
 }
 
-bool isFixpipeStoreInlinable(hivm::StoreOp storeOp) {
+/// Prove that the destination's innermost (column) stride is one. A dynamic
+/// stride can be recovered through memref.cast; an unproven stride keeps the
+/// store on the vector-side strided-store path.
+static LogicalResult proveUnitInnermostStride(PatternRewriter &rewriter,
+                                              hivm::StoreOp storeOp) {
+  Value dst = storeOp.getDst();
+  while (true) {
+    auto dstType = dyn_cast<MemRefType>(dst.getType());
+    if (!dstType)
+      return rewriter.notifyMatchFailure(
+          storeOp, "ND fixpipe destination must be a ranked memref");
+    if (dstType.getRank() == 0)
+      return rewriter.notifyMatchFailure(
+          storeOp, "ND fixpipe destination must have rank >= 1");
+
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (failed(getStridesAndOffset(dstType, strides, offset)))
+      return rewriter.notifyMatchFailure(
+          storeOp, "ND fixpipe destination must have a strided layout");
+
+    int64_t columnStride = strides.back();
+    if (!ShapedType::isDynamic(columnStride)) {
+      if (columnStride == 1)
+        return success();
+      return rewriter.notifyMatchFailure(
+          storeOp, llvm::Twine("ND fixpipe destination innermost stride is ") +
+                       llvm::Twine(columnStride) + ", expected 1");
+    }
+
+    // A cast may erase a known unit stride or refine a dynamic one. Check
+    // each type before looking through it for more precise stride information.
+    auto castOp = dst.getDefiningOp<memref::CastOp>();
+    if (!castOp)
+      return rewriter.notifyMatchFailure(
+          storeOp, "ND fixpipe destination innermost stride is dynamic and "
+                   "cannot be proven 1");
+    dst = castOp.getSource();
+  }
+}
+
+LogicalResult matchFixpipeStoreInlinable(PatternRewriter &rewriter,
+                                         hivm::FixpipeOp fixpipeOp,
+                                         hivm::StoreOp storeOp) {
   auto attr = storeOp.getAtomicKindAttr();
   auto kind = attr ? attr.getValue() : hivm::AtomicKind::NONE;
-  return kind == AtomicKind::NONE || kind == AtomicKind::ADD ||
-         kind == AtomicKind::MAX || kind == AtomicKind::MIN;
+  if (kind != AtomicKind::NONE && kind != AtomicKind::ADD &&
+      kind != AtomicKind::MAX && kind != AtomicKind::MIN)
+    return rewriter.notifyMatchFailure(
+        storeOp, llvm::Twine("fixpipe store fusion does not support atomic "
+                             "kind '") +
+                     stringifyAtomicKind(kind) + "'");
+
+  // ND fixpipe DMA only programs the destination row stride. NZ2NZ preserves
+  // the fractal layout, whose innermost dimension is also consumed as
+  // contiguous. Require a positively proven unit column stride for all three
+  // modes; row-strided (packed rows) remaps remain foldable.
+  FixpipeDMAMode dmaMode = fixpipeOp.getDmaMode();
+  if (dmaMode == FixpipeDMAMode::NZ2NZ || dmaMode == FixpipeDMAMode::NZ2ND ||
+      dmaMode == FixpipeDMAMode::NZ2DN)
+    return proveUnitInnermostStride(rewriter, storeOp);
+  return success();
+}
+
+bool isNonConsumingFixpipeUser(Operation *user) {
+  return isa<annotation::MarkOp, hivm::DebugOp, tensor::DimOp>(user);
 }
 
 Operation *getSingleSiftedUser(Value v) {
   Operation *singleUser = nullptr;
   for (Operation *user : v.getUsers()) {
-    if (isa<annotation::MarkOp, hivm::DebugOp, tensor::DimOp>(user))
+    if (isNonConsumingFixpipeUser(user))
       continue;
     if (singleUser)
       return nullptr;
     singleUser = user;
   }
   return singleUser;
+}
+
+/// True when `value` executes before `user`.
+static bool valueDominatesOp(Value value, Operation *user) {
+  if (Operation *def = value.getDefiningOp()) {
+    if (def->getBlock() == user->getBlock())
+      return def->isBeforeInBlock(user);
+    for (Operation *parent = user->getParentOp(); parent;
+         parent = parent->getParentOp()) {
+      if (def == parent)
+        return false;
+      if (def->getBlock() == parent->getBlock())
+        return def->isBeforeInBlock(parent);
+    }
+    return false;
+  }
+  Block *block = cast<BlockArgument>(value).getOwner();
+  for (Operation *cursor = user; cursor; cursor = cursor->getParentOp())
+    if (cursor->getBlock() == block)
+      return true;
+  return false;
+}
+
+/// True when `op` executes after `anchor`.
+static bool isAfterAnchor(Operation *op, Operation *anchor) {
+  if (op->getBlock() == anchor->getBlock())
+    return anchor->isBeforeInBlock(op);
+  for (Operation *parent = op->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (parent->getBlock() == anchor->getBlock())
+      return anchor->isBeforeInBlock(parent);
+  }
+  return false;
+}
+
+/// True when every user of `op`'s results executes after `anchor`, so `op` can
+/// be moved to immediately after `anchor` without stranding those users.
+static bool resultUsersAreAfter(Operation *op, Operation *anchor) {
+  return llvm::all_of(op->getResults(), [&](Value result) {
+    return llvm::all_of(result.getUsers(), [&](Operation *user) {
+      return isAfterAnchor(user, anchor);
+    });
+  });
+}
+
+/// Dominance of the replacement. A null `newValue` stands for an op that will
+/// be inserted immediately after `moveAfter`.
+static bool replacementDominates(Value newValue, Operation *moveAfter,
+                                 Operation *user) {
+  if (newValue && valueDominatesOp(newValue, user))
+    return true;
+  if (!newValue && moveAfter)
+    return isAfterAnchor(user, moveAfter);
+  return false;
+}
+
+LogicalResult matchNonConsumingUsersRetargetable(Value oldValue, Value newValue,
+                                                 Operation *moveAfter) {
+  if (!oldValue || oldValue == newValue)
+    return success();
+  for (Operation *user : oldValue.getUsers()) {
+    if (!isNonConsumingFixpipeUser(user))
+      continue;
+    // mark and debug have no results, so moving them after the anchor cannot
+    // strand a user.
+    if (!isa<tensor::DimOp>(user)) {
+      if (moveAfter || replacementDominates(newValue, moveAfter, user))
+        continue;
+      return failure();
+    }
+    bool dominated = replacementDominates(newValue, moveAfter, user);
+    bool canMove = moveAfter && resultUsersAreAfter(user, moveAfter);
+    if (!dominated && !canMove)
+      return failure();
+  }
+  return success();
+}
+
+LogicalResult retargetNonConsumingUsers(PatternRewriter &rewriter,
+                                        Value oldValue, Value newValue,
+                                        Operation *moveAfter) {
+  // Decide before rewriting. A dim that can neither stay nor move keeps its
+  // operand, so the caller can skip the fusion instead of erasing `oldValue`.
+  if (failed(matchNonConsumingUsersRetargetable(oldValue, newValue, moveAfter)))
+    return failure();
+  if (!oldValue || oldValue == newValue)
+    return success();
+  SmallVector<Operation *> users;
+  for (Operation *user : oldValue.getUsers())
+    if (isNonConsumingFixpipeUser(user))
+      users.push_back(user);
+  // mark and debug take an untyped source, so pointing them at a memref is
+  // type-safe. tensor.dim requires a tensor; a memref replacement is rewritten
+  // to memref.dim. A dim has a result, so it stays when the replacement
+  // already dominates it and moves only when its own users are after the
+  // anchor. That decision is the same for a tensor and a memref replacement.
+  Operation *after = moveAfter;
+  for (Operation *user : users) {
+    auto dimOp = dyn_cast<tensor::DimOp>(user);
+    bool dominated = dimOp && valueDominatesOp(newValue, user);
+    bool canMove = dimOp && after && resultUsersAreAfter(user, after);
+    bool move = after && (!dimOp || (!dominated && canMove));
+    if (move) {
+      rewriter.moveOpAfter(user, after);
+      after = user;
+    }
+    if (dimOp && isa<BaseMemRefType>(newValue.getType())) {
+      rewriter.setInsertionPoint(dimOp);
+      auto memrefDim = rewriter.create<memref::DimOp>(dimOp.getLoc(), newValue,
+                                                      dimOp.getIndex());
+      rewriter.replaceOp(dimOp, memrefDim.getResult());
+      if (after == user)
+        after = memrefDim;
+      continue;
+    }
+    rewriter.modifyOpInPlace(
+        user, [&]() { user->replaceUsesOfWith(oldValue, newValue); });
+  }
+  return success();
 }
 
 /// Fixpipe pre-quant cannot implement integer narrowing casts that disable
@@ -116,6 +298,7 @@ getQuantModeForTypes(Type inputType, Type outputType) {
   // fusion choice.
   llvm::erase(candidates, FixpipePreQuantMode::NO_QUANT);
   llvm::erase(candidates, FixpipePreQuantMode::QF322F16_PRE);
+  llvm::erase(candidates, FixpipePreQuantMode::QF322BF16_PRE);
   if (candidates.size() != 1)
     return std::nullopt;
   FixpipePreQuantMode mode = candidates.front();

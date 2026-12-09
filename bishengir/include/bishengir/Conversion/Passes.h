@@ -24,6 +24,7 @@
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
 #include "bishengir/Conversion/ArithToHIVMLLVM/ArithToHIVMLLVM.h"
 #include "bishengir/Conversion/AscendDPXToHIVMRegbaseIntrins/AscendDPXToHIVMRegbaseIntrins.h"
+#include "bishengir/Conversion/BMUToLLVM/BMUToLLVM.h"
 #include "bishengir/Conversion/FixCallUnknownLoc/FixCallUnknownLoc.h"
 #include "bishengir/Conversion/GPUToHFusion/GPUToHFusion.h"
 #include "bishengir/Conversion/HACCToLLVM/HACCToLLVM.h"
@@ -48,6 +49,7 @@
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
 #include "bishengir/Conversion/TritonAscendGPUToLLVM/TritonAscendGPUToLLVM.h"
 #include "bishengir/Conversion/VectorToHIVMAVE/VectorToHIVMAVE.h"
+#include "bishengir/Conversion/WaitPrevTaskToHIVM/WaitPrevTaskToHIVM.h"
 #include "mlir/Pass/Pass.h"
 
 #if BISHENGIR_ENABLE_TORCH_CONVERSIONS

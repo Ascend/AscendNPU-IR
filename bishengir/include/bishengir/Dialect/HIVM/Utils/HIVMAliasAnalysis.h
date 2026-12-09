@@ -10,8 +10,16 @@
 #define BISHENGIR_DIALECT_HIVM_UTILS_HIVMALIASANALYSIS_H
 
 #include "mlir/Analysis/AliasAnalysis.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include <tuple>
 
 namespace mlir::utils {
+
+// Equal layouts have corresponding axes even when the views start at
+// different addresses. Keep the source in the key to distinguish buffers.
+using GMViewLayout = std::tuple<OpFoldResult, SmallVector<OpFoldResult, 4>,
+                                SmallVector<OpFoldResult, 4>>;
+GMViewLayout getGMViewLayout(memref::ReinterpretCastOp view);
 
 /// Compare memref ranges using their MLIR address and view operations.
 /// Returns NoAlias when proven disjoint, otherwise MayAlias. No IR is changed.

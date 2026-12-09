@@ -391,15 +391,25 @@
 
 **功能**：为HIVM算子标记多缓冲属性。
 
-当enable-auto选项开启时，该Pass会自动为hivm算子标记多缓冲属性；作用域为L0C的缓冲区不会被标记。若enable-auto关闭，则不执行任何操作。
+当`-enable-auto`选项开启时，该Pass会自动为HIVM算子标记多缓冲属性。默认`l0c=1`时不标记作用域为L0C的缓冲区；当`-multibuffer-mode`或逐层`-*-multi-buffer-num`选项指定`l0c>1`时，会标记L0C（Fixpipe）。若`-enable-auto`关闭，则不执行任何操作（preload标记例外）。
 
 **选项**：
 
 - `-enable-auto`：自动标记多缓冲。
-- `-limit-auto-multi-buffer-only-for-local-buffer`：禁用工作空间的多缓冲标记。
-- `-limit-auto-multi-buffer-of-local-buffer`：限制本地缓冲区的自动多缓冲行为。
-- `-limit-mix-auto-multi-buffer-buffer`：在cube、vector上禁用多缓冲或不做限制。
-- `-set-workspace-multibuffer`：覆盖工作空间的多缓冲数量配置。
+- `-multibuffer-mode`：按`[(gm, N), (l1, N), (l0c, N), (ub, N)]`逐层指定多缓冲数量。`N>1`开启该层多缓冲，`N=1`关闭该层，`N=0`非法。
+- `-gm-multi-buffer-num`：覆盖GM层的多缓冲数量（0表示不覆盖）。
+- `-l1-multi-buffer-num`：覆盖L1层的多缓冲数量（0表示不覆盖）。
+- `-l0c-multi-buffer-num`：覆盖L0C层的多缓冲数量（0表示不覆盖）。
+- `-ub-multi-buffer-num`：覆盖UB层的多缓冲数量（0表示不覆盖）。
+- `-disable-multi-buffer-on-l1`：强制关闭L1多缓冲。
+- `-disable-multi-buffer-on-l0c`：强制关闭L0C多缓冲。
+- `-disable-multi-buffer-on-ub`：强制关闭UB多缓冲。
+- `-limit-auto-multi-buffer-only-for-local-buffer`（兼容项，已废弃，BiShengIR 1.4.0移除）：禁用工作空间的多缓冲标记。
+- `-limit-auto-multi-buffer-of-local-buffer`（兼容项，已废弃，BiShengIR 1.4.0移除）：限制本地缓冲区的自动多缓冲行为。
+- `-limit-mix-auto-multi-buffer-buffer`（兼容项，已废弃，BiShengIR 1.4.0移除；对应编译选项`--limit-auto-multi-buffer-buffer`）：在Cube、Vector上禁用多缓冲或不做限制。
+- `-set-workspace-multibuffer`（兼容项）：覆盖工作空间的多缓冲数量配置。
+
+逐层`-*-multi-buffer-num`优先于`-multibuffer-mode`；`-disable-multi-buffer-on-*`最后生效，强制该层数量为1。`-multibuffer-mode`非空时覆盖上述`-limit-*`兼容项。
 
 ## -hivm-mark-real-core-type
 

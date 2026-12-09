@@ -32,6 +32,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/TightlyCoupledBufferUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/ShapeRegistry.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
@@ -63,17 +64,38 @@ static void tryAddCandidateAlloc(memref::AllocOp allocOp,
   candidates.push_back(allocOp);
 }
 
+// The dst may be an `arith.select` between two slot allocs (ping-pong
+// double-buffer). Unwrap select operands before tracing so both slots are
+// collected as TCB candidates. `traceDefOps` itself stays select-opaque for
+// its other callers.
+static void unwrapSelectDst(Value dst, SmallVectorImpl<Value> &dsts) {
+  SmallVector<Value, 4> worklist{dst};
+  while (!worklist.empty()) {
+    Value v = worklist.pop_back_val();
+    if (auto selectOp = v.getDefiningOp<arith::SelectOp>()) {
+      worklist.push_back(selectOp.getTrueValue());
+      worklist.push_back(selectOp.getFalseValue());
+      continue;
+    }
+    dsts.push_back(v);
+  }
+}
+
 static void collectAllocsFromDst(Value dst, AddressSpace requiredSpace,
                                  SmallVectorImpl<memref::AllocOp> &candidates) {
-  for (Operation *op : traceDefOps<memref::AllocOp>(dst)) {
-    auto allocOp = dyn_cast_or_null<memref::AllocOp>(op);
-    if (!allocOp)
-      continue;
-    auto maybeMemrefAddressSpace =
-        getOptionalHIVMAddressSpace(allocOp.getMemref().getType());
-    if (maybeMemrefAddressSpace != requiredSpace)
-      continue;
-    tryAddCandidateAlloc(allocOp, candidates);
+  SmallVector<Value, 4> tracedDsts;
+  unwrapSelectDst(dst, tracedDsts);
+  for (Value tracedDst : tracedDsts) {
+    for (Operation *op : traceDefOps<memref::AllocOp>(tracedDst)) {
+      auto allocOp = dyn_cast_or_null<memref::AllocOp>(op);
+      if (!allocOp)
+        continue;
+      auto maybeMemrefAddressSpace =
+          getOptionalHIVMAddressSpace(allocOp.getMemref().getType());
+      if (maybeMemrefAddressSpace != requiredSpace)
+        continue;
+      tryAddCandidateAlloc(allocOp, candidates);
+    }
   }
 }
 

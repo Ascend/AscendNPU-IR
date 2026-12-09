@@ -189,6 +189,49 @@ private:
 
   // Ensure a barrier-all exists before function return.
   void insertBarrierAllBeforeReturn(IRRewriter &rewriter);
+
+  // Give every stage of a software-pipelined loop body its own counter.
+  // Write the records EnableMultiBuffer reads back.
+  // Only the casts and slot chains rotating on that stage's own loop counter
+  // move onto it.
+  void retargetStageCounters();
+
+  // Rebuilds the slot reads made inside \p stage on that stage's own counter.
+  // Records which multi-buffered casts that counter rotates.
+  // Only a cast whose `getParentLoop` is the loop the stage slices is recorded:
+  // that is the loop its index came from.
+  // The stage counter therefore advances on the iteration the loop counter did.
+  // A cast `getParentLoop` resolves to another loop keeps that loop's chain,
+  // and a cast it resolves to no loop keeps its own.
+  void retargetStage(IRRewriter &rewriter, Block *stage,
+                     llvm::ArrayRef<hivm::PointerCastOp> casts,
+                     llvm::ArrayRef<Value> slots, int64_t &nextId);
+
+  // Leaves one mark per cast in \p records.
+  // Lists their ids on \p counter.
+  // The mark sits where the cast is visible: at the stage head for a cast
+  // defined ahead of the stage, in its own block for a cast nested under it.
+  // The id names \p counter either way, because the block says which uses the
+  // record covers, never which counter they read.
+  void writeStageRecords(IRRewriter &rewriter, Block *stage, Value counter,
+                         llvm::ArrayRef<hivm::PointerCastOp> records,
+                         int64_t &nextId);
+
+  // Every slot value the select paths created. Only these can read a counter,
+  // so only these need rebuilding per stage.
+  llvm::SmallVector<Value> collectedSlotValues() const;
+
+  // Rebuilds \p slot on top of \p stageCounter.
+  // The chain is built at the builder's insertion point.
+  // A chain that reads a counter other than the stage loop's own is returned
+  // unchanged.
+  //
+  // \returns the value \p stage uses, or null when a step of the chain cannot
+  // be rebuilt.
+  Value cloneSlotIntoStage(IRRewriter &rewriter, Value slot, Block *stage,
+                           Value stageCounter,
+                           llvm::DenseMap<Value, bool> &readsLoopCounter,
+                           llvm::DenseMap<Value, Value> &cloned);
 };
 
 } // namespace mlir::hivm::syncsolver

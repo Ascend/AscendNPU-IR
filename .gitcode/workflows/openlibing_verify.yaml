@@ -8,9 +8,9 @@ name: Openlibing Verify # action上显示的名字
 
 on:
   pull_request_target: # PR 打开 / 更新时自动触发
-    branches: ['*']
+    branches: ['**']
   pull_request_comment: # PR 下评论关键词 → 手动重新触发
-    branches: ['*']
+    branches: ['**']
     types:
       - created
       - edited
@@ -18,13 +18,12 @@ on:
     comments:
       - '/openlibing-verify'
 
-permissions:
-  repository: read
-  pr: write # 回写 PR 标签的必要权限
-  id-token: write # OIDC 免密换证的必要权限
-
 jobs:
   sync:
+    permissions:
+      repository: read
+      pr: write # 回写 PR 标签的必要权限
+      id-token: write # OIDC 免密换证的必要权限
     name: 同步结果
     runs-on: ["ubuntu-latest", "x64", "small"]
     steps:

@@ -574,24 +574,31 @@ struct HIVMCustomOpInterface
 
   bool bufferizesToMemoryWrite(Operation *op, OpOperand &operand,
                                const AnalysisState &state) const {
-    if (auto alias = getRequiredByteAlias(op)) {
-      auto custom = cast<CustomOp>(op);
-      return operand.getOperandNumber() == alias->first ||
-             (custom.isDpsInit(&operand) &&
-              operand.getOperandNumber() !=
-                  custom.getInputs().size() + alias->second);
-    }
-    return Base::bufferizesToMemoryWrite(op, operand, state);
+    auto custom = cast<CustomOpT>(op);
+    if (auto initIdx = getDpsInitIndex(custom, operand))
+      return !custom.getInplaceInputIndexForOutput(*initIdx).has_value();
+    return custom.isInplaceInputOperand(operand);
   }
 
   AliasingValueList getAliasingValues(Operation *op, OpOperand &operand,
                                       const AnalysisState &state) const {
-    if (auto alias = getRequiredByteAlias(op)) {
-      if (operand.getOperandNumber() == alias->first)
-        return {{op->getResult(alias->second), BufferRelation::Unknown}};
-      if (operand.getOperandNumber() ==
-          cast<CustomOp>(op).getInputs().size() + alias->second)
+    auto custom = cast<CustomOpT>(op);
+    if (auto initIdx = getDpsInitIndex(custom, operand)) {
+      if (auto input = custom.getInplaceInputIndexForOutput(initIdx.value())) {
         return {};
+      }
+    } else {
+      // input operand
+      for (OpResult result : op->getOpResults()) {
+        auto input =
+            custom.getInplaceInputIndexForOutput(result.getResultNumber());
+        if (input && *input == operand.getOperandNumber()) {
+          // Byte views share storage but may describe different regions.
+          bool hasSameType = operand.get().getType() == result.getType();
+          return {{result, hasSameType ? BufferRelation::Equivalent
+                                       : BufferRelation::Unknown}};
+        }
+      }
     }
     return Base::getAliasingValues(op, operand, state);
   }
@@ -655,32 +662,47 @@ struct HIVMCustomOpInterface
     return true;
   }
 
-  bool mustBufferizeInPlace(Operation *op, OpOperand &opOperand,
-                            const AnalysisState &state) const {
+  LogicalResult resolveConflicts(Operation *op, RewriterBase &rewriter,
+                                 const AnalysisState &state) const {
+    auto bufferizableOp = cast<BufferizableOpInterface>(op);
+    if (failed(bufferizableOp.resolveTensorOpOperandConflicts(rewriter, state)))
+      return failure();
+
     auto customOp = cast<CustomOpT>(op);
-    if (auto alias = getRequiredByteAlias(op)) {
-      if (opOperand.getOperandNumber() == alias->first)
-        return true;
-      if (getDpsInitIndex(customOp, opOperand) == alias->second)
-        return false;
+    for (unsigned outputIdx = 0; outputIdx < customOp.getOutputs().size();
+         ++outputIdx) {
+      auto inputIdx = customOp.getInplaceInputIndexForOutput(outputIdx);
+      if (!inputIdx)
+        continue;
+      OpOperand *inputOperand = customOp.getDpsInputOperand(*inputIdx);
+      OpOperand *outputOperand = customOp.getDpsInitOperand(outputIdx);
+      Value input = inputOperand->get();
+      Value output = outputOperand->get();
+      // Byte-view bindings intentionally have different tensor types.
+      if (input == output || input.getType() != output.getType())
+        continue;
+
+      if (input.getDefiningOp<bufferization::AllocTensorOp>() &&
+          !state.isInPlace(*inputOperand)) {
+        rewriter.modifyOpInPlace(op, [&]() { outputOperand->set(input); });
+        continue;
+      }
+
+      // The default resolver may copy only the destination. Since mapped
+      // destinations are not reads, initialize that allocation from the input
+      // before using it for both operands.
+      auto alloc = output.getDefiningOp<bufferization::AllocTensorOp>();
+      if (!alloc || state.isInPlace(*outputOperand))
+        continue;
+      if (!state.hasUndefinedContents(inputOperand)) {
+        rewriter.modifyOpInPlace(alloc, [&]() {
+          alloc.getDynamicSizesMutable().clear();
+          alloc.getCopyMutable().assign(input);
+        });
+      }
+      rewriter.modifyOpInPlace(op, [&]() { inputOperand->set(output); });
     }
-    return isInplaceOutputOperand(customOp, opOperand);
-  }
-
-  bool isNotConflicting(Operation *op, OpOperand *uRead, OpOperand *uWrite,
-                        const AnalysisState &state) const {
-    if (!uRead || !uWrite || uRead->getOwner() != op ||
-        uWrite->getOwner() != op || uRead->get() != uWrite->get())
-      return false;
-
-    auto customOp = cast<CustomOpT>(op);
-    auto outputIdx = getDpsInitIndex(customOp, *uWrite);
-    if (!outputIdx)
-      return false;
-
-    auto inputIdx = customOp.getInplaceInputIndexForOutput(*outputIdx);
-    return inputIdx &&
-           uRead->getOperandNumber() == static_cast<unsigned>(*inputIdx);
+    return success();
   }
 
   LogicalResult bufferize(Operation *op, RewriterBase &rewriter,

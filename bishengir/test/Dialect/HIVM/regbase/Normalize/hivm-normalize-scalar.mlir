@@ -111,10 +111,19 @@ func.func @test_scalar_like_tensor_vshr(%arg0: tensor<1xi32>) -> tensor<1xi32> {
 
 // -----
 
-// `hivm.hir.vshl` is intentionally not part of HIVM scalar-normalize. Its rhs
-// is `ScalarOnlyTrait<1>`, so a shaped rhs is not legal HIVM IR to begin with;
-// there is no verifier-clean pure HIVM input on which this pass could "repair"
-// operand 1 from tensor to scalar.
+// CHECK-LABEL: func.func @test_scalar_like_tensor_vshl
+// CHECK-SAME: (%[[ARG0:.*]]: tensor<1xi32>) -> tensor<1xi32>
+// CHECK: %[[CST:.*]] = arith.constant 3 : i32
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<1xi32>
+// CHECK: %[[VSHL:.*]] = hivm.hir.vshl ins(%[[ARG0]], %[[CST]] : tensor<1xi32>, i32) outs(%[[EMPTY]] : tensor<1xi32>) -> tensor<1xi32>
+// CHECK: return %[[VSHL]] : tensor<1xi32>
+func.func @test_scalar_like_tensor_vshl(%arg0: tensor<1xi32>) -> tensor<1xi32> {
+  %cst = arith.constant dense<3> : tensor<1xi32>
+  %0 = tensor.empty() : tensor<1xi32>
+  %1 = hivm.hir.vshl ins(%arg0, %cst : tensor<1xi32>, tensor<1xi32>)
+      outs(%0 : tensor<1xi32>) -> tensor<1xi32>
+  return %1 : tensor<1xi32>
+}
 
 // -----
 

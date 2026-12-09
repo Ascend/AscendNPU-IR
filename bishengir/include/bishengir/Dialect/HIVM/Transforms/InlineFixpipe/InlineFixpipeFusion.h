@@ -32,15 +32,21 @@ bool isUserQuantScaleInlinable(FixpipeOp op, VMulOp vMulOp);
 bool canInlineFixpipeWithQuant(FixpipeOp op, ArrayRef<VCastOp> castChain);
 bool canInlineFixpipeWithRelu(FixpipeOp op, VReluOp reluOp);
 
-void inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
+/// Returns false, and does not rewrite, when a non-consuming user cannot be
+/// retargeted onto the fused fixpipe.
+bool inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
                             FixpipeOp op, ArrayRef<VCastOp> castChain,
                             Value newFixpipeSrcTensor);
 void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
                            FixpipeOp op, VReluOp reluOp);
-void inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
+/// Returns false, and does not rewrite, when a non-consuming user cannot be
+/// retargeted onto the fused fixpipe.
+bool inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
                             FixpipeOp op, StoreOp storeOp,
                             Value fixpipeSrcTensor);
-void inlineFixpipeWithQuantScale(PatternRewriter &rewriter, FixpipeOp op,
+/// Returns false, and does not rewrite, when a non-consuming user cannot be
+/// retargeted onto the fused fixpipe.
+bool inlineFixpipeWithQuantScale(PatternRewriter &rewriter, FixpipeOp op,
                                  VMulOp vMulOp);
 bool inlineFixpipeWithTranspose(PatternRewriter &rewriter, FixpipeOp op,
                                 VTransposeOp transpose);

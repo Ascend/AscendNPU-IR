@@ -22,6 +22,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include <array>
 #include <mlir/IR/Attributes.h>
 
 #define DEBUG_TYPE "ave-normalize-ops"
@@ -612,6 +613,142 @@ struct AVEFpToUIntPattern : public OpRewritePattern<VFFpToUIntOp> {
   }
 };
 
+/// Even and odd halves, in the order the #part attribute encodes them.
+static constexpr VCVT_PartType kParts[] = {VCVT_PartType::PART_EVEN,
+                                           VCVT_PartType::PART_ODD};
+
+/// Destination byte of a 32-bit lane, indexed by `2 * half + byte` where
+/// `byte` is the source byte parity and `half` the source halfword parity.
+static constexpr VCVT_PPType kDestBytes[] = {
+    VCVT_PPType::PP0, VCVT_PPType::PP1, VCVT_PPType::PP2, VCVT_PPType::PP3};
+
+/// Byte multiplication has no usable instruction on register-based targets:
+/// the 8-bit form of the multiplier returns wrong values, and the CCE
+/// intrinsic headers withhold the vmul, vmuls and vmula wrappers for 8-bit
+/// integers on those targets. HFusion Normalize keeps the tensor path away
+/// from the instruction by widening an 8-bit integer multiplication to f32.
+/// IR that enters below the tensor layer, such as hand-written SIMD, bypasses
+/// Normalize, so perform the same expansion on AVE registers here.
+///
+/// One packed byte register covers four f32 registers worth of lanes, so the
+/// widened sequence runs once per byte class. VCVTIF selects the even or the
+/// odd source bytes and VCVTFF then selects the even or the odd halfwords of
+/// that result, so the two choices together address the byte classes 4k,
+/// 4k + 1, 4k + 2 and 4k + 3, and the four classes share two integer-to-float
+/// conversions per operand. VCVTII returns a 32-bit lane to the byte the two
+/// parts selected. Bytes outside a class are zero, so the four results
+/// recombine with vor under the original predicate, which also restores the
+/// zeroing the multiplier would have applied.
+///
+/// Byte operands make every product exact in f32, and the low byte of the
+/// product is the wrapped result for signed and unsigned lanes alike, so one
+/// signed widening serves both element types.
+///
+/// All intermediate predicates are all-true B8 ones. The widening conversion
+/// predicates its 8-bit source lanes, and an all-true B16 predicate only sets
+/// the even bits, which would drop every odd source byte.
+template <typename OpTy>
+struct AVEByteMultiplyPattern : public OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy mulOp,
+                                PatternRewriter &rewriter) const override {
+    auto outType = dyn_cast<VectorType>(mulOp.getOut().getType());
+    if (!outType || outType.isScalable() ||
+        !outType.getElementType().isInteger(8))
+      return failure();
+
+    LDBG("process operation : " << mulOp);
+    Location loc = mulOp.getLoc();
+    MLIRContext *ctx = rewriter.getContext();
+    auto byteType = VectorType::get(outType.getShape(), rewriter.getI8Type());
+    auto halfType = VectorType::get({util::VL_B16}, rewriter.getF16Type());
+    auto wordType = VectorType::get({util::VL_B32}, rewriter.getF32Type());
+    auto intType = VectorType::get({util::VL_B32}, rewriter.getI32Type());
+    auto registerBytes = VectorType::get({util::VL_B8}, rewriter.getI8Type());
+    Value active = hivmave::createMaskByPGE(registerBytes, rewriter, loc);
+
+    // Widen one operand to f16, once per source byte parity.
+    auto toHalves = [&](Value bytes) {
+      std::array<Value, 2> halves;
+      Value signless = hivmave::castToDstVectorType(bytes, byteType, rewriter);
+      for (auto [half, part] : llvm::enumerate(kParts))
+        halves[half] = rewriter.create<VFSIntToFpOp>(
+            loc, halfType, signless, active, /*rnd=*/nullptr,
+            VCVT_PartTypeAttr::get(ctx, part));
+      return halves;
+    };
+
+    std::array<Value, 2> lhsHalves = toHalves(getVector(mulOp));
+    std::array<Value, 2> rhsHalves;
+    Value scalar;
+    if constexpr (std::is_same_v<OpTy, VFMulOp>)
+      rhsHalves = toHalves(mulOp.getRhs());
+    else
+      scalar = rewriter.create<arith::SIToFPOp>(loc, rewriter.getF32Type(),
+                                                mulOp.getScalar());
+
+    auto toWords = [&](Value halves, unsigned half) {
+      return rewriter.create<VFExtFOp>(
+          loc, wordType, halves, active,
+          VCVT_PartTypeAttr::get(ctx, kParts[half]),
+          /*mode=*/nullptr);
+    };
+
+    // One low-byte splat and one predicate serve all four narrowings. The
+    // intrinsics they lower to are not common-subexpression eliminated, so
+    // leaving them to the loop would emit three extra broadcasts.
+    Value lowByte = rewriter.create<arith::ConstantOp>(
+        loc, rewriter.getI32IntegerAttr(0xFF));
+    Value lowByteSplat =
+        hivmave::getBroadcastOp(lowByte, intType, rewriter, loc)->getResult(0);
+
+    SmallVector<Value> bytes;
+    for (unsigned half = 0; half < 2; ++half) {
+      for (unsigned byte = 0; byte < 2; ++byte) {
+        Value lhsWords = toWords(lhsHalves[byte], half);
+        Value product;
+        if constexpr (std::is_same_v<OpTy, VFMulOp>)
+          product = rewriter.create<VFMulOp>(
+              loc, wordType, lhsWords, toWords(rhsHalves[byte], half), active);
+        else
+          product = rewriter.create<VFMulsOp>(loc, wordType, lhsWords, scalar,
+                                              active);
+        Value rounded = rewriter.create<VFFpToSIntOp>(
+            loc, intType, product, active,
+            hivm::RoundModeAttr::get(ctx, hivm::RoundMode::TRUNCWITHOVERFLOW),
+            rewriter.getBoolAttr(true), /*part=*/nullptr);
+        bytes.push_back(
+            hivmave::createSignedWrapTruncToI8(
+                rewriter, loc, rounded, active, byteType,
+                rewriter.getBoolAttr(false), /*part=*/nullptr,
+                VCVT_PPTypeAttr::get(ctx, kDestBytes[2 * half + byte]),
+                hivm::UnsignedModeAttr::get(ctx, hivm::UnsignedMode::SI2UI),
+                lowByteSplat, active)
+                ->getResult(0));
+      }
+    }
+
+    Value low =
+        rewriter.create<VFOrOp>(loc, byteType, bytes[0], bytes[1], active);
+    Value high =
+        rewriter.create<VFOrOp>(loc, byteType, bytes[2], bytes[3], active);
+    Value result =
+        rewriter.create<VFOrOp>(loc, byteType, low, high, mulOp.getMask());
+    rewriter.replaceOp(mulOp,
+                       hivmave::castToDstVectorType(result, outType, rewriter));
+    return success();
+  }
+
+private:
+  static Value getVector(OpTy mulOp) {
+    if constexpr (std::is_same_v<OpTy, VFMulOp>)
+      return mulOp.getLhs();
+    else
+      return mulOp.getVec();
+  }
+};
+
 struct AVEPgePattern : public OpRewritePattern<VFPgeOp> {
   explicit AVEPgePattern(MLIRContext *context)
       : OpRewritePattern<VFPgeOp>(context) {}
@@ -771,6 +908,9 @@ public:
     patterns.add<AVEStorePattern>(ctx);
     patterns.add<AVEStoreWithStridePattern>(ctx);
     patterns.add<AVEFpToUIntPattern>(ctx);
+    // Software expansion of the unusable byte multiplier.
+    patterns.add<AVEByteMultiplyPattern<VFMulOp>>(ctx);
+    patterns.add<AVEByteMultiplyPattern<VFMulsOp>>(ctx);
     patterns.add<AVEIntlvFuncDistPattern<VFInterleaveOp>>(ctx);
     patterns.add<AVEIntlvFuncDistPattern<VFDeInterleaveOp>>(ctx);
     patterns.add<AVEVectorLayoutCastPattern>(ctx);

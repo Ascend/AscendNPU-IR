@@ -3756,6 +3756,24 @@ func.func @test_vshl_2d_i16() {
 }
 
 // -----
+// CHECK-LABEL:   func.func @test_vshl_2d_i32_regbase_keeps_hivm() {
+// CHECK:           %[[VAL_0:.*]] = memref.alloc() : memref<64x8xi32>
+// CHECK:           %[[VAL_1:.*]] = memref.alloc() : memref<64x8xi32>
+// CHECK:           %[[VAL_2:.*]] = memref.alloc() : memref<64x1xi32>
+// CHECK:           hivm.hir.vshl ins(%[[VAL_0]], %[[VAL_2]] : memref<64x8xi32>, memref<64x1xi32>) outs(%[[VAL_1]] : memref<64x8xi32>) broadcast = [1]
+// CHECK:           return
+// CHECK:         }
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @test_vshl_2d_i32_regbase_keeps_hivm() {
+   %allocIn0 = memref.alloc() : memref<64x8xi32>
+   %allocOut = memref.alloc() : memref<64x8xi32>
+   %cst = memref.alloc() : memref<64x1xi32>
+   hivm.hir.vshl ins(%allocIn0, %cst : memref<64x8xi32>, memref<64x1xi32>) outs(%allocOut : memref<64x8xi32>) broadcast = [1]
+   return
+}
+}
+
+// -----
 // CHECK-LABEL:   func.func @test_vshl_1d_i64() {
 // CHECK-DAG:           %[[VAL_0:.*]] = arith.constant 1 : index
 // CHECK-DAG:           %[[VAL_1:.*]] = arith.constant 0 : index

@@ -54,6 +54,43 @@ llvm.func @test_set_cond(%arg : i64) {
 
 // -----
 
+// CHECK-LABEL: define void @test_get_next_task
+// CHECK: call void @llvm.hivm.GET.NEXT.TASK()
+llvm.func @test_get_next_task() {
+  "hivm.intr.hivm.GET.NEXT.TASK"() : () -> ()
+  llvm.return
+}
+
+// -----
+
+// CHECK-LABEL: define void @test_wait_prev_task
+// CHECK: call void @llvm.hivm.WAIT.PREV.TASK(i64 1)
+llvm.func @test_wait_prev_task() {
+  %c1 = llvm.mlir.constant(1 : i64) : i64
+  "hivm.intr.hivm.WAIT.PREV.TASK"(%c1) : (i64) -> ()
+  llvm.return
+}
+
+// -----
+
+// CHECK-LABEL: define void @test_get_cond_taskid
+// CHECK: %[[CALL:.*]] = call i64 @llvm.hivm.GET.COND.TASKID()
+llvm.func @test_get_cond_taskid() {
+  %0 = "hivm.intr.hivm.GET.COND.TASKID"() : () -> i64
+  llvm.return
+}
+
+// -----
+
+// CHECK-LABEL: define void @test_set_cond_taskid
+// CHECK: call void @llvm.hivm.SET.COND.TASKID(i64 %0)
+llvm.func @test_set_cond_taskid(%arg : i64) {
+  "hivm.intr.hivm.SET.COND.TASKID"(%arg) : (i64) -> ()
+  llvm.return
+}
+
+// -----
+
 // CHECK-LABEL: define void @test_pipe_barrier() {
 // CHECK: call void @llvm.hivm.BARRIER(i64 6)
 llvm.func @test_pipe_barrier() {

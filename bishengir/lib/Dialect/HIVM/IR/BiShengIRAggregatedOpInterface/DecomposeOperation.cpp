@@ -15,12 +15,15 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/AlignBuffer/Util.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -1274,6 +1277,244 @@ static FailureOr<SmallVector<Value>> decomposeBinaryVecOpLayout(OpType op,
   }
 
   return failure();
+}
+
+//===----------------------------------------------------------------------===//
+// StoreOp
+//===----------------------------------------------------------------------===//
+
+constexpr int kMaxRecursionDepth = 16;
+
+/// Whether the UB start address of `src` is provably 32-byte aligned for
+/// every runtime value of its dynamic offsets.
+///
+/// Relative to the allocation the start is `c + sum(d_i * s_i)` elements: `c`
+/// collects the constant offsets of the view chain, `d_i` are the dynamic
+/// subview offsets and `s_i` the strides they are multiplied with. It is
+/// aligned when `c` is aligned and every `s_i` covers whole alignment blocks,
+/// whatever `d_i` is. A source the view chain cannot describe this way is
+/// treated as unaligned.
+static bool isStartProvablyUBAligned(Value src) {
+  auto srcType = dyn_cast<MemRefType>(src.getType());
+  if (!srcType)
+    return false;
+
+  // i1 has no settled in-memory element width here; leave those stores alone
+  // rather than guess.
+  if (srcType.getElementType().isInteger(1))
+    return true;
+
+  constexpr int64_t alignBits = utils::kUBAlignSizeInBits;
+  const int64_t elemBits = srcType.getElementTypeBitWidth();
+  int64_t constBits = 0;
+  // Adds `bits` to the constant offset; false on overflow.
+  auto addConstBits = [&](int64_t bits) {
+    return !llvm::AddOverflow(constBits, bits, constBits);
+  };
+  auto addConstElems = [&](int64_t factor) {
+    int64_t bits;
+    return !llvm::MulOverflow(factor, elemBits, bits) && addConstBits(bits);
+  };
+
+  Value current = src;
+  while (Operation *defOp = current.getDefiningOp()) {
+    if (isa<memref::AllocOp>(defOp))
+      break;
+    if (auto viewOp = dyn_cast<memref::ViewOp>(defOp)) {
+      auto shift = getConstantIntValue(viewOp.getByteShift());
+      if (!shift || !addConstBits(*shift * utils::kBitsToByte))
+        return false;
+      current = viewOp.getSource();
+      continue;
+    }
+    if (auto subview = dyn_cast<memref::SubViewOp>(defOp)) {
+      // The offsets index into the source, so they scale with its strides.
+      auto sourceType = dyn_cast<MemRefType>(subview.getSource().getType());
+      SmallVector<int64_t> strides;
+      int64_t offset;
+      if (!sourceType ||
+          failed(utils::getStridesAndOffsetCompat(sourceType, strides, offset)))
+        return false;
+      for (auto [offsetOfDim, stride] :
+           llvm::zip(subview.getMixedOffsets(), strides)) {
+        // A dynamic stride is a placeholder, not a number to multiply with.
+        if (stride == ShapedType::kDynamic)
+          return false;
+        int64_t elems, bits;
+        if (auto constant = getConstantIntValue(offsetOfDim)) {
+          if (llvm::MulOverflow(*constant, stride, elems) ||
+              !addConstElems(elems))
+            return false;
+        } else if (llvm::MulOverflow(stride, elemBits, bits) ||
+                   bits % alignBits != 0) {
+          return false;
+        }
+      }
+      current = subview.getSource();
+      continue;
+    }
+    // These operations reset or extract descriptor metadata, so the offsets
+    // collected so far cannot describe the access relative to the alloc.
+    if (isa<memref::ReinterpretCastOp, memref::ExtractStridedMetadataOp,
+            memref::MemorySpaceCastOp>(defOp))
+      return false;
+    // Only memref views have been checked for this offset calculation.
+    if (!isa<memref::MemRefDialect>(defOp->getDialect()))
+      return false;
+    auto view = dyn_cast<ViewLikeOpInterface>(defOp);
+    if (!view)
+      return false;
+    current = view.getViewSource();
+  }
+
+  if (!current.getDefiningOp<memref::AllocOp>())
+    return false;
+  return constBits % alignBits == 0;
+}
+
+static bool isInSpace(Value v, hivm::AddressSpace space) {
+  auto attr = GetBufferSpaceAttr(v);
+  return attr.has_value() && attr->getAddressSpace() == space;
+}
+
+/// Walks up the view chain for a static shape of the same element type and
+/// rank as `src`, to back a temporary allocation.
+static std::optional<MemRefType> findStaticTemplateType(Value src) {
+  auto srcType = cast<MemRefType>(src.getType());
+
+  // A rank-reducing subview keeps the source's static extents on the
+  // dimensions it did not drop.
+  if (auto subview = src.getDefiningOp<memref::SubViewOp>()) {
+    auto sourceType = cast<MemRefType>(subview.getSource().getType());
+    if (sourceType.getRank() > srcType.getRank() &&
+        sourceType.hasStaticShape() &&
+        sourceType.getElementType() == srcType.getElementType()) {
+      llvm::SmallBitVector dropped = subview.getDroppedDims();
+      SmallVector<int64_t> shape;
+      for (int64_t i = 0, e = sourceType.getRank(); i < e; ++i)
+        if (!dropped.test(i))
+          shape.push_back(sourceType.getDimSize(i));
+      if (static_cast<int64_t>(shape.size()) == srcType.getRank())
+        return MemRefType::get(shape, srcType.getElementType(),
+                               MemRefLayoutAttrInterface{},
+                               sourceType.getMemorySpace());
+    }
+  }
+
+  Value current = src;
+  for (int depth = 0; depth <= kMaxRecursionDepth; ++depth) {
+    auto type = dyn_cast<MemRefType>(current.getType());
+    if (!type)
+      return std::nullopt;
+    if (type.hasStaticShape() &&
+        type.getElementType() == srcType.getElementType() &&
+        type.getRank() == srcType.getRank())
+      // Drop the layout: a non-identity layout would make the allocation
+      // carry symbol operands, and the temporary is compact anyway.
+      return MemRefType::get(type.getShape(), type.getElementType(),
+                             MemRefLayoutAttrInterface{},
+                             type.getMemorySpace());
+    // Only a subview is crossed: it never reaches outside its source and
+    // keeps the dimensions in place, so the source holds the view. Any other
+    // operation may remap the elements, and the shape of an ancestor behind
+    // it then says nothing about the capacity the view needs.
+    auto subview = current.getDefiningOp<memref::SubViewOp>();
+    if (!subview)
+      return std::nullopt;
+    current = subview.getSource();
+  }
+  return std::nullopt;
+}
+
+/// Builds the aligned replacement for `src`: a fresh allocation that starts at
+/// offset 0.
+///
+/// Memory planning needs a static shape, so a dynamically shaped source is
+/// copied into a clone of its nearest static ancestor, read through a
+/// zero-offset subview that carries the dynamic extents.
+static Value buildAlignedBuffer(PatternRewriter &b, Location loc, Value src) {
+  auto srcType = cast<MemRefType>(src.getType());
+  if (srcType.hasStaticShape())
+    return utils::createTmpBufferOrTensorWithTargetType(b, loc, src);
+
+  // The buffer-size passes turn a dynamic allocation into a byte array plus a
+  // view, so stop at the nearest ancestor that can back the temporary.
+  auto rootType = findStaticTemplateType(src);
+  if (!rootType)
+    return nullptr;
+  auto tmpRoot = b.create<memref::AllocOp>(loc, *rootType);
+
+  SmallVector<OpFoldResult> offsets(srcType.getRank(), b.getIndexAttr(0));
+  // The strides of a subview are multiples of the source's strides, so unit
+  // strides keep the allocation's row-major layout.
+  SmallVector<OpFoldResult> strides(srcType.getRank(), b.getIndexAttr(1));
+  SmallVector<OpFoldResult> sizes = memref::getMixedSizes(b, loc, src);
+  return b.create<memref::SubViewOp>(loc, tmpRoot.getResult(), offsets, sizes,
+                                     strides);
+}
+
+/// A store whose UB source does not start on a 32-byte boundary makes the
+/// template fall back to a scalar loop, store_ubuf_to_gm_{1,2,3}d_by_scalar.
+/// Whether that loop stores correctly depends on the architecture:
+/// - A2 (Ascend910B) and A3 (Ascend910_93), the mem-based targets, write the
+///   loop through the data cache and end it with dcci. The flush writes back
+///   the whole cache line, so cores writing different bytes of one line
+///   overwrite each other. Their stores are rewritten: the source is copied
+///   into a freshly allocated, aligned UB buffer so that the store takes the
+///   DMA path instead. A source whose offset cannot be shown to be aligned,
+///   constant or not, is treated as unaligned.
+/// - A5 (Ascend910_95) and the other reg-based targets write every element
+///   with st_dev, directly to GM, and never flush a cache line. Their stores
+///   are left alone.
+FailureOr<SmallVector<Value>> StoreOp::decomposeOperation(PatternRewriter &b) {
+  // Rewrite A2 and A3 only; see above for why A5 is left alone.
+  ModuleOp moduleOp = getOperation()->getParentOfType<ModuleOp>();
+  bool isA2 = mlir::hacc::utils::isAscend910B(moduleOp);
+  bool isA3 = mlir::hacc::utils::isAscend910_93(moduleOp);
+  if (!isA2 && !isA3)
+    return failure();
+
+  // Only buffer-semantics stores; this runs after bufferization.
+  if (getResultTensor())
+    return failure();
+  Value src = getSrc();
+  if (!isa<MemRefType>(src.getType()))
+    return failure();
+  if (!isInSpace(src, hivm::AddressSpace::UB) ||
+      !isInSpace(getDst(), hivm::AddressSpace::GM))
+    return failure();
+  if (isAtomic())
+    return failure();
+  if (isStartProvablyUBAligned(src))
+    return failure();
+
+  Location loc = getLoc();
+  Value tmp = buildAlignedBuffer(b, loc, src);
+  if (!tmp)
+    return failure();
+  b.create<hivm::CopyOp>(loc, TypeRange{}, src, tmp);
+
+  // The store reads the temporary asynchronously, so the buffer must not be
+  // written again before that read completes. Memory planning gives a
+  // loop-local allocation the same address on every iteration, so hoist the
+  // allocation, which has no operands, out of every enclosing loop instead.
+  Operation *allocOp = tmp.getDefiningOp();
+  if (auto subview = dyn_cast_or_null<memref::SubViewOp>(allocOp))
+    allocOp = subview.getSource().getDefiningOp();
+  scf::ForOp outermostLoop;
+  for (Operation *parent = getOperation()->getParentOp(); parent;
+       parent = parent->getParentOp())
+    if (auto forOp = dyn_cast<scf::ForOp>(parent))
+      outermostLoop = forOp;
+  if (outermostLoop && allocOp)
+    b.moveOpBefore(allocOp, outermostLoop);
+
+  // An empty result list makes the decompose pattern erase this store, so the
+  // rewritten store is created next to it.
+  auto newStore = b.create<hivm::StoreOp>(loc, TypeRange(), tmp, getDst());
+  for (NamedAttribute attr : getOperation()->getAttrs())
+    newStore->setAttr(attr.getName(), attr.getValue());
+  return SmallVector<Value>();
 }
 
 // Binary VectorOp

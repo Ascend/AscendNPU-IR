@@ -7,9 +7,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipeline.h"
+#include "SinkTranspose.h"
 #include "bishengir/Tools/bishengir-compile/regbase/PassPipelineV2.h"
 
 #include "bishengir/Config/bishengir-config.h"
+
+#if BISHENGIR_ENABLE_TRITON_COMPILE
+#include "SamplerSelection.h"
+#endif
+
 #include "bishengir/Conversion/FixCallUnknownLoc/FixCallUnknownLoc.h"
 #include "bishengir/Conversion/HIVMAVEToAVEIntrin/HIVMAVEToAVEIntrin.h"
 #include "bishengir/Conversion/HIVMAVEToStandard/HIVMAVEToStandard.h"
@@ -97,10 +103,18 @@ void setupHFusionPipelineOptions(
   // Fall back to TreeReduceV2 before configuring VFFusion and vectorization,
   // including the delayed vectorization pipeline. Preserve the RA/AR mode.
   // Keep the requested settings when the toolkit version is unavailable.
+  //
+  // The bisheng of those toolkits also has no dynamic machine scheduler, so it
+  // cannot interleave the 16 unrolled AR leaf loads and spills all of them:
+  // 34 vector slots (8960 B) against the 8 KB VF stack hivmc asks for. Re-roll
+  // the leaf set there too. The re-roll preserves the accumulation order, but
+  // it costs an extra scratch round-trip, so leave the unrolled form in place
+  // on toolkits whose backend schedules the loads itself.
   if (auto version = detectCannVersion();
       version && *version < std::make_tuple(9u, 2u, 0u)) {
     hfusionPipelineOptions.enableTreeReduce = false;
     hfusionPipelineOptions.enableTreeReduceV2 = true;
+    hfusionPipelineOptions.rerollARLeaves = true;
   }
 
   hfusionPipelineOptions.insertFFTS =
@@ -380,6 +394,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   // Affinity inputs provide lock storage, views and control flow explicitly.
   if (!config.getEnableTlaMode())
     mlir::hivm::regbase::addSyncBlockLockFinalizePasses(pm);
+  pm.addPass(hivm::createVerifyCapabilityPass());
   pm.addPass(createConvertHIVMToStandardPass(hivmToStdOptions));
   pm.addPass(createConvertHIVMAVEToStandardPass());
   // DIScopeForLLVMFuncOpPass attaches a DISubprogram to every function, so
@@ -391,8 +406,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   fixCallLocOptions.assumeDebugInfo = config.getEnableSanitizer() ||
                                       config.getEnableDebugInfo() ||
                                       config.getEnableDebugVariables();
-  pm.nest<func::FuncOp>().addPass(
-      createFixCallUnknownLocPass(fixCallLocOptions));
+  pm.addPass(createFixCallUnknownLocPass(fixCallLocOptions));
   pm.addPass(memref::createExpandStridedMetadataPass());
   pm.addPass(createConvertHIVMAVEToAVEIntrinPass());
   // Store hoisting chooses a cross-iteration schedule and loop-carried state.
@@ -523,8 +537,8 @@ void setupLowerTritonPipelineOptions(
 #endif
 }
 
-void buildBiShengTTIRPipeline(OpPassManager &pm,
-                              const BiShengIRCompileMainConfig &config) {
+void buildRequestLayoutInputPipeline(OpPassManager &pm,
+                                     const BiShengIRCompileMainConfig &config) {
   if (!config.getUseDPX())
     llvm::report_fatal_error(
         "The legacy Triton remap lowering has been removed; enable DPX for "
@@ -551,9 +565,21 @@ void buildBiShengTTIRPipeline(OpPassManager &pm,
             config.getCustomAIVNumber(), config.getHIVMCVersion()}));
   }
   pm.addPass(createCanonicalizeModulePass());
-  triton::LowerTritonPipelineOptions lowerTritonPipelineOptions;
-  setupLowerTritonPipelineOptions(lowerTritonPipelineOptions, config);
-  bishengir::triton::buildLowerTritonPipeline(pm, lowerTritonPipelineOptions);
+}
+
+void buildBiShengTTIRPipeline(OpPassManager &pm,
+                              const BiShengIRCompileMainConfig &config) {
+  triton::LowerTritonPipelineOptions options;
+  setupLowerTritonPipelineOptions(options, config);
+  if (hacc::utils::isAscend950(config.getTarget()) && config.getPureSimt() &&
+      !config.getEnableSimdSimtMixCompile() && options.numWarps == 2 &&
+      options.threadsPerWarp == 32 && options.superBlockFactor == 8 &&
+      options.enableSIMTAutoBlockify && !options.superBlockBarrier) {
+    pm.addPass(createRequestWarpLayoutPass(config));
+  } else {
+    buildRequestLayoutInputPipeline(pm, config);
+    bishengir::triton::buildLowerTritonPipeline(pm, options);
+  }
 
   // SIMT modules now always continue through the backend lowering tail
   // immediately after TTIR lowering, so keep the full SIMT path in one
@@ -604,6 +630,11 @@ static void buildSimdSimtMixPassPipeline(mlir::OpPassManager &pm) {
 
 void buildBiShengHIRPipeline(OpPassManager &pm,
                              const BiShengIRCompileMainConfig &config) {
+  if (config.getForceExplicitLoadTranspose() &&
+      config.getEnableTritonKernelCompile() &&
+      config.getEnableHfusionCompile() &&
+      hacc::utils::isAscend950(config.getTarget()))
+    addSinkTransposePass(pm);
   if (config.getUsePipelineVersion() == 2) {
     buildV2HIRPipeline(pm, config);
     return;
@@ -727,5 +758,6 @@ protected:
 } // namespace bishengir
 
 void bishengir::regbase::registerBiShengIRCompilePass() {
+  registerSinkTransposePass();
   PassRegistration<bishengir::regbase::BiShengIRCompilePass>();
 }

@@ -37,6 +37,26 @@
 namespace mlir {
 namespace hfusion {
 std::string generateLibraryCallName(Operation *op);
+
+/// Marker set by LinalgToHFusion on a reduce-with-index op whose index operand
+/// only carries the position along the reduced axis (its values equal their
+/// position). Such an operand is redundant with the index the reduction
+/// synthesizes, so the backend must not map the result index through it.
+constexpr llvm::StringLiteral kIndexOperandIsPositionAttr =
+    "index_operand_is_position";
+
+/// Keeps the marker above when a pass rebuilds a reduce-with-index op.
+inline void copyIndexOperandIsPositionMarker(Operation *from, Operation *to) {
+  if (Attribute marker = from->getAttr(kIndexOperandIsPositionAttr))
+    to->setAttr(kIndexOperandIsPositionAttr, marker);
+}
+
+/// Returns true when \p indexInput only carries the position along \p reduceDim
+/// (its element values equal their coordinate on that axis), i.e. an operand
+/// the reduction itself can synthesize. Any other operand is authoritative and
+/// must be carried through the reduction, otherwise the reduction would return
+/// a local position instead of the requested index.
+bool isPositionalIndexOperand(Value indexInput, int64_t reduceDim);
 } // namespace hfusion
 } // namespace mlir
 

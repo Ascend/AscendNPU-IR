@@ -64,7 +64,8 @@ constexpr int64_t kUB = 6;
 CapabilityRequestStorage
 makeRequest(Type src, Type dst, int64_t dma, int64_t preQuant, int64_t preRelu,
             int64_t channelSplit, int64_t srcSpace = kL0C,
-            int64_t dstSpace = kGM, int64_t quantScalePresent = 0) {
+            int64_t dstSpace = kGM, int64_t quantScalePresent = 0,
+            int64_t dualDst = 0) {
   CapabilityRequestStorage storage;
   storage.capability = CapabilityKind::Fixpipe;
   storage.values = {{Field::slot(0, Property::ElementType), src},
@@ -82,7 +83,9 @@ makeRequest(Type src, Type dst, int64_t dma, int64_t preQuant, int64_t preRelu,
                     {Field::parameter(Parameter::ChannelSplit),
                      CapabilityValue{Domain::Bool, channelSplit}},
                     {Field::parameter(Parameter::QuantScalePresent),
-                     CapabilityValue{Domain::Bool, quantScalePresent}}};
+                     CapabilityValue{Domain::Bool, quantScalePresent}},
+                    {Field::parameter(Parameter::DualDstMode),
+                     CapabilityValue{Domain::FixpipeDualDstMode, dualDst}}};
   return storage;
 }
 
@@ -99,9 +102,10 @@ protected:
   NativeSupport query(NPUArchitectureKind architecture, Type src, Type dst,
                       int64_t dma, int64_t preQuant, int64_t preRelu,
                       int64_t channelSplit, int64_t srcSpace = kL0C,
-                      int64_t dstSpace = kGM, int64_t quantScalePresent = 0) {
+                      int64_t dstSpace = kGM, int64_t quantScalePresent = 0,
+                      int64_t dualDst = 0) {
     auto storage = makeRequest(src, dst, dma, preQuant, preRelu, channelSplit,
-                               srcSpace, dstSpace, quantScalePresent);
+                               srcSpace, dstSpace, quantScalePresent, dualDst);
     EXPECT_TRUE(isCapabilityRequestWellFormed(storage.getRequest()));
     return queryNativeSupport(architecture, storage.getRequest());
   }
@@ -216,6 +220,37 @@ TEST_F(FixpipeCapabilityTest, PartialMissIsUnknown) {
   EXPECT_EQ(query(NPUArchitectureKind::kDavC310, f32, f32, kNz2nd, kNoQuant,
                   kNoRelu, 0, kL0C, kUB),
             NativeSupport::Native);
+  // dual_dst_mode is NO_DUAL on C220. A split is L0C→UB.
+  constexpr int64_t kNoDual = 0;
+  constexpr int64_t kRowSplit = 1;
+  constexpr int64_t kColumnSplit = 2;
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC220, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kGM, 0, kNoDual),
+            NativeSupport::Native);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC220, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kGM, 0, kRowSplit),
+            NativeSupport::Unknown);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC220, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 0, kRowSplit),
+            NativeSupport::Unknown);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 0, kRowSplit),
+            NativeSupport::Native);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 0, kColumnSplit),
+            NativeSupport::Native);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kGM, 0, kRowSplit),
+            NativeSupport::Unknown);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kL1, 0, kRowSplit),
+            NativeSupport::Unknown);
+  EXPECT_EQ(query(NPUArchitectureKind::kDav920R1, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 0, kRowSplit),
+            NativeSupport::Native);
+  EXPECT_EQ(query(NPUArchitectureKind::kDav920R1, f32, f32, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kGM, 0, kRowSplit),
+            NativeSupport::Unknown);
   // quant_scale presence is C310 only.
   EXPECT_EQ(query(NPUArchitectureKind::kDavC220, f32, f32, kNz2nd, kNoQuant,
                   kNoRelu, 0, kL0C, kGM, 1),
@@ -421,7 +456,8 @@ TEST_F(FixpipeBindingTest, TensorAndMemrefElementTypesMatchCreate) {
       FixpipeCapabilityRequestBuilder::create(
           f32, hivm::AddressSpace::L0C, f16, hivm::AddressSpace::GM,
           hivm::FixpipeDMAMode::NZ2ND, hivm::FixpipePreQuantMode::F322F16,
-          hivm::FixpipePreReluMode::NO_RELU, false, false)
+          hivm::FixpipePreReluMode::NO_RELU, false, false,
+          hivm::FixpipeDualDstMode::NO_DUAL)
           .build();
   EXPECT_TRUE(sameRequest(fromOp, created));
   EXPECT_EQ(slotType(fromOp, 0), f32);
@@ -454,7 +490,8 @@ TEST_F(FixpipeBindingTest, OverrideQueriesCandidateAndDoesNotModifyOp) {
       FixpipeCapabilityRequestBuilder::create(
           f32, hivm::AddressSpace::L0C, f16, hivm::AddressSpace::GM,
           hivm::FixpipeDMAMode::NZ2DN, hivm::FixpipePreQuantMode::F322F16,
-          hivm::FixpipePreReluMode::NO_RELU, false, false)
+          hivm::FixpipePreReluMode::NO_RELU, false, false,
+          hivm::FixpipeDualDstMode::NO_DUAL)
           .build();
   EXPECT_TRUE(sameRequest(candidate, created));
   EXPECT_EQ(
@@ -476,6 +513,7 @@ TEST_F(FixpipeBindingTest, OmittedDefaultsStayDistinctFromExplicitValues) {
   omitted->removeAttr("pre_quant");
   omitted->removeAttr("pre_relu");
   omitted->removeAttr("channel_split");
+  omitted->removeAttr("dual_dst_mode");
   EXPECT_FALSE(omitted->getAttr("dma_mode"));
   EXPECT_FALSE(omitted->getAttr("pre_relu"));
   EXPECT_FALSE(omitted->getAttr("channel_split"));
@@ -486,6 +524,7 @@ TEST_F(FixpipeBindingTest, OmittedDefaultsStayDistinctFromExplicitValues) {
   EXPECT_EQ(rawParameter(omittedStorage, Parameter::PreQuantMode), kNoQuant);
   EXPECT_EQ(rawParameter(omittedStorage, Parameter::PreRelu), kNoRelu);
   EXPECT_EQ(rawParameter(omittedStorage, Parameter::ChannelSplit), 0);
+  EXPECT_EQ(rawParameter(omittedStorage, Parameter::DualDstMode), 0);
   EXPECT_EQ(queryNativeSupport(NPUArchitectureKind::kDavC310,
                                omittedStorage.getRequest()),
             NativeSupport::Native);
@@ -557,7 +596,8 @@ TEST_F(FixpipeBindingTest, NullTypeStaysInvalidRequest) {
       FixpipeCapabilityRequestBuilder::create(
           Type(), hivm::AddressSpace::L0C, f32, hivm::AddressSpace::GM,
           hivm::FixpipeDMAMode::NZ2NZ, hivm::FixpipePreQuantMode::NO_QUANT,
-          hivm::FixpipePreReluMode::NO_RELU, false, false)
+          hivm::FixpipePreReluMode::NO_RELU, false, false,
+          hivm::FixpipeDualDstMode::NO_DUAL)
           .build();
   EXPECT_FALSE(isCapabilityRequestWellFormed(storage.getRequest()));
   EXPECT_EQ(

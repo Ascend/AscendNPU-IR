@@ -121,27 +121,10 @@ func.func @test_vmul_v128_u16(%arg0: vector<128 x ui16>, %arg1: vector<128 x ui1
 
 // -----
 
-// Test VmulV256S8XInstrOp
-// CHECK-LABEL: test_vmul_v256_s8
-func.func @test_vmul_v256_s8(%arg0: vector<256 x si8>, %arg1: vector<256 x si8>, %mask: vector<256 x i1>) -> () {
-  // CHECK: [[R:%.*]] = "hivm_regbaseintrins.intr.hivm.vmul.s.x"([[V0:%.*]], [[V1:%.*]], [[V2:%.*]]) : (vector<256xsi8>, vector<256xsi8>, vector<256xi1>) -> vector<256xsi8>
-  %0 = ave.hir.vmul %arg0, %arg1, %mask : vector<256 x si8>, vector<256 x i1>
-  "test.test"(%0) : (vector<256 x si8>) -> ()
-  return
-}
-
-// -----
-
-// Test VmulV256U8XInstrOp
-// CHECK-LABEL: test_vmul_v256_u8
-func.func @test_vmul_v256_u8(%arg0: vector<256 x ui8>, %arg1: vector<256 x ui8>, %mask: vector<256 x i1>) -> () {
-  // CHECK: [[R:%.*]] = "hivm_regbaseintrins.intr.hivm.vmul.u.x"([[V0:%.*]], [[V1:%.*]], [[V2:%.*]]) : (vector<256xui8>, vector<256xui8>, vector<256xi1>) -> vector<256xui8>
-  %0 = ave.hir.vmul %arg0, %arg1, %mask : vector<256 x ui8>, vector<256 x i1>
-  "test.test"(%0) : (vector<256 x ui8>) -> ()
-  return
-}
-
-// -----
+// B8 vmul has no usable instruction and AVENormalizeOps expands it before
+// this conversion runs. See
+// test/Dialect/HIVMAVE/ave-normalize-byte-multiply.mlir and
+// test/Conversion/HIVMAVEToAVEIntrin/b8-integer-multiply-reject.mlir.
 
 // Test VmulV64F32XInstrOp
 // CHECK-LABEL: test_vmul_v64_f32

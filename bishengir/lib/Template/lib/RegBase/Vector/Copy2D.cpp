@@ -249,6 +249,14 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     // copy; see canUseNddmaForUnalignedLoad2d.
     if constexpr (sizeof(T) <= 4) {
       if (canUseNddmaForUnalignedLoad2d<T>(src, dst, atomic_kind)) {
+        // copy_gm_to_ubuf_align_v2 writes whole 32B blocks: a row whose byte
+        // length is not a multiple of 32B ends with a full trailing block,
+        // which in a fused destination belongs to the neighbouring tile. Both
+        // engines report PIPE_MTE2, so the compiler assumes they are ordered
+        // and inserts no sync between them, and that trailing block then races
+        // this descriptor's write of the same addresses. Drain MTE2 first so
+        // the descriptor always lands last and the valid window wins.
+        pipe_barrier(PIPE_MTE2);
         load_gm_to_ubuf_2d_by_nddma<T>(src, dst, PadMode::Null, pad_value,
                                        /*left_padding_num=*/0,
                                        static_cast<uint8_t>(eviction_policy));
@@ -339,7 +347,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
 #endif
        !std::is_same_v<T, float8_e4m3_t> && !std::is_same_v<T, float8_e5m2_t> &&
        isStrideAligned<T>(stride0_ub) &&
-       CEIL_FACTOR(left_padding_num + dst->sizes[1],
+       CEIL_FACTOR(left_padding_num + src->sizes[1],
                    INTR_BYTES_PER_BLOCK / sizeof(T)) <= stride0_ub);
 
   if (left_padding_num != 0 && (stride1_gm != 1 || stride1_ub != 1)) {
@@ -390,7 +398,8 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     const bool is_compact_mode =
         left_padding_num == 0 && stride0_ub == src->sizes[1];
     // NDDMA amortizes its setup over many short rows with small GM gaps.
-    // Its 2D descriptor takes both loop counts from the destination.
+    // In its 2D descriptor both loop counts come from the source, and the
+    // destination extents have to match them so the whole tile is written.
     const int64_t rows = src->sizes[0];
     const int64_t width = src->sizes[1];
     // Short GM pitches benefit from NDDMA at fewer rows.
@@ -625,7 +634,15 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   auto src_ptr = src->aligned + src->offset;
   auto dst_ptr = dst->aligned + dst->offset;
   if (!isAddress32ByteAligned(src_ptr)) {
-    store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    // The scalar path writes through `st_dev`, which the MTE3 atomic mode set
+    // above does not reach, so an atomic store taking this exit used to
+    // overwrite instead of accumulate. The helper issues the ATOM/RED builtin
+    // instead; when the hardware cannot express the request it reports so and
+    // the behaviour is unchanged.
+    store_ubuf_to_gm_2d_by_scalar<T>(src, dst, atomic_kind);
+    // The MTE3 mode is unused on this exit but still armed, so clear it;
+    // otherwise it leaks into whatever runs next on this core.
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -635,7 +652,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   const int64_t stride1_ub = src->strides[1];
   if (stride0_ub < stride1_ub || stride0_gm < stride1_gm) {
     // Implicit transposition scenarios need to be moved through scalar
-    store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    store_ubuf_to_gm_2d_by_scalar<T>(src, dst, atomic_kind);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   if (stride1_gm == 1 && stride1_ub == 1) [[likely]] {
@@ -643,7 +661,7 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
     // Compact mode allows byte-aligned UB row strides when rows are packed.
     const bool is_compact_mode = stride0_ub == src->sizes[1];
     if (!isStrideAligned<T>(stride0_ub) && !is_compact_mode) {
-      store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+      store_ubuf_to_gm_2d_by_scalar<T>(src, dst, atomic_kind);
       set_store_atomic_none(atomic_kind);
       return;
     }
@@ -656,7 +674,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
   if (stride1_ub != 1 && !isStrideAligned<T>(stride1_ub)) {
     // UB stride1 is not 1 thus compact mode is unavailable.
     // UB stride1 is not 32B aligned thus normal mode is unavailable.
-    store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    store_ubuf_to_gm_2d_by_scalar<T>(src, dst, atomic_kind);
+    set_store_atomic_none(atomic_kind);
     return;
   }
 
@@ -681,7 +700,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
 
   // axis 0 is non-contiguous.
   if (!isStrideAligned<T>(stride0_ub)) {
-    store_ubuf_to_gm_2d_by_scalar<T>(src, dst);
+    store_ubuf_to_gm_2d_by_scalar<T>(src, dst, atomic_kind);
+    set_store_atomic_none(atomic_kind);
     return;
   }
   // UB stride0 is 32B aligned thus we can DMA to move each row.

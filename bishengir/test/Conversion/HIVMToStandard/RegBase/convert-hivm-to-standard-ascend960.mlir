@@ -138,3 +138,41 @@ module attributes {hacc.target = #hacc.target<"Ascend960">} {
     return
   }
 }
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  // CHECK-LABEL: test_mmadmxL1_format_suffix_gating
+  // The mixed native fp8 form (REGISTER_MMA_MX) has no format suffix in its
+  // kernel name. On Ascend960 the suffix logic is active, but native-native
+  // pairs are neither legacy packed (i8 x i8) nor heterogeneous (exactly one
+  // i8), so the name stays unsuffixed with or without format attributes.
+  func.func @test_mmadmxL1_format_suffix_gating() {
+    %ma = memref.alloc() : memref<256x128xf8E4M3FN>
+    %mb = memref.alloc() : memref<128x256xf8E5M2>
+    %scaleA = memref.alloc() : memref<256x4xui8>
+    %scaleB = memref.alloc() : memref<256x4xui8>
+    %mc = memref.alloc() : memref<256x256xf32>
+    %init = arith.constant 1 : i1
+    %c256 = arith.constant 256 : index
+    %c128 = arith.constant 128 : index
+
+    // CHECK: call @mmadmxL1_float8_e4m3_t_float8_e5m2_t_to_float
+    // CHECK-NOT: lhs_format
+    hivm.hir.mmadmxL1
+      ins(%ma, %mb, %scaleA, %scaleB, %init, %c256, %c128, %c256 :
+          memref<256x128xf8E4M3FN>, memref<128x256xf8E5M2>,
+          memref<256x4xui8>, memref<256x4xui8>, i1, index, index, index)
+      outs(%mc : memref<256x256xf32>)
+
+    // With native-enumerator format attributes matching the element types,
+    // the name still stays unsuffixed.
+    // CHECK: call @mmadmxL1_float8_e4m3_t_float8_e5m2_t_to_float
+    // CHECK-NOT: lhs_format
+    hivm.hir.mmadmxL1 {lhsFormat = 2 : i32, rhsFormat = 1 : i32}
+      ins(%ma, %mb, %scaleA, %scaleB, %init, %c256, %c128, %c256 :
+          memref<256x128xf8E4M3FN>, memref<128x256xf8E5M2>,
+          memref<256x4xui8>, memref<256x4xui8>, i1, index, index, index)
+      outs(%mc : memref<256x256xf32>)
+    return
+  }
+}

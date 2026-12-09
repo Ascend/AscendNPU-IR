@@ -39,13 +39,14 @@ template <> struct FpTraits<uint16_t> {
   static constexpr int MAX_E = 31;
 };
 
-
 // ----------------------------------------------------------------------
 // Helper Function: Generic Bitwise ldexp Core Logic
 // ----------------------------------------------------------------------
 /**
- * @brief Performs the core bitwise ldexp logic (exponent adjustment, overflow, underflow).
- * @tparam IntType The integer width type representing the float (uint32_t) or half (uint16_t).
+ * @brief Performs the core bitwise ldexp logic (exponent adjustment, overflow,
+ * underflow).
+ * @tparam IntType The integer width type representing the float (uint32_t) or
+ * half (uint16_t).
  * @param bits The current floating-point bit pattern.
  * @param exp The integer exponent 'n' (shift amount).
  * @param E_MASK, S_MASK, M_MASK Type-specific bitmasks.
@@ -54,9 +55,11 @@ template <> struct FpTraits<uint16_t> {
  * @return IntType The resulting bit pattern.
  */
 template <typename IntType>
-__aicore__ __attribute__((always_inline)) IntType ldexp_process_bits(IntType bits, int32_t exp) {
+__simt_callee__ __attribute__((always_inline)) IntType
+ldexp_process_bits(IntType bits, int32_t exp) {
   using Traits = FpTraits<IntType>;
-  if ((bits & ~Traits::S_MASK) == 0x0000 || (bits & Traits::E_MASK) == Traits::E_MASK) {
+  if ((bits & ~Traits::S_MASK) == 0x0000 ||
+      (bits & Traits::E_MASK) == Traits::E_MASK) {
     return bits;
   }
   IntType current_exp_bits = (bits & Traits::E_MASK) >> Traits::SHIFT;
@@ -83,16 +86,16 @@ __aicore__ __attribute__((always_inline)) IntType ldexp_process_bits(IntType bit
     } else {
       uint32_t full_mantissa = mantissa | (1U << Traits::SHIFT);
       int shift_amount = 1 - new_exp_bits;
-      bits = (bits & Traits::S_MASK) | static_cast<IntType>(full_mantissa >> shift_amount);
+      bits = (bits & Traits::S_MASK) |
+             static_cast<IntType>(full_mantissa >> shift_amount);
     }
   } else {
     bits = (bits & Traits::S_MASK) |
-       (static_cast<IntType>(new_exp_bits) << Traits::SHIFT) |
-       static_cast<IntType>(mantissa);
+           (static_cast<IntType>(new_exp_bits) << Traits::SHIFT) |
+           static_cast<IntType>(mantissa);
   }
   return bits;
 }
-
 
 /**
  * @brief simt_ldexp core function master template declaration.
@@ -100,9 +103,13 @@ __aicore__ __attribute__((always_inline)) IntType ldexp_process_bits(IntType bit
  * @tparam TYPE Input and output data type (float or half).
  */
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_ldexp(TYPE srcX, int32_t srcY) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_ldexp(TYPE srcX,
+                                                               int32_t srcY) {
   using IntType = std::conditional_t<sizeof(TYPE) == 4, uint32_t, uint16_t>;
-  union { TYPE f; IntType i; } u;
+  union {
+    TYPE f;
+    IntType i;
+  } u;
   u.f = srcX;
   u.i = ldexp_process_bits<IntType>(u.i, static_cast<int>(srcY));
   return u.f;

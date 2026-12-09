@@ -32,7 +32,9 @@ def FixpipeCapabilityBinding : DmaCapabilityBinding<Fixpipe, FixpipeOp, [
   CapabilityExtractor<AttributeBindingSource<"channel_split">, IdentityProjection,
                       ChannelSplit>,
   CapabilityExtractor<OperandBindingSource<"quant_scale">, PresenceProjection,
-                      QuantScalePresent>
+                      QuantScalePresent>,
+  CapabilityExtractor<AttributeBindingSource<"dual_dst_mode">, IdentityProjection,
+                      DualDstMode>
 ]>;
 
 #endif // BISHENGIR_DIALECT_HIVM_IR_CAPABILITY_DMA_FIXPIPE_FIXPIPECAPABILITYBINDING_TD

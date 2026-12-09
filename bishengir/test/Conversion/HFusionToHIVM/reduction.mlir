@@ -292,3 +292,75 @@ module {
     return
   }
 }
+
+// -----
+// On RegBase the hardware reduce only synthesizes the position of the winning
+// element. When the op carries an index operand, its values are the indices the
+// caller expects (they are not necessarily the position, e.g. a global index
+// accumulated over a split reduction axis), so the position is mapped back
+// through the operand with a gather.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_index_mapping
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_index_mapping(
+      %arg0: tensor<256xf32>, %arg1: tensor<256xi32>)
+      -> (tensor<f32>, tensor<i32>) {
+    %0 = tensor.empty() : tensor<f32>
+    %1 = tensor.empty() : tensor<i32>
+    // CHECK: %[[REDUCED:.*]]:2 = hivm.hir.vreduce <max_with_index_left> ins(%arg0 : tensor<256xf32>) outs({{.*}} : tensor<1xf32>, tensor<1xi32>) reduce_dims = [0]
+    // CHECK: %[[GATHER:.*]] = hivm.hir.vgather {{.*}} ins(%arg1 : tensor<256xi32>) indices(%[[REDUCED]]#1 : tensor<1xi32>) outs({{.*}} : tensor<1xi32>) gather_axis = 0
+    // CHECK: tensor.collapse_shape %[[GATHER]] [] : tensor<1xi32> into tensor<i32>
+    %2:2 = hfusion.reduce_with_index {tie_break_left = true} <max> ins(%arg0, %arg1 : tensor<256xf32>, tensor<256xi32>) outs(%0, %1 : tensor<f32>, tensor<i32>) dimensions = [0] -> tensor<f32>, tensor<i32>
+    return %2#0, %2#1 : tensor<f32>, tensor<i32>
+  }
+}
+
+// -----
+// A rank-2 reduction with an authoritative index operand maps the synthesized
+// position back through the operand as well, gathering along the reduced axis.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_rank2_authoritative
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_rank2_authoritative(
+      %arg0: tensor<256x64xf32>, %arg1: tensor<256x64xi32>)
+      -> (tensor<256xf32>, tensor<256xi32>) {
+    %0 = tensor.empty() : tensor<256xf32>
+    %1 = tensor.empty() : tensor<256xi32>
+    // CHECK: %[[REDUCED:.*]]:2 = hivm.hir.vreduce <max_with_index_left> ins(%arg0 : tensor<256x64xf32>) outs({{.*}} : tensor<256x1xf32>, tensor<256x1xi32>) reduce_dims = [1]
+    // CHECK: %[[GATHER:.*]] = hivm.hir.vgather {{.*}} ins(%arg1 : tensor<256x64xi32>) indices(%[[REDUCED]]#1 : tensor<256x1xi32>) outs({{.*}} : tensor<256x1xi32>) gather_axis = 1
+    // CHECK: tensor.collapse_shape %[[GATHER]] {{\[}}[0, 1]] : tensor<256x1xi32> into tensor<256xi32>
+    %2:2 = hfusion.reduce_with_index {tie_break_left = true} <max> ins(%arg0, %arg1 : tensor<256x64xf32>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xf32>, tensor<256xi32>) dimensions = [1] -> tensor<256xf32>, tensor<256xi32>
+    return %2#0, %2#1 : tensor<256xf32>, tensor<256xi32>
+  }
+}
+
+// -----
+// A positional index operand is redundant with the position the reduce tracks,
+// so no index mapping is needed.
+// CHECK-LABEL: func.func @test_reduce_with_index_regbase_positional_index
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_positional_index(
+      %arg0: tensor<256x64xf32>, %arg1: tensor<256x64xi32>)
+      -> (tensor<256xf32>, tensor<256xi32>) {
+    %0 = tensor.empty() : tensor<256xf32>
+    %1 = tensor.empty() : tensor<256xi32>
+    // CHECK: %[[REDUCED:.*]]:2 = hivm.hir.vreduce <max_with_index_left> ins(%arg0 : tensor<256x64xf32>) outs({{.*}} : tensor<256x1xf32>, tensor<256x1xi32>) reduce_dims = [1]
+    // CHECK-NOT: hivm.hir.vgather
+    // CHECK: return
+    %2:2 = hfusion.reduce_with_index {index_operand_is_position, tie_break_left = true} <max> ins(%arg0, %arg1 : tensor<256x64xf32>, tensor<256x64xi32>) outs(%0, %1 : tensor<256xf32>, tensor<256xi32>) dimensions = [1] -> tensor<256xf32>, tensor<256xi32>
+    return %2#0, %2#1 : tensor<256xf32>, tensor<256xi32>
+  }
+}
+
+// -----
+// RegBase: an authoritative index operand on buffer (memref) semantics is not
+// supported, so lowering must fail loudly instead of silently returning the
+// synthesized position.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_reduce_with_index_regbase_memref_authoritative(
+      %arg0: memref<16x64xf32>, %arg1: memref<16x64xi32>,
+      %arg2: memref<16xf32>, %arg3: memref<16xi32>) {
+    // expected-error @+2 {{authoritative index operand of a buffer-semantics reduce-with-index is not supported on this target}}
+    // expected-error @+1 {{failed to legalize operation 'hfusion.reduce_with_index'}}
+    hfusion.reduce_with_index {tie_break_left = true, unsigned_src = false} <max> ins(%arg0, %arg1 : memref<16x64xf32>, memref<16x64xi32>) outs(%arg2, %arg3 : memref<16xf32>, memref<16xi32>) dimensions = [1]
+    return
+  }
+}

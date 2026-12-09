@@ -22,7 +22,9 @@
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Utils/ReshapeOpsUtils.h"
 #include "llvm/Support/LogicalResult.h"
 
 using namespace mlir;
@@ -122,13 +124,18 @@ SmallVector<OpFoldResult> Flattener::getFlattenMixedSizes(Value res) const {
         }
       } else {
         Operation *valueOwner = res.getDefiningOp();
-        if (auto subviewOp =
-                dyn_cast_if_present<memref::SubViewOp>(valueOwner)) {
-          return subviewOp.getMixedSizes();
+        // Replaced slice operations can temporarily have a collapsed result
+        // type but their original slice operands. Reification asserts on that
+        // rank mismatch, so recover original-axis sizes before invoking it.
+        if (auto recovered = tryGetOriginalSliceMixedSizes(res)) {
+          if (recovered->size() == args.size())
+            return *recovered;
         }
         ReifiedRankedShapedTypeDims reifiedDims;
         auto reifyRes = reifyResultShapes(builder, valueOwner, reifiedDims);
-        if (succeeded(reifyRes)) {
+        if (succeeded(reifyRes) &&
+            cast<OpResult>(res).getResultNumber() < reifiedDims.size() &&
+            idx < reifiedDims[cast<OpResult>(res).getResultNumber()].size()) {
           auto reifiedDim =
               reifiedDims[cast<OpResult>(res).getResultNumber()][idx];
           outputShape.push_back(reifiedDim);
@@ -136,23 +143,16 @@ SmallVector<OpFoldResult> Flattener::getFlattenMixedSizes(Value res) const {
         }
         if (valueReplacement.count(res)) {
           OpResult replacementValue = cast<OpResult>(valueReplacement.at(res));
-          if (auto subviewOp =
-                  replacementValue.getDefiningOp<memref::SubViewOp>()) {
-            return subviewOp.getMixedSizes();
-          }
           reifyRes = reifyResultShapes(builder, replacementValue.getOwner(),
                                        reifiedDims);
-          if (succeeded(reifyRes)) {
+          if (succeeded(reifyRes) &&
+              replacementValue.getResultNumber() < reifiedDims.size() &&
+              idx < reifiedDims[replacementValue.getResultNumber()].size()) {
             auto reifiedDim =
                 reifiedDims[replacementValue.getResultNumber()][idx];
             outputShape.push_back(reifiedDim);
             continue;
           }
-        }
-        if (auto recovered = tryGetOriginalSliceMixedSizes(res)) {
-          if (static_cast<int64_t>(recovered->size()) ==
-              static_cast<int64_t>(args.size()))
-            return *recovered;
         }
         LDBG("[Parent not part of args, not reified size] " << res << " "
                                                             << idx);
@@ -193,6 +193,13 @@ void Flattener::collectOperations(Operation *op,
 }
 
 void Flattener::adjustOperations() {
+  // Keep the source-to-result axis mapping while slice types are still intact.
+  op_->walk([&](Operation *op) {
+    if (auto slice = dyn_cast<tensor::ExtractSliceOp>(op))
+      sliceDroppedDims_[op] = slice.getDroppedDims();
+    else if (auto subview = dyn_cast<memref::SubViewOp>(op))
+      sliceDroppedDims_[op] = subview.getDroppedDims();
+  });
   OpBuilder builder(op_);
   LLVM_DEBUG(llvm::dbgs() << "Adjusting block arguments\n");
   for (auto &arg : argumentList_) {
@@ -739,6 +746,79 @@ void Flattener::adjustResultType(DestinationStyleOpInterface dpsLikeOp) {
   }
 }
 
+void Flattener::adjustSelectOp(Operation *op, OpBuilder &builder) {
+  Value result = op->getResult(0);
+  if (!hasCollapseGroup(result) || !previousType_.contains(result))
+    return;
+  auto origType = dyn_cast<RankedTensorType>(previousType_.at(result));
+  if (!origType)
+    return;
+
+  RankedTensorType newResultType = origType;
+  CollapseGroup group = getCollapseGroup(result);
+  if (static_cast<int64_t>(group.size()) < origType.getRank()) {
+    SmallVector<int64_t> newShape;
+    for (const ReassociationIndices &indices : group) {
+      int64_t product = 1;
+      bool isDynamic = false;
+      for (int64_t idx : indices) {
+        int64_t dim = origType.getDimSize(idx);
+        if (ShapedType::isDynamic(dim)) {
+          isDynamic = true;
+          break;
+        }
+        product *= dim;
+      }
+      newShape.push_back(isDynamic ? ShapedType::kDynamic : product);
+    }
+    newResultType = RankedTensorType::get(newShape, origType.getElementType(),
+                                          origType.getEncoding());
+  }
+
+  builder.setInsertionPoint(op);
+  SmallVector<Value> newOperands;
+  bool changed = newResultType != result.getType();
+  auto selectOp = cast<arith::SelectOp>(op);
+  for (unsigned i = 0; i < op->getNumOperands(); ++i) {
+    Value operand = op->getOperand(i);
+    auto operandType = dyn_cast<RankedTensorType>(operand.getType());
+    if (!operandType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+
+    RankedTensorType targetType = newResultType;
+    if (operand == selectOp.getCondition())
+      targetType = RankedTensorType::get(newResultType.getShape(),
+                                         operandType.getElementType(),
+                                         operandType.getEncoding());
+    if (operandType == targetType) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    auto reassoc = getReassociationIndicesForReshape(operandType, targetType);
+    if (!reassoc) {
+      newOperands.push_back(operand);
+      continue;
+    }
+    changed = true;
+    if (targetType.getRank() > operandType.getRank()) {
+      auto expandOp = builder.create<tensor::ExpandShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(expandOp.getResult());
+    } else {
+      auto collapseOp = builder.create<tensor::CollapseShapeOp>(
+          op->getLoc(), targetType, operand, *reassoc);
+      newOperands.push_back(collapseOp.getResult());
+    }
+  }
+  if (!changed)
+    return;
+  updatePreviousType(result);
+  result.setType(newResultType);
+  op->setOperands(newOperands);
+}
+
 void Flattener::adjustBroadcastOp(linalg::BroadcastOp broadcastOp,
                                   OpBuilder &builder) {
   auto newDimensions = adjustCollapseDimensions(
@@ -941,6 +1021,7 @@ void Flattener::calculateOffsets(T slicingOp,
 void Flattener::calculateSubviewStrides(
     memref::SubViewOp slicingOp, ReassociationIndices &collapseGroup,
     SmallVector<OpFoldResult> &newMixedStrides, OpBuilder &builder) {
+
   auto src = slicingOp.getSource();
   auto res = slicingOp.getResult();
   auto resMemRefType = res.getType();
@@ -951,6 +1032,18 @@ void Flattener::calculateSubviewStrides(
   auto srcStride = Flattener::getConstantStrides(srcMemRefType);
   if (!srcStride.has_value())
     llvm::report_fatal_error("srcStride is expected to have a value here");
+  const auto &droppedDims = sliceDroppedDims_.at(slicingOp.getOperation());
+  bool rankReduced = droppedDims.any();
+  bool allUnit = llvm::all_of(collapseGroup, [&](int64_t axis) {
+    return getConstantIntValue(mixedSizes[axis]) == 1;
+  });
+  int64_t firstRetainedUnit = -1;
+  if (rankReduced && allUnit) {
+    auto retained = llvm::find_if(
+        collapseGroup, [&](int64_t axis) { return !droppedDims[axis]; });
+    if (retained != collapseGroup.end())
+      firstRetainedUnit = *retained;
+  }
   auto contiguousMask =
       mlir::hivm::detail::getContiguousAxesImpl({resMemRefType});
   bool isContinuous = true;
@@ -962,7 +1055,10 @@ void Flattener::calculateSubviewStrides(
   int64_t curSize = 1;
   for (int64_t j = groupSize - 1; j >= 0; --j) {
     cumSize[j] = curSize;
-    curSize *= srcShape[collapseGroup[j]];
+    int64_t extent = srcShape[collapseGroup[j]];
+    curSize = ShapedType::isDynamic(curSize) || ShapedType::isDynamic(extent)
+                  ? ShapedType::kDynamic
+                  : curSize * extent;
   }
 
   // Traverse collapseGroup from back to front.
@@ -971,17 +1067,29 @@ void Flattener::calculateSubviewStrides(
     auto sizeInt = getConstantIntValue(mixedSizes[idx]);
     auto strideInt = getConstantIntValue(mixedStrides[idx]);
 
-    // Check if it's a non-contiguous unit dim merge.
-    if (sizeInt.has_value() && sizeInt.value() == 1 && i != 0) {
-      if (!contiguousMask[idx]) {
+    // CollapseShapeOp skips trailing unit axes down to the first result
+    // axis in an all-unit group. Map that axis back to its source pivot.
+    if (sizeInt == 1 && i != 0 && idx != firstRetainedUnit) {
+      if (!rankReduced && !contiguousMask[idx]) {
         isContinuous = false;
       }
       continue;
     }
-    if (!strideInt.has_value() ||
+    if (!strideInt.has_value() || ShapedType::isDynamic(cumSize[i]) ||
         ShapedType::isDynamic(srcStride.value()[idx])) {
       if (i != lastGroupIdx) {
         SmallVector<OpFoldResult> flattenMixedSizes = getFlattenMixedSizes(src);
+        if (flattenMixedSizes.size() != mixedStrides.size() &&
+            llvm::none_of(srcShape, [](int64_t size) {
+              return ShapedType::isDynamic(size);
+            })) {
+          flattenMixedSizes = llvm::map_to_vector(srcShape, [&](int64_t size) {
+            return OpFoldResult(builder.getIndexAttr(size));
+          });
+        }
+        if (flattenMixedSizes.size() != mixedStrides.size())
+          llvm::report_fatal_error(
+              "original source extents unavailable for subview stride scaling");
         if (flattenMixedSizes.size() == mixedStrides.size()) {
           OpBuilder::InsertionGuard guard(builder);
           builder.setInsertionPoint(slicingOp);
@@ -1015,7 +1123,7 @@ void Flattener::calculateSubviewStrides(
     // Non-contiguous dim merging: use cumSize within the group rather than
     // the full srcStride, because after collapsing, the stride of the
     // collapsed dim only covers dims inside this group.
-    if (i != lastGroupIdx && !isContinuous) {
+    if (rankReduced || (i != lastGroupIdx && !isContinuous)) {
       newMixedStrides.push_back(
           builder.getI64IntegerAttr(strideInt.value() * cumSize[i]));
       return;
@@ -1074,21 +1182,34 @@ void Flattener::calculateSliceStrides(
   }
 
   // For trailing unit dims absorbed into the collapse group, preserve the
-  // source storage step of the first absorbed unit axis. Example:
+  // pivot slice stride multiplied by the trailing source extents. Example:
   // <a x b x c> -> <a x b x 1> with [[0], [1, 2]] collapses to <a x b>,
   // and the final stride should stay c rather than 1.
   auto previousMixedSizes = getFlattenMixedSizes(src);
   assert(previousMixedSizes.size() == mixedSizes.size() &&
          "previous mixed sizes must match original extract rank");
-  int64_t trailingProduct = 1;
-  while (pivotPos < static_cast<int64_t>(collapseGroup.size()) - 1) {
-    auto axis = collapseGroup[pivotPos + 1];
-    auto trailingSize = getConstantIntValue(previousMixedSizes[axis]);
-    assert(trailingSize.has_value());
-    trailingProduct *= trailingSize.value();
-    ++pivotPos;
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(sliceOp);
+  OpFoldResult stride = collapsedStride;
+  for (int64_t i = pivotPos + 1; i < static_cast<int64_t>(collapseGroup.size());
+       ++i) {
+    OpFoldResult extent = previousMixedSizes[collapseGroup[i]];
+    auto staticStride = getConstantIntValue(stride);
+    auto staticExtent = getConstantIntValue(extent);
+    if (staticStride && staticExtent) {
+      stride = builder.getI64IntegerAttr(*staticStride * *staticExtent);
+    } else {
+      Value strideValue =
+          getValueOrCreateConstantIndexOp(builder, sliceOp.getLoc(), stride);
+      Value extentValue =
+          getValueOrCreateConstantIndexOp(builder, sliceOp.getLoc(), extent);
+      stride =
+          builder
+              .create<arith::MulIOp>(sliceOp.getLoc(), strideValue, extentValue)
+              .getResult();
+    }
   }
-  newMixedStrides.push_back(builder.getI64IntegerAttr(trailingProduct));
+  newMixedStrides.push_back(stride);
 }
 
 template <class T>
@@ -1206,8 +1327,12 @@ void Flattener::adjustExtractSliceOp(tensor::ExtractSliceOp extractSliceOp,
   auto collapseGroups = getCollapseGroup(extractSliceOp.getResult());
   auto oldResultType =
       llvm::cast<RankedTensorType>(extractSliceOp.getResult().getType());
+  // A rank-reducing slice can keep its result rank when its source flattens.
+  // Reuse its declared type in that case to preserve the tensor encoding
+  // that inferCollapsedType would drop.
   RankedTensorType resultType = oldResultType;
-  if (!collapseGroups.empty()) {
+  if (!collapseGroups.empty() &&
+      collapseGroups.size() != oldResultType.getShape().size()) {
     resultType = tensor::CollapseShapeOp::inferCollapsedType(oldResultType,
                                                              collapseGroups);
   }
@@ -1278,6 +1403,11 @@ MemRefType Flattener::inferResultMemRefType(memref::SubViewOp subviewOp) {
   auto res = subviewOp.getResult();
   auto resMemRefType = dyn_cast<MemRefType>(res.getType());
   auto collapseGroups = getCollapseGroup(res);
+  // With one group per result dimension, recomputing the subview type can
+  // turn an affine layout into an equivalent strided layout. Keep the
+  // original attribute so scope.return still matches the scope result type.
+  if (collapseGroups.size() == resMemRefType.getShape().size())
+    return resMemRefType;
   auto collapsedType = memref::CollapseShapeOp::computeCollapsedType(
       resMemRefType, collapseGroups);
   return collapsedType;
@@ -1523,6 +1653,27 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
     return success();
   }
 
+  // If no operand or result collapses, rebuilding a producer can change the
+  // type seen by scope.return. For example, inferring tensor.pad from dynamic
+  // padding can lose a declared static extent. Region branches handle their
+  // yield and result types together in their own rewrites.
+  if (!scopeBoundaryValues.empty() && op->getNumResults() != 0 &&
+      !isa<RegionBranchOpInterface>(op)) {
+    auto collapses = [&](Value value) {
+      auto it = valueToDimIndicesIndex_.find(value);
+      if (it == valueToDimIndicesIndex_.end())
+        return false;
+      ArrayRef<int64_t> dims = dimIndices_[it->second];
+      for (size_t i = 1; i < dims.size(); ++i)
+        if (isConnected(dims[i - 1], dims[i]))
+          return true;
+      return false;
+    };
+    if (llvm::none_of(llvm::concat<Value>(op->getOperands(), op->getResults()),
+                      collapses))
+      return success();
+  }
+
   if (auto gatherLoadOp = dyn_cast<hfusion::GatherLoadOp>(op)) {
     adjustGatherLoadOp(gatherLoadOp, builder);
     return success();
@@ -1711,6 +1862,11 @@ LogicalResult Flattener::collapser(Operation *op, OpBuilder &builder) {
     return success();
   }
 
+  if (isa<arith::SelectOp>(op)) {
+    adjustSelectOp(op, builder);
+    return success();
+  }
+
   linalg::LinalgOp linalgOp = dyn_cast<linalg::LinalgOp>(op);
   // If the operation is not a linalg op, we can skip the rest of the checks
   if (!linalgOp)
@@ -1769,19 +1925,19 @@ Flattener::tryGetOriginalSliceMixedSizes(Value value) const {
       continue;
     }
 
-    if (auto subviewOp = current.getDefiningOp<memref::SubViewOp>()) {
-      SmallVector<OpFoldResult> sizes;
-      llvm::append_range(sizes, subviewOp.getMixedSizes());
-      return sizes;
-    }
-
-    if (auto extractSliceOp = current.getDefiningOp<tensor::ExtractSliceOp>()) {
-      SmallVector<OpFoldResult> sizes;
-      llvm::append_range(sizes, extractSliceOp.getMixedSizes());
-      return sizes;
-    }
-
     Operation *defOp = current.getDefiningOp();
+    auto mask = sliceDroppedDims_.find(defOp);
+    if (mask != sliceDroppedDims_.end()) {
+      // Slice sizes are in source-axis order. Consumers of this result need
+      // one size per retained axis, including any retained singleton axes.
+      auto sizes = cast<OffsetSizeAndStrideOpInterface>(defOp).getMixedSizes();
+      SmallVector<OpFoldResult> resultSizes;
+      for (auto [axis, size] : llvm::enumerate(sizes))
+        if (!mask->second[axis])
+          resultSizes.push_back(size);
+      return resultSizes;
+    }
+
     if (!defOp || defOp->getNumOperands() == 0)
       break;
     if (!isa<memref::CastOp, memref::ReinterpretCastOp, memref::ExpandShapeOp,

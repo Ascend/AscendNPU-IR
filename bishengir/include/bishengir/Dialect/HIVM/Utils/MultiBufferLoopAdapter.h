@@ -70,6 +70,15 @@ public:
   /// store is produced by the lowering pass.
   void finalizeIncrement(OpBuilder &builder, Operation *anchor = nullptr);
 
+  /// The i64 value of the counter op anchored in \p block, or a null value when
+  /// the block holds none. Clients that share a block share its counter.
+  static Value findCounterValue(Block *block);
+
+  /// `counter mod modular`, index-typed, built at the builder's insertion
+  /// point. \p counter is the i64 value of a counter op.
+  static Value modularIndex(OpBuilder &builder, Value counter, int64_t modular,
+                            Location loc);
+
   LoopLikeOpInterface loop() const { return loop_; }
   // Important: dyn_cast on the LoopLikeOpInterface wrapper itself does *not*
   // round-trip back to the underlying op; we must dyn_cast the

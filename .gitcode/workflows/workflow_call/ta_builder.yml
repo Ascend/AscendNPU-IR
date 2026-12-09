@@ -1,0 +1,481 @@
+name: TA Builder
+
+# ============================================================================
+# 可复用 triton-ascend 构建工作流（on.workflow_call）。
+#
+# 本文件不直接响应 push / pull_request，由入口流水线（如 ta_smoke_pipeline.yml）
+# 传参调用；入口负责解析 triton-ascend 的检出 ref 与后续测试，本文件只做
+# 检出 → 恢复缓存 → 安装 Bisheng → 打 wheel → ccache 统计 → 归档源码树
+# （含 dist/ 下的 wheel 与 SOURCE_COMMIT），供 tester 直接下载安装。
+#
+# 输入:
+#   ta_pr_id                 triton-ascend PR 号；留空取默认分支，否则拉 refs/pull/<id>/merge
+#   triton_commit            triton-ascend 指定检出提交（作为 top commit，优先于 ta_pr_id）
+#   npuir_branch             归档路径使用的 AscendNPU-IR 分支名；留空取触发 ref
+#   triton_ascend_repo       triton-ascend 仓库地址
+#   triton_ascend_dir        triton-ascend 检出目录
+#   cann_toolkit_url         CANN toolkit 安装包地址
+#   cann_path                CANN 安装根目录
+#   pkg_artifact_name        pkg 构建产物（ascendnpu-ir run 包）的制品名
+#   bisheng_ir_install_path  bisheng-ir 安装根目录
+#   python_version           构建用 python 版本，如 cp312（对应 /opt/python/cp312-cp312）
+#   cache_version            构建缓存 key 版本前缀
+#   runner_arch              runner 标签 cpu_arch 的值，如 x86_64 / aarch64
+#   image                    构建容器镜像
+#   HUAWEICLOUD_OBS_PREFIX   OBS 对象前缀根目录，如 triton-ascend
+#   upload_obs               是否上传制品到 OBS（obs-upload），取值 true / false
+# ============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      ta_pr_id:
+        description: 'triton-ascend PR 号；留空取默认分支，否则拉 refs/pull/<id>/merge'
+        required: false
+        type: string
+        default: ''
+      triton_commit:
+        description: 'triton-ascend 指定检出提交（作为 top commit，优先于 ta_pr_id）；留空则按 ta_pr_id / main 取最新'
+        required: false
+        type: string
+        default: ''
+      npuir_branch:
+        description: '归档路径使用的 AscendNPU-IR 分支名；留空取触发 ref'
+        required: false
+        type: string
+        default: ''
+      triton_ascend_repo:
+        description: 'triton-ascend 仓库地址'
+        required: false
+        type: string
+        default: 'https://github.com/triton-lang/triton-ascend'
+      triton_ascend_dir:
+        description: 'triton-ascend 检出目录'
+        required: false
+        type: string
+        default: 'triton-ascend'
+      cann_toolkit_url:
+        description: 'CANN toolkit 安装包地址'
+        required: true
+        type: string
+      cann_path:
+        description: 'CANN 安装根目录'
+        required: false
+        type: string
+        default: '/data/pri/Ascend'
+      pkg_artifact_name:
+        description: 'pkg 构建产物（ascendnpu-ir run 包）的制品名'
+        required: false
+        type: string
+        default: 'ascendnpu-ir'
+      bisheng_ir_install_path:
+        description: 'bisheng-ir 安装根目录'
+        required: false
+        type: string
+        default: '/data/pri/Ascend/bisheng-ir'
+      python_version:
+        description: '构建用 python 版本，如 cp312（manylinux 镜像 /opt/python 下的目录前缀）'
+        required: false
+        type: string
+        default: 'cp312'
+      npuir_commit:
+        description: '本次 wheel 对应的 AscendNPU-IR 提交短 SHA（8 位），仅用于命名溯源；留空不追加'
+        required: false
+        type: string
+        default: ''
+      cache_version:
+        description: '构建缓存 key 版本前缀'
+        required: false
+        type: string
+        default: 'v1'
+      runner_arch:
+        description: 'runner 标签 cpu_arch 的值，如 x86_64 或 aarch64'
+        required: false
+        type: string
+        default: 'x86_64'
+      image:
+        description: '构建容器镜像'
+        required: true
+        type: string
+      HUAWEICLOUD_OBS_PREFIX:
+        description: 'OBS 对象前缀根目录，如 triton-ascend'
+        required: false
+        type: string
+        default: 'triton-ascend'
+      upload_obs:
+        description: '是否上传制品到 OBS（obs-upload），取值 true / false'
+        required: false
+        type: string
+        default: 'false'
+    outputs:
+      ta_source_artifact:
+        description: '归档的 triton-ascend 源码制品名（内含 dist/ 下的 wheel）'
+        value: ${{ jobs.ta_build.outputs.source_artifact }}
+      ta_wheel_artifact:
+        description: '上传的 triton-ascend wheel 制品名（wheel 文件名去掉 .whl）'
+        value: ${{ jobs.ta_build.outputs.wheel_artifact }}
+
+jobs:
+  ta_build:
+    name: TA build
+    outputs:
+      source_artifact: ${{ steps.archive.outputs.source_artifact }}
+      wheel_artifact: ${{ steps.archive.outputs.wheel_artifact }}
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=${{ inputs.runner_arch }}
+    container:
+      image: ${{ inputs.image }}
+      options: --user root
+    env:
+      PYTHON: /opt/python/${{ inputs.python_version }}-${{ inputs.python_version }}/bin/python3
+      PIP_INDEX_URL: "http://cache-service.nginx-pypi-cache.svc.cluster.local/pypi/simple"
+      PIP_TRUSTED_HOST: "cache-service.nginx-pypi-cache.svc.cluster.local"
+      PIP_EXTRA_INDEX_URL: "https://repo.huaweicloud.com/ascend/repos/pypi"
+      CACHE_VERSION: ${{ inputs.cache_version }}
+      BISHENG_IR_BIN_DIR: ${{ inputs.bisheng_ir_install_path }}/tools/bishengir/bin
+      TRITON_ASCEND_REPO: ${{ inputs.triton_ascend_repo }}
+      TRITON_ASCEND_DIR: ${{ inputs.triton_ascend_dir }}
+      TA_PR_ID: ${{ inputs.ta_pr_id }}
+      TRITON_COMMIT: ${{ inputs.triton_commit }}
+      NPUIR_COMMIT: ${{ inputs.npuir_commit }}
+      CANN_TOOLKIT_URL: ${{ inputs.cann_toolkit_url }}
+      CANN_PATH: ${{ inputs.cann_path }}
+      BISHENG_IR_INSTALL_PATH: ${{ inputs.bisheng_ir_install_path }}
+      OBS_ROOT: ${{ inputs.HUAWEICLOUD_OBS_PREFIX }}
+    steps:
+      - name: Show trigger Info
+        id: trigger
+        run: |
+          set -euxo pipefail
+          # 打印可复用工作流实际收到的入参（job 级 env 已映射大部分 inputs）
+          echo "==== TA builder inputs ===="
+          for v in TA_PR_ID TRITON_COMMIT NPUIR_COMMIT TRITON_ASCEND_REPO TRITON_ASCEND_DIR \
+                   PYTHON CANN_TOOLKIT_URL CANN_PATH BISHENG_IR_INSTALL_PATH \
+                   CACHE_VERSION OBS_ROOT; do
+            printf '%s=[%s]\n' "$v" "${!v}"
+          done
+          echo "pkg_artifact_name=[${{ inputs.pkg_artifact_name }}]"
+          echo "npuir_branch=[${{ inputs.npuir_branch }}]"
+          echo "python_version=[${{ inputs.python_version }}]"
+          echo "runner_arch=[${{ inputs.runner_arch }}]"
+          echo "image=[${{ inputs.image }}]"
+          echo "upload_obs=[${{ inputs.upload_obs }}]"
+          echo "=========================="
+
+          TAG="pr${TA_PR_ID}"
+          echo "ta_pr_id=[${TA_PR_ID}] -> tag=[${TAG}]"
+          echo "tag=${TAG}" >> "$ATOMGIT_OUTPUT"
+
+          EVENT_NAME="${{ atomgit.event_name }}"
+          # MR / PR 评论事件归到 pr<num>，其余（Scheduler / Push）用 AscendNPU-IR 分支名
+          if [ "$EVENT_NAME" = "Note" ] || [ "$EVENT_NAME" = "MR" ]; then
+            NPUIR_BRANCH_NAME="pr${{ atomgit.event.pull_request.number }}"
+          else
+            NPUIR_BRANCH_NAME="${{ inputs.npuir_branch || atomgit.ref_name }}"
+          fi
+
+          OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
+          OBS_ROOT="${OBS_ROOT%/}"
+          echo "obs_prefix=${OBS_ROOT}/triton-ascend/snapshots/${NPUIR_BRANCH_NAME}/$(date -u +%Y%m%d)/" >> "$ATOMGIT_OUTPUT"
+
+      - name: Download and install CANN toolkit
+        run: |
+          set -euxo pipefail
+          CANN_TOOLKIT_FILE="$(basename "$CANN_TOOLKIT_URL")"
+          curl -fL "$CANN_TOOLKIT_URL" -o "$CANN_TOOLKIT_FILE"
+          bash "$CANN_TOOLKIT_FILE" --full --quiet --install-path="$CANN_PATH" --force
+
+      - name: Download bisheng-ir package (artifact)
+        uses: download-artifact
+        with:
+          name: ${{ inputs.pkg_artifact_name }}
+          path: pkg
+
+      - name: Install bisheng-ir package
+        run: |
+          set -euxo pipefail
+          PKG_FILE=$(find pkg -maxdepth 2 -type f -name '*.run' | head -n 1)
+          if [ -z "${PKG_FILE}" ]; then
+            echo "Error: no bisheng-ir installer (*.run) found in pkg." >&2
+            exit 1
+          fi
+          chmod +x "$PKG_FILE"
+          # 先清空安装目录，确保打包进 wheel 的编译器只来自本次 pkg 产物
+          rm -rf "$BISHENG_IR_INSTALL_PATH"
+          "$PKG_FILE" --quiet --install --install-path="$BISHENG_IR_INSTALL_PATH"
+          # 无 GITHUB_PATH 机制，路径在后续步骤内显式 export
+          test -d "${BISHENG_IR_BIN_DIR}"
+          # 打包进 wheel 要求的标准布局（见 setup_patch._get_bishengir_payload_source）
+          BISHENG_ROOT="${BISHENG_IR_INSTALL_PATH}/tools/bishengir"
+          test -x "${BISHENG_ROOT}/bin/bishengir-compile"
+          test -x "${BISHENG_ROOT}/bin/bishengir-opt"
+          if [ ! -d "${BISHENG_ROOT}/lib" ]; then
+            echo "ERROR: ${BISHENG_ROOT}/lib 不存在，无法把 BishengIR 打包进 wheel" >&2
+            ls -la "${BISHENG_ROOT}" >&2 || true
+            exit 1
+          fi
+
+      - name: Checkout triton-ascend
+        run: |
+          set -euxo pipefail
+          # 经代理/网关访问 github.com 时 HTTP/2 分帧易失败（curl 16），降级到 HTTP/1.1；
+          # 全局配置对子模块的 git 子进程同样生效
+          git config --global http.version HTTP/1.1
+
+          rm -rf "$TRITON_ASCEND_DIR"
+          git init -q "$TRITON_ASCEND_DIR"
+          cd "$TRITON_ASCEND_DIR"
+          git remote add origin "$TRITON_ASCEND_REPO"
+
+          # 检出优先级：指定提交 > PR merge ref > main
+          if [ -n "${TRITON_COMMIT:-}" ]; then
+            REF="$TRITON_COMMIT"
+          elif [ -n "${TA_PR_ID:-}" ]; then
+            REF="refs/pull/${TA_PR_ID}/merge"
+          else
+            REF=main
+          fi
+          git -c credential.helper= fetch --no-tags --prune --depth=1 origin "$REF"
+          git checkout --detach FETCH_HEAD
+
+          # 只拉直接子模块 third_party/ascend/AscendNPU-IR（TA 用例源码所在）；
+          # 其内部的 llvm-project / torch-mlir / shmem 只有构建 AscendNPU-IR 才需要，
+          # 递归拉取会拉数 GB 且易触发 "remote transport reported error"
+          git -c credential.helper= submodule sync
+          git -c credential.helper= submodule update --init --depth 1
+
+          # Triton-Distributed（triton_dist）不是 submodule：triton-ascend 在
+          # setup_patch.py 里声明配套 commit。从本次检出的文件里读取该 commit，
+          # 保证 td 版本与选定的 triton-ascend commit 严格对应；网络/版本问题
+          # 在检出阶段暴露，而不是编译到一半才失败。
+          DIST_DIR="third_party/ascend/Triton-distributed-ascend"
+          DIST_COMMIT=$(grep -oE '[0-9a-f]{40}' \
+            third_party/ascend/build/setup_patch.py | head -n 1 || true)
+          if [ -z "$DIST_COMMIT" ]; then
+            echo "ERROR: 无法从 setup_patch.py 解析 Triton-distributed-ascend commit" >&2
+            exit 1
+          fi
+          echo "cloning Triton-distributed-ascend @ ${DIST_COMMIT}"
+          rm -rf "$DIST_DIR"
+          git clone https://gitcode.com/Ascend/Triton-distributed-ascend.git "$DIST_DIR"
+          git -C "$DIST_DIR" checkout "$DIST_COMMIT"
+
+      - name: Show TA checkout
+        run: |
+          set -euxo pipefail
+          cd "$TRITON_ASCEND_DIR"
+          git log --oneline -3
+          echo "submodules: $(git submodule status | wc -l)"
+
+      - name: Restore build caches
+        uses: cache
+        with:
+          path: |
+            ~/.triton/llvm
+            ~/.triton/json
+            ~/.triton/nvidia
+            .ccache
+          key: ta-${{ inputs.cache_version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python_version }}-${{ atomgit.sha }}-${{ inputs.triton_commit }}
+          restore-keys: |
+            ta-${{ inputs.cache_version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python_version }}-
+
+      - name: Prepare build dependencies (clang/lld/ccache, auditwheel)
+        run: |
+          set -euxo pipefail
+          # 与 wheels.Dockerfile L104 一致：把目标 python 的 bin 目录加入 PATH
+          export PATH="$(dirname "${PYTHON}"):$PATH"
+          "${PYTHON}" --version
+          # 与 GitHub wheels.Dockerfile 的 `dnf install -y clang lld ccache cmake` 对齐
+          if command -v dnf >/dev/null 2>&1; then
+            dnf install -y clang lld ccache cmake
+          elif command -v apt-get >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y clang lld ccache cmake
+          else
+            echo "ERROR: 未找到 dnf/apt-get，无法安装 clang/lld/ccache/cmake" >&2
+            exit 1
+          fi
+          clang --version
+          ld.lld --version
+          # 与 GitHub wheels.Dockerfile 一致：为目标 python 补齐构建依赖
+          # （minimal manylinux 镜像不自带 setuptools/wheel/cmake/ninja）
+          "${PYTHON}" -m ensurepip --upgrade || true
+          "${PYTHON}" -m pip install --upgrade pip setuptools wheel
+          "${PYTHON}" -m pip install cmake ninja pybind11
+          # IS_MANYLINUX=TRUE 时 setup_patch 会调用 auditwheel repair，
+          # 把 wheel 从 linux_* 修成 manylinux_2_34_*；需要 auditwheel 与 patchelf
+          "${PYTHON}" -m pip install --upgrade auditwheel
+          if ! command -v patchelf >/dev/null 2>&1; then
+            if command -v dnf >/dev/null 2>&1; then
+              dnf install -y patchelf
+            else
+              apt-get install -y patchelf
+            fi
+          fi
+          auditwheel --version
+          patchelf --version
+
+      - name: Build triton-ascend
+        env:
+          TRITON_BUILD_WITH_CCACHE: "true"
+          TRITON_BUILD_WITH_CLANG_LLD: "TRUE"
+          CCACHE_COMPRESS: "true"
+          TRITON_BUILD_PROTON: OFF
+          TRITON_WHEEL_NAME: triton-ascend
+          TRITON_APPEND_CMAKE_ARGS: "-DTRITON_BUILD_UT=OFF"
+          # 与 GitHub wheels 流水线一致的 manylinux 平台标签
+          IS_MANYLINUX: "TRUE"
+          # 把 Triton-Distributed（triton_dist）打进 wheel，与 GitHub wheels 流水线一致
+          TRITON_BUILD_TD: "ON"
+          # 把 BishengIR 编译器打包进 wheel（与 GitHub wheels 流水线一致），
+          # setup_patch 会拷贝到 triton/backends/ascend/bishengir
+          TRITON_ASCEND_BISHENGIR_PATH: ${{ inputs.bisheng_ir_install_path }}/tools/bishengir
+        run: |
+          set -euxo pipefail
+          nproc
+          export PATH="$(dirname "${PYTHON}"):${BISHENG_IR_BIN_DIR}:$PATH"
+          source "$CANN_PATH/cann/set_env.sh"
+          # wheel 版本号：3.6.0+devYYYYMMDD.<triton7>.<npuir8>。文件名带上短 commit，
+          # 同一天多次构建/不同提交上传 OBS 时不会互相覆盖；未固定 commit 时
+          # 补 UTC 时分秒兜底（+devYYYYMMDD.tHHMMSS），避免同日重跑同名覆盖。
+          COMMIT_SHORT="$(printf '%s' "${TRITON_COMMIT:-}" | cut -c1-7)"
+          NPUIR_COMMIT_SHORT="$(printf '%s' "${NPUIR_COMMIT:-}" | cut -c1-8)"
+          VERSION_SUFFIX="+dev$(date -u +%Y%m%d)"
+          if [ -n "${COMMIT_SHORT}" ]; then
+            VERSION_SUFFIX="${VERSION_SUFFIX}.${COMMIT_SHORT}"
+          else
+            VERSION_SUFFIX="${VERSION_SUFFIX}.t$(date -u +%H%M%S)"
+          fi
+          # npuir 提交短 8 位附在最后，标识该 wheel 由哪份 AscendNPU-IR 构建产物打出
+          if [ -n "${NPUIR_COMMIT_SHORT}" ]; then
+            VERSION_SUFFIX="${VERSION_SUFFIX}.${NPUIR_COMMIT_SHORT}"
+          fi
+          export TRITON_WHEEL_VERSION_SUFFIX="${VERSION_SUFFIX}"
+          # ccache 目录固定在工作区根（与缓存步骤的 path 对应），
+          # 因此必须在 cd 之前转成绝对路径。
+          export CCACHE_DIR="$PWD/.ccache"
+          mkdir -p "$CCACHE_DIR"
+          # npu-smi info
+          if [ -n "${ASCEND_TOOLKIT_HOME}" ] && [ -f "${ASCEND_TOOLKIT_HOME}/cann/version.info" ]; then
+            cat "${ASCEND_TOOLKIT_HOME}/cann/version.info"
+          fi
+
+          ccache --zero-stats
+          cd "$TRITON_ASCEND_DIR"
+          # 与 wheels.Dockerfile 一致的并行度：
+          # min(cgroup CPU 配额, 内存 / 2.5 GiB, 32)，下限 1（cgroup v1/v2 自适应）
+          CG_CPUS=$(nproc)
+          if [ -r /sys/fs/cgroup/cpu.max ]; then
+            read -r QUOTA PERIOD < /sys/fs/cgroup/cpu.max
+            if [ "$QUOTA" != "max" ] && [ "$PERIOD" -gt 0 ]; then
+              N=$(( (QUOTA + PERIOD - 1) / PERIOD ))
+              if [ "$N" -lt 1 ]; then N=1; fi
+              if [ "$N" -lt "$CG_CPUS" ]; then CG_CPUS=$N; fi
+            fi
+          elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then
+            QUOTA=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us)
+            PERIOD=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)
+            if [ "$QUOTA" != "-1" ] && [ "$PERIOD" -gt 0 ]; then
+              N=$(( (QUOTA + PERIOD - 1) / PERIOD ))
+              if [ "$N" -lt 1 ]; then N=1; fi
+              if [ "$N" -lt "$CG_CPUS" ]; then CG_CPUS=$N; fi
+            fi
+          fi
+          MEM_BYTES=$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)
+          if [ -r /sys/fs/cgroup/memory.max ]; then
+            LIM=$(cat /sys/fs/cgroup/memory.max)
+            if [ "$LIM" != "max" ] && [ "$LIM" -lt "$MEM_BYTES" ]; then MEM_BYTES=$LIM; fi
+          elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+            LIM=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
+            if [ "$LIM" -lt "$MEM_BYTES" ]; then MEM_BYTES=$LIM; fi
+          fi
+          MAX_JOBS=$CG_CPUS
+          MEM_JOBS=$(( MEM_BYTES / (2500 * 1024 * 1024) ))
+          if [ "$MAX_JOBS" -gt "$MEM_JOBS" ]; then MAX_JOBS=$MEM_JOBS; fi
+          if [ "$MAX_JOBS" -gt 32 ]; then MAX_JOBS=32; fi
+          if [ "$MAX_JOBS" -lt 1 ]; then MAX_JOBS=1; fi
+          if [ -f setup_ascend.py ]; then
+            SETUP_DIR="./"
+            SETUP_PY="setup_ascend.py"
+          elif [ -f setup.py ]; then
+            SETUP_DIR="./"
+            SETUP_PY="setup.py"
+          elif [ -f python/setup.py ]; then
+            SETUP_DIR="python"
+            SETUP_PY="setup.py"
+          else
+            echo "ERROR: setup.py or setup_ascend.py not found" >&2
+            exit 1
+          fi
+          cd "$SETUP_DIR"
+          MAX_JOBS="$MAX_JOBS" \
+          "${PYTHON}" ${SETUP_PY} bdist_wheel
+
+      - name: CCache stats
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$PWD/.ccache"
+          ccache --print-stats
+
+      - name: Archive triton-ascend source
+        id: archive
+        run: |
+          set -euxo pipefail
+          WHEEL_PATH="$(find "$TRITON_ASCEND_DIR" -maxdepth 3 -name 'triton_ascend-*.whl' | head -n 1)"
+          [ -n "$WHEEL_PATH" ] || { echo "ERROR: 未找到 triton_ascend wheel" >&2; exit 1; }
+
+          # wheel 文件名自带平台标签（如 linux_x86_64），直接作为制品名可区分 x86/arm
+          echo "wheel_path=${WHEEL_PATH}" >> "$ATOMGIT_OUTPUT"
+          echo "wheel_artifact=$(basename "$WHEEL_PATH" .whl)" >> "$ATOMGIT_OUTPUT"
+
+          SOURCE_COMMIT="$(git -C "$TRITON_ASCEND_DIR" rev-parse HEAD)"
+          echo "SOURCE_COMMIT: ${SOURCE_COMMIT}"
+          printf '%s\n' "$SOURCE_COMMIT" > "$TRITON_ASCEND_DIR/SOURCE_COMMIT"
+          # 归档名 = 前缀 + wheel 名（含版本/短 commit 或时间戳/cpXY/平台标签），
+          # 时间戳只保留 wheel 版本里的那一份，不再额外拼接归档时间
+          SRC_NAME="triton-ascend-src-$(basename "$WHEEL_PATH" .whl)"
+          # 归档路径用绝对路径（-C 之后的相对路径会相对新目录解析）
+          SRC_ARCHIVE="$PWD/${SRC_NAME}.tar.gz"
+          # 保留 .git（shallow）以便下游追溯提交与 diff；
+          # 只排除缓存/构建中间产物：下游只需要源码 + dist 下的 wheel
+          tar -czf "$SRC_ARCHIVE" \
+            -C "$TRITON_ASCEND_DIR" \
+            --exclude=.ccache \
+            --exclude=__pycache__ \
+            --exclude=.pytest_cache \
+            --exclude='*/build' \
+            --exclude='*/build/*' \
+            --exclude='*.egg-info' \
+            .
+          ls -lh "$SRC_ARCHIVE"
+          echo "source_archive=${SRC_ARCHIVE}" >> "$ATOMGIT_OUTPUT"
+          echo "source_artifact=${SRC_NAME}" >> "$ATOMGIT_OUTPUT"
+
+      - name: Upload triton-ascend source artifact
+        uses: upload-artifact
+        with:
+          name: ${{ steps.archive.outputs.source_artifact }}
+          path: ${{ steps.archive.outputs.source_archive }}
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload triton-ascend wheel artifact
+        uses: upload-artifact
+        with:
+          name: ${{ steps.archive.outputs.wheel_artifact }}
+          path: ${{ steps.archive.outputs.wheel_path }}
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload wheel artifact to OBS
+        if: ${{ inputs.upload_obs == 'true' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-south-1.myhuaweicloud.com"
+          bucket: "ascendnpu-ir-pkg"
+          access-key: ${{ secrets.HUAWEICLOUD_OBS_AK }}
+          secret-key: ${{ secrets.HUAWEICLOUD_OBS_SK }}
+          artifact-path: ${{ steps.archive.outputs.wheel_path }}
+          object-prefix: ${{ steps.trigger.outputs.obs_prefix }}

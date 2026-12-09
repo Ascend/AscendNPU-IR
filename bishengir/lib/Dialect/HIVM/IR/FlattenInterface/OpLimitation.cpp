@@ -21,6 +21,7 @@
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "llvm/ADT/SmallVector.h"
 #include <algorithm>
 #define DEBUG_TYPE "flatten-common"
@@ -42,7 +43,6 @@ DEFINE_EMPTY_LIMITED_AXES(VInterleaveOp)
 DEFINE_EMPTY_LIMITED_AXES(VDeinterleaveOp)
 DEFINE_EMPTY_LIMITED_AXES(CopyOp)
 DEFINE_EMPTY_LIMITED_AXES(StoreOp)
-DEFINE_EMPTY_LIMITED_AXES(LoadOp)
 #undef DEFINE_EMPTY_LIMITED_AXES
 
 #define DEFINE_SIMPLE_LIMITED_AXES(OpType, methodName)                         \
@@ -56,6 +56,30 @@ DEFINE_SIMPLE_LIMITED_AXES(VCumprodOp, getCumDims)
 DEFINE_SIMPLE_LIMITED_AXES(VCummaxOp, getCumDims)
 DEFINE_SIMPLE_LIMITED_AXES(VCumminOp, getCumDims)
 #undef DEFINE_SIMPLE_LIMITED_AXES
+
+SmallVector<int64_t> LoadOp::getLimitedAxes() {
+  auto padMode = getPadMode();
+  if (!padMode || padMode->getPadmode() == PadMode::PadNull)
+    return {};
+
+  auto srcType = getSrcOperandType();
+  int64_t rank = srcType.getRank();
+  if (rank < 2)
+    return {};
+
+  int64_t lastAxis = rank - 1;
+  auto dstType = getDstOperandType();
+  if (!srcType.isDynamicDim(lastAxis) && !dstType.isDynamicDim(lastAxis))
+    return srcType.getDimSize(lastAxis) == dstType.getDimSize(lastAxis)
+               ? SmallVector<int64_t>{}
+               : SmallVector<int64_t>{lastAxis};
+
+  FailureOr<bool> equal = ValueBoundsConstraintSet::areEqual(
+      {getSrc(), lastAxis}, {getDst(), lastAxis});
+  if (succeeded(equal) && *equal)
+    return {};
+  return {lastAxis};
+}
 
 SmallVector<int64_t> VTransposeOp::getLimitedAxes() {
   auto permutationArray = getPermutationArray();

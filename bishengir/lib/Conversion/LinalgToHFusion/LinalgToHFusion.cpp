@@ -589,31 +589,47 @@ struct LinalgToHFusionReduceWithIndex
         BoolAttr::get(rewriter.getContext(), sourceUnsigned);
     auto tieBreakLeftAttr = BoolAttr::get(rewriter.getContext(), tieBreakLeft);
 
-    if (!isRegBasedArch) {
-      std::optional<Operation *> isIndexInputUnused =
-          utils::getAnnotateOpWithAttr(op.getInputs()[1], "UseIndexInput");
-      if (isIndexInputUnused.has_value()) {
-        inputs = op.getInputs();
-      } else {
-        inputs.push_back(op.getInputs()[0]);
-      }
-    } else {
+    bool positionalIndex = false;
+    const bool hasIndexOperand = op.getInputs().size() > 1;
+    positionalIndex =
+        hasIndexOperand && !op.getDimensions().empty() &&
+        isPositionalIndexOperand(op.getInputs()[1], op.getDimensions().front());
+    // A purely positional operand is redundant with the index that the reduce
+    // synthesizes, so membase drops it and uses the fast synthesized path of
+    // its device templates. RegBase keeps the operand (its templates cannot
+    // retrieve the index value themselves) and marks it as positional so that
+    // the HFusionToHIVM lowering skips the index mapping.
+    const bool useIndexOperand =
+        hasIndexOperand &&
+        (isRegBasedArch ||
+         utils::getAnnotateOpWithAttr(op.getInputs()[1], "UseIndexInput")
+             .has_value() ||
+         !positionalIndex);
+    if (useIndexOperand) {
       inputs = op.getInputs();
       assert(inits.size() == 2);
+    } else {
+      inputs.push_back(op.getInputs()[0]);
     }
+    if (isRegBasedArch)
+      assert(inits.size() == 2);
 
+    hfusion::ReduceWithIndexOp newOp;
     if (isRegBasedArch) {
-      rewriter.replaceOpWithNewOp<hfusion::ReduceWithIndexOp>(
-          op, TypeRange{inits[0].getType(), inits[1].getType()},
+      newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
+          op->getLoc(), TypeRange{inits[0].getType(), inits[1].getType()},
           /*input*/ inputs, /*outputValue&Index*/ inits, reduceKindAttr,
           sourceUnsignedAttr, tieBreakLeftAttr, op.getDimensionsAttr());
     } else {
-      auto newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
+      newOp = rewriter.create<hfusion::ReduceWithIndexOp>(
           op->getLoc(), TypeRange{inits[0].getType(), inits[1].getType()},
-          /*input*/ inputs, /*outputValue&Index*/ inits,
-          reduceKindAttr, tieBreakLeftAttr, op.getDimensionsAttr());
-      rewriter.replaceOp(op, newOp);
+          /*input*/ inputs, /*outputValue&Index*/ inits, reduceKindAttr,
+          tieBreakLeftAttr, op.getDimensionsAttr());
     }
+    if (isRegBasedArch && positionalIndex)
+      newOp->setAttr(hfusion::kIndexOperandIsPositionAttr,
+                     rewriter.getUnitAttr());
+    rewriter.replaceOp(op, newOp->getResults());
     return success();
   }
 

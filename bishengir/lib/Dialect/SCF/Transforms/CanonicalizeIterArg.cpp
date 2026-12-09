@@ -53,7 +53,8 @@ static void
 debugUnexpectedBuilderFailure(StringRef where, Operation *op,
                               const llvm::SmallBitVector *keep = nullptr,
                               StringRef reason = {}, Value failedValue = {},
-                              Operation *failedOp = nullptr) {
+                              Operation *failedOp = nullptr,
+                              const llvm::SmallBitVector *initKeep = nullptr) {
   LLVM_DEBUG({
     llvm::dbgs() << "Unexpected builder failure in " << where << "\n";
     if (!reason.empty())
@@ -61,6 +62,11 @@ debugUnexpectedBuilderFailure(StringRef where, Operation *op,
     if (keep) {
       llvm::dbgs() << "  keep mask: ";
       printKeepMask(llvm::dbgs(), *keep);
+      llvm::dbgs() << "\n";
+    }
+    if (initKeep) {
+      llvm::dbgs() << "  init keep mask: ";
+      printKeepMask(llvm::dbgs(), *initKeep);
       llvm::dbgs() << "\n";
     }
     if (failedValue)
@@ -683,10 +689,13 @@ static llvm::SmallVector<Value> tracebackMemValsStep(Value val) {
     assert(whileOp.getConditionOp().getArgs().size() > resultNum);
     auto yieldedValueBefore = whileOp.getConditionOp().getArgs()[resultNum];
     collectedVals.push_back(yieldedValueBefore);
-    // yield after
-    assert(whileOp.getYieldedValues().size() > resultNum);
-    auto yieldedValueAfter = whileOp.getYieldedValues()[resultNum];
-    collectedVals.push_back(yieldedValueAfter);
+    // Results are forwarded by condition. Keep the existing conservative
+    // dependency on a same-index backedge only when that slot exists.
+    auto yieldedValues = whileOp.getYieldedValues();
+    if (resultNum < yieldedValues.size())
+      collectedVals.push_back(yieldedValues[resultNum]);
+    else
+      collectedVals.push_back(whileOp.getConditionOp().getCondition());
   } else if (auto scopeOp = dyn_cast<scope::ScopeOp>(defOp)) {
     Region &scopeRegion = scopeOp.getRegion();
     Block &scopeBlock = scopeRegion.front();
@@ -1101,20 +1110,23 @@ rebuildForOpDroppingIterArgs(mlir::PatternRewriter &rewriter, scf::ForOp oldFor,
 
 // Rebuild an scf.while with compacted before/after channels.
 //
-// scf.while keeps the same channel count across inits, before-block args,
-// after-block args, and yields, so the keep-mask is shared. The before
-// region is populated first because its scf.condition feeds the after
-// region's block arguments; populating after first would break operand
-// remapping inside the before region.
+// The result-side mask covers results, condition arguments and after-block
+// arguments. A separate init-side mask covers inits, before-block arguments
+// and yield operands. This rewrite supports at least as many inits as results.
 static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
     mlir::PatternRewriter &rewriter, scf::WhileOp oldWhile,
     const llvm::SmallBitVector &keep, SmallPtrSetImpl<Operation *> &neededOps,
     IRMapping &outerMapping) {
   OpBuilder::InsertionGuard guard(rewriter);
-  // while carries the same channel count across inits/results/before/after.
+  // A while's channels are not square in general: inits/before-args/yield
+  // operands share numInits slots, while results/cond-args/after-args share
+  // numResults slots. numResults <= numInits when the lowering carries pure
+  // control state (e.g. a loop-exit predicate) that is never exposed as a
+  // result. `keep` indexes the result-side slots; the init-side mask below
+  // derives which init channels can actually be dropped.
   const unsigned numInits = oldWhile.getInits().size();
   const unsigned numResults = oldWhile.getNumResults();
-  if (numInits == 0 || numInits != numResults || keep.size() != numResults) {
+  if (numResults == 0 || numResults > numInits || keep.size() != numResults) {
     return failure();
   }
 
@@ -1132,10 +1144,33 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
     return failure();
   }
 
+  // Init-side channel mask. A result slot j is fed from before-body argument
+  // `k` exactly when the condition forwards that argument at position j; the
+  // matching init / yield channel is then `k`. This pairing is not necessarily
+  // positional: a while may carry pure control state (e.g. a loop-exit
+  // predicate) in an init slot that is never exposed as a result, shifting the
+  // data channel to another index. Drop init channel `k` when its result slot
+  // `j` is dead; init channels not referenced by any condition argument are
+  // control state and are kept conservatively.
+  llvm::SmallBitVector initKeep(numInits, true);
+  llvm::SmallBitVector initSeen(numInits, false);
+  for (unsigned j = 0; j < numResults; ++j) {
+    Value condArg = oldCond.getArgs()[j];
+    auto condBlockArg = dyn_cast<BlockArgument>(condArg);
+    if (!condBlockArg || condBlockArg.getOwner() != beforeBody)
+      continue;
+    unsigned k = condBlockArg.getArgNumber();
+    if (k >= numInits)
+      continue;
+    initKeep[k] =
+        initSeen.test(k) ? (initKeep.test(k) && keep.test(j)) : keep.test(j);
+    initSeen.set(k);
+  }
+
   // Build compacted init operands for channels that survive.
   // Init args are defined in the parent scope of oldWhile.
   SmallVector<Value> newInits;
-  for (Value initArg : filterByKeep(oldWhile.getInits(), keep)) {
+  for (Value initArg : filterByKeep(oldWhile.getInits(), initKeep)) {
     Value mappedInit =
         mapForRebuild(outerMapping, initArg, rewriter.getInsertionBlock());
     if (!mappedInit) {
@@ -1170,7 +1205,7 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
     IRMapping beforeMapping;
     copyIRMapping(outerMapping, beforeMapping);
     unsigned newIdx = 0;
-    for (Value oldArg : filterByKeep(beforeBody->getArguments(), keep)) {
+    for (Value oldArg : filterByKeep(beforeBody->getArguments(), initKeep)) {
       beforeMapping.map(oldArg,
                         newWhile.getBeforeBody()->getArgument(newIdx++));
     }
@@ -1227,9 +1262,9 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
 
   if (rebuildFailed) {
     rewriter.eraseOp(newWhile);
-    debugUnexpectedBuilderFailure("rebuildWhileOpDroppingIterArgs", oldWhile,
-                                  &keep, rebuildFailureReason,
-                                  rebuildFailureValue, rebuildFailureOp);
+    debugUnexpectedBuilderFailure(
+        "rebuildWhileOpDroppingIterArgs", oldWhile, &keep, rebuildFailureReason,
+        rebuildFailureValue, rebuildFailureOp, &initKeep);
     return failure();
   }
 
@@ -1260,7 +1295,8 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
 
     SmallVector<Value, 4> newYieldOperands;
     if (!rebuildFailed) {
-      for (Value oldYieldOperand : filterByKeep(oldYield.getOperands(), keep)) {
+      for (Value oldYieldOperand :
+           filterByKeep(oldYield.getOperands(), initKeep)) {
         Value mapped = mapForRebuild(afterMapping, oldYieldOperand,
                                      rewriter.getInsertionBlock());
         if (!mapped) {
@@ -1283,9 +1319,9 @@ static FailureOr<scf::WhileOp> rebuildWhileOpDroppingIterArgs(
 
   if (rebuildFailed) {
     rewriter.eraseOp(newWhile);
-    debugUnexpectedBuilderFailure("rebuildWhileOpDroppingIterArgs", oldWhile,
-                                  &keep, rebuildFailureReason,
-                                  rebuildFailureValue, rebuildFailureOp);
+    debugUnexpectedBuilderFailure(
+        "rebuildWhileOpDroppingIterArgs", oldWhile, &keep, rebuildFailureReason,
+        rebuildFailureValue, rebuildFailureOp, &initKeep);
     return failure();
   }
 
@@ -1536,9 +1572,13 @@ cloneOpRecursivelyDroppingIterArgs(mlir::PatternRewriter &rewriter,
 
   if (auto nestedWhile = dyn_cast<scf::WhileOp>(&oldOp)) {
     // Derive which nested while channels are still reconstructable.
+    // Extra inits have no same-index result slot. Only consider init slots
+    // that can be represented in childKeep.
     const unsigned childResults = nestedWhile.getNumResults();
     llvm::SmallBitVector childKeep(childResults, true);
     for (auto [i, initArg] : llvm::enumerate(nestedWhile.getInits())) {
+      if (i >= childResults)
+        continue;
       Value mappedInit =
           mapForRebuild(outerMapping, initArg, rewriter.getInsertionBlock());
       if (!mappedInit) {
@@ -1763,9 +1803,9 @@ public:
   LogicalResult
   matchAndRewrite(scf::WhileOp whileOp,
                   mlir::PatternRewriter &rewriter) const override {
-    // Empty carried state means nothing to prune.
+    // Validation below pairs kept result slots with same-index yield slots.
     const unsigned numResults = whileOp.getNumResults();
-    if (numResults == 0)
+    if (numResults == 0 || numResults > whileOp.getInits().size())
       return failure();
 
     Block *beforeBody = whileOp.getBeforeBody();
@@ -1802,7 +1842,15 @@ public:
             if ((blockArg.getOwner() == beforeBody ||
                  blockArg.getOwner() == afterBody) &&
                 blockArg.getArgNumber() < numResults) {
-              tracedIterArgs.insert(value);
+              // A before argument maps to result slot `argNumber` only when
+              // the condition forwards it at the same position. Otherwise it
+              // is control state (e.g. the loop predicate) and must not mark
+              // that channel live.
+              unsigned idx = blockArg.getArgNumber();
+              if (blockArg.getOwner() == afterBody ||
+                  (idx < oldCond.getArgs().size() &&
+                   oldCond.getArgs()[idx] == value))
+                tracedIterArgs.insert(value);
             }
           }
           if (Operation *defOp = value.getDefiningOp()) {

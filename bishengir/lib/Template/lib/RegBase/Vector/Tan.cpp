@@ -37,20 +37,17 @@
 /// step5: y = res_up / res_down
 /// Reference: HFusion/Transforms/Normalize.cpp NormalizeTanOp
 template <typename TYPE>
-__aicore__ __attribute__((always_inline)) TYPE simt_tan(TYPE src) {
+__simt_callee__ __attribute__((always_inline)) TYPE simt_tan(TYPE src) {
   float x = src;
   float round_x = __roundf(x / (float)M_PI);
-  float kpi[] = {
-    round_x * PI_0,
-    round_x * PI_1,
-    round_x * PI_2,
-    round_x * PI_3,
-    round_x * PI_4
-  };
+  float kpi[] = {round_x * PI_0, round_x * PI_1, round_x * PI_2, round_x * PI_3,
+                 round_x * PI_4};
   float pio2_hi = 1.57079637050628662109375f;
   float pio2_lo = -0.00000004371139000189375f;
-  float res_down1 = x - kpi[0] - kpi[1] + pio2_hi - kpi[2] + pio2_lo - kpi[3] - kpi[4];
-  float res_down2 = x - kpi[0] - kpi[1] - pio2_hi - kpi[2] - pio2_lo - kpi[3] - kpi[4];
+  float res_down1 =
+      x - kpi[0] - kpi[1] + pio2_hi - kpi[2] + pio2_lo - kpi[3] - kpi[4];
+  float res_down2 =
+      x - kpi[0] - kpi[1] - pio2_hi - kpi[2] - pio2_lo - kpi[3] - kpi[4];
   float z = x - kpi[0] - kpi[1] - kpi[2] - kpi[3] - kpi[4];
   float z2 = z * z;
   float CST0 = 0.0698520831551998762793f;

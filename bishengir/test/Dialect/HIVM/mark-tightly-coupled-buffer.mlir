@@ -93,6 +93,29 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
+// Ping-pong double-buffer shape: the fixpipe dst is an `arith.select`
+// between two UB slot allocs. Both slots must be unwrapped and marked so the
+// split AIC/AIV clones pair the buffers at identical UB offsets.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @mark_fixpipe_select_dst
+  func.func @mark_fixpipe_select_dst() attributes {hivm.func_core_type = #hivm.func_core_type<MIX>, mix_mode = "mix"} {
+    %ub_true = memref.alloc() : memref<64x128xf32, #hivm.address_space<ub>>
+    // CHECK: %[[UB_TRUE:.*]] = memref.alloc() : memref<64x128xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark %[[UB_TRUE]] {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<1>}
+    %ub_false = memref.alloc() : memref<64x128xf32, #hivm.address_space<ub>>
+    // CHECK: %[[UB_FALSE:.*]] = memref.alloc() : memref<64x128xf32, #hivm.address_space<ub>>
+    // CHECK-NEXT: annotation.mark %[[UB_FALSE]] {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+    %cond = arith.constant true
+    %tensor = tensor.empty() : tensor<128x128xf32>
+    %dst = arith.select %cond, %ub_true, %ub_false : memref<64x128xf32, #hivm.address_space<ub>>
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%tensor : tensor<128x128xf32>) outs(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+    // CHECK-NOT: tightly_coupled_buffer<2>
+    return
+  }
+}
+
+// -----
+
 module {
   // CHECK-LABEL: func.func @no_mark_non_950
   func.func @no_mark_non_950() attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {

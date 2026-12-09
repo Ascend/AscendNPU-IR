@@ -9,12 +9,13 @@ name: PKG Builder
 # 输入: 
 #   branch           检出分支，留空表示使用触发流水线的 ref
 #   arch             目标架构 x86_64 / aarch64，用于 CANN 包名与制品名
-#   runner_arch      runner 标签中的 arch 值: x86 / arm
+#   runner_arch      runner 标签 cpu_arch 的值: x86_64 / aarch64
 #   image            构建容器镜像
 #   CANN_RUN_URL     CANN toolkit 安装包下载地址
 #   cann_path        CANN 安装根目录
 #   cann_version     CANN 版本号，用于拼安装包文件名
 #   package_version  交付制品版本号
+#   upload_obs       是否执行 obs-upload（'true' / 'false'，默认 'true'）
 #
 # 依赖: 自托管 runner，且 image 已在 runner 本地存在或可从 registry 拉取
 # （镜像需自带 clang/lld/cmake/ninja/python3/ccache/git）。
@@ -32,16 +33,16 @@ on:
         required: false
         type: string
         default: ''
-      runner_os:
-        description: 'runner 标签 os 的值，如 ubuntu 或 euler'
+      commit:
+        description: 'AscendNPU-IR 检出的完整 commit SHA，非空时优先于 branch，用于与上游解析的提交严格绑定'
         required: false
         type: string
-        default: 'ubuntu'
+        default: ''
       runner_arch:
-        description: 'runner 标签 arch 的值，如 x86 或 arm'
+        description: 'runner 标签 cpu_arch 的值，如 x86_64 或 aarch64'
         required: false
         type: string
-        default: 'x86'
+        default: 'x86_64'
       image:
         description: '构建容器镜像'
         required: true
@@ -85,17 +86,28 @@ on:
         required: false
         type: string
         default: 'ascendnpu-ir'
+      upload_obs:
+        description: '是否上传制品到 OBS（obs-upload），取值 true / false'
+        required: false
+        type: string
+        default: 'true'
+    outputs:
+      pkg_name:
+        description: '构建产物（ascendnpu-ir run 包）的制品名'
+        value: ${{ jobs.build_binaries.outputs.pkg_name }}
 
 jobs:
   build_binaries:
     name: build binaries
     runs-on:
       - self-hosted
-      - os=${{ inputs.runner_os }}
-      - arch=${{ inputs.runner_arch }}
+      - role=build
+      - cpu_arch=${{ inputs.runner_arch }}
     container:
       image: ${{ inputs.image }}
       options: --user root
+    outputs:
+      pkg_name: ${{ steps.package.outputs.pkg_name }}
     env:
       CANN_RUN_URL: ${{ inputs.CANN_RUN_URL }}
       CANN_VERSION: ${{ inputs.cann_version }}
@@ -122,6 +134,7 @@ jobs:
 
           echo "build_date=${BUILD_DATE}" >> "$ATOMGIT_OUTPUT"
           echo "build_time=${BUILD_TIME}" >> "$ATOMGIT_OUTPUT"
+          echo "start_ts=${START_TS}" >> "$ATOMGIT_OUTPUT"
           echo "event_name: ${{ atomgit.event_name }}"
           echo "commit sha: ${{ atomgit.sha }}"
           echo "start_timestamp: ${START_TS}"
@@ -129,17 +142,35 @@ jobs:
           echo "build_time: ${BUILD_TIME}"
 
       - name: Checkout code
-        if: ${{ inputs.branch == '' }}
+        if: ${{ inputs.commit == '' && inputs.branch == '' }}
         uses: checkout
 
       - name: Checkout code (target branch)
-        if: ${{ inputs.branch != '' }}
+        if: ${{ inputs.commit == '' && inputs.branch != '' }}
         uses: checkout
         with:
           ref: ${{ inputs.branch }}
 
+      - name: Checkout code (specific commit)
+        if: ${{ inputs.commit != '' }}
+        uses: checkout
+        with:
+          ref: ${{ inputs.commit }}
+
       - name: Configure git safe directory
         run: git config --global --add safe.directory '*'
+
+      - name: Verify checkout commit
+        if: ${{ inputs.commit != '' }}
+        run: |
+          set -euxo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          EXPECTED="${{ inputs.commit }}"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "ERROR: 期望检出 ${EXPECTED}，实际 ${ACTUAL}" >&2
+            exit 1
+          fi
+          echo "checkout commit: ${ACTUAL}"
 
       - name: Download and install CANN toolkit
         run: |
@@ -203,39 +234,44 @@ jobs:
         id: package
         run: |
           set -euxo pipefail
-          # build run package
           git clone -q --depth 1 -b npuir-ci https://gitcode.com/NPU-IR/CICD.git cicd
-
+          
           export BISHENGIR_ARTIFACT=./bishengir-output
-
+          
           bash cicd/CI/make-run.sh -a "$ARCH" -v "$PACKAGE_VERSION"
-
+          
           EVENT_NAME="${{ atomgit.event_name }}"
-          # Note(PR 评论) 事件使用 PR 源分支最新提交，push / schedule 使用触发提交
-          COMMIT_ID="${{ atomgit.event_name == 'Note' && atomgit.event.pull_request.head.sha || atomgit.sha }}"
-          SHA="$(printf '%s' "$COMMIT_ID" | cut -c1-13)"
+          # 提交标识优先级：
+          # 1) 传了 commit 入参（如定时构建 stable）：取实际检出的提交，与构建源码一致
+          # 2) Note(PR 评论) 事件：取 PR 源分支最新提交
+          # 3) 其余（push / schedule 等）：取触发提交
+          if [ -n "${{ inputs.commit }}" ]; then
+            COMMIT_ID="$(git rev-parse HEAD)"
+          elif [ "$EVENT_NAME" = "Note" ]; then
+            COMMIT_ID="${{ atomgit.event.pull_request.head.sha }}"
+          else
+            COMMIT_ID="${{ atomgit.sha }}"
+          fi
+          SHA="$(printf '%s' "$COMMIT_ID" | cut -c1-8)"
           # 归档目录使用的分支名：优先用入参 branch，否则取触发 ref 的短名
           BRANCH_NAME="${{ inputs.branch || atomgit.ref_name }}"
-          # OBS 前缀根目录由参数传入，去掉结尾多余的 /
           OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
           OBS_ROOT="${OBS_ROOT%/}"
           PKG_NAME="ascendnpu-ir_${PACKAGE_VERSION}_linux-${ARCH}"
-          if [ "$EVENT_NAME" = "Note" ]; then
-            # Note: pull_request_comment 事件（PR 评论）
+          if [ "$EVENT_NAME" = "Note" ] || [ "$EVENT_NAME" = "MR" ]; then
             PR_ID="${{ atomgit.event.pull_request.number }}"
             PKG_NAME="ascendnpu-ir_${PACKAGE_VERSION}-pr${PR_ID}-${SHA}_linux-${ARCH}"
             OBS_PREFIX="${OBS_ROOT}/snapshots/pr/"
           elif [ "$EVENT_NAME" = "Scheduler" ] || [ "$EVENT_NAME" = "Push" ]; then
-            # event_name = schedule / push（PR 合入）；命名与归档一致
             PKG_NAME="ascendnpu-ir_${PACKAGE_VERSION}-${{ steps.trigger.outputs.build_time }}-${SHA}_linux-${ARCH}"
             OBS_PREFIX="${OBS_ROOT}/snapshots/${BRANCH_NAME}/${{ steps.trigger.outputs.build_date }}/"
           else
-            echo "unsupported event_name: ${EVENT_NAME}, only Note / Scheduler / Push are allowed" >&2
+            echo "unsupported event_name: ${EVENT_NAME}" >&2
             exit 1
           fi
           mv "./cicd/CI/ascendnpu-ir_${PACKAGE_VERSION}_linux-${ARCH}.run" "./${PKG_NAME}.run"
 
-          # 供 Upload artifact 复用同一个包名
+          # 供 Upload artifact / obs-upload 复用
           echo "pkg_name=${PKG_NAME}" >> "$ATOMGIT_OUTPUT"
           echo "obs_prefix=${OBS_PREFIX}" >> "$ATOMGIT_OUTPUT"
 
@@ -249,6 +285,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact to OBS
+        if: ${{ inputs.upload_obs == 'true' }}
         uses: obs-upload
         with:
           endpoint: "https://obs.cn-south-1.myhuaweicloud.com"

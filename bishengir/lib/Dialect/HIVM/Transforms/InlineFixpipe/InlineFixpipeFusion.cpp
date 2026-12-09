@@ -99,12 +99,13 @@ bool isUserSliceSwappable(hivm::FixpipeOp fixpipe,
 
 Type getInitType(Value v, hivm::FixpipePreQuantMode quant,
                  PatternRewriter &rewriter) {
-  if (quant == FixpipePreQuantMode ::NO_QUANT)
+  if (quant == FixpipePreQuantMode::NO_QUANT)
     return getElementTypeOrSelf(v);
-  if (quant == FixpipePreQuantMode ::F322F16 ||
+  if (quant == FixpipePreQuantMode::F322F16 ||
       quant == FixpipePreQuantMode::QF322F16_PRE)
     return rewriter.getF16Type();
-  if (quant == FixpipePreQuantMode ::F322BF16)
+  if (quant == FixpipePreQuantMode::F322BF16 ||
+      quant == FixpipePreQuantMode::QF322BF16_PRE)
     return rewriter.getBF16Type();
   if (quant == FixpipePreQuantMode::S322I8)
     return rewriter.getI8Type();
@@ -145,7 +146,7 @@ bool canInlineFixpipeWithQuant(hivm::FixpipeOp op,
   return builtRequestIsNative(op, std::move(*builder));
 }
 
-void inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
+bool inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
                             hivm::FixpipeOp op,
                             ArrayRef<hivm::VCastOp> castChain,
                             Value newFixpipeSrcTensor) {
@@ -153,12 +154,20 @@ void inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
       getQuantModeForCastChain(castChain, op.getPreQuant());
   if (!quantMode) {
     LDBG("cast op quant mode is null");
-    return;
+    return false;
   }
   auto quantModeAttr =
       FixpipePreQuantModeAttr::get(op.getContext(), quantMode.value());
 
   hivm::VCastOp lastCast = castChain.back();
+  // The fused fixpipe is inserted after the cast. A dim used before that
+  // point cannot follow it.
+  Value oldResult = op.getResultTensor();
+  if (failed(matchNonConsumingUsersRetargetable(oldResult, /*newValue=*/{},
+                                                lastCast))) {
+    LDBG("quant fusion dim cannot be retargeted");
+    return false;
+  }
   rewriter.setInsertionPointAfter(lastCast);
   Value fixpipeInit =
       utils::createEmptyOp(rewriter, loc, lastCast.getResult()[0]);
@@ -173,10 +182,18 @@ void inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
        rewriter.getNamedAttr(op.getPreQuantAttrName(), quantModeAttr)});
   rewriter.replaceAllUsesWith(lastCast.getResult()[0],
                               newFixpipeOp.getResultTensor());
+  // Marks and debug ops have no results, so they follow the new fixpipe.
+  // A dim moves only when its users do too.
+  if (failed(retargetNonConsumingUsers(
+          rewriter, oldResult, newFixpipeOp.getResultTensor(), newFixpipeOp))) {
+    LDBG("quant fusion retarget diverged from preflight");
+    return true;
+  }
   for (hivm::VCastOp castOp : llvm::reverse(castChain))
     rewriter.eraseOp(castOp);
   rewriter.eraseOp(op);
   LDBG("InlineFixpipeWithPreQuant");
+  return true;
 }
 
 bool canInlineFixpipeWithRelu(hivm::FixpipeOp op, hivm::VReluOp reluOp) {
@@ -204,28 +221,43 @@ void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
   LDBG("InlineFixpipeWithPreRelu");
 }
 
-void inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
+bool inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
                             hivm::FixpipeOp op, hivm::StoreOp storeOp,
                             Value fixpipeSrcTensor) {
   assert(storeOp->getNumResults() == 0 && "StoreOp must have 0 results");
+  // The fused fixpipe writes `dst`. A dim that `dst` does not dominate can
+  // move only when its users are after the store, where the fixpipe lands.
+  Value oldResult = op.getResultTensor();
+  Value dst = storeOp.getDst();
+  if (failed(matchNonConsumingUsersRetargetable(oldResult, dst, storeOp))) {
+    LDBG("store fusion dim cannot be retargeted");
+    return false;
+  }
   rewriter.setInsertionPointAfter(storeOp);
-  auto dst = storeOp.getDst();
   auto storeAttr = storeOp.getAtomicKindAttr();
   auto noneAtomicAttr =
       AtomicKindAttr::get(op->getContext(), ::mlir::hivm::AtomicKind::NONE);
-  // The fused fixpipe writes the store destination, so it carries no result.
+  // The fused fixpipe writes the store destination and has no tensor result.
+  // Mark and debug users follow that buffer. tensor.dim of the old result
+  // becomes memref.dim of it when the buffer dominates the dim.
   auto newFixpipeOp = FixpipeOp::clone(rewriter, op, fixpipeSrcTensor, dst);
+  Operation *after = newFixpipeOp;
   if (storeAttr) {
     auto typeAttr =
         TypeAttr::get(mlir::cast<ShapedType>(dst.getType()).getElementType());
     rewriter.setInsertionPoint(newFixpipeOp);
     rewriter.create<SetAtomicOp>(loc, storeAttr, typeAttr);
     rewriter.setInsertionPointAfter(newFixpipeOp);
-    rewriter.create<SetAtomicOp>(loc, noneAtomicAttr, typeAttr);
+    after = rewriter.create<SetAtomicOp>(loc, noneAtomicAttr, typeAttr);
+  }
+  if (failed(retargetNonConsumingUsers(rewriter, oldResult, dst, after))) {
+    LDBG("store fusion retarget diverged from preflight");
+    return true;
   }
   rewriter.eraseOp(storeOp);
   rewriter.eraseOp(op);
   LDBG("InlineFixpipeEnd");
+  return true;
 }
 
 bool hasQuantScaleCompileHint(hivm::VMulOp op) {
@@ -287,7 +319,7 @@ bool isUserQuantScaleInlinable(hivm::FixpipeOp op, hivm::VMulOp vMulOp) {
   return builtRequestIsNative(op, std::move(*builder));
 }
 
-void inlineFixpipeWithQuantScale(PatternRewriter &rewriter, hivm::FixpipeOp op,
+bool inlineFixpipeWithQuantScale(PatternRewriter &rewriter, hivm::FixpipeOp op,
                                  hivm::VMulOp vMulOp) {
   unsigned fixpipeOperand =
       vMulOp.getDpsInputOperand(0)->get().getDefiningOp() == op ? 0 : 1;
@@ -295,6 +327,12 @@ void inlineFixpipeWithQuantScale(PatternRewriter &rewriter, hivm::FixpipeOp op,
   Value dst = vMulOp.getDpsInitOperand(0)->get();
   FixpipePreQuantMode preQuant = candidatePreQuantForQuantScale(op, dst);
 
+  Value oldResult = op.getResultTensor();
+  if (failed(matchNonConsumingUsersRetargetable(oldResult, /*newValue=*/{},
+                                                vMulOp))) {
+    LDBG("quant-scale fusion dim cannot be retargeted");
+    return false;
+  }
   rewriter.setInsertionPointAfter(vMulOp);
   quantScale =
       utils::extractScalarValue(rewriter, op.getLoc(), quantScale).value();
@@ -312,12 +350,29 @@ void inlineFixpipeWithQuantScale(PatternRewriter &rewriter, hivm::FixpipeOp op,
     }
   }
   rewriter.replaceOp(vMulOp, newFixpipe.getResultTensor());
+  if (failed(retargetNonConsumingUsers(
+          rewriter, oldResult, newFixpipe.getResultTensor(), newFixpipe))) {
+    LDBG("quant-scale fusion retarget diverged from preflight");
+    return true;
+  }
   rewriter.eraseOp(op);
   LDBG("InlineFixpipeWithQuantScale");
+  return true;
 }
 
 bool inlineFixpipeWithTranspose(PatternRewriter &rewriter, hivm::FixpipeOp op,
                                 hivm::VTransposeOp transpose) {
+  // A memref destination has no new tensor result: users move onto that
+  // buffer, which already exists. A tensor result is inserted after the
+  // transpose, so only users after it are dominated before the move.
+  Value oldResult = op.getResultTensor();
+  bool bufferDst = isa<BaseMemRefType>(transpose.getDst().getType());
+  Value preview = bufferDst ? transpose.getDst() : Value();
+  if (failed(
+          matchNonConsumingUsersRetargetable(oldResult, preview, transpose))) {
+    LDBG("transpose fusion dim cannot be retargeted");
+    return false;
+  }
   rewriter.setInsertionPointAfter(transpose);
   auto dmaMode =
       FixpipeDMAModeAttr::get(rewriter.getContext(), FixpipeDMAMode::NZ2DN);
@@ -326,17 +381,6 @@ bool inlineFixpipeWithTranspose(PatternRewriter &rewriter, hivm::FixpipeOp op,
       {rewriter.getNamedAttr(op.getDmaModeAttrName(), dmaMode)});
   Value newResult = newFixpipe.getResultTensor();
   if (newResult) {
-    // The mark usually sits on the old fixpipe, which is before this new
-    // result. Clone it after the result so the use dominates.
-    for (Operation *user :
-         llvm::make_early_inc_range(op.getResultTensor().getUsers())) {
-      if (!isa<annotation::MarkOp>(user))
-        continue;
-      rewriter.setInsertionPointAfterValue(newResult);
-      Operation *cloned = rewriter.clone(*user);
-      cloned->replaceUsesOfWith(op.getResultTensor(), newResult);
-      rewriter.eraseOp(user);
-    }
     rewriter.replaceOp(transpose, newResult);
   } else {
     // A memref destination yields the buffer form of the fixpipe, which has no
@@ -344,6 +388,14 @@ bool inlineFixpipeWithTranspose(PatternRewriter &rewriter, hivm::FixpipeOp op,
     // nothing to replace: dropping it lets the fused fixpipe write the
     // destination directly.
     rewriter.eraseOp(transpose);
+  }
+  // Marks and debug ops follow the fused fixpipe. Dims move onto its tensor
+  // result, or become memref.dim of the buffer destination.
+  Value replacement = newResult ? newResult : transpose.getDst();
+  if (failed(retargetNonConsumingUsers(rewriter, oldResult, replacement,
+                                       newFixpipe))) {
+    LDBG("transpose fusion retarget diverged from preflight");
+    return true;
   }
   rewriter.eraseOp(op);
   LDBG("InlineFixpipeWithTranspose");
@@ -383,6 +435,13 @@ bool swapFixpipeWithExtractSlice(PatternRewriter &rewriter, Location loc,
     dmaModeAttr = FixpipeDMAModeAttr::get(ctx, FixpipeDMAMode::NZ2ND);
   }
 
+  Value oldResult = op.getResultTensor();
+  if (failed(matchNonConsumingUsersRetargetable(oldResult, /*newValue=*/{},
+                                                extractSliceOp))) {
+    LDBG("extract-slice fusion dim cannot be retargeted");
+    return false;
+  }
+
   rewriter.setInsertionPointAfter(extractSliceOp);
   auto newExtractSliceOp = rewriter.create<tensor::ExtractSliceOp>(
       extractSliceOp.getLoc(), newExtractSliceResType, fixpipeSrc,
@@ -401,6 +460,11 @@ bool swapFixpipeWithExtractSlice(PatternRewriter &rewriter, Location loc,
       rewriter, op, newExtractSliceResult, fixpipeInit,
       {rewriter.getNamedAttr(op.getDmaModeAttrName(), dmaModeAttr)});
   rewriter.replaceOp(extractSliceOp, newFixpipeOp.getResultTensor());
+  if (failed(retargetNonConsumingUsers(
+          rewriter, oldResult, newFixpipeOp.getResultTensor(), newFixpipeOp))) {
+    LDBG("extract-slice fusion retarget diverged from preflight");
+    return true;
+  }
   rewriter.eraseOp(op);
   LDBG("InlineFixpipeWithExtractSliceReshape");
   return true;

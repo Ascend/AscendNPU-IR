@@ -1043,7 +1043,7 @@ def VModUIOp : HIVM_ElementwiseBinaryOp<"vmodui",
 def VShLOp : HIVM_ElementwiseBinaryOp<"vshl",
    [SameOperandsElementType,
     OperElemTypeConstraints<[0, 1], [I16, I32, I64]>,
-    VectorOnlyTrait<0>, ScalarOnlyHWTrait<1>,
+    VectorOnlyTrait<0>,
     DeclareOpInterfaceMethods<ExtraBufferOpInterface,
       ["getExtraBufferSize"]>,
     DeclareOpInterfaceMethods<ImplByScalarOpInterface>,
@@ -1053,7 +1053,9 @@ def VShLOp : HIVM_ElementwiseBinaryOp<"vshl",
   let description = baseClassDescription # [{
     Additional constraints:
       1. The input vector and result have the same element type.
-      2. Support only Vector - Scalar operation.
+      2. Vector-scalar and vector/broadcast shift amounts are allowed. Mem-based lowers shaped shift amounts to
+         scalar loops because `vshl_*` template symbols are unavailable; reg-based keeps the HIVM op for
+         the AVE / template path.
   }];
   let arguments = (ins Variadic<AnyType>:$src, Variadic<AnyShaped>:$dst,
       Optional<AnyMemRef>:$temp_buffer,
