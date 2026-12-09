@@ -1026,7 +1026,7 @@ public:
     if (inType.isInteger())
       return failure();
 
-    if (!Traits::archIsAscend950()) {
+    if (!Traits::isAscend950()) {
       if ((inType.isF16() || inType.isBF16()) && inType == outType) {
         src = Traits::createCastOp(rewriter, loc, src, rewriter.getF32Type(),
                                   CastRoundKind::RInt);

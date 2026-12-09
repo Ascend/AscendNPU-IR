@@ -203,10 +203,10 @@ public:
 
 void populateNormalizePreReductionPatterns(RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
-  if (!archIsRegbased) {
+  if (!isRegbasedArch) {
     patterns.add<ReduceWithIndexRAHighPerformance>(ctx);
   }
-  if (archIsRegbased) {
+  if (isRegbasedArch) {
     patterns.add<NormalizeReduceWithIndexInitsAndInputsRegBase>(ctx);
     patterns.add<NormalizeReduceValueToI32RegBase>(ctx, /*benefit=*/2);
     patterns.add<NormalizeReduceIndexToI32RegBase>(ctx);
@@ -220,7 +220,7 @@ void populateNormalizeReductionPatterns(RewritePatternSet &patterns) {
 }
 
 void populateNormalizeFinalReductionPatterns(RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (isRegbasedArch)
     patterns.add<NormalizeArgMinMaxOpRegBase>(patterns.getContext());
 }
 } // namespace mlir::hfusion

@@ -156,11 +156,11 @@ struct HIVMNormalizeDivSIandDivUIOpTraits : public hivm::NormalizeTraitsBase {
     if (!elemType.isInteger())
       return false;
 
-    if (hivm::archisMembased)
+    if (hivm::isMembasedArch)
       return true;
 
     // Regbase only supports the i8 widening path here.
-    return hivm::archIsRegbased && elemType.isInteger(8);
+    return hivm::isRegbasedArch && elemType.isInteger(8);
   }
 
   /// Materialize a tensor splat of i8 minimum in i16 compute type. The signed
@@ -213,7 +213,7 @@ struct HIVMNormalizeDivSIandDivUIOpTraits : public hivm::NormalizeTraitsBase {
 
   static LogicalResult rewriteDivSIandDivUIOp(hivm::VDivOp op,
                                               PatternRewriter &rewriter) {
-    if (!hivm::archisMembased)
+    if (!hivm::isMembasedArch)
       return failure();
 
     rewriter.setInsertionPoint(op);

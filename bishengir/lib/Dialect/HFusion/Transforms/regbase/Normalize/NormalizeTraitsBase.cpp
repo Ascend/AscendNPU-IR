@@ -34,12 +34,12 @@ namespace mlir::hfusion {
 using TernaryOpFn =
     Value (*)(PatternRewriter &, Location, Value, Value, Value, Value);
 
-bool mlir::hfusion::NormalizeTraitsBase::archIsRegbased() {
-  return hfusion::archIsRegbased;
+bool mlir::hfusion::NormalizeTraitsBase::isRegbasedArch() {
+  return hfusion::isRegbasedArch;
 }
 
-bool mlir::hfusion::NormalizeTraitsBase::archIsAscend950() {
-  return hfusion::archisAscend950;
+bool mlir::hfusion::NormalizeTraitsBase::isAscend950() {
+  return hfusion::isAscend950;
 }
 
 Value mlir::hfusion::NormalizeTraitsBase::createIsNanOp(

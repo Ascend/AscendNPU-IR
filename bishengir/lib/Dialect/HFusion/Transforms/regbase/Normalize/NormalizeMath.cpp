@@ -194,7 +194,7 @@ struct HFusionModTraits : public NormalizeTraitsBase {
         createBinaryOp(rewriter, loc, x, mul,
                        utils::createEmptyOp(rewriter, loc, x), BinaryKind::Sub);
 
-    if (!archIsAscend950() || !archisModFma || !elemType.isF32() ||
+    if (!isAscend950() || !archisModFma || !elemType.isF32() ||
         preserveLowPrecision)
       return legacy;
 
@@ -427,7 +427,7 @@ public:
       llvm::report_fatal_error(
           "nearbyint normalize only supports f16, bf16 or f32");
 
-    if (!NormalizeTraitsBase::archIsAscend950()) {
+    if (!NormalizeTraitsBase::isAscend950()) {
       if ((inType.isF16() || inType.isBF16()) && inType == outType) {
         src = NormalizeTraitsBase::createCastOp(
             rewriter, loc, src, rewriter.getF32Type(), CastRoundKind::RInt);
@@ -743,7 +743,7 @@ struct HFusionNormalizePowfTraits : public NormalizeTraitsBase {
                                         Value negativeTwo,
                                         Value positiveOne) {
     Type elemType = getElementTypeOrSelf(mod.getType());
-    if (archisAscend950 && elemType.isF32()) {
+    if (isAscend950 && elemType.isF32()) {
       auto fmaInit = utils::createEmptyOp(rewriter, loc, mod);
       return hfusion::createTernaryOp<hfusion::ElemwiseTernaryOp,
                                       hfusion::TernaryFn,

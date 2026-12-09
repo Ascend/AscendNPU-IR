@@ -84,7 +84,7 @@ void populateNormalizeScalarLikeHFusionPatterns(RewritePatternSet &patterns) {
 
 void populateNormalizeNonDenseScalarLikeBroadcastPatterns(
     RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (isRegbasedArch)
     addNonDenseScalarLikeBroadcastPatterns<linalg::BroadcastOp>(patterns);
 }
 } // namespace mlir::hfusion

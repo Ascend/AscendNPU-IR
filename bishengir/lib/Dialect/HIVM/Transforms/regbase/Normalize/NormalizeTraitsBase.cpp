@@ -70,12 +70,12 @@ static void annotateCast(PatternRewriter &rewriter, Location loc, VCastOp op,
   markOp->setAttrs(DictionaryAttr::get(rewriter.getContext(), attrs));
 }
 
-bool mlir::hivm::NormalizeTraitsBase::archIsRegbased() {
-  return hivm::archIsRegbased;
+bool mlir::hivm::NormalizeTraitsBase::isRegbasedArch() {
+  return hivm::isRegbasedArch;
 }
 
-bool mlir::hivm::NormalizeTraitsBase::archIsAscend950() {
-  return hivm::archisAscend950;
+bool mlir::hivm::NormalizeTraitsBase::isAscend950() {
+  return hivm::isAscend950;
 }
 
 Value mlir::hivm::NormalizeTraitsBase::createIsNanOp(
