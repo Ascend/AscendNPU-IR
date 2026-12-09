@@ -78,8 +78,12 @@ bool mlir::hivm::NormalizeTraitsBase::isAscend950() {
   return hivm::isAscend950;
 }
 
-Value mlir::hivm::NormalizeTraitsBase::createIsNanOp(
-    PatternRewriter &rewriter, Location loc, Value src) {
+bool mlir::hivm::NormalizeTraitsBase::isMembasedArch() {
+  return hivm::isMembasedArch;
+}
+
+Value mlir::hivm::NormalizeTraitsBase::createIsNanOp(PatternRewriter &rewriter,
+                                                     Location loc, Value src) {
   Value emptyDst = utils::createEmptyOpWithTargetElemType(rewriter, loc, src,
                                                          rewriter.getI1Type());
   return rewriter
@@ -485,7 +489,8 @@ mlir::Value mlir::hivm::NormalizeTraitsBase::createCastOp(
 mlir::Value mlir::hivm::NormalizeTraitsBase::createFillOp(
     PatternRewriter &rewriter, Location loc, Value input, Value dst) {
   if (isa<ShapedType>(input.getType()) || !isa<TensorType>(dst.getType()))
-    llvm::report_fatal_error("NormalizeTraitsBase::createFillOp only supports scalar-to-tensor fills");
+    llvm::report_fatal_error("NormalizeTraitsBase::createFillOp only supports "
+                             "scalar-to-tensor fills");
   return rewriter
       .create<VBrcOp>(loc, TypeRange(dst), input, dst,
                       rewriter.getDenseI64ArrayAttr(ArrayRef<int64_t>{}))

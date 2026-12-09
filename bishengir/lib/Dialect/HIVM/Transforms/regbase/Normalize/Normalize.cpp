@@ -16,10 +16,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
-#include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Transforms/Passes.h"
-#include "bishengir/Dialect/HIVM/Transforms/NormalizePatterns.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/Transforms/NormalizePatterns.h"
+#include "bishengir/Dialect/HIVM/Transforms/NormalizeTraitsBase.h"
+#include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -34,33 +35,39 @@ namespace mlir {
 namespace mlir::hivm {
 
 thread_local bool isRegbasedArch{false};
-thread_local bool isAscend950{false};
-thread_local bool archisAscend310B{false};
 thread_local bool isMembasedArch{false};
+thread_local bool isAscend950{false};
 
 struct NormalizeHIVMPass
     : public impl::HIVMNormalizeBase<NormalizeHIVMPass> {
   using impl::HIVMNormalizeBase<NormalizeHIVMPass>::HIVMNormalizeBase;
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation()->getParentOfType<ModuleOp>();
+
     isRegbasedArch = hacc::utils::isRegBasedArch(moduleOp);
-    isAscend950 = hacc::utils::isAscend950(moduleOp);
-    archisAscend310B = hacc::utils::isAscend310B(moduleOp);
     isMembasedArch = hacc::utils::isMemBasedArch(moduleOp);
+    isAscend950 = hacc::utils::isAscend950(moduleOp);
+    // Reject anything that is not regbased. Testing !isRegbasedArch (instead
+    // of isMembasedArch) keeps the invariant the patterns rely on: inside this
+    // pass the target is always regbased.
+    if (!isRegbasedArch) {
+      getOperation()->emitError(
+          "hivm-normalize-ops only supports regbased targets");
+      signalPassFailure();
+      return;
+    }
+
     auto *context = &getContext();
     RewritePatternSet patterns(context);
     populateNormalizeF16ToF32Patterns(patterns);
     populateNormalizeTrigPatterns(patterns, enableHighPrecision);
-    populateNormalizeI8I32CmpPatterns(patterns);
     populateNormalizeMulRecPatterns(patterns);
     populateNormalizeModPatterns(patterns);
-    populateNormalizeCmpToCastPatterns(patterns);
     populateNormalizeArithmeticPatterns(patterns);
     populateNormalizePrimaryMathPatterns(patterns);
     populateNormalizeCastingPatterns(patterns);
     populateNormalizeGatherIndexPatterns(patterns);
     populateNormalizeComparisonCleanupPatterns(patterns);
-    populateNormalizeBitwiseComparisonPatterns(patterns);
     populateNormalizePreReductionPatterns(patterns);
     populateNormalizeShiftI8ToI16(patterns);
     populateNormalizeI8ToTargetPatterns(patterns);
@@ -74,12 +81,10 @@ struct NormalizeHIVMPass
     populateNormalizeFinalReductionPatterns(patterns);
     // "NonDense" means the broadcast source is a scalar-like shaped value,
     // but not an arith.constant dense tensor. Dense constants are handled by
-    // populateNormalizeScalarLikeHIVMPatterns above; this late regbased-only
-    // pass extracts the single runtime value and rebuilds the broadcast.
-    populateNormalizeNonDenseScalarLikeBroadcastPatterns(patterns,
-                                                         isRegbasedArch);
+    // populateNormalizeScalarLikeHIVMPatterns above; this late pass extracts
+    // the single runtime value and rebuilds the broadcast.
+    populateNormalizeNonDenseScalarLikeBroadcastPatterns(patterns);
     populateNormalizeFinalArithmeticPatterns(patterns);
-    populateNormalizeCmpVnePatterns(patterns);
     populateNormalizeAtomicPatterns(
         patterns, hacc::utils::supportsRegBaseVectorLowering(moduleOp));
     populateNormalizeSortPatterns(patterns);

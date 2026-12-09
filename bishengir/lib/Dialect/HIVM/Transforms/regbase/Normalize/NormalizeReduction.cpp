@@ -224,13 +224,8 @@ using NormalizeReduceIndexToI32 =
 void mlir::hivm::populateNormalizePreReductionPatterns(
     RewritePatternSet &patterns) {
   auto *ctx = patterns.getContext();
-  if (!NormalizeTraitsBase::isRegbasedArch()) {
-    patterns.add<ReduceWithIndexRAHighPerformance>(ctx);
-  }
-  if (NormalizeTraitsBase::isRegbasedArch()) {
-    patterns.add<NormalizeReduceWithIndexInitsAndInputs>(ctx);
-    patterns.add<NormalizeReduceIndexToI32>(ctx);
-  }
+  patterns.add<NormalizeReduceWithIndexInitsAndInputs>(ctx);
+  patterns.add<NormalizeReduceIndexToI32>(ctx);
 }
 
 void mlir::hivm::populateNormalizeReductionPatterns(RewritePatternSet &patterns) {
@@ -241,6 +236,5 @@ void mlir::hivm::populateNormalizeReductionPatterns(RewritePatternSet &patterns)
 
 void mlir::hivm::populateNormalizeFinalReductionPatterns(
     RewritePatternSet &patterns) {
-  if (NormalizeTraitsBase::isRegbasedArch())
-    patterns.add<NormalizeArgMinMaxOp>(patterns.getContext());
+  patterns.add<NormalizeArgMinMaxOp>(patterns.getContext());
 }
