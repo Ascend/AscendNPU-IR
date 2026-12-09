@@ -81,22 +81,7 @@ static Value castFP8ToF32(PatternRewriter &rewriter, Value src) {
 static Value castF32ToFP8(PatternRewriter &rewriter, Value src, Type fp8Ty) {
   auto roundMode =
       selectRoundMode<hfusion::RoundMode>(rewriter.getF32Type(), fp8Ty);
-  // Overflow semantics differ between the two FP8 formats and must be
-  // requested explicitly:
-  //  - Float8E4M3FN has no infinity encoding (exponent all-ones is NaN), so
-  //    the only legal result for an overflowing value is the finite saturation
-  //    to +/-448 (OCP FP8 `satfinite` conversion). Without `enable_saturate`
-  //    the cast yields NaN for values at or beyond the RTNE overflow midpoint
-  //    (464), which is not a valid result for such an arithmetic operation.
-  //  - Float8E5M2 does have infinities, and the OCP spec mandates the
-  //    non-saturating (`overflow` -> inf) conversion for it, so saturation must
-  //    stay disabled here.
-  // Note `castTo`'s shorter overloads hard-code `enableSaturate=false`, so the
-  // flag has to be passed through the full overload.
-  bool enableSaturate = isa<Float8E4M3FNType>(fp8Ty);
-  return castTo(rewriter, src, fp8Ty, roundMode,
-                /*dst=*/std::nullopt, /*enableOverflow=*/true, enableSaturate,
-                hfusion::TypeFn::cast_signed, hfusion::UnsignedMode::SI2SI);
+  return castTo(rewriter, src, fp8Ty, roundMode);
 }
 
 template <typename FP8Type, typename = std::enable_if_t<
