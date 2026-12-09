@@ -4905,7 +4905,8 @@ static bool areAdjacentStores(memref::ReinterpretCastOp first,
                          map.getNumSymbols()));
   if (!delta || delta.getValue() != elements)
     return false;
-  offsetDivisor = map.getResult(0).getLargestKnownDivisor();
+  offsetDivisor =
+      static_cast<uint64_t>(map.getResult(0).getLargestKnownDivisor());
   return true;
 }
 
@@ -5099,7 +5100,7 @@ static bool hasAlignedStoreBase(Value root, int64_t alignment,
     // Alloc alignment may be zero or not a power of two; require a positive
     // multiple of the target alignment.
     return baseAlignment && *baseAlignment != 0 &&
-           *baseAlignment % alignment == 0;
+           *baseAlignment % static_cast<uint64_t>(alignment) == 0;
   }
   auto argument = dyn_cast<BlockArgument>(root);
   if (argument && isa<func::FuncOp>(argument.getOwner()->getParentOp()) &&

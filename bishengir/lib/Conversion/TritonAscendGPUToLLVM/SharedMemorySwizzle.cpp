@@ -103,7 +103,11 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
 
   // The bank projection's kernel counts distinct aligned words per resource.
   // Taking rank after the word shift merges subword accesses and broadcasts.
-  return getBinaryRank(wordBases) - getBinaryRank(bankBases);
+  // The bank projection cannot increase rank, so the subtraction cannot wrap.
+  unsigned wordRank = getBinaryRank(wordBases);
+  unsigned bankRank = getBinaryRank(bankBases);
+  assert(bankRank <= wordRank && "bank projection must not increase rank");
+  return wordRank - bankRank;
 }
 
 } // namespace

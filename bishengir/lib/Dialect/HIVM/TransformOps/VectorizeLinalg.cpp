@@ -803,7 +803,8 @@ LogicalResult vectorizeFunction(func::FuncOp function,
 } // namespace
 
 namespace {
-struct LowerUnitReduction : OpRewritePattern<vector::MultiDimReductionOp> {
+struct LowerUnitReduction
+    : public OpRewritePattern<vector::MultiDimReductionOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::MultiDimReductionOp op,
@@ -900,7 +901,7 @@ struct FoldIndexVectorCast : OpRewritePattern<arith::IndexCastOp> {
   }
 };
 
-struct LowerMaskedFloatingExtrema : OpRewritePattern<vector::MaskOp> {
+struct LowerMaskedFloatingExtrema : public OpRewritePattern<vector::MaskOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::MaskOp op,
@@ -979,7 +980,8 @@ DiagnosedSilenceableFailure HIVMVectorizeOp::apply(TransformRewriter &,
 
   VectorizeOptions options;
   options.vectorLength = getVectorLength();
-  options.maxVectorizeAxes = getMaxVectorizeAxes();
+  auto maxAxes = getMaxVectorizeAxesAttr();
+  options.maxVectorizeAxes = maxAxes ? maxAxes.getInt() : -1;
 
   std::string error;
   if (failed(vectorizeFunctions(functions, options, error)))

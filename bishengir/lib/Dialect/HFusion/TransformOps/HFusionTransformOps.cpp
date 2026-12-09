@@ -381,8 +381,8 @@ getCollapsedExtractSliceInfo(OpBuilder &b, tensor::ExtractSliceOp sliceOp,
   //   full sizes: [8, 8, 10] slice offsets: [0, 0, 0] slice sizes: [1, 2, 5]
   //   full sizes: [5, 10] slice offsets: [0, 4] slice sizes: [2, 5]
   for (const ReassociationIndices &indices : reassociation) {
-    int64_t i = 0;
-    int64_t e = indices.size();
+    size_t i = 0;
+    size_t e = indices.size();
     // Find the first expanded dim after the first dim with non-unit extracted
     // size.
     for (; i < e; ++i) {
