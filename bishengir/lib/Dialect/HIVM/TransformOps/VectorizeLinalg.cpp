@@ -621,16 +621,26 @@ void ScheduleBuilder::addFusedGroup(ArrayRef<Operation *> members) {
 }
 
 void ScheduleBuilder::addSingleOperation(Operation *member) {
-  SmallVector<int64_t> tileSizes =
-      computeTileSizes(cast<linalg::LinalgOp>(member), {member}, options);
-  auto vectorSizes = computeReductionVectorSizes(cast<linalg::LinalgOp>(member),
-                                                 tileSizes, options);
+  auto op = cast<linalg::LinalgOp>(member);
+  SmallVector<int64_t> tileSizes = computeTileSizes(op, {member}, options);
+  auto vectorSizes = computeReductionVectorSizes(op, tileSizes, options);
   Value handle = matchOperation(member);
   if (!tileSizes.empty()) {
     transform::TileUsingForOp tiled = builder.create<transform::TileUsingForOp>(
         sequence.getLoc(), handle, tileSizes);
     handle = tiled.getTiledLinalgOp();
     emitCleanup();
+    // A partial tile can leave a dynamic reduction. MLIR vectorizes that
+    // form as a linalg.generic with the original combiner and accumulator.
+    if (isa<linalg::ReduceOp>(member) &&
+        llvm::any_of(llvm::zip_equal(op.getStaticLoopRanges(), tileSizes),
+                     [](auto axis) {
+                       auto [extent, tile] = axis;
+                       return ShapedType::isDynamic(extent) ||
+                              (tile > 0 && extent % tile != 0);
+                     }))
+      handle = builder.create<transform::GeneralizeOp>(
+          sequence.getLoc(), handle.getType(), handle);
   }
   targets.push_back({handle, vectorSizes});
 }
