@@ -1543,6 +1543,101 @@ struct HoistScalarMulFromMatmulPattern
   }
 };
 
+static bool isMmadOrMatmul(Operation *op) {
+  return isa<linalg::MatmulOp, linalg::BatchMatmulOp, hfusion::MatMulMxOp>(op);
+}
+
+// Follow a reshape so an expand or collapse between the transpose result and
+// the cube op still counts as a use.
+static bool resultUsedByMmadOrMatmul(Value result) {
+  SmallVector<Value, 4> worklist{result};
+  SmallPtrSet<Value, 8> seen;
+  while (!worklist.empty()) {
+    Value current = worklist.pop_back_val();
+    if (!seen.insert(current).second)
+      continue;
+    for (Operation *user : current.getUsers()) {
+      if (isMmadOrMatmul(user))
+        return true;
+      if (isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp, tensor::CastOp>(
+              user) &&
+          user->getNumResults() == 1)
+        worklist.push_back(user->getResult(0));
+    }
+  }
+  return false;
+}
+
+// Only these two tensor transposes, and only when the op stands alone:
+//   tensor<1xAxT> -> tensor<Ax1xT>
+//   tensor<Ax1xT> -> tensor<1xAxT>
+// with A > 1, permutation [1, 0], outs defined by tensor.empty, the input
+// used only by this transpose, and the result not feeding a matmul or mmad.
+// linalg.copy needs equal shapes, so the rewrite is
+// collapse -> copy into a flat tensor.empty -> expand.
+struct CopyUnitAxisTranspose : public OpRewritePattern<linalg::TransposeOp> {
+  using OpRewritePattern<linalg::TransposeOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(linalg::TransposeOp transOp,
+                                PatternRewriter &rewriter) const final {
+    if (!transOp.hasPureTensorSemantics() || transOp->getNumResults() != 1)
+      return failure();
+    if (isOpTriviallyDead(transOp))
+      return failure();
+    Value input = transOp.getInput();
+    if (!input.hasOneUse())
+      return failure();
+    if (!transOp.getInit().getDefiningOp<tensor::EmptyOp>())
+      return failure();
+    Value result = transOp.getResult()[0];
+    if (resultUsedByMmadOrMatmul(result))
+      return failure();
+    if (input.getDefiningOp<linalg::TransposeOp>() ||
+        llvm::any_of(result.getUsers(), [](Operation *user) {
+          return isa<linalg::TransposeOp>(user);
+        }))
+      return failure();
+
+    ArrayRef<int64_t> perm = transOp.getPermutation();
+    if (perm.size() != 2 || perm[0] != 1 || perm[1] != 0)
+      return failure();
+
+    auto srcTy = dyn_cast<RankedTensorType>(input.getType());
+    auto resTy = dyn_cast<RankedTensorType>(result.getType());
+    if (!srcTy || !resTy || !srcTy.hasStaticShape() || !resTy.hasStaticShape())
+      return failure();
+    if (srcTy.getRank() != 2 || resTy.getRank() != 2)
+      return failure();
+    if (srcTy.getElementType() != resTy.getElementType())
+      return failure();
+
+    int64_t d0 = srcTy.getDimSize(0);
+    int64_t d1 = srcTy.getDimSize(1);
+    bool rowToColumn = d0 == 1 && d1 > 1;
+    bool columnToRow = d0 > 1 && d1 == 1;
+    if (!rowToColumn && !columnToRow)
+      return failure();
+    if (resTy.getDimSize(0) != d1 || resTy.getDimSize(1) != d0)
+      return failure();
+
+    Location loc = transOp.getLoc();
+    auto flatTy = RankedTensorType::get({d0 * d1}, srcTy.getElementType());
+    SmallVector<ReassociationIndices, 1> reassoc = {{0, 1}};
+    Value collapsed =
+        rewriter.create<tensor::CollapseShapeOp>(loc, flatTy, input, reassoc);
+    Value empty = rewriter.create<tensor::EmptyOp>(loc, flatTy.getShape(),
+                                                   flatTy.getElementType());
+    auto copied = rewriter.create<linalg::CopyOp>(loc, collapsed, empty);
+    SmallVector<OpFoldResult, 2> outShape = {
+        rewriter.getIndexAttr(resTy.getDimSize(0)),
+        rewriter.getIndexAttr(resTy.getDimSize(1))};
+    Value expanded = rewriter.create<tensor::ExpandShapeOp>(
+        loc, resTy, copied.getResult(0), reassoc, outShape);
+    rewriter.replaceOp(transOp, expanded);
+    return success();
+  }
+};
+
 void populateSimplifyOpsPattern(RewritePatternSet &patterns) {
   patterns.add<HoistScalarMulFromMatmulPattern>(patterns.getContext());
   patterns.add<CollapseElemwiseAddTreeToMul>(patterns.getContext());
@@ -1550,6 +1645,7 @@ void populateSimplifyOpsPattern(RewritePatternSet &patterns) {
   patterns.add<LoopedCastOpPattern>(patterns.getContext());
   patterns.add<CastOpPattern>(patterns.getContext());
   patterns.add<TransposeOpPattern>(patterns.getContext());
+  patterns.add<CopyUnitAxisTranspose>(patterns.getContext());
   patterns.add<ElemBinaryPattern<hfusion::ElemwiseBinaryOp>>(
       patterns.getContext());
   patterns.add<ElemBinaryPattern<linalg::ElemwiseBinaryOp>>(
