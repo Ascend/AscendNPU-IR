@@ -1,4 +1,4 @@
-// RUN: bishengir-opt --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
 
 // CHECK-LABEL: func.func @test_scalar_like_tensor_vadd
 // CHECK-SAME: (%[[ARG0:.*]]: tensor<1xf32>) -> tensor<1xf32>
@@ -159,29 +159,15 @@ func.func @test_scalar_like_tensor_hivm_broadcast(%arg0: tensor<4xf32>) -> tenso
 
 // -----
 
-// CHECK-LABEL: func.func @test_nondense_hivm_broadcast_no_rewrite_without_regbase
-// CHECK: hivm.hir.vbrc ins(%arg0 : tensor<1x1xf32>) outs(%arg1 : tensor<2x2xf32>) broadcast_dims = [0, 1] -> tensor<2x2xf32>
-// CHECK-NOT: tensor.extract
-func.func @test_nondense_hivm_broadcast_no_rewrite_without_regbase(
-    %arg0: tensor<1x1xf32>, %arg1: tensor<2x2xf32>) -> tensor<2x2xf32> {
-  %0 = hivm.hir.vbrc ins(%arg0 : tensor<1x1xf32>)
-      outs(%arg1 : tensor<2x2xf32>) broadcast_dims = [0, 1] -> tensor<2x2xf32>
-  return %0 : tensor<2x2xf32>
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_nondense_hivm_broadcast_regbase
+// CHECK-LABEL: func.func @test_nondense_hivm_broadcast
 // CHECK-SAME: (%[[ARG0:.*]]: tensor<1x1xf32>, %[[ARG1:.*]]: tensor<2x2xf32>) -> tensor<2x2xf32>
 // CHECK: %[[C0:.*]] = arith.constant 0 : index
 // CHECK: %[[EXTRACT:.*]] = tensor.extract %[[ARG0]][%[[C0]], %[[C0]]] : tensor<1x1xf32>
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc ins(%[[EXTRACT]] : f32) outs(%[[ARG1]] : tensor<2x2xf32>) -> tensor<2x2xf32>
 // CHECK: return %[[VBRC]] : tensor<2x2xf32>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
-  func.func @test_nondense_hivm_broadcast_regbase(
-      %arg0: tensor<1x1xf32>, %arg1: tensor<2x2xf32>) -> tensor<2x2xf32> {
-    %0 = hivm.hir.vbrc ins(%arg0 : tensor<1x1xf32>)
-        outs(%arg1 : tensor<2x2xf32>) broadcast_dims = [0, 1] -> tensor<2x2xf32>
-    return %0 : tensor<2x2xf32>
-  }
+func.func @test_nondense_hivm_broadcast(
+    %arg0: tensor<1x1xf32>, %arg1: tensor<2x2xf32>) -> tensor<2x2xf32> {
+  %0 = hivm.hir.vbrc ins(%arg0 : tensor<1x1xf32>)
+      outs(%arg1 : tensor<2x2xf32>) broadcast_dims = [0, 1] -> tensor<2x2xf32>
+  return %0 : tensor<2x2xf32>
 }

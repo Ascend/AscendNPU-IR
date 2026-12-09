@@ -1,4 +1,4 @@
-// RUN: bishengir-opt --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
 
 // CHECK-LABEL: func.func @test_NormalizeRSqrt_hivm_rsqrt_to_hivm_sqrt
 // CHECK-SAME: (%[[ARG0:.*]]: tensor<5x1xf32>)
@@ -254,7 +254,6 @@ func.func @test_NormalizeVPowi_hivm_vpow_i8(%arg0 : tensor<4x2x32xi8>, %arg1 : t
 // CHECK: %[[MUL:.*]] = hivm.hir.vmul ins(%arg0, %[[NEG1]] : tensor<16xf32>, f32) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
 // CHECK-NOT: hivm.hir.vadd
 // CHECK: return %[[MUL]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
     %c0 = arith.constant 0.000000e+00 : f32
     %0 = tensor.empty() : tensor<16xf32>
@@ -262,7 +261,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %2 = hivm.hir.vbrc ins(%c0 : f32) outs(%1 : tensor<16xf32>) -> tensor<16xf32>
     %3 = hivm.hir.vsub ins(%2, %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
     return %3 : tensor<16xf32>
-  }
 }
 
 // -----
@@ -286,26 +284,6 @@ func.func @test_NormalizeMulExt_hivm_vmulext_i32_high_bits(%arg0: tensor<4x2xi32
   %1 = tensor.empty() : tensor<4x2xi32>
   %2:2 = hivm.hir.vmulext ins(%arg0, %arg1 : tensor<4x2xi32>, tensor<4x2xi32>) outs(%0, %1 : tensor<4x2xi32>, tensor<4x2xi32>) -> tensor<4x2xi32>, tensor<4x2xi32>
   return %2#1 : tensor<4x2xi32>
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivSI_hivm
-// CHECK: %[[LHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<48xi32>) outs(%[[LHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<48xi32>) outs(%[[RHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS]], %[[RHS]] : tensor<48xf32>, tensor<48xf32>) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivSI_hivm(%arg0: tensor<48xi32>, %arg1: tensor<48xi32>) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
-    return %1 : tensor<48xi32>
-  }
 }
 
 // -----
@@ -335,51 +313,6 @@ func.func @test_NormalizeMulExt_hivm_vmulext_i32_low_bits(%arg0: tensor<4x2xi32>
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeDivSI_vs_hivm
-// CHECK: %[[LHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<48xi32>) outs(%[[LHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS:.*]] = arith.sitofp %arg1 : i32 to f32
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS]], %[[RHS]] : tensor<48xf32>, f32) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivSI_vs_hivm(%arg0: tensor<48xi32>, %arg1: i32) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, i32) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
-    return %1 : tensor<48xi32>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivSI_sv_hivm
-// CHECK: %[[FROM:.*]] = tensor.from_elements %arg0 : tensor<1xi32>
-// CHECK: %[[CAST0_EMPTY:.*]] = tensor.empty() : tensor<1xf32>
-// CHECK: %[[CAST0:.*]] = hivm.hir.vcast ins(%[[FROM]] : tensor<1xi32>) outs(%[[CAST0_EMPTY]] : tensor<1xf32>) -> tensor<1xf32>
-// CHECK: %[[EXTRACT:.*]] = tensor.extract %[[CAST0]][%{{.*}}] : tensor<1xf32>
-// CHECK: %[[BRC_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[EXTRACT]] : f32) outs(%[[BRC_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<48xi32>) outs(%[[RHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[BRC]], %[[RHS]] : tensor<48xf32>, tensor<48xf32>) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivSI_sv_hivm(%arg0: i32, %arg1: tensor<48xi32>) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = tensor.empty() : tensor<48xi32>
-    %2 = hivm.hir.vbrc ins(%arg0 : i32) outs(%1 : tensor<48xi32>) -> tensor<48xi32>
-    %3 = hivm.hir.vdiv ins(%2, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
-    return %3 : tensor<48xi32>
-  }
-}
-
-// -----
-
 // CHECK-LABEL: func.func @test_NormalizeDivSI_i8_hivm
 // CHECK: %[[CSTMIN:.*]] = arith.constant -128 : i16
 // CHECK: %[[CSTMAX:.*]] = arith.constant 128 : i16
@@ -398,89 +331,15 @@ module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
 // CHECK: %[[I8_EMPTY:.*]] = tensor.empty() : tensor<1024xi8>
 // CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[F16]] : tensor<1024xf16>) outs(%[[I8_EMPTY]] : tensor<1024xi8>) round_mode = <trunc> -> tensor<1024xi8>
 // CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeDivSI_i8_hivm(%arg0: tensor<1024xi8>, %arg1: tensor<1024xi8>) -> tensor<1024xi8> {
     %0 = tensor.empty() : tensor<1024xi8>
     %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<1024xi8>, tensor<1024xi8>) outs(%0 : tensor<1024xi8>) isSigned = true -> tensor<1024xi8>
     return %1 : tensor<1024xi8>
   }
-}
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeDivSI_i8_hivm_membase
-// CHECK: %[[LHS_F16_EMPTY:.*]] = tensor.empty() : tensor<1024xf16>
-// CHECK: %[[LHS_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1024xi8>) outs(%[[LHS_F16_EMPTY]] : tensor<1024xf16>) -> tensor<1024xf16>
-// CHECK: %[[LHS_F32_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[LHS_F32:.*]] = hivm.hir.vcast ins(%[[LHS_F16]] : tensor<1024xf16>) outs(%[[LHS_F32_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[RHS_F16_EMPTY:.*]] = tensor.empty() : tensor<1024xf16>
-// CHECK: %[[RHS_F16:.*]] = hivm.hir.vcast ins(%arg1 : tensor<1024xi8>) outs(%[[RHS_F16_EMPTY]] : tensor<1024xf16>) -> tensor<1024xf16>
-// CHECK: %[[RHS_F32_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[RHS_F32:.*]] = hivm.hir.vcast ins(%[[RHS_F16]] : tensor<1024xf16>) outs(%[[RHS_F32_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS_F32]], %[[RHS_F32]] : tensor<1024xf32>, tensor<1024xf32>) outs(%[[DIV_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[I32_EMPTY:.*]] = tensor.empty() : tensor<1024xi32>
-// CHECK: %[[I32:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<1024xf32>) outs(%[[I32_EMPTY]] : tensor<1024xi32>) round_mode = <trunc> -> tensor<1024xi32>
-// CHECK: %[[I8_EMPTY:.*]] = tensor.empty() : tensor<1024xi8>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[I32]] : tensor<1024xi32>) outs(%[[I8_EMPTY]] : tensor<1024xi8>) round_mode = <truncwithoverflow> -> tensor<1024xi8>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivSI_i8_hivm_membase(%arg0: tensor<1024xi8>, %arg1: tensor<1024xi8>) -> tensor<1024xi8> {
-    %0 = tensor.empty() : tensor<1024xi8>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<1024xi8>, tensor<1024xi8>) outs(%0 : tensor<1024xi8>) isSigned = true -> tensor<1024xi8>
-    return %1 : tensor<1024xi8>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivUI_hivm
-// CHECK: %[[LHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<48xi32>) outs(%[[LHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<48xi32>) outs(%[[RHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS]], %[[RHS]] : tensor<48xf32>, tensor<48xf32>) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivUI_hivm(%arg0: tensor<48xi32>, %arg1: tensor<48xi32>) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = false -> tensor<48xi32>
-    return %1 : tensor<48xi32>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivUI_i8_hivm_membase
-// CHECK: %[[LHS_F16_EMPTY:.*]] = tensor.empty() : tensor<1024xf16>
-// CHECK: %[[LHS_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1024xi8>) outs(%[[LHS_F16_EMPTY]] : tensor<1024xf16>) -> tensor<1024xf16>
-// CHECK: %[[LHS_F32_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[LHS_F32:.*]] = hivm.hir.vcast ins(%[[LHS_F16]] : tensor<1024xf16>) outs(%[[LHS_F32_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[RHS_F16_EMPTY:.*]] = tensor.empty() : tensor<1024xf16>
-// CHECK: %[[RHS_F16:.*]] = hivm.hir.vcast ins(%arg1 : tensor<1024xi8>) outs(%[[RHS_F16_EMPTY]] : tensor<1024xf16>) -> tensor<1024xf16>
-// CHECK: %[[RHS_F32_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[RHS_F32:.*]] = hivm.hir.vcast ins(%[[RHS_F16]] : tensor<1024xf16>) outs(%[[RHS_F32_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<1024xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS_F32]], %[[RHS_F32]] : tensor<1024xf32>, tensor<1024xf32>) outs(%[[DIV_EMPTY]] : tensor<1024xf32>) -> tensor<1024xf32>
-// CHECK: %[[I32_EMPTY:.*]] = tensor.empty() : tensor<1024xi32>
-// CHECK: %[[I32:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<1024xf32>) outs(%[[I32_EMPTY]] : tensor<1024xi32>) round_mode = <trunc> -> tensor<1024xi32>
-// CHECK: %[[I8_EMPTY:.*]] = tensor.empty() : tensor<1024xi8>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[I32]] : tensor<1024xi32>) outs(%[[I8_EMPTY]] : tensor<1024xi8>) round_mode = <truncwithoverflow> -> tensor<1024xi8>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivUI_i8_hivm_membase(%arg0: tensor<1024xi8>, %arg1: tensor<1024xi8>) -> tensor<1024xi8> {
-    %0 = tensor.empty() : tensor<1024xi8>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<1024xi8>, tensor<1024xi8>) outs(%0 : tensor<1024xi8>) isSigned = false -> tensor<1024xi8>
-    return %1 : tensor<1024xi8>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivUI_i8_hivm_regbase
+// CHECK-LABEL: func.func @test_NormalizeDivUI_i8_hivm
 // CHECK: %[[LHS_EMPTY:.*]] = tensor.empty() : tensor<1024xi16>
 // CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1024xi8>) outs(%[[LHS_EMPTY]] : tensor<1024xi16>) cast = <cast_unsigned> -> tensor<1024xi16>
 // CHECK: %[[RHS_EMPTY:.*]] = tensor.empty() : tensor<1024xi16>
@@ -490,57 +349,10 @@ module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
 // CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<1024xi8>
 // CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<1024xi16>) outs(%[[RES_EMPTY]] : tensor<1024xi8>) round_mode = <trunc> -> tensor<1024xi8>
 // CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
-  func.func @test_NormalizeDivUI_i8_hivm_regbase(%arg0: tensor<1024xi8>, %arg1: tensor<1024xi8>) -> tensor<1024xi8> {
+func.func @test_NormalizeDivUI_i8_hivm(%arg0: tensor<1024xi8>, %arg1: tensor<1024xi8>) -> tensor<1024xi8> {
     %0 = tensor.empty() : tensor<1024xi8>
     %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<1024xi8>, tensor<1024xi8>) outs(%0 : tensor<1024xi8>) isSigned = false -> tensor<1024xi8>
     return %1 : tensor<1024xi8>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivUI_vs_hivm
-// CHECK: %[[LHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<48xi32>) outs(%[[LHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS:.*]] = arith.sitofp %arg1 : i32 to f32
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[LHS]], %[[RHS]] : tensor<48xf32>, f32) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivUI_vs_hivm(%arg0: tensor<48xi32>, %arg1: i32) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, i32) outs(%0 : tensor<48xi32>) isSigned = false -> tensor<48xi32>
-    return %1 : tensor<48xi32>
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeDivUI_sv_hivm
-// CHECK: %[[FROM:.*]] = tensor.from_elements %arg0 : tensor<1xi32>
-// CHECK: %[[CAST0_EMPTY:.*]] = tensor.empty() : tensor<1xf32>
-// CHECK: %[[CAST0:.*]] = hivm.hir.vcast ins(%[[FROM]] : tensor<1xi32>) outs(%[[CAST0_EMPTY]] : tensor<1xf32>) -> tensor<1xf32>
-// CHECK: %[[EXTRACT:.*]] = tensor.extract %[[CAST0]][%{{.*}}] : tensor<1xf32>
-// CHECK: %[[BRC_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[EXTRACT]] : f32) outs(%[[BRC_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RHS_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<48xi32>) outs(%[[RHS_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[DIV_EMPTY:.*]] = tensor.empty() : tensor<48xf32>
-// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[BRC]], %[[RHS]] : tensor<48xf32>, tensor<48xf32>) outs(%[[DIV_EMPTY]] : tensor<48xf32>) -> tensor<48xf32>
-// CHECK: %[[RES_EMPTY:.*]] = tensor.empty() : tensor<48xi32>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[DIV]] : tensor<48xf32>) outs(%[[RES_EMPTY]] : tensor<48xi32>) round_mode = <trunc> -> tensor<48xi32>
-// CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
-  func.func @test_NormalizeDivUI_sv_hivm(%arg0: i32, %arg1: tensor<48xi32>) -> tensor<48xi32> {
-    %0 = tensor.empty() : tensor<48xi32>
-    %1 = tensor.empty() : tensor<48xi32>
-    %2 = hivm.hir.vbrc ins(%arg0 : i32) outs(%1 : tensor<48xi32>) -> tensor<48xi32>
-    %3 = hivm.hir.vdiv ins(%2, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = false -> tensor<48xi32>
-    return %3 : tensor<48xi32>
-  }
 }
 
 // -----
@@ -559,13 +371,11 @@ module attributes {hacc.target = #hacc.target<"Ascend910B4">} {
 // CHECK: %[[EMPTY4:.*]] = tensor.empty() : tensor<4x2xi32>
 // CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[SHR]] : tensor<4x2xi64>) outs(%[[EMPTY4]] : tensor<4x2xi32>) round_mode = <truncwithoverflow> -> tensor<4x2xi32>
 // CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 func.func @test_NormalizeMulExtUi_hivm_vmulextui_i32_high_bits(%arg0: tensor<4x2xi32>, %arg1: tensor<4x2xi32>) -> tensor<4x2xi32> {
   %0 = tensor.empty() : tensor<4x2xi32>
   %1 = tensor.empty() : tensor<4x2xi32>
   %2:2 = hivm.hir.vmulextui ins(%arg0, %arg1 : tensor<4x2xi32>, tensor<4x2xi32>) outs(%0, %1 : tensor<4x2xi32>, tensor<4x2xi32>) -> tensor<4x2xi32>, tensor<4x2xi32>
   return %2#1 : tensor<4x2xi32>
-}
 }
 
 // -----
@@ -586,11 +396,103 @@ func.func @test_NormalizeMulExtUi_hivm_vmulextui_i32_high_bits(%arg0: tensor<4x2
 // CHECK: %[[EMPTY5:.*]] = tensor.empty() : tensor<4x2xi32>
 // CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[SHR]] : tensor<4x2xi64>) outs(%[[EMPTY5]] : tensor<4x2xi32>) round_mode = <truncwithoverflow> -> tensor<4x2xi32>
 // CHECK: return %[[RES]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 func.func @test_NormalizeMulExtUi_hivm_vmulextui_i32_low_bits(%arg0: tensor<4x2xi32>, %arg1: tensor<4x2xi32>) -> tensor<4x2xi32> {
   %0 = tensor.empty() : tensor<4x2xi32>
   %1 = tensor.empty() : tensor<4x2xi32>
   %2:2 = hivm.hir.vmulextui ins(%arg0, %arg1 : tensor<4x2xi32>, tensor<4x2xi32>) outs(%0, %1 : tensor<4x2xi32>, tensor<4x2xi32>) -> tensor<4x2xi32>, tensor<4x2xi32>
   return %2#0 : tensor<4x2xi32>
 }
+
+// -----
+
+// Regbased targets only normalize the i8 integer div path (widening to i16).
+// i32 and i16 must stay untouched: the old membase rewrite widened both
+// operands to f32 and cast the quotient back, which would introduce vcast ops
+// here.
+// CHECK-LABEL: func.func @test_NormalizeDivSI_i32_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%{{.*}} : tensor<48xi32>) -> tensor<48xi32>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi32>
+func.func @test_NormalizeDivSI_i32_unchanged(%arg0: tensor<48xi32>, %arg1: tensor<48xi32>) -> tensor<48xi32> {
+  %0 = tensor.empty() : tensor<48xi32>
+  %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
+  return %1 : tensor<48xi32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @test_NormalizeDivUI_i32_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%{{.*}} : tensor<48xi32>) isSigned = false -> tensor<48xi32>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi32>
+func.func @test_NormalizeDivUI_i32_unchanged(%arg0: tensor<48xi32>, %arg1: tensor<48xi32>) -> tensor<48xi32> {
+  %0 = tensor.empty() : tensor<48xi32>
+  %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = false -> tensor<48xi32>
+  return %1 : tensor<48xi32>
+}
+
+// -----
+
+// i16 is an integer type but not i8, so the regbased widening path must skip it.
+// CHECK-LABEL: func.func @test_NormalizeDivSI_i16_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi16>, tensor<48xi16>) outs(%{{.*}} : tensor<48xi16>) -> tensor<48xi16>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi16>
+func.func @test_NormalizeDivSI_i16_unchanged(%arg0: tensor<48xi16>, %arg1: tensor<48xi16>) -> tensor<48xi16> {
+  %0 = tensor.empty() : tensor<48xi16>
+  %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi16>, tensor<48xi16>) outs(%0 : tensor<48xi16>) isSigned = true -> tensor<48xi16>
+  return %1 : tensor<48xi16>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @test_NormalizeDivUI_i16_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi16>, tensor<48xi16>) outs(%{{.*}} : tensor<48xi16>) isSigned = false -> tensor<48xi16>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi16>
+func.func @test_NormalizeDivUI_i16_unchanged(%arg0: tensor<48xi16>, %arg1: tensor<48xi16>) -> tensor<48xi16> {
+  %0 = tensor.empty() : tensor<48xi16>
+  %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi16>, tensor<48xi16>) outs(%0 : tensor<48xi16>) isSigned = false -> tensor<48xi16>
+  return %1 : tensor<48xi16>
+}
+
+// -----
+
+// Vector-scalar div: the old membase rewrite cast the scalar through
+// arith.sitofp and both operands to f32. Regbased targets must leave it alone.
+// CHECK-LABEL: func.func @test_NormalizeDivSI_vs_i32_unchanged(
+// CHECK-NOT: arith.sitofp
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, i32) outs(%{{.*}} : tensor<48xi32>) -> tensor<48xi32>
+// CHECK-NOT: arith.sitofp
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi32>
+func.func @test_NormalizeDivSI_vs_i32_unchanged(%arg0: tensor<48xi32>, %arg1: i32) -> tensor<48xi32> {
+  %0 = tensor.empty() : tensor<48xi32>
+  %1 = hivm.hir.vdiv ins(%arg0, %arg1 : tensor<48xi32>, i32) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
+  return %1 : tensor<48xi32>
+}
+
+// -----
+
+// Scalar-vector div: the old membase rewrite round-tripped the scalar through
+// tensor.from_elements + vcast + extract + vbrc. Regbased targets must not.
+// CHECK-LABEL: func.func @test_NormalizeDivSI_sv_i32_unchanged(
+// CHECK-NOT: tensor.from_elements
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%arg0 : i32) outs(%{{.*}} : tensor<48xi32>) -> tensor<48xi32>
+// CHECK: %[[DIV:.*]] = hivm.hir.vdiv ins(%[[BRC]], %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%{{.*}} : tensor<48xi32>) -> tensor<48xi32>
+// CHECK-NOT: tensor.from_elements
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[DIV]] : tensor<48xi32>
+func.func @test_NormalizeDivSI_sv_i32_unchanged(%arg0: i32, %arg1: tensor<48xi32>) -> tensor<48xi32> {
+  %0 = tensor.empty() : tensor<48xi32>
+  %1 = tensor.empty() : tensor<48xi32>
+  %2 = hivm.hir.vbrc ins(%arg0 : i32) outs(%1 : tensor<48xi32>) -> tensor<48xi32>
+  %3 = hivm.hir.vdiv ins(%2, %arg1 : tensor<48xi32>, tensor<48xi32>) outs(%0 : tensor<48xi32>) isSigned = true -> tensor<48xi32>
+  return %3 : tensor<48xi32>
 }
