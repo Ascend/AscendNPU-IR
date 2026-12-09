@@ -487,9 +487,10 @@ bool createdByTiling(OffsetSizeAndStrideOpInterface offsetSizeAndStrideOp,
   return true;
 }
 
-void handleExtractOfExtract(OpFoldResult &offset, OpFoldResult &size,
-                            OpFoldResult tiledOffset, OpFoldResult tiledSize,
-                            Location loc, OpBuilder &builder) {
+OpFoldResult handleExtractOfExtract(OpFoldResult &offset, OpFoldResult &size,
+                                    OpFoldResult tiledOffset,
+                                    OpFoldResult tiledSize, Location loc,
+                                    OpBuilder &builder) {
   auto lb = getValueOrCreateConstantIndexOp(builder, loc, tiledOffset);
   auto ub = getValueOrCreateConstantIndexOp(builder, loc, tiledSize);
   auto curLB = getValueOrCreateConstantIndexOp(builder, loc, offset);
@@ -501,27 +502,32 @@ void handleExtractOfExtract(OpFoldResult &offset, OpFoldResult &size,
     if (!ShapedType::isDynamicShape({sizeInt, tiledSizeInt}) &&
         2 * tiledSizeInt == sizeInt) {
       size = tiledSize;
-      return;
+      return tiledOffset;
     }
     lb = builder.createOrFold<arith::MinSIOp>(loc, lb, curUB);
     curUB = builder.createOrFold<arith::SubIOp>(loc, curUB, lb);
     curUB = builder.createOrFold<arith::MinSIOp>(loc, curUB, ub);
     size = curUB;
-    return;
+    return lb;
   }
 
-  ub = builder.createOrFold<arith::AddIOp>(loc, lb, ub);
-  curUB = builder.createOrFold<arith::AddIOp>(loc, curLB, curUB);
-
-  curLB = builder.createOrFold<arith::MaxSIOp>(loc, curLB, lb);
-  curUB = builder.createOrFold<arith::MinSIOp>(loc, curUB, ub);
-  curUB = builder.createOrFold<arith::MaxSIOp>(loc, curLB, curUB);
-
-  curUB = builder.createOrFold<arith::SubIOp>(loc, curUB, curLB);
-  curLB = builder.createOrFold<arith::SubIOp>(loc, curLB, lb);
-
-  offset = curLB;
-  size = curUB;
+  // Clip both ends in tile-local coordinates. Clamping the start also
+  // keeps an empty window on the right at the tile's one-past-end offset.
+  Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
+  Value relativeStart = builder.createOrFold<arith::SubIOp>(loc, curLB, lb);
+  Value relativeEnd =
+      builder.createOrFold<arith::AddIOp>(loc, relativeStart, curUB);
+  Value start = builder.createOrFold<arith::MaxSIOp>(loc, relativeStart, zero);
+  start = builder.createOrFold<arith::MinSIOp>(loc, start, ub);
+  Value end = builder.createOrFold<arith::MinSIOp>(loc, relativeEnd, ub);
+  end = builder.createOrFold<arith::MaxSIOp>(loc, start, end);
+  offset = getAsOpFoldResult(start);
+  size =
+      getAsOpFoldResult(builder.createOrFold<arith::SubIOp>(loc, end, start));
+  Value sliceStart = builder.createOrFold<arith::SubIOp>(loc, lb, curLB);
+  sliceStart = builder.createOrFold<arith::MaxSIOp>(loc, sliceStart, zero);
+  return getAsOpFoldResult(
+      builder.createOrFold<arith::MinSIOp>(loc, sliceStart, curUB));
 }
 
 } // namespace hivm

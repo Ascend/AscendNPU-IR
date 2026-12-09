@@ -27,6 +27,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -66,6 +67,37 @@ getSubViewParamsFromPropagatorResult(UnrealizedConversionCastOp propagateOp,
                          std::move(strides));
 }
 
+// Keep existing users well-typed until each has absorbed the actual layout.
+// This link carries no tile coordinates: its input is already sliced.
+static Value adaptTileLayoutDown(Value tile, Type expected,
+                                 PatternRewriter &rewriter) {
+  if (tile.getType() == expected)
+    return tile;
+  auto link = rewriter.create<UnrealizedConversionCastOp>(tile.getLoc(),
+                                                          expected, tile);
+  link->setAttr(kBubbleUpPropagateLayoutDown, rewriter.getUnitAttr());
+  return link.getResult(0);
+}
+
+static LogicalResult
+materializeTileSubview(Value source, UnrealizedConversionCastOp propagateOp,
+                       PatternRewriter &rewriter) {
+  auto maybeParams =
+      getSubViewParamsFromPropagatorResult(propagateOp, rewriter);
+  if (failed(maybeParams))
+    return failure();
+  auto &[offsets, sizes, strides] = *maybeParams;
+
+  auto tile = rewriter.create<memref::SubViewOp>(propagateOp.getLoc(), source,
+                                                 offsets, sizes, strides);
+  markCreatedExtractSliceOp(rewriter, tile,
+                            getTilingDimInfo(propagateOp).tilingDim);
+  rewriter.replaceOp(
+      propagateOp,
+      adaptTileLayoutDown(tile, propagateOp.getResult(0).getType(), rewriter));
+  return success();
+}
+
 // Only the first non-unit axis represents contiguous slabs of the flat buffer.
 static FailureOr<int64_t> getViewOuterDim(memref::ViewOp view) {
   auto type = view.getType();
@@ -86,8 +118,6 @@ static LogicalResult propagateUpView(memref::ViewOp view,
   if (failed(outer) || tile.tilingDim != *outer || !expected)
     return failure();
   auto tileType = getSlicedMemRefType(view.getType(), *outer);
-  // A tile of the view is representable only when it is exactly the compact
-  // type the propagator expects; a strided tile cannot be a view result.
   if (failed(tileType) || *tileType != expected)
     return failure();
   if (getConstantIntValue(view.getByteShift()).value_or(-1) != 0)
@@ -165,32 +195,23 @@ LogicalResult BufferizationPropagateUpPattern::propagateUpMemorySpaceCast(
       dyn_cast<MemRefType>(propagateOp.getResult(0).getType());
   if (!propagateResultType)
     return failure();
-  auto slicedTensorType = RankedTensorType::get(
-      propagateResultType.getShape(), propagateResultType.getElementType());
-
-  auto slicedCastResultType = getSlicedMemRefType(
-      cast<MemRefType>(castOp.getResult().getType()), slicedTensorType);
-
   Value castSource = castOp.getSource();
   auto oldSourceType = dyn_cast<MemRefType>(castSource.getType());
   if (!oldSourceType)
     return failure();
-  auto slicedSourceType = getSlicedMemRefType(oldSourceType, slicedTensorType);
+  auto slicedSourceType =
+      getSlicedMemRefType(oldSourceType, propagateResultType);
+  MemRefType slicedCastResultType =
+      MemRefType::Builder(slicedSourceType)
+          .setMemorySpace(castOp.getType().getMemorySpace());
 
-  Value slicedSource;
   auto tilingDimInfo = getTilingDimInfo(propagateOp);
-  UnrealizedConversionCastOp upOnSource = createBubblePropagatorUpLink(
-      castSource, slicedSourceType, tilingDimInfo.offset, tilingDimInfo.size,
-      tilingDimInfo.tilingDim, rewriter);
-  slicedSource = upOnSource.getResult(0);
-
-  if (!slicedSource)
-    return failure();
-
-  rewriter.setInsertionPoint(castOp);
-  [[maybe_unused]] auto newCastOp =
-      rewriter.replaceOpWithNewOp<memref::MemorySpaceCastOp>(
-          propagateOp, slicedCastResultType, slicedSource);
+  auto upOnSource = createBubblePropagatorUpLinkBefore(
+      propagateOp, castSource, slicedSourceType, tilingDimInfo.offset,
+      tilingDimInfo.size, tilingDimInfo.tilingDim, rewriter);
+  auto newCastOp = rewriter.create<memref::MemorySpaceCastOp>(
+      propagateOp.getLoc(), slicedCastResultType, upOnSource.getResult(0));
+  rewriter.replaceOp(propagateOp, newCastOp);
 
   LDBG("Propagated up through memory_space_cast, new cast op is:\n "
        << newCastOp);
@@ -241,49 +262,25 @@ LogicalResult BufferizationPropagateUpPattern::propagateUpSubView(
   auto offsets = subViewOp.getMixedOffsets();
   auto sizes = subViewOp.getMixedSizes();
   auto strides = subViewOp.getMixedStrides();
+  if (getConstantIntValue(sizes[tilingDim]) !=
+      subViewOp.getSourceType().getDimSize(tilingDim))
+    return failure();
 
-  rewriter.setInsertionPoint(subViewOp);
-  // Rebase a complete tile in its own coordinates to avoid slicing twice.
-  auto staticSize = getConstantIntValue(sizes[tilingDim]);
-  auto staticTiledSize = getConstantIntValue(tiledSize);
-  bool isCompleteTileView =
-      droppedDims.none() && getConstantIntValue(strides[tilingDim]) == 1 &&
-      getConstantIntValue(offsets[tilingDim]).value_or(1) == 0 && staticSize &&
-      staticTiledSize && 2 * *staticTiledSize == *staticSize;
-  if (isCompleteTileView) {
-    offsets[tilingDim] = rewriter.getIndexAttr(0);
-    sizes[tilingDim] = tiledSize;
-  } else {
-    handleExtractOfExtract(offsets[tilingDim], sizes[tilingDim], tiledOffset,
-                           tiledSize, loc, rewriter);
-  }
+  rewriter.setInsertionPoint(propagateOp);
+  handleExtractOfExtract(offsets[tilingDim], sizes[tilingDim], tiledOffset,
+                         tiledSize, loc, rewriter);
 
   auto maybeSlicedType =
       getSlicedMemRefType(subViewOp.getSourceType(), tilingDim);
   if (failed(maybeSlicedType))
     return failure();
   auto slicedType = maybeSlicedType.value();
-  // The sliced type describes the tile at the rebased offset, so its layout
-  // follows that offset: a dynamic offset needs offset:?, a constant one (0
-  // for a complete tile, or a rebased trivial zero) stays compact.
-  if (!getConstantIntValue(offsets[tilingDim])) {
-    int64_t offset = 0;
-    SmallVector<int64_t> strides;
-    if (succeeded(getStridesAndOffset(slicedType, strides, offset)) &&
-        !ShapedType::isDynamic(offset)) {
-      slicedType =
-          MemRefType::get(slicedType.getShape(), slicedType.getElementType(),
-                          StridedLayoutAttr::get(slicedType.getContext(),
-                                                 ShapedType::kDynamic, strides),
-                          slicedType.getMemorySpace());
-    }
-  }
   // The propagator produces the tile of subViewOp's whole source, so it
   // carries the global tiling offset; the rebased value above only indexes
   // the new subview created on top of srcUp.
-  auto srcUp =
-      createBubblePropagatorUpLink(subViewOp.getSource(), slicedType,
-                                   tiledOffset, tiledSize, tilingDim, rewriter);
+  auto srcUp = createBubblePropagatorUpLinkBefore(
+      propagateOp, subViewOp.getSource(), slicedType, tiledOffset, tiledSize,
+      tilingDim, rewriter);
 
   auto newSrc = srcUp->getResult(0);
   auto newSrcType = cast<MemRefType>(newSrc.getType());
@@ -313,18 +310,7 @@ LogicalResult BufferizationPropagateUpPattern::propagateUpSubView(
 LogicalResult BufferizationPropagateUpPattern::propagateUpReinterpretCast(
     memref::ReinterpretCastOp castOp, UnrealizedConversionCastOp propagateOp,
     PatternRewriter &rewriter) const {
-
-  auto maybeParams =
-      getSubViewParamsFromPropagatorResult(propagateOp, rewriter);
-  if (failed(maybeParams))
-    return failure();
-  auto &[offsets, sizes, strides] = *maybeParams;
-
-  rewriter.replaceOpWithNewOp<memref::SubViewOp>(
-      propagateOp, castOp.getResult(), offsets, sizes, strides);
-
-  LDBG("Propagated up through reinterpret_cast " << castOp);
-  return success();
+  return materializeTileSubview(castOp.getResult(), propagateOp, rewriter);
 }
 
 LogicalResult BufferizationPropagateUpPattern::propagateUpSelect(
@@ -668,10 +654,6 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownSubView(
   if (oldSourceType.getRank() != slicedSourceType.getRank())
     return failure();
 
-  auto resultType = dyn_cast<MemRefType>(subViewOp.getResult().getType());
-  if (!resultType)
-    return failure();
-
   auto [tilingDim, tiledOffset, tiledSize] = getTilingDimInfo(propagateOp);
   if (auto parallelLoopOp = dyn_cast<scf::ForOp>(subViewOp->getParentOp());
       parallelLoopOp && parallelLoopOp->hasAttr(hivm::ParallelLoopAttr::name) &&
@@ -685,29 +667,13 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownSubView(
   auto newSizes = subViewOp.getMixedSizes();
   auto newStrides = subViewOp.getMixedStrides();
 
-  // A subview selecting the entire tile already denotes the down-link input.
-  if (resultType.hasStaticShape() &&
-      resultType.getShape() == slicedSourceType.getShape() &&
-      subViewOp.hasUnitStride() &&
-      isEqualConstantIntOrValue(newOffsets[tilingDim], tiledOffset) &&
-      isEqualConstantIntOrValue(newSizes[tilingDim], tiledSize) &&
-      subViewOp->getDiscardableAttrDictionary().empty() &&
-      (resultType == slicedSourceType ||
-       llvm::all_of(subViewOp->getUsers(), [](Operation *user) {
-         return isa<annotation::MarkOp, hivm::LoadOp>(user);
-       }))) {
-    rewriter.replaceOp(subViewOp, slicedSource);
-    if (propagateOp.use_empty())
-      rewriter.eraseOp(propagateOp);
-    return success();
-  }
-
   auto droppedDims = subViewOp.getDroppedDims();
 
   rewriter.setInsertionPoint(subViewOp);
-  mlir::hivm::handleExtractOfExtract(newOffsets[tilingDim], newSizes[tilingDim],
-                                     tiledOffset, tiledSize, subViewOp.getLoc(),
-                                     rewriter);
+  OpFoldResult childOffset = handleExtractOfExtract(
+      newOffsets[tilingDim], newSizes[tilingDim], tiledOffset, tiledSize,
+      subViewOp.getLoc(), rewriter);
+  OpFoldResult childSize = newSizes[tilingDim];
 
   auto fullShape =
       cast<MemRefType>(memref::SubViewOp::inferResultType(
@@ -736,7 +702,7 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownSubView(
     if (!newOp->hasAttr(attr.getName()))
       newOp->setAttr(attr.getName(), attr.getValue());
   }
-  insertDownPropagators(subViewOp, newOp, tiledOffset, tiledSize, tilingDim,
+  insertDownPropagators(subViewOp, newOp, childOffset, childSize, tilingDim,
                         rewriter);
   rewriter.eraseOp(subViewOp);
   if (propagateOp->use_empty())
@@ -754,7 +720,9 @@ LogicalResult BufferizationPropagateDownPattern::propagateDownMemorySpaceCast(
 
   if (!oldResultType || !newSourceType)
     return failure();
-  auto newResultType = getSlicedMemRefType(oldResultType, newSourceType);
+  MemRefType newResultType =
+      MemRefType::Builder(newSourceType)
+          .setMemorySpace(oldResultType.getMemorySpace());
   rewriter.setInsertionPoint(castOp);
   auto newCastOp = rewriter.create<memref::MemorySpaceCastOp>(
       castOp.getLoc(), newResultType, newInput);
@@ -834,20 +802,68 @@ LogicalResult BufferizationPropagateDownPattern::matchAndRewrite(
   return success(changed);
 }
 
+static LogicalResult propagateLayoutDown(UnrealizedConversionCastOp link,
+                                         PatternRewriter &rewriter) {
+  Value tile = link.getInputs()[0];
+  auto tileType = cast<MemRefType>(tile.getType());
+  bool changed = false;
+  for (OpOperand &use : llvm::make_early_inc_range(link->getUses())) {
+    Operation *user = use.getOwner();
+    rewriter.setInsertionPoint(user);
+    MemRefType resultType;
+    if (auto view = dyn_cast<memref::SubViewOp>(user)) {
+      auto fullType = cast<MemRefType>(memref::SubViewOp::inferResultType(
+          tileType, view.getStaticOffsets(), view.getStaticSizes(),
+          view.getStaticStrides()));
+      auto [strides, offset] = getStridesAndOffset(fullType);
+      auto dropped = view.getDroppedDims();
+      SmallVector<int64_t> keptStrides;
+      for (auto [dim, stride] : llvm::enumerate(strides))
+        if (!dropped.test(dim))
+          keptStrides.push_back(stride);
+      resultType = MemRefType::Builder(view.getType())
+                       .setLayout(StridedLayoutAttr::get(view.getContext(),
+                                                         offset, keptStrides));
+    } else if (auto spaceCast = dyn_cast<memref::MemorySpaceCastOp>(user)) {
+      resultType = MemRefType::Builder(tileType).setMemorySpace(
+          spaceCast.getType().getMemorySpace());
+    } else if (user->hasAttr(kBubbleUpPropagateLayoutDown) ||
+               isa<annotation::MarkOp, bufferization::ToTensorOp,
+                   bufferization::MaterializeInDestinationOp,
+                   hivm::HIVMStructuredOp, hivm::GatherLoadOp,
+                   hivm::ScatterStoreOp, hivm::LocalLoadOp, hivm::LocalStoreOp,
+                   memref::LoadOp, memref::StoreOp, memref::DimOp,
+                   memref::ReinterpretCastOp>(user)) {
+      rewriter.modifyOpInPlace(user, [&use, tile]() { use.set(tile); });
+      changed = true;
+      continue;
+    } else {
+      continue;
+    }
+    IRMapping mapping;
+    mapping.map(link.getResult(0), tile);
+    Operation *rebuilt = rewriter.clone(*user, mapping);
+    rebuilt->getResult(0).setType(resultType);
+    rewriter.replaceOp(user, adaptTileLayoutDown(rebuilt->getResult(0),
+                                                 user->getResult(0).getType(),
+                                                 rewriter));
+    changed = true;
+  }
+  if (link.use_empty()) {
+    rewriter.eraseOp(link);
+    return success();
+  }
+  return success(changed);
+}
+
 LogicalResult BufferizationPropagatePostProcessPattern::matchAndRewrite(
     UnrealizedConversionCastOp propagateOp, PatternRewriter &rewriter) const {
+  if (propagateOp->hasAttr(kBubbleUpPropagateLayoutDown))
+    return propagateLayoutDown(propagateOp, rewriter);
   if (!propagateOp->hasAttr(kBubbleUpPropagateUp))
     return failure();
-  auto maybeParams =
-      getSubViewParamsFromPropagatorResult(propagateOp, rewriter);
-  if (failed(maybeParams))
-    return failure();
-  auto &[offsets, sizes, strides] = *maybeParams;
-
-  auto input = propagateOp.getInputs()[0];
-  rewriter.replaceOpWithNewOp<memref::SubViewOp>(propagateOp, input, offsets,
-                                                 sizes, strides);
-  return success();
+  return materializeTileSubview(propagateOp.getInputs()[0], propagateOp,
+                                rewriter);
 }
 
 } // namespace mlir::hivm::detail

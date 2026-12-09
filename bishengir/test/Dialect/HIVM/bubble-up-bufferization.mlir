@@ -277,6 +277,16 @@ func.func @bubble_up_shared_subview_users(%arg0: memref<64x32xf32>) -> tensor<32
 
 // -----
 // CHECK: Successfully bubble up bufferization
+// CHECK-LABEL: func.func @bubble_up_multi_memspace_cast_users(
+// CHECK-SAME: %{{.*}}: memref<64x32xf32>, %[[ARG:.*]]: memref<64x32xf32>, %[[OFFSET:.*]]: index
+// CHECK: %[[C32:.*]] = arith.constant 32 : index
+// CHECK: %[[BEGIN:.*]] = arith.minsi %[[OFFSET]], %[[C32]]
+// CHECK: %[[REMAIN:.*]] = arith.subi %[[C32]], %[[BEGIN]]
+// CHECK: %[[EXTENT:.*]] = arith.minsi %[[REMAIN]], %[[C32]]
+// CHECK: %[[WINDOW:.*]] = memref.subview %[[ARG]][0, 0] [32, 32]
+// CHECK: %[[CHILD:.*]] = memref.subview %[[WINDOW]][%[[BEGIN]], 0] [%[[EXTENT]], 32]
+// CHECK-SAME: to memref<?x32xf32, strided<[32, 1], offset: ?>>
+// CHECK: hivm.hir.load ins(%[[CHILD]]
 func.func @bubble_up_multi_memspace_cast_users(
     %arg0: memref<64x32xf32>, %arg1: memref<64x32xf32>, %offset: index)
     -> (tensor<32x32xf32>, tensor<32x32xf32>) {
@@ -285,16 +295,13 @@ func.func @bubble_up_multi_memspace_cast_users(
       : memref<64x32xf32, #hivm.address_space<ub>> to memref<64x32xf32>
   annotation.mark %cast {hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
       : memref<64x32xf32>
-  %src_alloc = memref.alloc() : memref<64x32xf32, #hivm.address_space<ub>>
-  %src_cast = memref.memory_space_cast %src_alloc
-      : memref<64x32xf32, #hivm.address_space<ub>> to memref<64x32xf32>
   %dst0 = memref.subview %cast[%offset, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1], offset: ?>>
   %dst1 = memref.subview %cast[0, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1]>>
-  %src0 = memref.subview %src_cast[%offset, 0] [32, 32] [1, 1]
+  %src0 = memref.subview %arg0[%offset, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1], offset: ?>>
-  %src1 = memref.subview %src_cast[0, 0] [32, 32] [1, 1]
+  %src1 = memref.subview %arg1[0, 0] [32, 32] [1, 1]
       : memref<64x32xf32> to memref<32x32xf32, strided<[32, 1]>>
   hivm.hir.load ins(%src0 : memref<32x32xf32, strided<[32, 1], offset: ?>>) outs(%dst0 : memref<32x32xf32, strided<[32, 1], offset: ?>>)
   hivm.hir.load ins(%src1 : memref<32x32xf32, strided<[32, 1]>>) outs(%dst1 : memref<32x32xf32, strided<[32, 1]>>)
@@ -522,4 +529,28 @@ func.func @bubble_up_nested_if_memspace_cast(
   %slice = tensor.extract_slice %tensor[32, 0] [32, 32] [1, 1] {to_be_bubbled_slice = 0 : i64}
       : tensor<64x32xf32> to tensor<32x32xf32>
   return %slice : tensor<32x32xf32>
+}
+
+// -----
+// CHECK-LABEL: func.func @down_space(
+// CHECK: %[[UB:.*]] = memref.memory_space_cast %{{.*}} : memref<16xf32, strided<[1], offset: 16>> to memref<16xf32, strided<[1], offset: 16>, #hivm.address_space<ub>>
+// CHECK: annotation.mark %[[UB]]
+func.func @down_space(%tile: memref<16xf32, strided<[1], offset: 16>>) {
+  %down = builtin.unrealized_conversion_cast %tile : memref<16xf32, strided<[1], offset: 16>> to memref<32xf32> {bubble_up_propagate_down, tiling_dim_info = [0 : index, 16 : index, 16 : index]}
+  %ub = memref.memory_space_cast %down : memref<32xf32> to memref<32xf32, #hivm.address_space<ub>>
+  annotation.mark %ub : memref<32xf32, #hivm.address_space<ub>>
+  return
+}
+
+// -----
+// CHECK-LABEL: func.func @indexed_load_layout(
+// CHECK-SAME: %[[BASE:[^:]+]]: memref<32xf32, strided<[1], offset: ?>>, %[[IDX:[^:]+]]: tensor<8xi32>
+// CHECK: hivm.hir.gather_load ins(%[[BASE]] : memref<32xf32, strided<[1], offset: ?>>, %[[IDX]] : tensor<8xi32>
+// CHECK: hivm.hir.indirect_load ins(%[[BASE]] : memref<32xf32, strided<[1], offset: ?>>, %[[IDX]] : tensor<8xi32>
+func.func @indexed_load_layout(%base: memref<32xf32, strided<[1], offset: ?>>, %indices: tensor<8xi32>, %init: tensor<8xf32>) -> (tensor<8xf32>, tensor<8xf32>) {
+  %one = arith.constant 1 : i32
+  %link = builtin.unrealized_conversion_cast %base : memref<32xf32, strided<[1], offset: ?>> to memref<32xf32> {bubble_up_propagate_layout_down}
+  %g = hivm.hir.gather_load ins(%link : memref<32xf32>, %indices : tensor<8xi32>, %one : i32) outs(%init : tensor<8xf32>) -> tensor<8xf32>
+  %i = hivm.hir.indirect_load ins(%link : memref<32xf32>, %indices : tensor<8xi32>) outs(%init : tensor<8xf32>) -> tensor<8xf32>
+  return %g, %i : tensor<8xf32>, tensor<8xf32>
 }

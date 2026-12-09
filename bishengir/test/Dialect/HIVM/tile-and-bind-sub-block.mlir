@@ -1302,9 +1302,9 @@ module {
 // CHECK:           %[[VAL_4:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_5:.*]] = %[[VAL_2]] to %[[VAL_4]] step %[[VAL_3]] {
 // CHECK:             %[[VAL_6:.*]] = affine.apply #[[$ATTR_0]]()[%[[VAL_5]]]
-// CHECK:             %[[VAL_7:.*]] = memref.subview %{{.*}}[%[[VAL_6]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_8:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_9:.*]] = hivm.hir.vln ins(%[[VAL_8]] : tensor<32xf32>) outs(%[[VAL_8]] : tensor<32xf32>) -> tensor<32xf32>
+// CHECK:             %[[VAL_7:.*]] = memref.subview %{{.*}}[%[[VAL_6]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_9]] : tensor<32xf32>) outs(%[[VAL_7]] : memref<32xf32, strided<[1], offset: ?>>)
 // CHECK:           }
 // CHECK:           return
@@ -1417,18 +1417,18 @@ module {
 // CHECK:           %[[VAL_7:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_8:.*]] = %[[VAL_5]] to %[[VAL_7]] step %[[VAL_6]] {
 // CHECK:             %[[VAL_9:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_8]]]
-// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_11:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_12:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_13:.*]] = hivm.hir.vln ins(%[[VAL_11]] : tensor<32xf32>) outs(%[[VAL_12]] : tensor<32xf32>) -> tensor<32xf32>
-// CHECK:             %[[VAL_14:.*]] = arith.addi %[[VAL_9]], %[[VAL_4]] : index
-// CHECK:             %[[VAL_15:.*]] = arith.addi %[[VAL_2]], %[[VAL_3]] : index
-// CHECK:             %[[VAL_16:.*]] = arith.maxsi %[[VAL_2]], %[[VAL_9]] : index
-// CHECK:             %[[VAL_17:.*]] = arith.minsi %[[VAL_15]], %[[VAL_14]] : index
-// CHECK:             %[[VAL_18:.*]] = arith.maxsi %[[VAL_16]], %[[VAL_17]] : index
-// CHECK:             %[[VAL_19:.*]] = arith.subi %[[VAL_18]], %[[VAL_16]] : index
-// CHECK:             %[[VAL_20:.*]] = arith.subi %[[VAL_16]], %[[VAL_9]] : index
+// CHECK:             %[[REL:.*]] = arith.subi %[[VAL_2]], %[[VAL_9]] : index
+// CHECK:             %[[END:.*]] = arith.addi %[[REL]], %[[VAL_3]] : index
+// CHECK:             %[[LB:.*]] = arith.maxsi %[[REL]], %[[VAL_5]] : index
+// CHECK:             %[[VAL_20:.*]] = arith.minsi %[[LB]], %[[VAL_4]] : index
+// CHECK:             %[[UB:.*]] = arith.minsi %[[END]], %[[VAL_4]] : index
+// CHECK:             %[[CLAMPED:.*]] = arith.maxsi %[[VAL_20]], %[[UB]] : index
+// CHECK:             %[[VAL_19:.*]] = arith.subi %[[CLAMPED]], %[[VAL_20]] : index
 // CHECK:             %[[VAL_21:.*]] = tensor.extract_slice %[[VAL_13]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_22:.*]] = memref.subview %[[VAL_10]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_21]] : tensor<?xf32>) outs(%[[VAL_22]] : memref<?xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
@@ -1453,7 +1453,6 @@ func.func @store_with_nonzero_offset(%arg0: tensor<64xf32>, %arg1: memref<64xf32
 // CHECK:           %[[VAL_4:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_5:.*]] = %[[VAL_2]] to %[[VAL_4]] step %[[VAL_3]] {
 // CHECK:             %[[VAL_6:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_5]]]
-// CHECK:             %[[VAL_7:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_6]], 0] [32, 64] [1, 1] {to_be_bubbled_slice = 0 : i64} : memref<64x64xf32> to memref<32x64xf32, strided<[64, 1], offset: ?>>
 // CHECK:             %[[VAL_8:.*]] = tensor.empty() : tensor<64xf32>
 // CHECK:             %[[VAL_9:.*]] = hivm.hir.vln ins(%[[VAL_0]] : tensor<64xf32>) outs(%[[VAL_8]] : tensor<64xf32>) -> tensor<64xf32>
 // CHECK:             %[[VAL_10:.*]] = tensor.expand_shape %[[VAL_9]] {{\[\[}}0, 1]] output_shape [1, 64] : tensor<64xf32> into tensor<1x64xf32>
@@ -1461,6 +1460,7 @@ func.func @store_with_nonzero_offset(%arg0: tensor<64xf32>, %arg1: memref<64xf32
 // CHECK:             %[[VAL_12:.*]] = tensor.expand_shape %[[VAL_11]] {{\[\[}}0, 1]] output_shape [32, 1] : tensor<32xf32> into tensor<32x1xf32>
 // CHECK:             %[[VAL_13:.*]] = tensor.empty() : tensor<32x64xf32>
 // CHECK:             %[[VAL_14:.*]] = hivm.hir.vadd ins(%[[VAL_12]], %[[VAL_10]] : tensor<32x1xf32>, tensor<1x64xf32>) outs(%[[VAL_13]] : tensor<32x64xf32>) broadcast = [0, 1] -> tensor<32x64xf32>
+// CHECK:             %[[VAL_7:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_6]], 0] [32, 64] [1, 1] {to_be_bubbled_slice = 0 : i64} : memref<64x64xf32> to memref<32x64xf32, strided<[64, 1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_14]] : tensor<32x64xf32>) outs(%[[VAL_7]] : memref<32x64xf32, strided<[64, 1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 // CHECK:           return
@@ -1874,7 +1874,6 @@ func.func @unstructure_store(%arg0: tensor<64xf32>, %arg1: memref<64xf32>, %arg2
 // CHECK:           %[[VAL_5:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_6:.*]] = %[[VAL_3]] to %[[VAL_5]] step %[[VAL_4]] {
 // CHECK:             %[[VAL_7:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_6]]]
-// CHECK:             %[[VAL_8:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_9:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_10:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_11:.*]] = hivm.hir.vln ins(%[[VAL_9]] : tensor<32xf32>) outs(%[[VAL_10]] : tensor<32xf32>) -> tensor<32xf32>
@@ -1882,6 +1881,7 @@ func.func @unstructure_store(%arg0: tensor<64xf32>, %arg1: memref<64xf32>, %arg2
 // CHECK:             %[[VAL_13:.*]] = arith.subi %[[VAL_4]], %[[VAL_12]] : index
 // CHECK:             %[[VAL_14:.*]] = arith.minsi %[[VAL_13]], %[[VAL_2]] : index
 // CHECK:             %[[VAL_15:.*]] = tensor.extract_slice %[[VAL_11]][0] {{\[}}%[[VAL_14]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_8:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_16:.*]] = memref.subview %[[VAL_8]][0] {{\[}}%[[VAL_14]]] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_15]] : tensor<?xf32>) outs(%[[VAL_16]] : memref<?xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
@@ -1908,7 +1908,6 @@ func.func @store_with_static_mask(%arg0: tensor<64xf32>, %arg1: memref<64xf32>) 
 // CHECK:           %[[VAL_6:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_7:.*]] = %[[VAL_4]] to %[[VAL_6]] step %[[VAL_5]] {
 // CHECK:             %[[VAL_8:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_7]]]
-// CHECK:             %[[VAL_9:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_10:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_11:.*]]:2 = scf.while (%[[VAL_12:.*]] = %[[VAL_10]], %[[VAL_13:.*]] = %[[VAL_3]]) : (tensor<32xf32>, i32) -> (tensor<32xf32>, i32) {
 // CHECK:               %[[VAL_14:.*]] = arith.cmpi slt, %[[VAL_13]], %[[VAL_2]] : i32
@@ -1920,6 +1919,7 @@ func.func @store_with_static_mask(%arg0: tensor<64xf32>, %arg1: memref<64xf32>) 
 // CHECK:               %[[VAL_19:.*]] = arith.addi %[[VAL_16]], %[[VAL_2]] : i32
 // CHECK:               scf.yield %[[VAL_18]], %[[VAL_19]] : tensor<32xf32>, i32
 // CHECK:             }
+// CHECK:             %[[VAL_9:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_11]]#0 : tensor<32xf32>) outs(%[[VAL_9]] : memref<32xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 // CHECK:           return
@@ -1976,7 +1976,7 @@ func.func @dynamic_shape_insert_slice(%arg0: tensor<64x?xf32>, %arg1: memref<64x
 // CHECK:                 %[[VAL_16:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_14]]]
 // CHECK:                 %[[VAL_17:.*]] = affine.apply #[[$ATTR_1]](){{\[}}%[[VAL_14]]]
 // CHECK:                 %[[VAL_18:.*]] = memref.reinterpret_cast %[[VAL_0]] to offset: {{\[}}%[[VAL_17]]], sizes: [32], strides: [1] : memref<?xf32> to memref<32xf32, strided<[1], offset: ?>>
-// CHECK-DAG:             %[[VAL_20:.*]] = memref.subview %[[VAL_18]]{{\[}}%[[VAL_7]]] [16] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+// CHECK-DAG:             %[[VAL_20:.*]] = memref.subview %[[VAL_18]]{{\[}}%[[VAL_7]]] [16] [1] {to_be_bubbled_slice = 0 : i64} : memref<32xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
 // CHECK-DAG:             %[[VAL_19:.*]] = memref.alloc() : memref<16xf32>
 // CHECK:                 hivm.hir.load ins(%[[VAL_20]] : memref<16xf32, strided<[1], offset: ?>>) outs(%[[VAL_19]] : memref<16xf32>)
 // CHECK:                 %[[VAL_21:.*]] = bufferization.to_tensor %[[VAL_19]] restrict writable : memref<16xf32>
@@ -2038,18 +2038,18 @@ module {
 // CHECK:           %[[VAL_7:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_8:.*]] = %[[VAL_5]] to %[[VAL_7]] step %[[VAL_6]] {
 // CHECK:             %[[VAL_9:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_8]]]
-// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_11:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_12:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_13:.*]] = hivm.hir.vln ins(%[[VAL_11]] : tensor<32xf32>) outs(%[[VAL_12]] : tensor<32xf32>) -> tensor<32xf32>
-// CHECK:             %[[VAL_14:.*]] = arith.addi %[[VAL_9]], %[[VAL_4]] : index
-// CHECK:             %[[VAL_15:.*]] = arith.addi %[[VAL_2]], %[[VAL_3]] : index
-// CHECK:             %[[VAL_16:.*]] = arith.maxsi %[[VAL_2]], %[[VAL_9]] : index
-// CHECK:             %[[VAL_17:.*]] = arith.minsi %[[VAL_15]], %[[VAL_14]] : index
-// CHECK:             %[[VAL_18:.*]] = arith.maxsi %[[VAL_16]], %[[VAL_17]] : index
-// CHECK:             %[[VAL_19:.*]] = arith.subi %[[VAL_18]], %[[VAL_16]] : index
-// CHECK:             %[[VAL_20:.*]] = arith.subi %[[VAL_16]], %[[VAL_9]] : index
+// CHECK:             %[[REL:.*]] = arith.subi %[[VAL_2]], %[[VAL_9]] : index
+// CHECK:             %[[END:.*]] = arith.addi %[[REL]], %[[VAL_3]] : index
+// CHECK:             %[[LB:.*]] = arith.maxsi %[[REL]], %[[VAL_5]] : index
+// CHECK:             %[[VAL_20:.*]] = arith.minsi %[[LB]], %[[VAL_4]] : index
+// CHECK:             %[[UB:.*]] = arith.minsi %[[END]], %[[VAL_4]] : index
+// CHECK:             %[[CLAMPED:.*]] = arith.maxsi %[[VAL_20]], %[[UB]] : index
+// CHECK:             %[[VAL_19:.*]] = arith.subi %[[CLAMPED]], %[[VAL_20]] : index
 // CHECK:             %[[VAL_21:.*]] = tensor.extract_slice %[[VAL_13]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_22:.*]] = arith.minsi %[[VAL_9]], %[[VAL_3]] : index
 // CHECK:             %[[VAL_23:.*]] = arith.subi %[[VAL_3]], %[[VAL_22]] : index
 // CHECK:             %[[VAL_24:.*]] = arith.minsi %[[VAL_23]], %[[VAL_4]] : index
@@ -4578,9 +4578,9 @@ func.func @store_with_static_mask_ratio_0_1(%arg0: tensor<64xf32>, %arg1: memref
 
 // CHECK-LABEL: func.func @diamond_broadcast_operand_order(
 // CHECK:         scf.for
-// CHECK:           memref.subview %{{.*}}[0, %{{.*}}] [64, 32] [1, 1]
 // CHECK:           hivm.hir.vmul ins(%{{.*}}, %{{.*}} : tensor<64x32xf32>, tensor<1x32xf32>)
 // CHECK-SAME:        broadcast = [0] -> tensor<64x32xf32>
+// CHECK:           memref.subview %{{.*}}[0, %{{.*}}] [64, 32] [1, 1]
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
@@ -5845,10 +5845,18 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_c
 // Nested scf.if yields bufferization.to_tensor from ping-pong UB buffers.
 // Sub-block tiling must bubble slices through those to_tensor ops and tile
 // the ping-pong buffers along dim 0 (32 -> 16 per sub-block).
+// The AIC reads the full L1 buffer. Each sub-block writes its own columns.
+// CHECK: #[[$COL_OFFSET:[a-zA-Z0-9_]+]] = affine_map<()[s0] -> (s0 * 16)>
 // CHECK-LABEL: func.func @if_to_tensor_bubble_up_slice_aiv
+// CHECK: scf.for %[[BLOCK:[^ ]+]] =
+// CHECK: %[[OFFSET:.*]] = affine.apply #[[$COL_OFFSET]]()[%[[BLOCK]]]
+// CHECK: %[[L1:.*]] = memref.alloc() : memref<32x32xf32, #hivm.address_space<cbuf>>
+// CHECK: annotation.mark %[[L1]] {{.*}}#hivm.tightly_coupled_buffer<0>
 // CHECK: scf.if {{.*}} -> (tensor<16xi32>) {
 // CHECK: bufferization.to_tensor {{.*}} restrict writable : memref<16xi32>
-// CHECK: hivm.hir.copy ins({{.*}} : tensor<32x16xf32>) outs({{.*}} : memref<32x16xf32, strided<[32, 1], offset: ?>>) {tiled_op}
+// CHECK: %[[TILE:.*]] = memref.subview %[[L1]][0, %[[OFFSET]]] [32, 16] [1, 1]
+// CHECK: %[[DEST:.*]] = memref.memory_space_cast %[[TILE]]
+// CHECK: hivm.hir.copy ins({{.*}} : tensor<32x16xf32>) outs(%[[DEST]] : memref<32x16xf32, strided<[32, 1], offset: ?>>) {tiled_op}
 // CHECK: map_for_to_forall
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @if_to_tensor_bubble_up_slice_aiv() attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, hivm.vf_mode = #hivm.vf_mode<SIMD>, mix_mode = "mix", parallel_mode = "simd"} {
@@ -5983,7 +5991,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_c
 // CHECK-NOT: tile_and_bind_subblock_reverted
 // CHECK: scf.for %{{.*}} = %{{.*}} to %{{.*}} step %{{.*}} {
 // CHECK:   %{{.*}} = affine.apply
-// CHECK:   %{{.*}} = memref.subview %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   %{{.*}} = tensor.extract_slice %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   scf.for %{{.*}} iter_args(
 // CHECK:     scf.for %{{.*}} iter_args(
@@ -5993,6 +6000,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_c
 // CHECK:       hivm.hir.load ins(%[[ODD]] : tensor<?x112xf32>)
 // CHECK:       scf.yield
 // CHECK:     scf.yield
+// CHECK:   %{{.*}} = memref.subview %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   hivm.hir.store ins(%{{.*}} : tensor<105x112xf32>) outs(%{{.*}} : memref<105x112xf32, strided<[112, 1], offset: ?>>) {tiled_op}
 // CHECK: } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
@@ -7099,13 +7107,19 @@ func.func @row_tile_with_dynamic_source_width(%src: memref<24x?xf32>, %dst: memr
 //
 // The store-only loop has no result through which BubbleUp can normalize it.
 // Each sub-block traverses its 64 rows in eight tiles of eight rows.
+// CHECK: #[[$BLOCK_MAP:.+]] = affine_map<()[s0] -> (s0 * 64)>
+// CHECK: #[[$ITER_MAP:.+]] = affine_map<()[s0] -> (s0 * 8)>
 // CHECK-LABEL: func.func @resultless_vector_tile
 // CHECK-DAG: %[[EIGHT:.*]] = arith.constant 8 : index
 // CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : index
-// CHECK: scf.for {{.*}} to %[[EIGHT]] step %[[ONE]]
+// CHECK: scf.for %[[BLOCK_ID:.*]] =
+// CHECK: %[[BLOCK_ROW:.*]] = affine.apply #[[$BLOCK_MAP]]()[%[[BLOCK_ID]]]
+// CHECK: scf.for %[[ITER:.*]] = {{.*}} to %[[EIGHT]] step %[[ONE]]
+// CHECK: %[[ITER_ROW:.*]] = affine.apply #[[$ITER_MAP]]()[%[[ITER]]]
 // CHECK: tensor.extract_slice {{.*}} [8, 256] [1, 1] : tensor<64x256xf32> to tensor<8x256xf32>
-// CHECK: memref.subview {{.*}} [8, 256] [1, 1] : memref<64x256xf32
-// CHECK: hivm.hir.store ins({{.*}} : tensor<8x256xf32>) outs({{.*}} : memref<8x256xf32
+// CHECK: %[[BLOCK_DST:.*]] = memref.subview %{{.*}}[%[[BLOCK_ROW]], 0] [64, 256] [1, 1]
+// CHECK: %[[TILE_DST:.*]] = memref.subview %[[BLOCK_DST]][%[[ITER_ROW]], 0] [8, 256] [1, 1]
+// CHECK: hivm.hir.store ins({{.*}} : tensor<8x256xf32>) outs(%[[TILE_DST]] : memref<8x256xf32
 // CHECK: mapping = [#hivm.sub_block<x>]
 module attributes {hacc.target = #hacc.target<"Ascend910B3">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @resultless_vector_tile(%src: tensor<128x256xf32>, %dst: memref<128x256xf32>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix} {

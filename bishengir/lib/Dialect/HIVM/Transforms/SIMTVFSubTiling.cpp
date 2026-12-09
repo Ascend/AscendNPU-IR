@@ -457,7 +457,8 @@ LogicalResult verifyNoPendingTilingArtifacts(func::FuncOp func) {
       return WalkResult::interrupt();
     if (auto castOp = dyn_cast<UnrealizedConversionCastOp>(op);
         castOp && (castOp->hasAttr(hivm::detail::kBubbleUpPropagateUp) ||
-                   castOp->hasAttr(hivm::detail::kBubbleUpPropagateDown)))
+                   castOp->hasAttr(hivm::detail::kBubbleUpPropagateDown) ||
+                   castOp->hasAttr(hivm::detail::kBubbleUpPropagateLayoutDown)))
       return WalkResult::interrupt();
     return WalkResult::advance();
   });

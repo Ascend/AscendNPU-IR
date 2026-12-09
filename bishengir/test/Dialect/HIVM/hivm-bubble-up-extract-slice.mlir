@@ -1237,15 +1237,16 @@ func.func @bubble_up_extract_of_insert_same_dim_dynamic(
 // coordinate space. Keeping the original offset on the tiled tensor is OOB.
 // CHECK-LABEL:   func.func @bubble_up_extract_of_insert_same_dim_dynamic_offset(
 // CHECK-SAME:           %[[SRC:.*]]: tensor<16xf32>, %[[DST:.*]]: tensor<16xf32>, %[[OFF:.*]]: index, %[[SIZE:.*]]: index, %[[TILE:.*]]: index)
+// CHECK:           %[[ZERO:.*]] = arith.constant 0 : index
 // CHECK:           %[[C8:.*]] = arith.constant 8 : index
 // CHECK:           %[[TSRC:.*]] = tensor.extract_slice %[[SRC]]{{\[}}%[[TILE]]] [8] [1] {to_be_bubbled_slice = 0 : i64} : tensor<16xf32> to tensor<8xf32>
-// CHECK:           %[[TILE_UB:.*]] = arith.addi %[[TILE]], %[[C8]] : index
-// CHECK:           %[[CUR_UB:.*]] = arith.addi %[[OFF]], %[[SIZE]] : index
-// CHECK:           %[[LB:.*]] = arith.maxsi %[[OFF]], %[[TILE]] : index
-// CHECK:           %[[UB:.*]] = arith.minsi %[[CUR_UB]], %[[TILE_UB]] : index
-// CHECK:           %[[CLAMPED:.*]] = arith.maxsi %[[LB]], %[[UB]] : index
-// CHECK:           %[[LOCAL_SIZE:.*]] = arith.subi %[[CLAMPED]], %[[LB]] : index
-// CHECK:           %[[LOCAL_OFF:.*]] = arith.subi %[[LB]], %[[TILE]] : index
+// CHECK:           %[[REL:.*]] = arith.subi %[[OFF]], %[[TILE]] : index
+// CHECK:           %[[END:.*]] = arith.addi %[[REL]], %[[SIZE]] : index
+// CHECK:           %[[LB:.*]] = arith.maxsi %[[REL]], %[[ZERO]] : index
+// CHECK:           %[[LOCAL_OFF:.*]] = arith.minsi %[[LB]], %[[C8]] : index
+// CHECK:           %[[UB:.*]] = arith.minsi %[[END]], %[[C8]] : index
+// CHECK:           %[[CLAMPED:.*]] = arith.maxsi %[[LOCAL_OFF]], %[[UB]] : index
+// CHECK:           %[[LOCAL_SIZE:.*]] = arith.subi %[[CLAMPED]], %[[LOCAL_OFF]] : index
 // CHECK:           %[[EXT:.*]] = tensor.extract_slice %[[TSRC]]{{\[}}%[[LOCAL_OFF]]] {{\[}}%[[LOCAL_SIZE]]] [1] : tensor<8xf32> to tensor<?xf32>
 // CHECK:           %[[TDST:.*]] = tensor.extract_slice %[[DST]]{{\[}}%[[TILE]]] [8] [1] {to_be_bubbled_slice = 0 : i64} : tensor<16xf32> to tensor<8xf32>
 // CHECK:           %[[INS:.*]] = tensor.insert_slice %[[EXT]] into %[[TDST]]{{\[}}%[[LOCAL_OFF]]] {{\[}}%[[LOCAL_SIZE]]] [1] : tensor<?xf32> into tensor<8xf32>
@@ -1374,16 +1375,8 @@ func.func @bubble_up_insert_rank_reduced(
 // original offset is OOB on the extracted slice.
 // CHECK-LABEL:   func.func @bubble_up_insert_scalar_same_dim(
 // CHECK-SAME:           %[[SRC:.*]]: tensor<1xf32>, %[[DST:.*]]: tensor<64xf32>, %[[OFF:.*]]: index)
-// CHECK:           %[[C1:.*]] = arith.constant 1 : index
-// CHECK:           %[[C8:.*]] = arith.constant 8 : index
 // CHECK:           %[[TDST:.*]] = tensor.extract_slice %[[DST]]{{\[}}%[[OFF]]] [8] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<8xf32>
-// CHECK:           %[[TILE_UB:.*]] = arith.addi %[[OFF]], %[[C8]] : index
-// CHECK:           %[[CUR_UB:.*]] = arith.addi %[[OFF]], %[[C1]] : index
-// CHECK:           %[[UB:.*]] = arith.minsi %[[CUR_UB]], %[[TILE_UB]] : index
-// CHECK:           %[[CLAMPED:.*]] = arith.maxsi %[[OFF]], %[[UB]] : index
-// CHECK:           %[[LOCAL_SIZE:.*]] = arith.subi %[[CLAMPED]], %[[OFF]] : index
-// CHECK:           %[[TSRC:.*]] = tensor.extract_slice %[[SRC]][0] {{\[}}%[[LOCAL_SIZE]]] [1] {to_be_bubbled_slice = 0 : i64} : tensor<1xf32> to tensor<?xf32>
-// CHECK:           %[[INS:.*]] = tensor.insert_slice %[[TSRC]] into %[[TDST]][0] {{\[}}%[[LOCAL_SIZE]]] [1] : tensor<?xf32> into tensor<8xf32>
+// CHECK:           %[[INS:.*]] = tensor.insert_slice %[[SRC]] into %[[TDST]][0] [1] [1] : tensor<1xf32> into tensor<8xf32>
 // CHECK:           return %[[INS]] : tensor<8xf32>
 // CHECK:         }
 func.func @bubble_up_insert_scalar_same_dim(
@@ -1739,9 +1732,9 @@ func.func @bubble_up_multi_result_not_supported(%arg0: tensor<4xi32>, %arg1: ten
 // CHECK-LABEL:   func.func @bubble_up_sequential_insert_loop_iv_offset(
 // CHECK:           %[[C32:.*]] = arith.constant 32 : index
 // CHECK:           scf.for %[[IV:.*]] = {{.*}} iter_args(%[[ACC:.*]] =
-// CHECK:             %[[LOCAL_SIZE:.*]] = arith.subi
-// CHECK:             %[[LOCAL_OFF:.*]] = arith.subi
+// CHECK:             %[[LOCAL_OFF:.*]] = arith.maxsi
 // CHECK:             %[[CLAMP_OFF:.*]] = arith.minsi %[[LOCAL_OFF]], %[[C32]]
+// CHECK:             %[[LOCAL_SIZE:.*]] = arith.subi %{{.*}}, %[[CLAMP_OFF]]
 // CHECK:             %[[TSRC:.*]] = tensor.extract_slice %{{.*}}[0, 0] {{\[}}%[[LOCAL_SIZE]], 4]
 // CHECK:             tensor.insert_slice %[[TSRC]] into %[[ACC]]{{\[}}%[[CLAMP_OFF]], 0] {{\[}}%[[LOCAL_SIZE]], 4] [1, 1]
 // CHECK:             scf.yield
@@ -2013,12 +2006,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: scf.for %[[IV:.*]] =
 // CHECK: %[[ROW:.*]] = affine.apply {{.*}}[%[[IV]]]
 // CHECK: %[[G2D:.*]] = memref.reinterpret_cast %[[GM]] to offset: [%[[BASE]]], sizes: [128, 16]
-// CHECK: %[[SRC:.*]] = memref.subview %[[G2D]][%[[ROW]], 0] [64, 16]
-// CHECK: %[[RAW:.*]] = memref.alloc() {alignment = 32 : i64} : memref<2048xi8
-// CHECK: %[[BYTES:.*]] = memref.view %[[RAW]]{{.*}} to memref<64x32xi8
-// CHECK: %[[DST:.*]] = memref.subview %[[BYTES]][0, 0] [64, 16]
-// CHECK: %[[S2:.*]] = memref.subview %[[SRC]][0, 0] [64, %[[VALID]]]
-// CHECK: %[[D2:.*]] = memref.subview %[[DST]][0, 0] [64, %[[VALID]]]
+// CHECK-DAG: %[[SRC:.*]] = memref.subview %[[G2D]][%[[ROW]], 0] [64, 16]
+// CHECK-DAG: %[[RAW:.*]] = memref.alloc() {alignment = 32 : i64} : memref<2048xi8
+// CHECK-DAG: %[[BYTES:.*]] = memref.view %[[RAW]]{{.*}} to memref<64x32xi8
+// CHECK-DAG: %[[DST:.*]] = memref.subview %[[BYTES]][0, 0] [64, 16]
+// CHECK-DAG: %[[S2:.*]] = memref.subview %[[SRC]][0, 0] [64, %[[VALID]]]
+// CHECK-DAG: %[[D2:.*]] = memref.subview %[[DST]][0, 0] [64, %[[VALID]]]
 // CHECK: hivm.hir.load ins(%[[S2]] {{.*}} outs(%[[D2]]
 // CHECK: %[[BITS:.*]] = memref.view %[[RAW]]{{.*}} to memref<64x256xi1
 // CHECK: %[[TENSOR:.*]] = bufferization.to_tensor %[[BITS]]
@@ -2047,4 +2040,54 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
     return
   }
+}
+
+// -----
+
+// The tile stops at the reinterpret_cast. Both users inherit the dynamic
+// descriptor offset, including the rank-reducing view at local row zero.
+// CHECK-LABEL: func.func @reinterpret_tile_layout(
+// CHECK-SAME: %[[BASE:.*]]: memref<?xf32>, %[[ROW:.*]]: index
+// CHECK: %[[MATRIX:.*]] = memref.reinterpret_cast %[[BASE]]
+// CHECK: %[[TILE:.*]] = memref.subview %[[MATRIX]][%[[ROW]], 0] [32, 16]
+// CHECK: annotation.mark %[[TILE]] : memref<32x16xf32, strided<[16, 1], offset: ?>>
+// CHECK: %[[SPACE:.*]] = memref.memory_space_cast %[[TILE]]
+// CHECK-SAME: to memref<32x16xf32, strided<[16, 1], offset: ?>, 1>
+// CHECK: %[[FIRST:.*]] = memref.subview %[[SPACE]][0, 0] [1, 16] [1, 1]
+// CHECK-SAME: to memref<16xf32, strided<[1], offset: ?>, 1>
+// CHECK: annotation.mark %[[FIRST]]
+func.func @reinterpret_tile_layout(%base: memref<?xf32>, %row: index) {
+  %matrix = memref.reinterpret_cast %base to offset: [0], sizes: [64, 16], strides: [16, 1]
+      : memref<?xf32> to memref<64x16xf32>
+  %tile = builtin.unrealized_conversion_cast %matrix, %row : memref<64x16xf32>, index to memref<32x16xf32>
+      {bubble_up_propagate_up, tiling_dim_info = [0 : index, -9223372036854775808 : index, 32 : index]}
+  annotation.mark %tile : memref<32x16xf32>
+  %space = memref.memory_space_cast %tile : memref<32x16xf32> to memref<32x16xf32, 1>
+  %first = memref.subview %space[0, 0] [1, 16] [1, 1]
+      : memref<32x16xf32, 1> to memref<16xf32, strided<[1]>, 1>
+  annotation.mark %first : memref<16xf32, strided<[1]>, 1>
+  return
+}
+
+// -----
+
+// Layout repair reaches both copy operands. The source has a static row
+// pitch of 16, and the destination inherits its runtime descriptor offset.
+// CHECK-LABEL: func.func @copy_tile_layout(
+// CHECK: %[[SRC:.*]] = memref.subview %{{.*}}[1, 0] [1, 8] [1, 1]
+// CHECK-SAME: to memref<8xf32, strided<[1], offset: 528>, #hivm.address_space<ub>>
+// CHECK: %[[UB:.*]] = memref.memory_space_cast
+// CHECK-SAME: to memref<32x8xf32, strided<[8, 1], offset: ?>, #hivm.address_space<ub>>
+// CHECK: %[[DST:.*]] = memref.subview %[[UB]][1, 0] [1, 8] [1, 1]
+// CHECK-SAME: to memref<8xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy ins(%[[SRC]] : memref<8xf32, strided<[1], offset: 528>, #hivm.address_space<ub>>) outs(%[[DST]] : memref<8xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
+func.func @copy_tile_layout(%src: memref<64x16xf32, #hivm.address_space<ub>>, %dst: memref<64x8xf32>, %row: index) {
+  %payload = memref.subview %src[0, 0] [64, 8] [1, 1] : memref<64x16xf32, #hivm.address_space<ub>> to memref<64x8xf32, strided<[16, 1]>, #hivm.address_space<ub>>
+  %s = builtin.unrealized_conversion_cast %payload : memref<64x8xf32, strided<[16, 1]>, #hivm.address_space<ub>> to memref<32x8xf32, strided<[16, 1]>, #hivm.address_space<ub>> {bubble_up_propagate_up, tiling_dim_info = [0 : index, 32 : index, 32 : index]}
+  %source = memref.subview %s[1, 0] [1, 8] [1, 1] : memref<32x8xf32, strided<[16, 1]>, #hivm.address_space<ub>> to memref<8xf32, strided<[1], offset: 16>, #hivm.address_space<ub>>
+  %ub = memref.memory_space_cast %dst : memref<64x8xf32> to memref<64x8xf32, #hivm.address_space<ub>>
+  %d = builtin.unrealized_conversion_cast %ub, %row : memref<64x8xf32, #hivm.address_space<ub>>, index to memref<32x8xf32, #hivm.address_space<ub>> {bubble_up_propagate_up, tiling_dim_info = [0 : index, -9223372036854775808 : index, 32 : index]}
+  %dest = memref.subview %d[1, 0] [1, 8] [1, 1] : memref<32x8xf32, #hivm.address_space<ub>> to memref<8xf32, strided<[1], offset: 8>, #hivm.address_space<ub>>
+  hivm.hir.copy ins(%source : memref<8xf32, strided<[1], offset: 16>, #hivm.address_space<ub>>) outs(%dest : memref<8xf32, strided<[1], offset: 8>, #hivm.address_space<ub>>)
+  return
 }

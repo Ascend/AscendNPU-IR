@@ -1013,15 +1013,6 @@ handleSliceInsertDimOnly(tensor::ExtractSliceOp sliceOp,
   handleExtractOfExtract(newOffsets[tilingDim], newSizes[tilingDim],
                          sliceOp.getMixedOffsets()[tilingDim],
                          sliceOp.getMixedSizes()[tilingDim], loc, rewriter);
-  // A disjoint insert remaps to size 0 while keeping a still-global offset.
-  // Clamp that offset into the tiled dest so the no-op insert is well-formed.
-  Value offsetVal =
-      getValueOrCreateConstantIndexOp(rewriter, loc, newOffsets[tilingDim]);
-  Value destSizeVal = getValueOrCreateConstantIndexOp(
-      rewriter, loc, newDst.getMixedSizes()[tilingDim]);
-  newOffsets[tilingDim] =
-      rewriter.createOrFold<arith::MinSIOp>(loc, offsetVal, destSizeVal);
-
   SmallVector<OpFoldResult> srcOffsets(parentInsertOp.getSourceType().getRank(),
                                        rewriter.getIndexAttr(0));
   auto newSrc = rewriter.create<tensor::ExtractSliceOp>(

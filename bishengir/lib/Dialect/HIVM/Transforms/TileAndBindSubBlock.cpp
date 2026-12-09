@@ -142,27 +142,11 @@ static bool isUbToUbCopy(Operation *op) {
          maybeAddressSpace->getAddressSpace() == hivm::AddressSpace::UB;
 }
 
-static void insertBubblePropagatorUpLinkForSlicedOperand(
-    PatternRewriter &rewriter, OpOperand *operand,
-    ArrayRef<OpFoldResult> mixedOffsets, ArrayRef<OpFoldResult> mixedSize,
-    ArrayRef<int64_t> newShape, int64_t tilingDim) {
-  Value operandValue = operand->get();
-  auto memrefType = cast<MemRefType>(operandValue.getType());
-  auto slicedMemrefType = hivm::detail::getSlicedMemRefType(
-      memrefType, RankedTensorType::get(newShape, memrefType.getElementType()));
-  auto upLink = hivm::detail::createBubblePropagatorUpLink(
-      operandValue, slicedMemrefType, mixedOffsets[tilingDim],
-      mixedSize[tilingDim], tilingDim, rewriter);
-  operand->set(upLink.getResult(0));
-  hivm::detail::markTiledTightlyCoupledAllocIfNeeded(rewriter, operandValue,
-                                                     tilingDim);
-}
-
-static void modifyOpToSliced(RewriterBase &rewriter, OpOperand *operand,
+static void modifyOpToSliced(PatternRewriter &rewriter, OpOperand *operand,
                              SmallVector<OpFoldResult, 4> mixedOffsets,
                              SmallVector<OpFoldResult, 4> mixedSize,
                              SmallVector<OpFoldResult, 4> mixedStrides,
-                             int64_t tilingDim) {
+                             ArrayRef<int64_t> newShape, int64_t tilingDim) {
   auto operandValue = operand->get();
   auto loc = operandValue.getLoc();
 
@@ -172,11 +156,16 @@ static void modifyOpToSliced(RewriterBase &rewriter, OpOperand *operand,
         loc, operandValue, mixedOffsets, mixedSize, mixedStrides);
     operand->set(slicedValue);
     markCreatedExtractSliceOp(rewriter, slicedValue, tilingDim);
-  } else if (isa<MemRefType>(newType)) {
-    auto slicedValue = rewriter.create<memref::SubViewOp>(
-        loc, operandValue, mixedOffsets, mixedSize, mixedStrides);
-    operand->set(slicedValue);
-    markCreatedExtractSliceOp(rewriter, slicedValue, tilingDim);
+  } else if (auto memrefType = dyn_cast<MemRefType>(newType)) {
+    auto slicedType = hivm::detail::getSlicedMemRefType(
+        memrefType,
+        RankedTensorType::get(newShape, memrefType.getElementType()));
+    auto link = hivm::detail::createBubblePropagatorUpLinkBefore(
+        operand->getOwner(), operandValue, slicedType, mixedOffsets[tilingDim],
+        mixedSize[tilingDim], tilingDim, rewriter);
+    operand->set(link.getResult(0));
+    hivm::detail::markTiledTightlyCoupledAllocIfNeeded(rewriter, operandValue,
+                                                       tilingDim);
   }
 }
 
@@ -231,19 +220,14 @@ LogicalResult modifyStoreCopyOp(OpType Op, int64_t tilingDim, OpOperand *srcOpr,
     rewriter.setInsertionPointAfterValue(offsetAtTileDim.template get<Value>());
   }
   modifyOpToSliced(rewriter, srcOpr, mixedOffsets, mixedSize, mixedStrides,
-                   tilingDim);
+                   newShape, tilingDim);
   if (containingLoop.getRegion().isAncestor(dstOpr->get().getParentRegion())) {
     rewriter.setInsertionPointAfterValue(dstOpr->get());
   } else {
     rewriter.setInsertionPointAfterValue(offsetAtTileDim.template get<Value>());
   }
-  if (isUbToUbCopy(Op) && isa<MemRefType>(dstOpr->get().getType())) {
-    insertBubblePropagatorUpLinkForSlicedOperand(
-        rewriter, dstOpr, mixedOffsets, mixedSize, newShape, tilingDim);
-  } else {
-    modifyOpToSliced(rewriter, dstOpr, mixedOffsets, mixedSize, mixedStrides,
-                     tilingDim);
-  }
+  modifyOpToSliced(rewriter, dstOpr, mixedOffsets, mixedSize, mixedStrides,
+                   newShape, tilingDim);
   rewriter.modifyOpInPlace(Op, [&]() {
     if (Op->getNumResults() > 0)
       Op->getResult(0).setType(dstOpr->get().getType());
@@ -290,7 +274,7 @@ static LogicalResult modifyIndirectStoreOp(hivm::IndirectStoreOp op,
           offsetAtTileDim.template get<Value>());
     }
     modifyOpToSliced(rewriter, opr, mixedOffsets, mixedSize, mixedStrides,
-                     tilingDim);
+                     newShape, tilingDim);
   };
 
   sliceOperandLikeSrc(&op.getSrcMutable());
@@ -344,7 +328,7 @@ static LogicalResult modifyStrideStoreOp(hivm::StrideStoreOp op,
     rewriter.setInsertionPoint(op);
   }
   modifyOpToSliced(rewriter, srcOperand, mixedOffsets, mixedSize, mixedStrides,
-                   tilingDim);
+                   newShape, tilingDim);
 
   rewriter.setInsertionPoint(op);
   Type indexType = op.getOffset().getType();
@@ -796,7 +780,7 @@ private:
       return failure();
 
     modifyOpToSliced(rewriter, &op.getSrcMutable(), mixedOffsets, mixedSizes,
-                     mixedStrides, tilingDim);
+                     mixedStrides, newShape, tilingDim);
 
     rewriter.modifyOpInPlace(
         op, [&]() { op->setAttr(tiledOp, rewriter.getUnitAttr()); });

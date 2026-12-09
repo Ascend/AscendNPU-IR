@@ -4,7 +4,11 @@
 // CHECK-LABEL: func.func @rebased_view_dynamic_offset(
 // CHECK: %[[RING:.*]] = memref.alloc() : memref<32xf32>
 // CHECK: hivm.hir.copy ins(%{{.*}} : tensor<32xf32>) outs(%[[RING]] : memref<32xf32>)
-// CHECK: annotation.mark %[[RING]] : memref<32xf32>
+// CHECK: %[[VIEW:.*]] = memref.subview %[[RING]][0] [32] [1]
+// CHECK: annotation.mark %[[VIEW]] : memref<32xf32, strided<[1]>>
+// CHECK: %[[PART:.*]] = memref.subview %[[VIEW]][1] [8] [1]
+// CHECK-SAME: to memref<8xf32, strided<[1], offset: 1>>
+// CHECK: annotation.mark %[[PART]]
 // CHECK: return
 func.func @rebased_view_dynamic_offset(%input: tensor<32xf32>, %offset: index) {
   %ring = memref.alloc() : memref<64xf32>
@@ -14,5 +18,8 @@ func.func @rebased_view_dynamic_offset(%input: tensor<32xf32>, %offset: index) {
   %view = memref.subview %ring[%offset] [32] [1]
       : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
   annotation.mark %view : memref<32xf32, strided<[1], offset: ?>>
+  %part = memref.subview %view[1] [8] [1]
+      : memref<32xf32, strided<[1], offset: ?>> to memref<8xf32, strided<[1], offset: ?>>
+  annotation.mark %part : memref<8xf32, strided<[1], offset: ?>>
   return
 }
