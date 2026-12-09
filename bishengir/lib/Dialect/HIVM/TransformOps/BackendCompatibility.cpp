@@ -29,7 +29,7 @@
 using namespace mlir;
 
 namespace {
-struct ScalarI64Select : OpRewritePattern<arith::SelectOp> {
+struct ScalarI64Select : public OpRewritePattern<arith::SelectOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(arith::SelectOp op,
@@ -263,7 +263,8 @@ struct SingletonInsertElementPattern
   }
 };
 
-struct UnitBroadcastTransferRead : OpRewritePattern<vector::TransferReadOp> {
+struct UnitBroadcastTransferRead
+    : public OpRewritePattern<vector::TransferReadOp> {
   using OpRewritePattern::OpRewritePattern;
 
   Value expandMask(vector::TransferReadOp op, AffineMap map,

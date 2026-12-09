@@ -102,7 +102,8 @@ void buildTritonLayoutPipeline(OpPassManager &pm,
     pm.addPass(mlir::triton::ascend::createEraseTritonDebugOps());
 
   bishengir::SetBishengirSimtOptAttrOptions optionsSimtOpt;
-  optionsSimtOpt.simtOptimizationMode = options.simtOptimizationMode;
+  optionsSimtOpt.simtOptimizationMode =
+      static_cast<int32_t>(options.simtOptimizationMode);
 
   pm.addPass(bishengir::triton::createConvertZeroDimTensorsPass());
 
@@ -140,7 +141,8 @@ void buildTritonLayoutPipeline(OpPassManager &pm,
   bishengir::TileDotLoadsOptions tileDotLoadsOpts;
   tileDotLoadsOpts.smemBudgetBytes = options.sharedDynamicSize;
   tileDotLoadsOpts.KTileSize = options.KTileSize;
-  tileDotLoadsOpts.superBlockFactor = options.superBlockFactor;
+  tileDotLoadsOpts.superBlockFactor =
+      static_cast<int>(options.superBlockFactor);
   tileDotLoadsOpts.enableGlobalScratchAllocation =
       options.enableGlobalScratchAllocation;
   pm.addNestedPass<mlir::triton::FuncOp>(

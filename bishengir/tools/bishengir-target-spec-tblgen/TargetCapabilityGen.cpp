@@ -71,11 +71,11 @@ static const Record *getEnumDomainRecord(const Record *record) {
 }
 
 static bool isBoolDomain(const Record *record) {
-  return record->isSubClassOf("BoolAttrCapabilityDomain");
+  return record && record->isSubClassOf("BoolAttrCapabilityDomain");
 }
 
 static bool isTypeDomain(const Record *record) {
-  return record->isSubClassOf("MLIRTypeCapabilityDomain");
+  return record && record->isSubClassOf("MLIRTypeCapabilityDomain");
 }
 
 // Named records derive each omitted name independently from the TD record.
@@ -327,7 +327,7 @@ static bool isUnset(const Record *record, StringRef field) {
 }
 
 static bool isEnumDomain(const Record *domain) {
-  return domain->isSubClassOf("EnumAttrCapabilityDomain");
+  return domain && domain->isSubClassOf("EnumAttrCapabilityDomain");
 }
 
 static const Record *getDomainCarrierAttr(const Record *domain) {
