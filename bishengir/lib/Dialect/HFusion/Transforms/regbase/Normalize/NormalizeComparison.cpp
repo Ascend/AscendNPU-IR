@@ -186,12 +186,12 @@ using NormalizeShiftI8ToI16RegBase =
                                           HFusionShiftI8ToI16Traits>;
 
 void populateNormalizeI8I32CmpPatterns(RewritePatternSet &patterns) {
-  if (!archIsRegbased)
+  if (!isRegbasedArch)
     patterns.add<NormalizeI8I32CmpOpRegBase>(patterns.getContext());
 }
 
 void populateNormalizeCmpToCastPatterns(RewritePatternSet &patterns) {
-  if (!archIsRegbased)
+  if (!isRegbasedArch)
     patterns.add<NormalizeCmpToCastOpRegBase>(patterns.getContext());
 }
 
@@ -204,19 +204,19 @@ void populateNormalizeComparisonCleanupPatterns(RewritePatternSet &patterns) {
 
 void populateNormalizeBitwiseComparisonPatterns(RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
-  if (!archIsRegbased) {
+  if (!isRegbasedArch) {
     patterns.add<NormalizeXorOpRegBase>(ctx);
     patterns.add<NormalizeShiftI8ToI16RegBase>(ctx);
   }
 }
 
 void populateNormalizeShiftI8ToI16(RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (isRegbasedArch)
     patterns.add<NormalizeShiftI8ToI16RegBase>(patterns.getContext());
 }
 
 void populateNormalizeCmpVnePatterns(RewritePatternSet &patterns) {
-  if (!archIsRegbased)
+  if (!isRegbasedArch)
     patterns.add<NormalizeCmpVneOp>(patterns.getContext());
 }
 } // namespace mlir::hfusion

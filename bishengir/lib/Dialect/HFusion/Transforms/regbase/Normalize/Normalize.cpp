@@ -22,10 +22,10 @@
 
 namespace mlir::hfusion {
 
-thread_local bool archIsRegbased{false};
-thread_local bool archisAscend950{false};
+thread_local bool isRegbasedArch{false};
+thread_local bool isAscend950{false};
 thread_local bool archisAscend310B{false};
-thread_local bool archisMembased{false};
+thread_local bool isMembasedArch{false};
 thread_local bool archisModFma{false};
 
 void populateNormalizeHFusionRegBasePatterns(RewritePatternSet &patterns,
@@ -69,10 +69,10 @@ LogicalResult runNormalizeRegBase(Operation *op, bool enableHighPrecision,
                                   bool enableFastDiv, bool enableDivRemPow2,
                                   bool enableFma) {
   ModuleOp moduleOp = op->getParentOfType<ModuleOp>();
-  archIsRegbased = hacc::utils::isRegBasedArch(moduleOp);
-  archisAscend950 = hacc::utils::isAscend950(moduleOp);
+  isRegbasedArch = hacc::utils::isRegBasedArch(moduleOp);
+  isAscend950 = hacc::utils::isAscend950(moduleOp);
   archisAscend310B = hacc::utils::isAscend310B(moduleOp);
-  archisMembased = hacc::utils::isMemBasedArch(moduleOp);
+  isMembasedArch = hacc::utils::isMemBasedArch(moduleOp);
   archisModFma = enableFma;
   RewritePatternSet patterns(op->getContext());
   populateNormalizeHFusionRegBasePatterns(
@@ -82,7 +82,7 @@ LogicalResult runNormalizeRegBase(Operation *op, bool enableHighPrecision,
     return failure();
   // Software-atomic ops must be fully decomposed here; anything that survives
   // would fall into the late HIVM path and fail far from the root cause.
-  if (archisAscend950 && failed(checkIsLegalAtomicOp(op)))
+  if (isAscend950 && failed(checkIsLegalAtomicOp(op)))
     return failure();
   return success();
 }

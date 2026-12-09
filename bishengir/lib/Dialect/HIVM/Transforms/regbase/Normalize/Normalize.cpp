@@ -33,20 +33,20 @@ namespace mlir {
 
 namespace mlir::hivm {
 
-thread_local bool archIsRegbased{false};
-thread_local bool archisAscend950{false};
+thread_local bool isRegbasedArch{false};
+thread_local bool isAscend950{false};
 thread_local bool archisAscend310B{false};
-thread_local bool archisMembased{false};
+thread_local bool isMembasedArch{false};
 
 struct NormalizeHIVMPass
     : public impl::HIVMNormalizeBase<NormalizeHIVMPass> {
   using impl::HIVMNormalizeBase<NormalizeHIVMPass>::HIVMNormalizeBase;
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation()->getParentOfType<ModuleOp>();
-    archIsRegbased = hacc::utils::isRegBasedArch(moduleOp);
-    archisAscend950 = hacc::utils::isAscend950(moduleOp);
+    isRegbasedArch = hacc::utils::isRegBasedArch(moduleOp);
+    isAscend950 = hacc::utils::isAscend950(moduleOp);
     archisAscend310B = hacc::utils::isAscend310B(moduleOp);
-    archisMembased = hacc::utils::isMemBasedArch(moduleOp);
+    isMembasedArch = hacc::utils::isMemBasedArch(moduleOp);
     auto *context = &getContext();
     RewritePatternSet patterns(context);
     populateNormalizeF16ToF32Patterns(patterns);
@@ -77,7 +77,7 @@ struct NormalizeHIVMPass
     // populateNormalizeScalarLikeHIVMPatterns above; this late regbased-only
     // pass extracts the single runtime value and rebuilds the broadcast.
     populateNormalizeNonDenseScalarLikeBroadcastPatterns(patterns,
-                                                         archIsRegbased);
+                                                         isRegbasedArch);
     populateNormalizeFinalArithmeticPatterns(patterns);
     populateNormalizeCmpVnePatterns(patterns);
     populateNormalizeAtomicPatterns(

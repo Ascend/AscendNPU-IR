@@ -475,7 +475,7 @@ struct HIVMNormalizeToTargetTypeTraits<int8_t, OpType>
                   std::is_same_v<OpType, hivm::VSubOp> ||
                   std::is_same_v<OpType, hivm::VMaxOp> ||
                   std::is_same_v<OpType, hivm::VMinOp>) {
-      if (hivm::archisAscend950)
+      if (hivm::isAscend950)
         return false;
     }
 
@@ -791,14 +791,14 @@ void addNormalizeToTargetPatterns(RewritePatternSet &patterns) {
 
 void mlir::hivm::populateNormalizeI1ToTargetPatterns(
     RewritePatternSet &patterns) {
-  if (archisAscend950)
+  if (isAscend950)
     addTypeConversionPatterns<mlir::ReduceI1AddToSelectCompareTemplate<
         hivm::VReduceOp, HIVMReduceI1AddToSelectXorCompareTraits>>(patterns);
   addNormalizeToTargetPatterns<bool, hivm::VInterleaveOp,
                                hivm::VBrcOp>(patterns);
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       hivm::VReduceOp, HIVMNormalizeReduceBoolToLogicalTraits>>(patterns);
-  if (archIsRegbased) {
+  if (isRegbasedArch) {
     addTypeConversionPatterns<
         mlir::NormalizeToTargetTypeI1SelectTemplate<
             hivm::VSelOp, HIVMNormalizeToTargetTypeTraits<bool, hivm::VSelOp>>,
@@ -828,10 +828,10 @@ void mlir::hivm::populateNormalizeF16ToF32Patterns(
 
 void mlir::hivm::populateNormalizeI8ToTargetPatterns(
     RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (isRegbasedArch)
     addTypeConversionPatterns<mlir::ReduceNormalize910_95Template<
         hivm::VReduceOp, HIVMReduceNormalize910_95Traits>>(patterns);
-  if (!archIsRegbased) {
+  if (!isRegbasedArch) {
     addNormalizeToTargetPatterns<int8_t, hivm::VAddOp, hivm::VSubOp,
                                  hivm::VMulOp, hivm::VMaxOp, hivm::VMinOp,
                                  hivm::VModOp, hivm::VModUIOp,
@@ -848,7 +848,7 @@ void mlir::hivm::populateNormalizeI8ToTargetPatterns(
         mlir::NormalizeCumOpI8ToTargetType<
             hivm::VCumminOp, HIVMNormalizeCumOpI8ToTargetTraits<hivm::VCumminOp>>>(patterns);
   }
-  if (archisAscend950) {
+  if (isAscend950) {
     addNormalizeToTargetPatterns<int8_t, hivm::VAddOp, hivm::VSubOp,
                                  hivm::VMulOp, hivm::VMaxOp, hivm::VMinOp>(patterns);
   }

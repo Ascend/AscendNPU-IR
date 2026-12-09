@@ -184,7 +184,7 @@ void populateNormalizeFinalCastingPatterns(RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
   patterns.add<NormalizetruncfToTensorRegBase>(ctx);
   patterns.add<NormalizeScalarExtensionRegBase<arith::ExtFOp>>(ctx);
-  if (archIsRegbased)
+  if (isRegbasedArch)
     patterns.add<NormalizeScalarCastOpRegBase>(ctx);
 }
 

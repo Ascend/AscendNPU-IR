@@ -174,7 +174,7 @@ struct HFusionNormalizeToTargetTypeTraits : public NormalizeTraitsBase {
       if constexpr (std::is_same_v<OpType, linalg::ElemwiseBinaryOp>) {
         // The following ops support i8 type in c310
         // Could compute on i8 directly and no need cast to f16 nor f32
-        if (archisAscend950) {
+        if (isAscend950) {
           auto binOp = cast<linalg::ElemwiseBinaryOp>(op);
           linalg::BinaryFn func = binOp.getFun();
           static DenseSet<linalg::BinaryFn> binarySet950 = {
@@ -1486,7 +1486,7 @@ struct HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>
 };
 
 void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
-  if (archisAscend950)
+  if (isAscend950)
     addTypeConversionPatterns<mlir::ReduceI1AddToSelectCompareTemplate<
         linalg::ReduceOp, HFusionReduceI1AddToSelectXorCompareTraits>>(
         patterns);
@@ -1494,7 +1494,7 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
                                linalg::BroadcastOp>(patterns);
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       linalg::ReduceOp, HFusionNormalizeReduceBoolToLogicalTraits>>(patterns);
-  if (archIsRegbased) {
+  if (isRegbasedArch) {
     addTypeConversionPatterns<
         mlir::NormalizeToTargetTypeI1SelectTemplate<
             hfusion::SelectOp, HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>>,
@@ -1508,10 +1508,10 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
 }
 
 void populateNormalizeI8ToTargetPatterns(RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (isRegbasedArch)
     addTypeConversionPatterns<mlir::ReduceNormalize910_95Template<
         linalg::ReduceOp, HFusionReduceNormalize910_95Traits>>(patterns);
-  if (!archIsRegbased) {
+  if (!isRegbasedArch) {
     addNormalizeToTargetPatterns<int8_t, hfusion::ElemwiseBinaryOp,
                                  hfusion::ElemwiseUnaryOp,
                                  linalg::ElemwiseBinaryOp,
@@ -1529,7 +1529,7 @@ void populateNormalizeI8ToTargetPatterns(RewritePatternSet &patterns) {
         mlir::NormalizeCumOpI8ToTargetType<
             hfusion::CumminOp, HFusionNormalizeCumOpI8ToTargetTraits<hfusion::CumminOp>>>(patterns);
   }
-  if (archisAscend950) {
+  if (isAscend950) {
     addNormalizeToTargetPatterns<int8_t, linalg::ElemwiseBinaryOp>(patterns);
   }
   // TODO: support regbase i8 template function implementation

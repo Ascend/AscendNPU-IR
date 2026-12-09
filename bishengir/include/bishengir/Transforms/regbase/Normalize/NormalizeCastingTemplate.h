@@ -43,7 +43,7 @@ public:
 
     auto inType = getElementTypeOrSelf(op.getDpsInputs()[0].getType());
     auto outType = getElementTypeOrSelf(op.getDpsInits()[0].getType());
-    const bool isRegBased = Traits::archIsRegbased();
+    const bool isRegBased = Traits::isRegbasedArch();
 
     auto replaceWith = [&rewriter, op](Value value) {
       rewriter.replaceOp(op, value);

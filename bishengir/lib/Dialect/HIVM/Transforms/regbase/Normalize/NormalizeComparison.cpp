@@ -203,12 +203,12 @@ using NormalizeIsNanOp =
     mlir::NormalizeIsNanOpTemplate<VIsNanOp, HIVMIsNanTraits>;
 
 void populateNormalizeI8I32CmpPatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
+  if (!NormalizeTraitsBase::isRegbasedArch())
     patterns.add<NormalizeI8I32CmpOp>(patterns.getContext());
 }
 
 void populateNormalizeCmpToCastPatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
+  if (!NormalizeTraitsBase::isRegbasedArch())
     patterns.add<NormalizeCmpToCastOp>(patterns.getContext());
 }
 
@@ -221,19 +221,19 @@ void populateNormalizeComparisonCleanupPatterns(RewritePatternSet &patterns) {
 
 void populateNormalizeBitwiseComparisonPatterns(RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
-  if (!NormalizeTraitsBase::archIsRegbased()) {
+  if (!NormalizeTraitsBase::isRegbasedArch()) {
     patterns.add<NormalizeXorOp>(ctx);
     patterns.add<NormalizeShiftRightI8ToI16>(ctx);
   }
 }
 
 void populateNormalizeShiftI8ToI16(RewritePatternSet &patterns) {
-  if (NormalizeTraitsBase::archIsRegbased())
+  if (NormalizeTraitsBase::isRegbasedArch())
     patterns.add<NormalizeShiftRightI8ToI16>(patterns.getContext());
 }
 
 void populateNormalizeCmpVnePatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
+  if (!NormalizeTraitsBase::isRegbasedArch())
     patterns.add<NormalizeCmpVneOp>(patterns.getContext());
 }
 

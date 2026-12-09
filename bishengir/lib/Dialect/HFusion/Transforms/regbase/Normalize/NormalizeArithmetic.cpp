@@ -173,16 +173,16 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
     if (!resTy)
       return false;
     auto elemTySrc = getElementTypeOrSelf(resTy);
-    if (archisMembased)
+    if (isMembasedArch)
       return elemTySrc.isInteger();
-    if (archIsRegbased())
+    if (isRegbasedArch())
       return elemTySrc.isInteger(8);
     return true;
   }
 
   static LogicalResult rewriteDivSIandDivUIOp(linalg::ElemwiseBinaryOp op,
                                               PatternRewriter &rewriter) {
-    if (!archisMembased)
+    if (!isMembasedArch)
       return failure();
 
     rewriter.setInsertionPoint(op);
@@ -198,7 +198,7 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
 
   static LogicalResult rewriteI8IntegerDivThroughI16(
       linalg::ElemwiseBinaryOp op, PatternRewriter &rewriter) {
-    if (archisMembased)
+    if (isMembasedArch)
       return failure();
 
     rewriter.setInsertionPoint(op);
@@ -224,7 +224,7 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
             ValueRange(divInit))
             ->getResults()[0];
 
-    if (!archisAscend950) {
+    if (!isAscend950) {
       Value res = hfusion::castTo(rewriter, divI16, elemTySrc,
                                   hfusion::RoundMode::TRUNC);
       rewriter.replaceOp(op, res);
