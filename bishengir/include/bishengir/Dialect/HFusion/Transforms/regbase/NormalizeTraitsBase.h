@@ -136,6 +136,8 @@ public:
 
   static bool isRegbasedArch();
 
+  static bool isMembasedArch();
+
   static bool isAscend950();
 
   static Value createIsNanOp(PatternRewriter &rewriter, Location loc, Value src);

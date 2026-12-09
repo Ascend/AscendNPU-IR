@@ -82,7 +82,7 @@ OverflowCastKind getOverflowCastKind(CastOpType op) {
 
 template <typename Traits, typename CastOpType>
 bool isTerminalNativeSaturateCast(CastOpType op) {
-  if (!Traits::isRegbasedArch() || !Traits::hasSaturateEnabled(op))
+  if (Traits::isMembasedArch() || !Traits::hasSaturateEnabled(op))
     return false;
 
   // These patterns already match the backend's final native saturating narrow.
@@ -108,8 +108,8 @@ bool isTerminalNativeSaturateCast(CastOpType op) {
 
 template <typename Traits>
 bool supportsDirectTruncWithOverflow(OverflowCastKind kind) {
-  return !Traits::isRegbasedArch() && (kind == OverflowCastKind::I32ToI8 ||
-                                       kind == OverflowCastKind::I16ToI8);
+  return Traits::isMembasedArch() && (kind == OverflowCastKind::I32ToI8 ||
+                                      kind == OverflowCastKind::I16ToI8);
 }
 
 /// True when `op` carries a saturating overflow_mode annotation, following
@@ -220,7 +220,7 @@ bool useLegacyFloatTruncOverflowSequence(OverflowCastKind kind) {
 
 template <typename Traits, typename CastOpType>
 bool skipDirectTruncWithOverflowRewrite(CastOpType op, OverflowCastKind kind) {
-  if (!Traits::isRegbasedArch() &&
+  if (Traits::isMembasedArch() &&
       (kind == OverflowCastKind::I32ToI8 || kind == OverflowCastKind::I16ToI8))
     return Traits::matchCastRoundMode(op,
                                       CastRoundKind::TruncWithOverflow);
@@ -229,16 +229,16 @@ bool skipDirectTruncWithOverflowRewrite(CastOpType op, OverflowCastKind kind) {
 
 template <typename Traits>
 bool supportsTwoStepTruncOverflow(OverflowCastKind kind) {
-  return !Traits::isRegbasedArch() && (kind == OverflowCastKind::F32ToI16 ||
-                                       kind == OverflowCastKind::F32ToI8 ||
-                                       kind == OverflowCastKind::F16ToI8 ||
-                                       kind == OverflowCastKind::I64ToI16 ||
-                                       kind == OverflowCastKind::I64ToI8);
+  return Traits::isMembasedArch() && (kind == OverflowCastKind::F32ToI16 ||
+                                      kind == OverflowCastKind::F32ToI8 ||
+                                      kind == OverflowCastKind::F16ToI8 ||
+                                      kind == OverflowCastKind::I64ToI16 ||
+                                      kind == OverflowCastKind::I64ToI8);
 }
 
 template <typename Traits, typename CastOpType>
 bool shouldPreprocessTruncOverflowInput(CastOpType op, OverflowCastKind kind) {
-  return !Traits::isRegbasedArch() && kind == OverflowCastKind::F16ToI8 &&
+  return Traits::isMembasedArch() && kind == OverflowCastKind::F16ToI8 &&
          Traits::supportsF16ToI8TruncOverflowPreprocess &&
          Traits::hasOverflowEnabled(op);
 }
@@ -542,7 +542,8 @@ LogicalResult lowerRegbaseSaturateOverflowMode(
     return success();
   };
 
-  // Reg-based backends prefer native saturating narrows when unsigned modes fit.
+  // Reg-based backends prefer native saturating narrows when unsigned modes
+  // fit.
   switch (kind) {
   case OverflowCastKind::F32ToI16: {
     Value castI32 = Traits::createCastValueFromSourceOp(
@@ -786,7 +787,7 @@ Value castSrcTypeToI1ByCmp(CastOpType op, Type srcType,
 template <typename Traits, typename CastOpType>
 Value castI8ToI64(CastOpType op, PatternRewriter &rewriter) {
   Location loc = op.getLoc();
-  if (!Traits::isRegbasedArch()) {
+  if (Traits::isMembasedArch()) {
     Value i8ToF32Result =
         castSrcToFp16ToTargetType<Traits>(op, rewriter.getF32Type(), rewriter);
     return Traits::createCastValueFromSourceOp(
