@@ -32,7 +32,7 @@ using namespace mlir::hivm;
 
 namespace {
 struct MarkMatmulRowCollapsesPass
-    : impl::MarkMatmulRowCollapsesBase<MarkMatmulRowCollapsesPass> {
+    : public impl::MarkMatmulRowCollapsesBase<MarkMatmulRowCollapsesPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     auto module = funcOp->getParentOfType<ModuleOp>();

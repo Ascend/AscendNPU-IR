@@ -664,7 +664,7 @@ static LogicalResult preparePoolConfig(ModuleOp module, DictionaryAttr plan,
 }
 
 struct TcbPoolOpInsertionPass
-    : impl::TcbPoolOpInsertionBase<TcbPoolOpInsertionPass> {
+    : public impl::TcbPoolOpInsertionBase<TcbPoolOpInsertionPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
     auto attr = module->getAttrOfType<DictionaryAttr>("hivm.tcb_pool_plan");

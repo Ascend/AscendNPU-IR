@@ -97,7 +97,7 @@ static FailureOr<bool> isFiltered(Operation *op, hivm::TCoreType filteredCore) {
 }
 
 /// Drop marks that would otherwise keep an unused buffer allocation alive.
-struct EraseUnusedBufferMarks : OpRewritePattern<annotation::MarkOp> {
+struct EraseUnusedBufferMarks : public OpRewritePattern<annotation::MarkOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(annotation::MarkOp mark,

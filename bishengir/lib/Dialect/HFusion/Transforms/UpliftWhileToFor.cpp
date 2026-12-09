@@ -132,7 +132,7 @@ static Value unwrapSingleton(Value value) {
 
 /// Keep a unit-step loop counter in scalar SSA. A tensor-backed predicate
 /// otherwise makes Cube read the vector counter from L1 after core splitting.
-struct ScalarizeWhileInductionVariable : OpRewritePattern<scf::WhileOp> {
+struct ScalarizeWhileInductionVariable : public OpRewritePattern<scf::WhileOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(scf::WhileOp loop,

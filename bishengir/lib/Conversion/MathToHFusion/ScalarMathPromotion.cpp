@@ -93,9 +93,12 @@ struct ScalarMathFmaPromotion : public OpRewritePattern<math::FmaOp> {
 /// intermediate, which maps -0.0 to +0.0. Their promoted scalar form needs
 /// the sign bit restored from the original input (see the copysign emission
 /// in ScalarMathUnaryPromotion below).
-template <typename MathOpTy> struct NeedsSignedZeroRestore : std::false_type {};
-template <> struct NeedsSignedZeroRestore<math::CeilOp> : std::true_type {};
-template <> struct NeedsSignedZeroRestore<math::FloorOp> : std::true_type {};
+template <typename MathOpTy>
+struct NeedsSignedZeroRestore : public std::false_type {};
+template <>
+struct NeedsSignedZeroRestore<math::CeilOp> : public std::true_type {};
+template <>
+struct NeedsSignedZeroRestore<math::FloorOp> : public std::true_type {};
 
 /// Promote scalar math unary operations to tensor form so that the
 /// MathToHFusion conversion pass can convert it to linalg/hfusion ops. This

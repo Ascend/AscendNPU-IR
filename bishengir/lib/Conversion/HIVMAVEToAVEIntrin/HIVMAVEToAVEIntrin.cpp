@@ -365,7 +365,7 @@ static Value castFromVLVector(Value value, Type type,
 }
 
 template <typename OpTy, auto BuildOp>
-struct HIVMPregPackOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMPregPackOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
 
   LogicalResult
@@ -384,7 +384,7 @@ struct HIVMPregPackOpLowering : ConvertOpToLLVMPattern<OpTy> {
 
 template <typename OpTy, typename B8InstrTy, typename B16InstrTy,
           typename B32InstrTy>
-struct HIVMPregInterleaveOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMPregInterleaveOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   explicit HIVMPregInterleaveOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<OpTy>(converter) {}
 
@@ -422,7 +422,7 @@ struct HIVMPregInterleaveOpLowering : ConvertOpToLLVMPattern<OpTy> {
 };
 
 struct HIVMRegisterGatherOpLowering
-    : ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp> {
+    : public ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp> {
   explicit HIVMRegisterGatherOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp>(converter) {}
 
@@ -452,7 +452,7 @@ struct HIVMRegisterGatherOpLowering
 };
 
 struct HIVMGroupReductionOpLowering
-    : ConvertOpToLLVMPattern<hivmave::GroupReductionOp> {
+    : public ConvertOpToLLVMPattern<hivmave::GroupReductionOp> {
   explicit HIVMGroupReductionOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::GroupReductionOp>(converter) {}
 
@@ -570,7 +570,7 @@ static Value castToVLVector(Value value, Type elementType,
       .getResult(0);
 }
 
-struct HIVMVcpaddOpLowering : ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
+struct HIVMVcpaddOpLowering : public ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
   explicit HIVMVcpaddOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VcpaddOp>(converter) {}
 
@@ -594,7 +594,7 @@ struct HIVMVcpaddOpLowering : ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
   }
 };
 
-struct HIVMVsqzOpLowering : ConvertOpToLLVMPattern<hivmave::VsqzOp> {
+struct HIVMVsqzOpLowering : public ConvertOpToLLVMPattern<hivmave::VsqzOp> {
   explicit HIVMVsqzOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VsqzOp>(converter) {}
 
@@ -623,7 +623,7 @@ struct HIVMVsqzOpLowering : ConvertOpToLLVMPattern<hivmave::VsqzOp> {
   }
 };
 
-struct HIVMVusqzOpLowering : ConvertOpToLLVMPattern<hivmave::VusqzOp> {
+struct HIVMVusqzOpLowering : public ConvertOpToLLVMPattern<hivmave::VusqzOp> {
   explicit HIVMVusqzOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VusqzOp>(converter) {}
 
@@ -655,7 +655,7 @@ struct HIVMVusqzOpLowering : ConvertOpToLLVMPattern<hivmave::VusqzOp> {
 
 template <typename OpTy, typename SignedInstrTy, typename UnsignedInstrTy,
           bool HasCarryIn>
-struct HIVMCarryOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMCarryOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   explicit HIVMCarryOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<OpTy>(converter) {}
 
@@ -2016,7 +2016,8 @@ struct HIVMGatherOpLowering : public ConvertOpToLLVMPattern<VFGatherOp> {
   }
 };
 
-struct HIVMBlockGatherOpLowering : ConvertOpToLLVMPattern<VFBlockGatherOp> {
+struct HIVMBlockGatherOpLowering
+    : public ConvertOpToLLVMPattern<VFBlockGatherOp> {
   using ConvertOpToLLVMPattern<VFBlockGatherOp>::ConvertOpToLLVMPattern;
 
   LogicalResult

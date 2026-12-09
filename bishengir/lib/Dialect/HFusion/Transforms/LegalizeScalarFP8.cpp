@@ -44,7 +44,7 @@ namespace {
 ///   }
 ///   %v = arith.bitcast %bits : i8 to f8
 ///   use(%v)
-struct LegalizeFP8IfOp : OpRewritePattern<scf::IfOp> {
+struct LegalizeFP8IfOp : public OpRewritePattern<scf::IfOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(scf::IfOp op,
@@ -91,7 +91,7 @@ struct LegalizeFP8IfOp : OpRewritePattern<scf::IfOp> {
 /// Temporary workaround for backend parsing of f8 phi constants. Integer phi
 /// nodes carry the exact f8 representation without numerical conversions.
 struct LegalizeScalarFP8Pass
-    : impl::LegalizeScalarFP8PassBase<LegalizeScalarFP8Pass> {
+    : public impl::LegalizeScalarFP8PassBase<LegalizeScalarFP8Pass> {
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
     patterns.add<LegalizeFP8IfOp>(&getContext());
