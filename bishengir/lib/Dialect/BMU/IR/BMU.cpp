@@ -132,10 +132,11 @@ bmu::decodeSegmentTails(int64_t value, int64_t capSlices) {
 }
 
 int64_t bmu::packSegmentTails(llvm::ArrayRef<int64_t> tails) {
-  int64_t value = 0;
+  uint64_t value = 0;
   for (auto [index, tail] : llvm::enumerate(tails))
-    value |= (tail & 0xFF) << (kSegmentFieldBits * static_cast<int64_t>(index));
-  return value;
+    value |= (static_cast<uint64_t>(tail) & 0xFF)
+             << (kSegmentFieldBits * static_cast<int64_t>(index));
+  return static_cast<int64_t>(value);
 }
 
 int64_t bmu::getSegmentCapacity(llvm::ArrayRef<int64_t> tails, int64_t seg) {

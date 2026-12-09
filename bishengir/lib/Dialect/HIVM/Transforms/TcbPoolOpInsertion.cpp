@@ -172,7 +172,7 @@ static LogicalResult reserveMetadata(ModuleOp module,
     if (address + bytes <= start)
       break;
     if (address < end)
-      address = llvm::alignTo(end, int64_t(4));
+      address = static_cast<int64_t>(llvm::alignTo(end, int64_t(4)));
   }
   if (address + bytes > *partition)
     return module.emitError("no free SSBUF interval for TCB metadata");

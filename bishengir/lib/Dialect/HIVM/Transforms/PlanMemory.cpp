@@ -1536,8 +1536,9 @@ void MemLivenessAnalysis::collectUBCopyBankCopies(bool preserveTcbRoots) {
          << srcAccess->second << " bits -> dst " << dstAccess->first << " + "
          << dstAccess->second << " bits: " << copyOp << "\n");
     bankCopies.push_back({copyOp, srcAccess->first, dstAccess->first,
-                          srcAccess->second, dstAccess->second, copyBits,
-                          *srcKinds, *dstKinds});
+                          srcAccess->second, dstAccess->second,
+                          static_cast<uint64_t>(copyBits), *srcKinds,
+                          *dstKinds});
   }
 
   LDBG("[bank-copy] inspected "
@@ -2178,12 +2179,12 @@ void MemPlan::buildEnabledBankGraph() {
 
     bankGraph[srcSE].push_back({dstSE, static_cast<uint64_t>(copy.srcBiasBits),
                                 static_cast<uint64_t>(copy.dstBiasBits),
-                                static_cast<uint64_t>(copy.copyBits),
-                                copy.copyOp, srcNormal, dstNormal});
+                                copy.copyBits, copy.copyOp, srcNormal,
+                                dstNormal});
     bankGraph[dstSE].push_back({srcSE, static_cast<uint64_t>(copy.dstBiasBits),
                                 static_cast<uint64_t>(copy.srcBiasBits),
-                                static_cast<uint64_t>(copy.copyBits),
-                                copy.copyOp, dstNormal, srcNormal});
+                                copy.copyBits, copy.copyOp, dstNormal,
+                                srcNormal});
   }
   pruneBankCycles();
   size_t addedEdges = 0;
@@ -2277,9 +2278,9 @@ uint64_t MemPlan::bankResidueFromPeer(uint64_t peerOffset, uint64_t thisBias,
                                       uint64_t peerBias) {
   // Match the accessed addresses: this base = peer base + peer bias - this
   // bias.
-  constexpr uint64_t mask = utils::kUBCopyBankSizeInBits - 1;
-  return (peerOffset + peerBias + utils::kUBCopyBankSizeInBits - thisBias) &
-         mask;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t mask = bankBits - 1;
+  return (peerOffset + peerBias + bankBits - thisBias) & mask;
 }
 
 BankResidueResult
@@ -2710,7 +2711,8 @@ void MemPlan::ExpandMultiBufferStorageEntry() {
 void MemPlan::LayoutNoReuseOffsets(
     StorageEntry *rootStorageEntry, size_t alignUnit,
     DenseMap<const StorageEntry *, uint64_t> &offsets, uint64_t &requiredSize) {
-  constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t bankMask = bankBits - 1;
   SmallVector<StorageEntry *> entries{rootStorageEntry};
   entries.append(rootStorageEntry->mergedChildren.begin(),
                  rootStorageEntry->mergedChildren.end());
@@ -2730,8 +2732,7 @@ void MemPlan::LayoutNoReuseOffsets(
     if (result.status != BankResidueStatus::Unconstrained) {
       uint64_t residue = result.residue;
       uint64_t adjustment =
-          (residue + utils::kUBCopyBankSizeInBits - (candidate & bankMask)) &
-          bankMask;
+          (residue + bankBits - (candidate & bankMask)) & bankMask;
       assert(candidate <= UINT64_MAX - adjustment && "bank padding overflows");
       candidate += adjustment;
       assert(candidate % alignUnit == 0 && "bank residue violates alignment");
@@ -3469,11 +3470,11 @@ MemPlan::SpecAllocConflictBoundChange(MemBoundList &outline, PlanRecHis &his,
 
 static std::optional<uint64_t>
 findBankCandidate(const MemoryBound &bound, uint64_t residue, uint64_t align) {
-  constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t bankMask = bankBits - 1;
   uint64_t alignedOffset = AlignUp(bound.offset, align);
   uint64_t adjustment =
-      (residue + utils::kUBCopyBankSizeInBits - (alignedOffset & bankMask)) &
-      bankMask;
+      (residue + bankBits - (alignedOffset & bankMask)) & bankMask;
   auto candidate = llvm::checkedAddUnsigned(alignedOffset, adjustment);
   if (!candidate || *candidate >= bound.offset + bound.extent ||
       *candidate % align != 0)

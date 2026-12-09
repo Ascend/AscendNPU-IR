@@ -183,7 +183,7 @@ struct StorageEntry {
   uint64_t alignedConstBits{0};
 
   /// The current entry's child index.
-  int childIdx;
+  int childIdx = -1;
 
   /// The starting address after the current entry allocation.
   uint64_t bitsOffset{0};
@@ -377,7 +377,7 @@ struct BankCopy {
   Value dstRoot;
   int64_t srcBiasBits{0};
   int64_t dstBiasBits{0};
-  int64_t copyBits{0};
+  uint64_t copyBits{0};
   /// Empty means normal; preserve special kinds across TCB pool fallback.
   BankBufferKinds srcKinds, dstKinds;
 };

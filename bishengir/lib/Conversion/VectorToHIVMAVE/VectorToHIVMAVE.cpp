@@ -291,7 +291,7 @@ static SmallVector<int64_t> reshapeMaskBounds(ArrayRef<int64_t> bounds,
 
   SmallVector<int64_t> reshapedBounds(targetShape.size(), 0);
   int64_t innerExtent = 1;
-  for (int64_t dim = targetShape.size(); dim-- > 0;) {
+  for (int64_t dim = static_cast<int64_t>(targetShape.size()); dim-- > 0;) {
     // A prefix ending within a later row is not a rectangle in this shape.
     if (enabledLanes > innerExtent && enabledLanes % innerExtent != 0)
       return {};

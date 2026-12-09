@@ -200,7 +200,8 @@ static TensorViewWindow createTensorViewWindow(
 template <bool IsLoad>
 static void copyTile(OpBuilder &builder, Location loc, Value dataBuffer,
                      Value tempBuffer, const TensorViewWindow &window) {
-  unsigned rank = cast<MemRefType>(dataBuffer.getType()).getRank();
+  unsigned rank =
+      static_cast<unsigned>(cast<MemRefType>(dataBuffer.getType()).getRank());
   Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
   Value one = builder.create<arith::ConstantIndexOp>(loc, 1);
   OpBuilder::InsertionGuard guard(builder);
