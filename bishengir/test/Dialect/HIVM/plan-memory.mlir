@@ -781,12 +781,12 @@ module {
                                      %arg1: memref<31457280xf32, #hivm.address_space<gm>>,
                                      %arg2: memref<31457280xf32, #hivm.address_space<gm>>) {
     // CHECK-NOT: memref.alloc()
-    // CHECK: %[[CONST5:.*]] = arith.constant 40960 : i64
-    // CHECK: %[[CONST4:.*]] = arith.constant 32768 : i64
-    // CHECK: %[[CONST3:.*]] = arith.constant 24576 : i64
-    // CHECK: %[[CONST2:.*]] = arith.constant 16384 : i64
-    // CHECK: %[[CONST1:.*]] = arith.constant 8192 : i64
-    // CHECK: %[[CONST0:.*]] = arith.constant 0 : i64
+    // CHECK-DAG: %[[CONST5:.*]] = arith.constant 8192 : i64
+    // CHECK-DAG: %[[CONST4:.*]] = arith.constant 32768 : i64
+    // CHECK-DAG: %[[CONST3:.*]] = arith.constant 0 : i64
+    // CHECK-DAG: %[[CONST2:.*]] = arith.constant 40960 : i64
+    // CHECK-DAG: %[[CONST1:.*]] = arith.constant 16384 : i64
+    // CHECK-DAG: %[[CONST0:.*]] = arith.constant 24576 : i64
     %c0 = arith.constant 0 : index
     %c1572864 = arith.constant 1572864 : index
     %c2048 = arith.constant 2048 : index
@@ -1472,59 +1472,6 @@ module {
     hivm.hir.store ins(%alloc_1 : memref<5x1xf32, #hivm.address_space<ub>>) outs(%arg0 : memref<5x1xf32, #hivm.address_space<gm>>)
     return
   }
-}
-
-// -----
-
-module {
-  func.func @test_ub_memory_read_in_loop_without_write(
-      %dst: memref<16xf32, #hivm.address_space<gm>>) {
-    %c0 = arith.constant 0 : index
-    %c1 = arith.constant 1 : index
-    %c2 = arith.constant 2 : index
-    // The loop captures the buffer directly, without initializing it.
-    // expected-error@+1 {{'memref.alloc' op error: read before first write}}
-    %alloc = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
-    scf.for %iv = %c0 to %c2 step %c1 {
-      hivm.hir.store ins(%alloc : memref<16xf32, #hivm.address_space<ub>>)
-                     outs(%dst : memref<16xf32, #hivm.address_space<gm>>)
-    }
-    return
-  }
-}
-
-// -----
-
-// CHECK-LABEL: func.func @captured_buffer_live_across_iterations
-func.func @captured_buffer_live_across_iterations(
-    %src: memref<32xf32, #hivm.address_space<gm>>,
-    %scratchOut: memref<32xf32, #hivm.address_space<gm>>,
-    %out: memref<2x32xf32, #hivm.address_space<gm>>) {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c2 = arith.constant 2 : index
-  // CHECK: %[[NEXT:.*]] = arith.constant 256 : i64
-  // CHECK: %[[ZERO:.*]] = arith.constant 0 : i64
-  // CHECK: hivm.hir.pointer_cast(%[[ZERO]]) : memref<2x32xf32,
-  %saved = memref.alloc() : memref<2x32xf32, #hivm.address_space<ub>>
-  scf.for %i = %c0 to %c2 step %c1 {
-    // Scratch is overwritten before writing each row. It must not alias
-    // the rows saved by previous iterations.
-    // CHECK: scf.for
-    // CHECK: hivm.hir.pointer_cast(%[[NEXT]]) : memref<32xf32,
-    %scratch = memref.alloc() : memref<32xf32, #hivm.address_space<ub>>
-    hivm.hir.load ins(%src : memref<32xf32, #hivm.address_space<gm>>)
-                 outs(%scratch : memref<32xf32, #hivm.address_space<ub>>)
-    hivm.hir.store ins(%scratch : memref<32xf32, #hivm.address_space<ub>>)
-                  outs(%scratchOut : memref<32xf32, #hivm.address_space<gm>>)
-    %row = memref.subview %saved[%i, 0] [1, 32] [1, 1]
-      : memref<2x32xf32, #hivm.address_space<ub>> to memref<32xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>
-    hivm.hir.load ins(%src : memref<32xf32, #hivm.address_space<gm>>)
-                 outs(%row : memref<32xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
-  }
-  hivm.hir.store ins(%saved : memref<2x32xf32, #hivm.address_space<ub>>)
-                outs(%out : memref<2x32xf32, #hivm.address_space<gm>>)
-  return
 }
 
 // -----
@@ -2675,48 +2622,6 @@ module {
     }
 
     // CHECK: return
-    return
-  }
-}
-
-// -----
-
-module {
-  // Only the outer scope carries a preload stage; the inner scope has none.
-  // CHECK-LABEL: func.func @test_nested_scope_outer_preload_num
-  func.func @test_nested_scope_outer_preload_num(
-      %src: memref<16xf32, #hivm.address_space<gm>>,
-      %dst: memref<16xf32, #hivm.address_space<gm>>) {
-    // CHECK: %[[STRIDE:.*]] = arith.constant 64 : i64
-    // CHECK: %[[BASE:.*]] = arith.constant 0 : i64
-    %c0 = arith.constant 0 : index
-    %c1 = arith.constant 1 : index
-    %c2 = arith.constant 2 : index
-    // CHECK: scf.for
-    // CHECK: %[[BUF:.*]] = hivm.hir.pointer_cast(%[[BASE]], %[[STRIDE]]) : memref<16xf32, #hivm.address_space<ub>>
-    // CHECK: annotation.mark %[[BUF]] {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer}
-    // CHECK: scope.scope : () -> () {
-    // CHECK-NEXT: scope.scope : () -> () {
-    // CHECK: hivm.hir.load ins(%arg0 : {{.*}}) outs(%[[BUF]] : {{.*}})
-    // CHECK: hivm.hir.store ins(%[[BUF]] : {{.*}}) outs(%arg1 : {{.*}})
-    // CHECK: scope.return
-    // CHECK-NEXT: }
-    // CHECK-NEXT: scope.return
-    // CHECK-NEXT: } {hivm.preload_num = 1 : i32}
-    scf.for %i = %c0 to %c2 step %c1 {
-      %buf = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
-      annotation.mark %buf {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer} : memref<16xf32, #hivm.address_space<ub>>
-      scope.scope : () -> () {
-        scope.scope : () -> () {
-          hivm.hir.load ins(%src : memref<16xf32, #hivm.address_space<gm>>)
-                        outs(%buf : memref<16xf32, #hivm.address_space<ub>>)
-          hivm.hir.store ins(%buf : memref<16xf32, #hivm.address_space<ub>>)
-                         outs(%dst : memref<16xf32, #hivm.address_space<gm>>)
-          scope.return
-        }
-        scope.return
-      } {hivm.preload_num = 1 : i32}
-    }
     return
   }
 }

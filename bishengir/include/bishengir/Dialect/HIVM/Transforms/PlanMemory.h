@@ -465,13 +465,14 @@ public:
   void collectUBCopyBankCopies(bool preserveTcbRoots);
 
 private:
-  // Loop entry operations enclosing the current recursive traversal.
-  SmallVector<OpInfo *> activeLoopEntries;
-
   /// Return the special kinds of an eligible UB copy buffer.
   std::optional<BankBufferKinds> getBankBufferKinds(Value root);
 
   void RecursionIR(Region *region, const Liveness &live);
+
+  /// Get the buffer used within the loop and defined outside the loop.
+  SmallVector<Value> GetLiveBuffersInLoop(LoopLikeOpInterface loopOp,
+                                          const Liveness &live);
 
   /// Update for Op tensor init args and tensor result args alias info.
   void UpdateInitAndResAlias(DestinationStyleOpInterface dstStyleOp);
@@ -532,9 +533,6 @@ private:
 
   /// Update normal operand gen information on buffer.
   void UpdateOperandGenInfo(OpInfo *opInfo, Value operand);
-
-  /// Return the gen point covering enclosing loops that capture the buffer.
-  OpInfo *GetLoopGenInfo(OpInfo *opInfo, Value operand) const;
 
   /// Update temp buffer for DestinationStyleOpInterface op.
   void UpdateOpTempGenInfo(OpInfo *opInfo);
