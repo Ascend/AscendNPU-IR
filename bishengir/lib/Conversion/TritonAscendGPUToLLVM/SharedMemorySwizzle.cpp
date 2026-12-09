@@ -147,7 +147,7 @@ LinearLayout refineSharedMemorySwizzle(const LinearLayout &src,
       getBankConflictLog2(load->first, load->second, bitwidth, bankInfo),
       getBankConflictLog2(store->first, store->second, bitwidth, bankInfo));
   const auto base = best;
-  unsigned bankBits = base.getInDimSizeLog2(kBank);
+  unsigned bankBits = static_cast<unsigned>(base.getInDimSizeLog2(kBank));
   for (unsigned lowWordBasis = 1; lowWordBasis < bankBits; ++lowWordBasis) {
     SmallVector<size_t> order;
     for (unsigned i = 0; i < bankBits; ++i)

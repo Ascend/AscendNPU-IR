@@ -167,7 +167,8 @@ bool hasNotAlignedLastAxis(Operation *op, int64_t alignBytes) {
       continue;
     int64_t lastSize = shapedType.getShape().back();
     int64_t lastBits = lastSize * shapedType.getElementTypeBitWidth();
-    int64_t lastBytes = llvm::divideCeil(lastBits, kBitsPerByte);
+    int64_t lastBytes =
+        static_cast<int64_t>(llvm::divideCeil(lastBits, kBitsPerByte));
     if (lastBytes % alignBytes != 0)
       return true;
   }

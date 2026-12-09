@@ -1167,7 +1167,7 @@ void DimensionAnalyzer::markPartialLoopTile(scf::ForOp loop) {
   if (ub && step && *step > 0 && *ub % *step == 0)
     return;
 
-  uint64_t dim = dimAttr.getInt();
+  uint64_t dim = static_cast<uint64_t>(dimAttr.getInt());
   Value iv = loop.getInductionVar();
   for (Operation *user : iv.getUsers()) {
     Value fullTile;

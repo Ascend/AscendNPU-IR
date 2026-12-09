@@ -545,7 +545,7 @@ public:
     if (nBits.isNegative() || nBits.getLimitedValue() == 0 ||
         nBits.getLimitedValue() > 1024)
       return op.emitOpError("A5 l12bt requires n in [1, 1024] elements");
-    int64_t n = nBits.getZExtValue();
+    int64_t n = static_cast<int64_t>(nBits.getZExtValue());
     // CATLASS uses 32-byte source blocks, with an even blockLen for B32.
     // All four supported pairs therefore transfer roundUp(n, 16) elements.
     int64_t paddedN = (n + 15) / 16 * 16;
