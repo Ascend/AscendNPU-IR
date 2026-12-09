@@ -22,6 +22,7 @@
 #include "bishengir/Transforms/regbase/Normalize/NormalizeMathTemplate.h"
 #include "bishengir/Transforms/regbase/Normalize/Utils/ScalarTemplateHelpers.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/Matchers.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 namespace mlir::hfusion {
@@ -539,70 +540,92 @@ using NormalizeExp2OpRegBase =
     mlir::NormalizeExp2OpTemplate<hfusion::ElemwiseUnaryOp,
                                   HFusionNormalizeExp2Traits>;
 
-struct HFusionNormalizeMaxNumFTraits : public NormalizeTraitsBase {
-  static bool shouldNormalizeElemwiseMinMaxNumF(
-      hfusion::ElemwiseBinaryOp op) {
-    return op.hasPureTensorSemantics() &&
-           op.getFun() == hfusion::BinaryFn::maxnumf;
-  }
-  static bool isMaxNumF(hfusion::ElemwiseBinaryOp op) { return true; }
-  static Value getMinMaxNumFInput0(hfusion::ElemwiseBinaryOp op) {
-    return op.getInputs()[0];
-  }
-  static Value getMinMaxNumFInput1(hfusion::ElemwiseBinaryOp op) {
-    return op.getInputs()[1];
+/// Normalize maxnumf (minnumf) by selecting the original operands for NaNs:
+///   base = maxf|minf(src0, src1)
+///   tmp = select(isnan(src0), src1, base)
+///   dst = select(isnan(src1), src0, tmp)
+/// This returns the numeric operand for one NaN and a NaN for two NaNs.
+template <hfusion::BinaryFn funFrom>
+struct NormalizeMinMaxNumFOpRegBase
+    : public OpRewritePattern<hfusion::ElemwiseBinaryOp> {
+public:
+  using OpRewritePattern<hfusion::ElemwiseBinaryOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hfusion::ElemwiseBinaryOp op,
+                                PatternRewriter &rewriter) const override {
+    static_assert(funFrom == hfusion::BinaryFn::maxnumf ||
+                      funFrom == hfusion::BinaryFn::minnumf,
+                  "NormalizeMinMaxNumFOpRegBase expects "
+                  "hfusion::BinaryFn::maxnumf or hfusion::BinaryFn::minnumf");
+    if (!op.hasPureTensorSemantics())
+      return failure();
+    if (op.getFun() != funFrom)
+      return failure();
+
+    constexpr bool isMax = funFrom == hfusion::BinaryFn::maxnumf;
+    BinaryKind targetKind = isMax ? BinaryKind::Max : BinaryKind::Min;
+    Location loc = op->getLoc();
+    Value src0 = op.getInputs()[0];
+    Value src1 = op.getInputs()[1];
+    Value result = NormalizeTraitsBase::createBinaryOp(
+        rewriter, loc, src0, src1, utils::createEmptyOp(rewriter, loc, src0),
+        targetKind);
+
+    auto selectIfNaN = [&](Value checked, Value ifNaN, Value otherwise) {
+      auto fill = checked.getDefiningOp<linalg::FillOp>();
+      FloatAttr value;
+      if (fill && matchPattern(fill.getInputs()[0], m_Constant(&value)) &&
+          !value.getValue().isNaN())
+        return otherwise;
+      Value isNaN = NormalizeTraitsBase::createIsNanOp(rewriter, loc, checked);
+      return NormalizeTraitsBase::createSelectOp(
+          rewriter, loc, isNaN, ifNaN, otherwise,
+          utils::createEmptyOp(rewriter, loc, otherwise));
+    };
+
+    result = selectIfNaN(src0, src1, result);
+    result = selectIfNaN(src1, src0, result);
+    rewriter.replaceOp(op, result);
+    return success();
   }
 };
 
-struct HFusionNormalizeMinNumFTraits : public NormalizeTraitsBase {
-  static bool shouldNormalizeElemwiseMinMaxNumF(
-      hfusion::ElemwiseBinaryOp op) {
-    return op.hasPureTensorSemantics() &&
-           op.getFun() == hfusion::BinaryFn::minnumf;
-  }
-  static bool isMaxNumF(hfusion::ElemwiseBinaryOp op) { return false; }
-  static Value getMinMaxNumFInput0(hfusion::ElemwiseBinaryOp op) {
-    return op.getInputs()[0];
-  }
-  static Value getMinMaxNumFInput1(hfusion::ElemwiseBinaryOp op) {
-    return op.getInputs()[1];
-  }
-};
+/// Normalizes reduction ops with maxnumf/minnumf body to maximumf/minimumf by
+/// masking NaN in the source operand and replacing the body combiner op.
+///
+/// eg.
+///   dst = reduce { maxnumf } src
+///    is normalized to
+///    new_src = select(isnan(src), -inf, src)
+///    dst = reduce { maximumf } new_src
+///
+/// For minnumf reductions, NaN is masked with +inf and the body uses minimumf.
+struct NormalizeReduceMinMaxNumFOpRegBase
+    : public OpRewritePattern<linalg::ReduceOp> {
+  using OpRewritePattern<linalg::ReduceOp>::OpRewritePattern;
 
-using NormalizeElemwiseMaxNumFOpRegBase =
-    mlir::NormalizeElemwiseMinMaxNumFOpTemplate<
-        hfusion::ElemwiseBinaryOp, HFusionNormalizeMaxNumFTraits>;
-using NormalizeElemwiseMinNumFOpRegBase =
-    mlir::NormalizeElemwiseMinMaxNumFOpTemplate<
-        hfusion::ElemwiseBinaryOp, HFusionNormalizeMinNumFTraits>;
-
-struct HFusionNormalizeReduceMinMaxNumFTraits : public NormalizeTraitsBase {
-  static bool shouldNormalizeReduceMinMaxNumF(linalg::ReduceOp op) {
-    Block &body = op.getCombiner().front();
+  LogicalResult matchAndRewrite(linalg::ReduceOp op,
+                                PatternRewriter &rewriter) const override {
+    auto &body = op.getCombiner().front();
     auto yieldOp = dyn_cast<linalg::YieldOp>(body.getTerminator());
     auto *bodyOp = yieldOp.getValues()[0].getDefiningOp();
-    return isa<arith::MaxNumFOp>(bodyOp) || isa<arith::MinNumFOp>(bodyOp);
-  }
+    bool isMax = isa<arith::MaxNumFOp>(bodyOp);
+    if (!isMax && !isa<arith::MinNumFOp>(bodyOp)) {
+      return failure();
+    }
 
-  static bool isReduceMaxNumF(linalg::ReduceOp op) {
-    Block &body = op.getCombiner().front();
-    auto yieldOp = dyn_cast<linalg::YieldOp>(body.getTerminator());
-    return isa<arith::MaxNumFOp>(yieldOp.getValues()[0].getDefiningOp());
-  }
+    double paddingInfValue = isMax ? -std::numeric_limits<double>::infinity()
+                                   : std::numeric_limits<double>::infinity();
 
-  static Value getReduceMinMaxNumFInput(linalg::ReduceOp op) {
-    return op->getOperands()[0];
-  }
+    Location loc = op->getLoc();
+    Value src = op->getOperands()[0];
+    Value newSrc = maskNanWithInf<NormalizeTraitsBase>(rewriter, loc, src,
+                                                       paddingInfValue);
 
-  static void updateReduceMinMaxNumFOp(linalg::ReduceOp op,
-                                       PatternRewriter &rewriter,
-                                       Value newSrc, bool isMax) {
     op->setOperand(0, newSrc);
-    Block &body = op.getCombiner().front();
-    auto yieldOp = dyn_cast<linalg::YieldOp>(body.getTerminator());
-    auto *bodyOp = yieldOp.getValues()[0].getDefiningOp();
     OpBuilder::InsertionGuard guard(rewriter);
     rewriter.setInsertionPoint(bodyOp);
+
     Operation *newOp;
     if (isMax) {
       newOp = rewriter.create<arith::MaximumFOp>(
@@ -611,14 +634,12 @@ struct HFusionNormalizeReduceMinMaxNumFTraits : public NormalizeTraitsBase {
       newOp = rewriter.create<arith::MinimumFOp>(
           bodyOp->getLoc(), bodyOp->getOperand(0), bodyOp->getOperand(1));
     }
+
     rewriter.replaceAllUsesWith(bodyOp->getResult(0), newOp->getResult(0));
     rewriter.eraseOp(bodyOp);
+    return success();
   }
 };
-
-using NormalizeReduceMinMaxNumFOpRegBase =
-    mlir::NormalizeReduceMinMaxNumFOpTemplate<
-        linalg::ReduceOp, HFusionNormalizeReduceMinMaxNumFTraits>;
 
 /// normalize expm1(x) to exp(x) - 1
 /// eg.
@@ -743,7 +764,7 @@ struct HFusionNormalizePowfTraits : public NormalizeTraitsBase {
                                         Value negativeTwo,
                                         Value positiveOne) {
     Type elemType = getElementTypeOrSelf(mod.getType());
-    if (isAscend950 && elemType.isF32()) {
+    if (isAscend950() && elemType.isF32()) {
       auto fmaInit = utils::createEmptyOp(rewriter, loc, mod);
       return hfusion::createTernaryOp<hfusion::ElemwiseTernaryOp,
                                       hfusion::TernaryFn,
@@ -776,8 +797,8 @@ void populateNormalizePrimaryMathPatterns(RewritePatternSet &patterns) {
   patterns.add<NormalizeLogLikeOpRegBase>(ctx);
   patterns.add<NormalizeLog1pOpRegBase>(ctx);
   patterns.add<NormalizeReduceMinMaxNumFOpRegBase>(ctx);
-  patterns.add<NormalizeElemwiseMaxNumFOpRegBase>(ctx);
-  patterns.add<NormalizeElemwiseMinNumFOpRegBase>(ctx);
+  patterns.add<NormalizeMinMaxNumFOpRegBase<hfusion::BinaryFn::maxnumf>>(ctx);
+  patterns.add<NormalizeMinMaxNumFOpRegBase<hfusion::BinaryFn::minnumf>>(ctx);
   patterns.add<NormalizeNearbyintOpRegBase>(ctx);
   patterns.add<NormalizeCopysignOpRegBase>(ctx);
   patterns.add<NormalizeExp2OpRegBase>(ctx);
