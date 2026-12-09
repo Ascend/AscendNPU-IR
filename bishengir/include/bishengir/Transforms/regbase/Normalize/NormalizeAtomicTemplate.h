@@ -413,6 +413,8 @@ inline Value resolveAtomicInput(Value input) {
   return input;
 }
 
+/// `input` is a Value copied before the consuming atomic op is erased.
+/// An `OperandRange` into that op dangles after `eraseOp` or `replaceOp`.
 inline void eraseToMemrefIfUnused(Value input, PatternRewriter &rewriter) {
   if (auto toMemref = input.getDefiningOp<bufferization::ToMemrefOp>())
     if (toMemref->use_empty())
@@ -622,6 +624,11 @@ struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
     if (srcOperands.size() < 2 || dstOperands.empty())
       return rewriter.notifyMatchFailure(op, "expected CAS source and output");
 
+    // Copies of the operands. `srcOperands` is a view into this op and dangles
+    // after it is erased. A shared `to_memref` is erased once.
+    Value compareInput = srcOperands[0];
+    Value storeInput = srcOperands[1];
+
     TypedValue<MemRefType> gmMemref =
         dyn_cast<TypedValue<MemRefType>>(dstOperands.front());
     if (!gmMemref)
@@ -662,9 +669,9 @@ struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
               op, "expected dynamic GM memref to be a static subview"));
 
     FailureOr<TypedValue<TensorType>> maybeComparingTensor =
-        comparingBuffer.stageInput(resolveAtomicInput(srcOperands[0]));
+        comparingBuffer.stageInput(resolveAtomicInput(compareInput));
     FailureOr<TypedValue<TensorType>> maybeStoringTensor =
-        storingBuffer.stageInput(resolveAtomicInput(srcOperands[1]));
+        storingBuffer.stageInput(resolveAtomicInput(storeInput));
     if (failed(maybeComparingTensor) || failed(maybeStoringTensor))
       return abandonVectorAtomicScope(
           rewriter, atomicScope,
@@ -744,8 +751,9 @@ struct NormalizeAtomicCASTemplate : public OpRewritePattern<AtomicCasOpTy> {
       rewriter.replaceOp(op, scopeOp.getResults());
     else
       rewriter.eraseOp(op);
-    eraseToMemrefIfUnused(srcOperands[0], rewriter);
-    eraseToMemrefIfUnused(srcOperands[1], rewriter);
+    eraseToMemrefIfUnused(compareInput, rewriter);
+    if (compareInput != storeInput)
+      eraseToMemrefIfUnused(storeInput, rewriter);
     return success();
   }
 };
@@ -774,8 +782,10 @@ struct NormalizeAtomicXCHGTemplate : public OpRewritePattern<AtomicXchgOpTy> {
       return rewriter.notifyMatchFailure(op, "expected XCHG input and output");
 
     // Peel `to_memref`. The tensor path materializes straight into GM; the
-    // memref path copies both ways.
-    Value ubInput = resolveAtomicInput(srcOperands.front());
+    // memref path copies both ways. `rawInput` is a copy of the operand so it
+    // stays valid after this op is erased.
+    Value rawInput = srcOperands.front();
+    Value ubInput = resolveAtomicInput(rawInput);
     TypedValue<MemRefType> ubMemref = dyn_cast<TypedValue<MemRefType>>(ubInput);
     TypedValue<TensorType> ubTensor = dyn_cast<TypedValue<TensorType>>(ubInput);
     TypedValue<MemRefType> gmMemref =
@@ -847,7 +857,7 @@ struct NormalizeAtomicXCHGTemplate : public OpRewritePattern<AtomicXchgOpTy> {
       rewriter.replaceOp(op, scopeOp.getResults());
     else
       rewriter.eraseOp(op);
-    eraseToMemrefIfUnused(srcOperands.front(), rewriter);
+    eraseToMemrefIfUnused(rawInput, rewriter);
     if (lockCoversSnapshot) {
       rewriter.setInsertionPointAfter(scopeOp);
       hivm::createSyncBlockUnlock(rewriter, loc, outerLockVar,

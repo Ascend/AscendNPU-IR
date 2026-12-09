@@ -161,8 +161,17 @@ struct FixCallUnknownLocPass
       : FixCallUnknownLocBase(options) {}
 
   void runOnOperation() override {
-    func::FuncOp funcOp = getOperation();
+    // This pass walks module-wide symbol uses (call sites live in other
+    // functions), so it must not run on individual functions in parallel:
+    // concurrent FixCallUnknownLoc instances would read a call op's location
+    // while another thread rewrites it. Run once over the module and process
+    // functions sequentially.
+    ModuleOp module = getOperation();
+    module.walk([&](func::FuncOp funcOp) { fixFunc(funcOp); });
+  }
 
+private:
+  void fixFunc(func::FuncOp funcOp) {
     // Step 1: Fix the function's own location first. This matters for
     // external library function declarations (func.func private @ciface_...)
     // whose loc is NameLoc("name", UnknownLoc): they have no body so the

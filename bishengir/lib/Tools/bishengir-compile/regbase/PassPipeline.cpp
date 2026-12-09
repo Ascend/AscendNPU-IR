@@ -406,8 +406,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   fixCallLocOptions.assumeDebugInfo = config.getEnableSanitizer() ||
                                       config.getEnableDebugInfo() ||
                                       config.getEnableDebugVariables();
-  pm.nest<func::FuncOp>().addPass(
-      createFixCallUnknownLocPass(fixCallLocOptions));
+  pm.addPass(createFixCallUnknownLocPass(fixCallLocOptions));
   pm.addPass(memref::createExpandStridedMetadataPass());
   pm.addPass(createConvertHIVMAVEToAVEIntrinPass());
   // Store hoisting chooses a cross-iteration schedule and loop-carried state.

@@ -77,69 +77,81 @@ struct DuplicateTensorExtractForCube
   }
 
   bool findCubeUser(tensor::ExtractOp extractOp) const {
-    bool hasCubeUser = false;
-    SmallVector<Operation *> worklist;
-
-    if (extractOp->getNumResults() > 0) {
-      for (Operation *userOp : extractOp->getResult(0).getUsers()) {
-        worklist.push_back(userOp);
-      }
-    } else {
-      return false;
-    }
-    SmallPtrSet<Operation *, 16> visited;
-    while (!worklist.empty()) {
-      Operation *currentOp = worklist.pop_back_val();
-
-      // Check current operation and its nested operations
-      currentOp->walk([&hasCubeUser](Operation *nestedOp) {
-        if (getCoreType(nestedOp) == TCoreType::CUBE ||
-            (hacc::utils::isMemBasedArch(
-                 nestedOp->getParentOfType<ModuleOp>()) &&
-             getCoreType(nestedOp) == TCoreType::CUBE_OR_VECTOR)) {
-          hasCubeUser = true;
-          return WalkResult::interrupt();
-        }
-        if (getCoreType(nestedOp) == TCoreType::VECTOR) {
-          return WalkResult::skip();
-        }
-        return WalkResult::advance();
-      });
-
-      if (hasCubeUser) {
-        return true;
-      }
-
-      auto enqueue = [&](Operation *userOp) -> WalkResult {
-        auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(userOp);
-        if (getCoreType(userOp) == TCoreType::VECTOR ||
-            (hivmOp && hivmOp.getCoreType() == TCoreType::VECTOR))
-          return WalkResult::skip();
-
-        if (userOp && visited.insert(userOp).second)
-          worklist.push_back(userOp);
-        return WalkResult::advance();
-      };
-
-      for (Operation *userOp : currentOp->getUsers()) {
-        // Follow scf.for loop-carried deps: yield operand -> region iter arg.
-        if (auto yieldOp = dyn_cast<scf::YieldOp>(userOp)) {
-          if (auto forOp = dyn_cast<scf::ForOp>(yieldOp->getParentOp())) {
-            for (OpOperand &operand : yieldOp->getOpOperands()) {
-              if (operand.get().getDefiningOp() != currentOp)
-                continue;
-              for (Operation *u :
-                   forOp.getRegionIterArg(operand.getOperandNumber())
-                       .getUsers())
-                enqueue(u);
+    SmallVector<Value> worklist{extractOp.getResult()};
+    DenseSet<Value> visited;
+    auto containsCube = [](Operation *op) {
+      return op
+          ->walk([](Operation *nestedOp) {
+            if (getCoreType(nestedOp) == TCoreType::CUBE ||
+                (hacc::utils::isMemBasedArch(
+                     nestedOp->getParentOfType<ModuleOp>()) &&
+                 getCoreType(nestedOp) == TCoreType::CUBE_OR_VECTOR)) {
+              return WalkResult::interrupt();
             }
-            continue;
+            if (getCoreType(nestedOp) == TCoreType::VECTOR) {
+              return WalkResult::skip();
+            }
+            return WalkResult::advance();
+          })
+          .wasInterrupted();
+    };
+
+    while (!worklist.empty()) {
+      Value value = worklist.pop_back_val();
+      if (!visited.insert(value).second)
+        continue;
+      for (OpOperand &use : value.getUses()) {
+        Operation *user = use.getOwner();
+        unsigned index = use.getOperandNumber();
+        if (auto loop = dyn_cast<scf::ForOp>(user)) {
+          unsigned numControls = loop.getNumControlOperands();
+          if (index < numControls) {
+            // The bounds and step control execution of the entire loop.
+            if (containsCube(loop))
+              return true;
+            llvm::append_range(worklist, loop.getResults());
+          } else {
+            unsigned iterIndex = index - numControls;
+            worklist.push_back(loop.getRegionIterArg(iterIndex));
+            worklist.push_back(loop.getResult(iterIndex));
           }
+          continue;
         }
-        enqueue(userOp);
+        if (auto yield = dyn_cast<scf::YieldOp>(user)) {
+          Operation *parent = yield->getParentOp();
+          if (auto loop = dyn_cast<scf::WhileOp>(parent)) {
+            worklist.push_back(loop.getBeforeArguments()[index]);
+            worklist.push_back(loop.getRegionIterArgs()[index]);
+            worklist.push_back(loop.getResult(index));
+          } else if (auto loop = dyn_cast<scf::ForOp>(parent)) {
+            worklist.push_back(loop.getRegionIterArg(index));
+            worklist.push_back(loop.getResult(index));
+          }
+          continue;
+        }
+        if (auto condition = dyn_cast<scf::ConditionOp>(user)) {
+          auto whileOp = dyn_cast<scf::WhileOp>(condition->getParentOp());
+          if (!whileOp)
+            continue;
+          // Operand zero controls execution of the whileOp body.
+          if (index == 0) {
+            if (containsCube(whileOp))
+              return true;
+          } else {
+            worklist.push_back(whileOp.getAfterArguments()[index - 1]);
+            worklist.push_back(whileOp.getResult(index - 1));
+          }
+          continue;
+        }
+        auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(user);
+        if (getCoreType(user) == TCoreType::VECTOR ||
+            (hivmOp && hivmOp.getCoreType() == TCoreType::VECTOR))
+          continue;
+        if (containsCube(user))
+          return true;
+        llvm::append_range(worklist, user->getResults());
       }
     }
-
     return false;
   }
 

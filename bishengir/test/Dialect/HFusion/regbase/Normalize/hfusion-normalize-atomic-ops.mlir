@@ -316,6 +316,26 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 
 // -----
 
+// Both CAS inputs are the same `to_memref`. That op is erased once.
+//
+// CHECK-LABEL: func.func @test_NormalizeAtomicOps_CAS_same_to_memref
+// CHECK: hfusion.compare
+// CHECK: hfusion.select
+// CHECK: scope.return {{%.*}} : tensor<1xi32>
+// CHECK: return {{%.*}} : tensor<1xi32>
+// CHECK-NOT: bufferization.to_memref
+// CHECK-NOT: hfusion.atomic_cas
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+  func.func @test_NormalizeAtomicOps_CAS_same_to_memref(%arg0: memref<?xi8>, %arg1: memref<?xi8>, %arg2: memref<1xi32>, %arg3: memref<1xi32>) -> tensor<1xi32> attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, global_kernel = "local", mix_mode = "aiv", parallel_mode = "simd"} {
+    %cmp_tensor = bufferization.to_tensor %arg3 restrict writable : memref<1xi32>
+    %cmp = bufferization.to_memref %cmp_tensor : memref<1xi32>
+    %old = hfusion.atomic_cas ins(%cmp, %cmp : memref<1xi32>, memref<1xi32>) outs(%arg2 : memref<1xi32>) -> tensor<1xi32>
+    return %old : tensor<1xi32>
+  }
+}
+
+// -----
+
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_XCHG_atomic_xchg_2d_i16
 // CHECK: scope.scope : () -> () {
 // CHECK: %[[LOCK:.*]] = hivm.hir.create_sync_block_lock : memref<1xi64>

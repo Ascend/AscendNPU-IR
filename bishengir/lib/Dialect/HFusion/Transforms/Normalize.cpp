@@ -5099,6 +5099,18 @@ public:
   }
 };
 
+/// Unsigned integer compare predicates and their signed counterparts. The
+/// unsigned predicates have no floating point lowering at all (buildCompareFn
+/// in HFusionOps.cpp calls llvm::report_fatal_error on them), so they must be
+/// replaced whenever the operands are promoted to a floating point type. Shared
+/// by the i1 and the i8/i32 compare normalization below.
+static DenseMap<hfusion::CompareFn, hfusion::CompareFn> cmpFnMap = {
+    {hfusion::CompareFn::vule, hfusion::CompareFn::vle},
+    {hfusion::CompareFn::vult, hfusion::CompareFn::vlt},
+    {hfusion::CompareFn::vuge, hfusion::CompareFn::vge},
+    {hfusion::CompareFn::vugt, hfusion::CompareFn::vgt},
+};
+
 /// normalize int32 compare op, Supports lt, le, gt, ge.
 ///   a >= b  <==>  max(a, b) == a
 ///   a <= b  <==>  max(a, b) == b
@@ -5197,13 +5209,6 @@ public:
         utils::selectRoundMode<hfusion::RoundMode>(lhsElemType, targetType);
 
     Value castLhs, castRhs;
-    static DenseMap<hfusion::CompareFn, hfusion::CompareFn> cmpFnMap = {
-        {hfusion::CompareFn::vule, hfusion::CompareFn::vle},
-        {hfusion::CompareFn::vult, hfusion::CompareFn::vlt},
-        {hfusion::CompareFn::vuge, hfusion::CompareFn::vge},
-        {hfusion::CompareFn::vugt, hfusion::CompareFn::vgt},
-    };
-
     if (lhsElemType.isInteger(32) && cmpFn != hfusion::CompareFn::vne &&
         cmpFn != hfusion::CompareFn::veq && !cmpFnMap.contains(cmpFn)) {
       return enableOptimizationIntCmp(op, rewriter);
@@ -6151,8 +6156,13 @@ public:
         normalizeSrcToTargetType<bool, Float16Type>(rewriter, inputs);
     Value newLhs = newInputs[0];
     Value newRhs = newInputs[1];
-    auto *newOp =
-        createCmpOp(rewriter, op->getLoc(), newLhs, newRhs, op.getCompareFn());
+    // The operands were just normalized to f16, which cannot express the
+    // unsigned integer predicates. i1 only holds 0/1, so the signed predicate
+    // is equivalent.
+    hfusion::CompareFn cmpFn = op.getCompareFn();
+    if (auto it = cmpFnMap.find(cmpFn); it != cmpFnMap.end())
+      cmpFn = it->second;
+    auto *newOp = createCmpOp(rewriter, op->getLoc(), newLhs, newRhs, cmpFn);
     rewriter.replaceOp(op, newOp);
 
     return success();

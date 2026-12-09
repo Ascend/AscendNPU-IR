@@ -162,3 +162,25 @@ func.func @test_scalar_chain_with_constants(%arg0: f32, %arg1: memref<64xf32, #h
   vector.transfer_write %7, %arg1[%c0] {in_bounds = [true]} : vector<64xf32>, memref<64xf32, #hivm.address_space<ub>>
   return
 }
+
+// -----
+
+// A scalar arith.cmpf feeding an arith.select has to stay scalar: this pass
+// does not vectorize arith.select, so replacing the i1 compare result with a
+// vector<64xi1> one would leave the select with a vector condition next to its
+// f32 operands, which does not verify.
+// CHECK-LABEL: @test_scalar_cmpf_feeding_select
+// CHECK: arith.cmpf une, %{{.*}}, %{{.*}} : f32
+// CHECK: arith.select %{{.*}}, %{{.*}}, %{{.*}} : f32
+// CHECK-NOT: arith.cmpf {{.*}} : vector<64xf32>
+func.func @test_scalar_cmpf_feeding_select(%arg0: f32, %arg1: f32, %arg2: memref<64xf32, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = arith.cmpf une, %arg0, %arg0 : f32
+  %1 = arith.select %0, %arg1, %arg0 : f32
+  %2 = vector.broadcast %1 : f32 to vector<64xf32>
+  %3 = vector.transfer_read %arg2[%c0], %cst {in_bounds = [true]} : memref<64xf32, #hivm.address_space<ub>>, vector<64xf32>
+  %4 = arith.maximumf %3, %2 : vector<64xf32>
+  vector.transfer_write %4, %arg2[%c0] {in_bounds = [true]} : vector<64xf32>, memref<64xf32, #hivm.address_space<ub>>
+  return
+}
