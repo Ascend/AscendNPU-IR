@@ -83,10 +83,12 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
   auto kReg = StringAttr::get(ctx, "register");
   auto kLane = StringAttr::get(ctx, "lane");
   auto kOffset = *transfer.getOutDimNames().begin();
-  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / bitwidth);
+  unsigned elementBits = static_cast<unsigned>(bitwidth);
+  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / elementBits);
   unsigned transactionBits = bankInfo.numBanks * bankInfo.bankWidthBits;
-  unsigned numLanes = transfer.getInDimSize(kLane);
-  unsigned phases = std::max(1u, numLanes * vec * bitwidth / transactionBits);
+  unsigned numLanes = static_cast<unsigned>(transfer.getInDimSize(kLane));
+  unsigned phases =
+      std::max(1u, numLanes * vec * elementBits / transactionBits);
   assert(llvm::isPowerOf2_32(phases) && phases <= numLanes &&
          "a service transaction must accommodate a thread's vector");
   unsigned laneBits = llvm::Log2_32(numLanes / phases);

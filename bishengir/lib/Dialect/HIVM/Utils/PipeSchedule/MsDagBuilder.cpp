@@ -1190,7 +1190,7 @@ LogicalResult MsDagBuilder::buildTransferNodes() {
           auto selfDps = dyn_cast<DestinationStyleOpInterface>(selfOp);
           if (!selfDps)
             continue;
-          for (unsigned ii = 0, ie = selfDps.getNumDpsInits(); ii < ie; ++ii) {
+          for (int64_t ii = 0, ie = selfDps.getNumDpsInits(); ii < ie; ++ii) {
             if (traceValueDef(selfDps.getDpsInitOperand(ii)->get()) == root)
               return -1;
           }

@@ -118,11 +118,11 @@ inline Value createCorrespondingIntr(OpBuilder &builder, const Location &loc,
 static Value getFullRegisterMask(Value mask, VectorType dataType,
                                  ConversionPatternRewriter &rewriter) {
   auto arg = dyn_cast<BlockArgument>(mask);
-  unsigned bits = dataType.getElementTypeBitWidth();
+  int64_t bits = dataType.getElementTypeBitWidth();
   if (!arg || !arg.getOwner()->isEntryBlock() ||
       !isa<func::FuncOp>(arg.getOwner()->getParentOp()) ||
       (bits != 16 && bits != 32) ||
-      dataType.getNumElements() * bits != util::VL_BITS ||
+      dataType.getNumElements() * bits != static_cast<int64_t>(util::VL_BITS) ||
       mask.getType() != dataType.clone(rewriter.getI1Type()) ||
       !hacc::utils::isAscend960(
           arg.getOwner()->getParentOp()->getParentOfType<ModuleOp>()))
@@ -1132,7 +1132,7 @@ static OpFoldResult getPackedPredicatePrefix(VFMaskedStoreOp store) {
   if (width != 16 && width != 32)
     return {};
 
-  unsigned capacity = util::VL_BITS / width;
+  unsigned capacity = util::VL_BITS / static_cast<unsigned>(width);
   unsigned lanes;
   if (auto pge = store.getMask().getDefiningOp<VFPgeOp>()) {
     auto pattern = pge.getPattern();
@@ -4948,7 +4948,7 @@ static std::optional<int64_t> getStoreAccessSizeBits(VFMaskedStoreOp store) {
       auto active = getConstantIntValue(plt.getTrueShape());
       if (!active)
         return std::nullopt;
-      count = *active;
+      count = static_cast<uint32_t>(*active);
     } else if (auto pge = dyn_cast_or_null<VFPgeOp>(maskOp)) {
       count = getNumfromPgePattern(pge);
     } else {
@@ -4956,7 +4956,8 @@ static std::optional<int64_t> getStoreAccessSizeBits(VFMaskedStoreOp store) {
       return util::VL_BITS;
     }
     // Match the i32 byte count used by VSTUS before converting it to bits.
-    uint32_t bytes = count * (elementBits / 8);
+    uint32_t elementBytes = static_cast<uint32_t>(elementBits / 8);
+    uint32_t bytes = count * elementBytes;
     return int64_t(bytes) * 8;
   }
 
