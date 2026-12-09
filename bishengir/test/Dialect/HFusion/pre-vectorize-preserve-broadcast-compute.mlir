@@ -1,5 +1,6 @@
 // RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion='enable-triton-compile=true' | FileCheck %s
-// RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion='enable-triton-compile=true' -canonicalize -hfusion-auto-vectorize-v2 \
+// RUN: bishengir-opt %s --hfusion-pre-vectorization-fusion='enable-triton-compile=true' -canonicalize \
+// RUN:   "-hfusion-auto-vectorize-v2=enable-scope-wrapping=false" \
 // RUN:   | FileCheck %s --check-prefix=V2
 
 // Keep multiplier computation over 256 scales before broadcasting to 256x32.
