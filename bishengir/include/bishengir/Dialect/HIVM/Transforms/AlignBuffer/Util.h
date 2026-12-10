@@ -141,6 +141,9 @@ LogicalResult handlePropagateFailure(RewriterBase &rewriter,
 /// This is required only by the reg-based (A5) lowering path.
 LogicalResult materializeRemainingStaticUBLayoutCasts(RewriterBase &rewriter,
                                                       func::FuncOp funcOp);
+/// Rewrite allocations carrying a strided layout into a padded dense allocation
+/// plus the view that carries the layout.
+void populateLowerStridedAllocPatterns(RewritePatternSet &patterns);
 LogicalResult replaceAndPropagateMemRefType(RewriterBase &rewriter,
                                             const Location loc, Value from,
                                             Value to);

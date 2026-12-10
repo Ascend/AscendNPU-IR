@@ -447,3 +447,21 @@ module {
     return
   }
 }
+
+
+// -----
+
+// An allocation whose result carries a strided layout is rewritten into a
+// padded dense allocation plus the view that carries the layout: only a view
+// may keep a non-identity layout, the allocation has to stay dense.
+// CHECK-LABEL: func @lower_strided_alloc
+// CHECK: %[[PAD:.*]] = memref.alloc() : memref<3x8x259xi32, #hivm.address_space<ub>>
+// CHECK: %[[VIEW:.*]] = memref.subview %[[PAD]][0, 0, 0] [3, 2, 259] [1, 1, 1] : memref<3x8x259xi32, #hivm.address_space<ub>> to memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>
+// CHECK: hivm.hir.store ins(%[[VIEW]] : memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>)
+module {
+  func.func @lower_strided_alloc(%out: memref<3x2x259xi32, #hivm.address_space<gm>>) {
+    %strided = memref.alloc() : memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%strided : memref<3x2x259xi32, strided<[2072, 259, 1]>, #hivm.address_space<ub>>) outs(%out : memref<3x2x259xi32, #hivm.address_space<gm>>)
+    return
+  }
+}
