@@ -272,5 +272,5 @@
 /docs/**/*custom_op* @wuying123wy @hid90099092 @tanshengshun @danielcm585 @Zackc
 
 # TensorView.
-/bishengir/**/TensorView/ @wcleungaj @hid90099092 @tanshengshun
-/bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @hid90099092 @tanshengshun
+/bishengir/**/TensorView/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
+/bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
