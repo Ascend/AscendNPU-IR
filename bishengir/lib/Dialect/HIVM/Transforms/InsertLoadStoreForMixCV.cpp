@@ -1321,9 +1321,19 @@ struct AddConvertLayoutUBToL1 : public OpRewritePattern<MmadOpType> {
           if (!scfForOp->hasAttr(ExtractLoadStoreAttr)) {
             continue;
           }
-          auto res = cast<OpResult>(beforeValue);
+          // Indexing this loop's yield by `beforeValue`'s result number is
+          // only valid when `beforeValue` is a result of this very loop.
+          // traceDefOps also reaches a producer loop across scf.if, scf.for
+          // and scope.scope results and through loop iter_arg block
+          // arguments; there the two ops have independent result numbering,
+          // or there is no result number at all, so the outer number either
+          // runs past the end of the yield or silently picks the wrong
+          // operand. Skip those rather than guess a yield operand.
+          auto res = dyn_cast<OpResult>(beforeValue);
+          if (!res || res.getOwner() != scfForOp.getOperation())
+            continue;
           auto yieldOp = scfForOp.getBody()->getTerminator();
-          auto yieldOpOperand = yieldOp->getOperand(res.getResultNumber());
+          Value yieldOpOperand = yieldOp->getOperand(res.getResultNumber());
           auto vectorOp = traceVector<
 #define GET_OP_LIST
 #include "bishengir/Dialect/HIVM/IR/HIVMVectorOps.cpp.inc"
