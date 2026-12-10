@@ -18,13 +18,17 @@
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeResult.h"
+#include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
+#include "bishengir/Dialect/HIVMAVE/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/Vector/Transforms/VectorRewritePatterns.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 
@@ -332,6 +336,168 @@ struct UnitBroadcastTransferRead : OpRewritePattern<vector::TransferReadOp> {
   }
 };
 
+// A sub-VL strided store cannot use the contiguous masked-store path, which
+// only receives a linear index and loses the destination stride. Lower it to
+// a full-register scatter: pad the data and the predicate to one register and
+// let the scatter predicate disable the padding lanes.
+struct SubVLStridedStore : public OpRewritePattern<vector::TransferWriteOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::TransferWriteOp write,
+                                PatternRewriter &rewriter) const override {
+    auto type = write.getVectorType();
+    auto memref = dyn_cast<MemRefType>(write.getSource().getType());
+    if (!memref || type.isScalable())
+      return failure();
+
+    auto elementType = type.getElementType();
+    if (!elementType.isIntOrFloat())
+      return failure();
+    unsigned bits = elementType.getIntOrFloatBitWidth();
+    if (bits != 16 && bits != 32)
+      return failure();
+    int64_t vlLanes = hivm::util::VL_BITS / bits;
+    int64_t numElements = type.getNumElements();
+    if (numElements >= vlLanes)
+      return failure();
+
+    auto module = write->getParentOfType<ModuleOp>();
+    if (bits == 16 && !hacc::utils::isAscend960(module))
+      return failure();
+
+    auto numericSpace = dyn_cast_or_null<IntegerAttr>(memref.getMemorySpace());
+    bool inUB =
+        hivm::getOptionalHIVMAddressSpace(memref) == hivm::AddressSpace::UB ||
+        (numericSpace &&
+         numericSpace.getInt() == static_cast<int64_t>(hivm::AddressSpace::UB));
+    if (!inUB || !write.getPermutationMap().isMinorIdentity() ||
+        write.hasOutOfBoundsDim())
+      return failure();
+
+    SmallVector<int64_t> physicalStrides;
+    int64_t memrefOffset;
+    if (failed(utils::getStridesAndOffsetCompat(memref, physicalStrides,
+                                                memrefOffset)))
+      return failure();
+    ArrayRef<int64_t> strides =
+        ArrayRef<int64_t>(physicalStrides).take_back(type.getRank());
+    ArrayRef<int64_t> shape = type.getShape();
+    for (auto [extent, stride] : llvm::zip_equal(shape, strides))
+      if (extent > 1 && ShapedType::isDynamic(stride))
+        return failure();
+
+    int64_t packedLanes = 1;
+    for (int64_t dim = type.getRank() - 1; dim >= 0; --dim) {
+      if (shape[dim] > 1 && strides[dim] != packedLanes)
+        break;
+      packedLanes *= shape[dim];
+    }
+    // Dense stores keep using the contiguous path.
+    if (packedLanes == numElements)
+      return failure();
+
+    // Check the active span before narrowing the offsets to the scatter index
+    // type.
+    const int64_t maxOffset = llvm::maxUIntN(bits);
+    int64_t span = 0;
+    for (int64_t dim = type.getRank() - 1; dim >= 0; --dim) {
+      if (shape[dim] == 1)
+        continue;
+      if (strides[dim] <= span)
+        return write.emitOpError("strided UB store requires positive, "
+                                 "nonoverlapping row-major strides");
+      if (strides[dim] > (maxOffset - span) / (shape[dim] - 1))
+        return write.emitOpError(
+                   "strided UB store element offset exceeds the unsigned ")
+               << bits << "-bit scatter index";
+      span += strides[dim] * (shape[dim] - 1);
+    }
+
+    Location loc = write.getLoc();
+    auto indicesType =
+        VectorType::get({vlLanes}, rewriter.getIntegerType(bits));
+    auto maskType = indicesType.clone(rewriter.getI1Type());
+    Value mask = write.getMask();
+    if (!mask) {
+      if (auto pattern =
+              hivmave::getPgePatternAttr(rewriter, numElements, vlLanes);
+          succeeded(pattern)) {
+        mask = rewriter.create<hivmave::VFPgeOp>(loc, maskType, *pattern);
+      } else {
+        Value trueShape =
+            rewriter.create<arith::ConstantIndexOp>(loc, numElements);
+        mask = rewriter
+                   .create<hivmave::VFPltOp>(loc, maskType,
+                                             rewriter.getIndexType(), trueShape)
+                   .getResult(0);
+      }
+    } else {
+      auto maskVectorType = dyn_cast<VectorType>(mask.getType());
+      if (!maskVectorType || maskVectorType.getNumElements() != numElements)
+        return failure();
+      auto flatMaskType = VectorType::get({numElements}, rewriter.getI1Type());
+      if (mask.getType() != flatMaskType)
+        mask = rewriter.create<vector::ShapeCastOp>(loc, flatMaskType, mask);
+      Value noLanes = rewriter.create<hivmave::VFPgeOp>(
+          loc, maskType, hivmave::PgePattern::ALLF);
+      mask = rewriter.create<LLVM::vector_insert>(loc, noLanes, mask, 0);
+    }
+
+    auto flatDataType = VectorType::get({numElements}, elementType);
+    Value data = write.getVector();
+    if (data.getType() != flatDataType)
+      data = rewriter.create<vector::ShapeCastOp>(loc, flatDataType, data);
+    auto fullDataType = VectorType::get({vlLanes}, elementType);
+    data = rewriter.create<UnrealizedConversionCastOp>(loc, fullDataType, data)
+               .getResult(0);
+
+    auto scalar = [&](int64_t value) -> Value {
+      return rewriter.create<arith::ConstantIntOp>(loc, value, bits);
+    };
+    auto splat = [&](int64_t value) -> Value {
+      return rewriter.create<arith::ConstantOp>(
+          loc, DenseElementsAttr::get(
+                   indicesType, rewriter.getIntegerAttr(
+                                    indicesType.getElementType(), value)));
+    };
+    Value lanes = rewriter.create<hivmave::VFVCIOp>(loc, indicesType, scalar(0),
+                                                    hivmave::VCIType::INCREASE);
+    Value offsets = lanes;
+    int64_t innerLanes = 1, expectedStride = 1;
+    for (int64_t dim = type.getRank() - 1; dim >= 0; --dim) {
+      if (shape[dim] == 1)
+        continue;
+      int64_t stride = strides[dim];
+      if (innerLanes == 1 && stride != 1) {
+        offsets = rewriter.create<hivmave::VFMulsOp>(loc, indicesType, lanes,
+                                                     scalar(stride), mask);
+      } else if (stride != expectedStride) {
+        Value groups;
+        if (llvm::isPowerOf2_64(innerLanes)) {
+          Value isSigned = rewriter.create<arith::ConstantIntOp>(loc, false, 1);
+          groups = rewriter.create<hivmave::VFShrsOp>(
+              loc, indicesType, lanes, scalar(llvm::Log2_64(innerLanes)), mask,
+              isSigned);
+        } else {
+          groups = rewriter.create<hivmave::VFDivOp>(
+              loc, indicesType, lanes, splat(innerLanes), mask,
+              rewriter.getAttr<hivm::TypeFnAttr>(hivm::TypeFn::cast_unsigned));
+        }
+        Value adjustment = rewriter.create<hivmave::VFMulsOp>(
+            loc, indicesType, groups, scalar(stride - expectedStride), mask);
+        offsets = rewriter.create<hivmave::VFAddOp>(loc, indicesType, offsets,
+                                                    adjustment, mask);
+      }
+      innerLanes *= shape[dim];
+      expectedStride = stride * shape[dim];
+    }
+
+    rewriter.replaceOpWithNewOp<hivmave::VFScatterOp>(
+        write, write.getSource(), write.getIndices(), offsets, mask, data);
+    return success();
+  }
+};
+
 } // namespace
 
 LogicalResult
@@ -346,6 +512,7 @@ mlir::hivm::normalizeVectorizerBackendForms(func::FuncOp function) {
   patterns.add<PredicateExtension, OrderPredicate, NativeReduction,
                SingletonBroadcast, SingletonExtractPattern,
                SingletonExtractElementPattern, SingletonInsertElementPattern,
-               UnitBroadcastTransferRead>(function.getContext());
+               UnitBroadcastTransferRead, SubVLStridedStore>(
+      function.getContext());
   return applyPatternsGreedily(function, std::move(patterns));
 }

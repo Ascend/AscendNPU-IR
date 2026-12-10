@@ -286,7 +286,6 @@ void buildV2PerCoreTail(OpPassManager &pm, const V2PipelineOptions &options) {
   addFuncPass(pm, createLiftLowestStridePass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createHIVMVectorizePhasePass("tail"));
-
   // Inline core scopes while their loops are still structured. SIMT scopes
   // retain their execution boundary.
   pm.addPass(createMarkSimtScopeNoInlinePass());
