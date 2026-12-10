@@ -419,7 +419,7 @@ struct SelectCVPipelinePass
         nested.addPass(std::make_unique<PrepareRegisteredSkewTCBPass>(
             enablePreload, workspaceMultiBufferNum));
       CVPipeliningOptions options;
-      options.setDepthInUnrollMode = workspaceMultiBufferNum;
+      options.setDepthInUnrollMode = static_cast<int>(workspaceMultiBufferNum);
       options.enableLazyLoading = enableLazyLoading;
       options.pipelineMode = pipelineMode;
       options.enablePreload = enablePreload;
