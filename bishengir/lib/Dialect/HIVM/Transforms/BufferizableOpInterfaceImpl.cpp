@@ -348,9 +348,10 @@ static LogicalResult bufferizeByteAliasOutputs(
   MemRefType pType = MemRefType::Builder(cast<MemRefType>(*outputType))
                          .setMemorySpace(scoreType.getMemorySpace());
   auto rootType = cast<MemRefType>(root.getType());
-  int64_t flatElements = rootType.getNumElements() *
-                         rootType.getElementTypeBitWidth() /
-                         pType.getElementTypeBitWidth();
+  int64_t flatElements =
+      rootType.getNumElements() *
+      static_cast<int64_t>(rootType.getElementTypeBitWidth()) /
+      static_cast<int64_t>(pType.getElementTypeBitWidth());
   auto flatType = MemRefType::get({flatElements}, pType.getElementType(),
                                   AffineMap{}, pType.getMemorySpace());
   auto flat = rewriter.create<memref::ViewOp>(op.getLoc(), flatType, root, zero,
@@ -592,7 +593,8 @@ struct HIVMCustomOpInterface
       for (OpResult result : op->getOpResults()) {
         auto input =
             custom.getInplaceInputIndexForOutput(result.getResultNumber());
-        if (input && *input == operand.getOperandNumber()) {
+        if (input &&
+            static_cast<unsigned>(*input) == operand.getOperandNumber()) {
           // Byte views share storage but may describe different regions.
           bool hasSameType = operand.get().getType() == result.getType();
           return {{result, hasSameType ? BufferRelation::Equivalent

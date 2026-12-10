@@ -98,10 +98,13 @@ LogicalResult collect(Value value, SmallVectorImpl<Access> &accesses,
           return failure();
       continue;
     }
+    Operation *parent = op->getParentOp();
     if (isa<scope::ReturnOp>(op) ||
-        (isa<scf::YieldOp>(op) && isa<scf::IfOp>(op->getParentOp()))) {
-      if (failed(collect(op->getParentOp()->getResult(use.getOperandNumber()),
-                         accesses, visited)))
+        (isa<scf::YieldOp>(op) && parent && isa<scf::IfOp>(parent))) {
+      if (!parent || use.getOperandNumber() >= parent->getNumResults())
+        return failure();
+      if (failed(collect(parent->getResult(use.getOperandNumber()), accesses,
+                         visited)))
         return failure();
       continue;
     }
@@ -167,7 +170,7 @@ FailureOr<LoadInfo> mlir::hivm::buffer_pool::analyzeLoad(scope::ScopeOp scope,
   info.root = getBufferRoot(dps.getDpsInitOperand(0)->get());
   if (planned) {
     auto pointer = cast<PointerCastOp>(info.root.getDefiningOp());
-    info.originalSlots = pointer.getAddrs().size();
+    info.originalSlots = static_cast<int64_t>(pointer.getAddrs().size());
   } else {
     auto space = getOptionalHIVMAddressSpace(info.root.getType());
     if (!space || (*space != AddressSpace::L1 && *space != AddressSpace::UB))

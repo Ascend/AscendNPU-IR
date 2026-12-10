@@ -73,7 +73,7 @@ static const Record *getEnumDomainRecord(const Record *record) {
 }
 
 static bool isBoolDomain(const Record *record) {
-  return record->isSubClassOf("BoolAttrCapabilityDomain");
+  return record && record->isSubClassOf("BoolAttrCapabilityDomain");
 }
 
 static bool isTypeDomain(const Record *record) {
