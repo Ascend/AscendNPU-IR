@@ -806,3 +806,49 @@ func.func @sink_may_alias_buffers(%a: memref<1xi32>, %b: memref<1xi32>, %arg: i3
 // CHECK-NEXT: scope.return %[[LOADED]] : i32
 // CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>, "vf-scope"}
 // CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// P feeds both the BF16 cube handoff and the running denominator. Keep the
+// row sum and its users in the group so the full FP32 tile stays local.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @handoff_with_row_sum(%x: tensor<4x8xf32>, %zeros: tensor<4xf32>) -> tensor<4xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%prev = %zeros) -> tensor<4xf32> {
+    %stage:2 = scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+      %tile = hivm.hir.vexp ins(%x : tensor<4x8xf32>) outs(%x : tensor<4x8xf32>) -> tensor<4x8xf32>
+      %empty = tensor.empty() : tensor<4x8xbf16>
+      %narrow = hivm.hir.vcast {enable_overflow = true, enable_saturate = false, hivm.unsigned_mode = #hivm.unsigned_mode<si2si>} ins(%tile : tensor<4x8xf32>) outs(%empty : tensor<4x8xbf16>) -> tensor<4x8xbf16>
+      %dst = memref.alloc() : memref<4x8xbf16, #hivm.address_space<cbuf>>
+      %transfer = bufferization.to_tensor %dst restrict writable : memref<4x8xbf16, #hivm.address_space<cbuf>>
+      hivm.hir.copy ins(%narrow : tensor<4x8xbf16>) outs(%dst : memref<4x8xbf16, #hivm.address_space<cbuf>>)
+      %init = tensor.expand_shape %prev [[0, 1]] output_shape [4, 1] : tensor<4xf32> into tensor<4x1xf32>
+      %sum = hivm.hir.vreduce <sum> ins(%tile : tensor<4x8xf32>) outs(%init : tensor<4x1xf32>) reduce_dims = [1] -> tensor<4x1xf32>
+      %rows = tensor.collapse_shape %sum [[0, 1]] : tensor<4x1xf32> into tensor<4xf32>
+      %denom = hivm.hir.vadd ins(%prev, %rows : tensor<4xf32>, tensor<4xf32>) outs(%zeros : tensor<4xf32>) -> tensor<4xf32>
+      scope.return %transfer, %denom : tensor<4x8xbf16>, tensor<4xf32>
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scope.scope : () -> () {
+      %use = tensor.extract %stage#0[%c0, %c0] : tensor<4x8xbf16>
+      scope.return
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %stage#1 : tensor<4xf32>
+  } {hivm.cv_pipelined_loop}
+  return %result : tensor<4xf32>
+}
+}
+
+// CHECK-LABEL: func.func @handoff_with_row_sum
+// CHECK: scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+// CHECK-NEXT: %[[GROUP:.*]]:2 = scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+// CHECK: %[[TILE:.*]] = hivm.hir.vexp
+// CHECK: %[[SUM:.*]] = hivm.hir.vreduce <sum> ins(%[[TILE]]
+// CHECK-NEXT: %[[ROWS:.*]] = tensor.collapse_shape %[[SUM]]
+// CHECK-DAG: %[[DENOM:.*]] = hivm.hir.vadd ins(%{{[^,]+}}, %[[ROWS]]
+// CHECK-DAG: %[[NARROW:.*]] = hivm.hir.vcast {{.*}} ins(%[[TILE]]
+// CHECK-DAG: %[[TRANSFER:.*]] = bufferization.to_tensor
+// CHECK-DAG: hivm.hir.copy ins(%[[NARROW]]
+// CHECK: scope.return %[[TRANSFER]], %[[DENOM]]
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]]#0, %[[GROUP]]#1

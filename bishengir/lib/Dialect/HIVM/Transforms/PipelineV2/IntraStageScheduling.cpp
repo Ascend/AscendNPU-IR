@@ -45,15 +45,17 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
+#include "mlir/Analysis/AliasAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
-#include "llvm/ADT/ArrayRef.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Debug.h"
@@ -119,12 +121,14 @@ bool feedsOnly(ScopeOp scope, ScopeOp consumer) {
 /// `slice`. Operands captured by nested regions are followed as well, and
 /// definitions outside `body` are ignored: they stay valid wherever inside
 /// `body` the slice is placed.
-void addBackwardSlice(Operation *op, Block *body,
-                      llvm::SetVector<Operation *> &slice) {
+void addBackwardSlice(
+    Operation *op, Block *body, llvm::SetVector<Operation *> &slice,
+    const llvm::SetVector<Operation *> *alreadyGrouped = nullptr) {
   SmallVector<Operation *> worklist;
   auto push = [&](Operation *candidate) {
     Operation *inBody = getAncestorInBlock(candidate, body);
-    if (inBody && slice.insert(inBody))
+    if (inBody && (!alreadyGrouped || !alreadyGrouped->contains(inBody)) &&
+        slice.insert(inBody))
       worklist.push_back(inBody);
   };
 
@@ -252,8 +256,53 @@ bool canHoistGroup(Block *body, const llvm::SetVector<Operation *> &slice) {
   return true;
 }
 
-/// Move `ops` into one new `scope.scope` at `insertionPoint` in `parent`'s
-/// body and return that scope.
+/// Tensor views of buffers also read memory, even when the tensor operation
+/// itself has no memory effects. Keep those reads ordered with buffer writes
+/// such as cross-core copies and fixpipes.
+std::optional<SmallVector<MemoryEffects::EffectInstance>>
+getMemoryEffects(Operation *op) {
+  auto effects = getEffectsRecursively(op);
+  if (!effects)
+    return std::nullopt;
+  op->walk([&](Operation *nested) {
+    for (OpOperand &operand : nested->getOpOperands())
+      if (isa<TensorType>(operand.get().getType()))
+        effects->emplace_back(MemoryEffects::Read::get(), &operand);
+  });
+  return effects;
+}
+
+bool haveDistinctAllocations(Value a, Value b) {
+  auto allocA = traceAlloc(a);
+  auto allocB = traceAlloc(b);
+  return allocA && allocB && allocA != allocB;
+}
+
+/// Unknown effects and potentially aliasing writes retain their order.
+/// Distinct allocations and pairs of reads may be reordered.
+bool hasMemoryDependence(Operation *first, Operation *second,
+                         llvm::function_ref<bool(Value, Value)> areDisjoint) {
+  auto firstEffects = getMemoryEffects(first);
+  auto secondEffects = getMemoryEffects(second);
+  if (!firstEffects || !secondEffects)
+    return true;
+  for (const auto &firstEffect : *firstEffects) {
+    for (const auto &secondEffect : *secondEffects) {
+      if (isa<MemoryEffects::Read>(firstEffect.getEffect()) &&
+          isa<MemoryEffects::Read>(secondEffect.getEffect()))
+        continue;
+      Value firstValue = firstEffect.getValue();
+      Value secondValue = secondEffect.getValue();
+      if (firstValue && secondValue && areDisjoint(firstValue, secondValue))
+        continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Move `ops` in block order into one new `scope.scope` at
+/// `insertionPoint` in `parent`'s body and return that scope.
 ///
 /// Callers must ensure that operands dominate the new position and that the
 /// move preserves data flow and memory ordering. The values the rest of the
@@ -268,9 +317,8 @@ ScopeOp createGroupScope(ScopeOp parent,
                          Block::iterator insertionPoint) {
   Block *body = &parent.getRegion().front();
 
-  // Keep the original relative order inside the group.
   SmallVector<Operation *> grouped;
-  for (Operation &op : *body)
+  for (Operation &op : body->without_terminator())
     if (ops.contains(&op))
       grouped.push_back(&op);
 
@@ -359,6 +407,85 @@ using SchedulingRuleList = SmallVector<std::unique_ptr<SchedulingRule>>;
 // Rule: hoist the dependencies of the next cross-core scope
 //===----------------------------------------------------------------------===//
 
+bool containsScope(Operation *op) {
+  return op->walk([](ScopeOp) { return WalkResult::interrupt(); })
+      .wasInterrupted();
+}
+
+/// Follow uses of the original handoff and its consumers in this stage.
+/// A use captured by a region belongs to the enclosing operation. Stop at
+/// the stage return and other scopes.
+void addHandoffUsers(Block *body, llvm::SetVector<Operation *> &group,
+                     llvm::function_ref<bool(Value, Value)> areDisjoint) {
+  llvm::SetVector<Operation *> users = group;
+  for (unsigned i = 0; i < users.size(); ++i) {
+    for (Operation *user : users[i]->getUsers()) {
+      Operation *owner = getAncestorInBlock(user, body);
+      if (owner && owner != body->getTerminator() && !isa<ScopeOp>(owner))
+        users.insert(owner);
+    }
+  }
+
+  // A consumer may also need an independent operand defined in this block.
+  // Move those definitions with it only when the entire addition can cross
+  // the intervening operations. A rejected branch cannot block other users.
+  for (Operation &op : body->without_terminator()) {
+    if (!users.contains(&op) || group.contains(&op))
+      continue;
+    llvm::SetVector<Operation *> additions;
+    addBackwardSlice(&op, body, additions, &group);
+    bool blocked = llvm::any_of(additions, [&](Operation *addition) {
+      if (containsScope(addition))
+        return true;
+      for (Operation &prior :
+           llvm::make_range(body->begin(), addition->getIterator())) {
+        if (!group.contains(&prior) && !additions.contains(&prior) &&
+            hasMemoryDependence(&prior, addition, areDisjoint))
+          return true;
+      }
+      return false;
+    });
+    if (!blocked)
+      group.insert(additions.begin(), additions.end());
+  }
+}
+
+/// Schedule newly grouped computations beside their producers before the
+/// rest of the handoff. Keeping the two uses of a shared value close lets
+/// downstream vector fusion consume it without an intermediate buffer.
+void scheduleHandoffUsers(ScopeOp scope,
+                          const llvm::SetVector<Operation *> &handoff,
+                          llvm::function_ref<bool(Value, Value)> areDisjoint) {
+  Block *body = scope.getBody();
+  Operation *lastUser = nullptr;
+  for (Operation &op : llvm::make_early_inc_range(body->without_terminator())) {
+    if (handoff.contains(&op))
+      continue;
+    // A join taking multiple inputs from the added computations can wait.
+    // This leaves the shared producer close to its other handoff consumers.
+    bool joinsConsumers =
+        llvm::count_if(op.getOperands(), [&](Value v) {
+          Operation *def = v.getDefiningOp();
+          return def && def->getBlock() == body && !handoff.contains(def);
+        }) > 1;
+    if (!joinsConsumers && isMemoryEffectFree(&op)) {
+      Operation *anchor = &op;
+      for (Operation *prev = op.getPrevNode(); prev && prev != lastUser;
+           prev = prev->getPrevNode()) {
+        if (llvm::any_of(
+                prev->getUsers(),
+                [&](Operation *user) { return op.isAncestor(user); }) ||
+            hasMemoryDependence(prev, &op, areDisjoint))
+          break;
+        anchor = prev;
+      }
+      if (anchor != &op)
+        op.moveBefore(anchor);
+    }
+    lastUser = &op;
+  }
+}
+
 /// Hoist the operations a scope prepares for the next cross-core scope. Group
 /// vector operations in a leading sub-scope; move cube operations to the start
 /// of their existing scope.
@@ -411,7 +538,24 @@ public:
       return false;
 
     if (getScopeCoreType(scope) == TCoreType::VECTOR) {
-      createGroupScope(scope, slice, scope.getRegion().front().begin());
+      if (scope->hasAttr(kVFScopeAttrName) ||
+          llvm::any_of(slice, containsScope))
+        return false;
+      AliasAnalysis aliases(scope);
+      DominanceInfo dom;
+      auto predatesAlloc = [&](Value value, Value buffer) {
+        auto alloc = buffer.getDefiningOp<memref::AllocOp>();
+        return alloc && dom.properlyDominates(value, alloc);
+      };
+      auto areDisjoint = [&](Value a, Value b) {
+        // Also recognize incoming tensors that predate a fresh handoff buffer.
+        return predatesAlloc(a, b) || predatesAlloc(b, a) ||
+               aliases.alias(a, b).isNo();
+      };
+      llvm::SetVector<Operation *> expanded = slice;
+      addHandoffUsers(body, expanded, areDisjoint);
+      auto group = createGroupScope(scope, expanded, body->begin());
+      scheduleHandoffUsers(group, slice, areDisjoint);
       return true;
     }
     return hoistCubeOperations(scope, slice);
@@ -463,7 +607,7 @@ public:
       });
       if (dependsOnConsumer ||
           llvm::any_of(consumers, [&](Operation *consumer) {
-            return hasMemoryDependence(consumer, &op);
+            return hasMemoryDependence(consumer, &op, haveDistinctAllocations);
           })) {
         consumers.insert(&op);
       } else if (!consumers.empty()) {
@@ -476,49 +620,6 @@ public:
 
     createGroupScope(scope, consumers, body->getTerminator()->getIterator());
     return true;
-  }
-
-private:
-  /// Tensor views of buffers also read memory, even when the tensor operation
-  /// itself has no memory effects. Keep those reads ordered with buffer writes
-  /// such as cross-core copies and fixpipes.
-  static std::optional<SmallVector<MemoryEffects::EffectInstance>>
-  getMemoryEffects(Operation *op) {
-    auto effects = getEffectsRecursively(op);
-    if (!effects)
-      return std::nullopt;
-    op->walk([&](Operation *nested) {
-      for (OpOperand &operand : nested->getOpOperands())
-        if (isa<TensorType>(operand.get().getType()))
-          effects->emplace_back(MemoryEffects::Read::get(), &operand);
-    });
-    return effects;
-  }
-
-  /// Unknown effects and potentially aliasing writes retain their order.
-  /// Distinct allocations and pairs of reads may be reordered.
-  static bool hasMemoryDependence(Operation *first, Operation *second) {
-    auto firstEffects = getMemoryEffects(first);
-    auto secondEffects = getMemoryEffects(second);
-    if (!firstEffects || !secondEffects)
-      return true;
-    for (const auto &firstEffect : *firstEffects) {
-      for (const auto &secondEffect : *secondEffects) {
-        if (isa<MemoryEffects::Read>(firstEffect.getEffect()) &&
-            isa<MemoryEffects::Read>(secondEffect.getEffect()))
-          continue;
-        Value firstValue = firstEffect.getValue();
-        Value secondValue = secondEffect.getValue();
-        if (firstValue && secondValue) {
-          memref::AllocOp firstAlloc = traceAlloc(firstValue);
-          memref::AllocOp secondAlloc = traceAlloc(secondValue);
-          if (firstAlloc && secondAlloc && firstAlloc != secondAlloc)
-            continue;
-        }
-        return true;
-      }
-    }
-    return false;
   }
 };
 

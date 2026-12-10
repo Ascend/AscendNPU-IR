@@ -1731,8 +1731,13 @@ def IntraStageScheduling
     one new scope placed at the beginning of the vector scope's body, so the
     cube can start as soon as that group retires. The group is closed under
     its dependencies, including the cross-core copy that fills the L1 buffer
-    the cube reads, and carries a `vf-scope` attribute. A vector scope is left
-    unchanged when it returns no value,
+    the cube reads, and carries a `vf-scope` attribute. Transitive users of
+    the handoff operations within the vector stage join the group with their
+    local operand definitions when moving them preserves memory ordering.
+    The stage return and other scopes bound the search. Inside the group,
+    independent consumer chains can run beside their producers so vector
+    fusion can reuse shared values.
+    A vector scope is left unchanged when it returns no value,
     when no following cube scope reads its results, or when every one of its
     results feeds that cube scope.
 
