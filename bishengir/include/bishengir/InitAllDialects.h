@@ -32,6 +32,7 @@
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
 #include "bishengir/Dialect/MathExt/IR/MathExt.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
+#include "bishengir/Dialect/Schedule/IR/Schedule.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Symbol/IR/Symbol.h"
 #include "bishengir/Dialect/TensorView/IR/TensorViewDialect.h"
@@ -82,6 +83,7 @@ inline void registerAllDialects(mlir::DialectRegistry &registry) {
                   mlir::hivm::HIVMDialect,
                   mlir::hivmave::AVEDialect,
                   mlir::mathExt::MathExtDialect,
+                  mlir::sched::ScheduleDialect,
                   mlir::scope::ScopeDialect,
                   mlir::symbol::SymbolDialect,
                   mlir::tv::TensorViewDialect,
