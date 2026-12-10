@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/VectorToHIVMAVE/VectorToHIVMAVE.h"
-#include "bishengir/Conversion/VectorToHIVMAVE/PartialStridedStore.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -825,19 +824,14 @@ lowerStridedTransferWrite(vector::TransferWriteOp write, Value flatData,
       hivm::getOptionalHIVMAddressSpace(memref) == hivm::AddressSpace::UB ||
       (numericSpace &&
        numericSpace.getInt() == static_cast<int64_t>(hivm::AddressSpace::UB));
-  bool isAscend960 =
-      hacc::utils::isAscend960(write->getParentOfType<ModuleOp>());
   if (!inUB || (bits != 16 && bits != 32) ||
-      !memref.getElementType().isIntOrFloat() || (bits == 16 && !isAscend960) ||
-      type.isScalable() || !write.getPermutationMap().isMinorIdentity() ||
-      write.hasOutOfBoundsDim())
+      !memref.getElementType().isIntOrFloat() ||
+      (bits == 16 &&
+       !hacc::utils::isAscend960(write->getParentOfType<ModuleOp>())) ||
+      type.isScalable() ||
+      type.getNumElements() != hivm::util::VL_BITS / bits ||
+      !write.getPermutationMap().isMinorIdentity() || write.hasOutOfBoundsDim())
     return std::nullopt;
-
-  if (type.getNumElements() != hivm::util::VL_BITS / bits) {
-    if (!isAscend960)
-      return std::nullopt;
-    return hivmave::vector_lowering::lowerPartialStridedStore(write, rewriter);
-  }
 
   SmallVector<int64_t> physicalStrides;
   int64_t offset;
