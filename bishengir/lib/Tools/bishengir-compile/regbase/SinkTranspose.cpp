@@ -284,7 +284,7 @@ struct ElementwiseGraph {
 };
 
 struct SinkTransposePass
-    : PassWrapper<SinkTransposePass, OperationPass<func::FuncOp>> {
+    : public PassWrapper<SinkTransposePass, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SinkTransposePass)
   StringRef getArgument() const final { return "sink-transpose"; }
   StringRef getDescription() const final {

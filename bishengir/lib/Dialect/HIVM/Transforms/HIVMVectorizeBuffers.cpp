@@ -372,7 +372,7 @@ LogicalResult vectorizeBufferFunctions(ModuleOp module) {
 }
 
 struct HIVMVectorizeBuffersPass
-    : PassWrapper<HIVMVectorizeBuffersPass, OperationPass<ModuleOp>> {
+    : public PassWrapper<HIVMVectorizeBuffersPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(HIVMVectorizeBuffersPass)
 
   StringRef getArgument() const final { return "hivm-vectorize-buffers"; }

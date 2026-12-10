@@ -94,7 +94,7 @@ static LogicalResult collectBufferMarks(scf::ForOp loop,
 // TODO: Use MarkMultiBuffer after better support for staged preload with
 // memref alloc.
 struct MarkPreloadBuffersPass
-    : impl::MarkPreloadBuffersBase<MarkPreloadBuffersPass> {
+    : public impl::MarkPreloadBuffersBase<MarkPreloadBuffersPass> {
   void runOnOperation() override {
     // Collect marks before changing IR so a failed analysis leaves it intact.
     SmallVector<BufferMark> plan;

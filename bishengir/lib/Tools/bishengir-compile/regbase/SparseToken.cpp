@@ -175,7 +175,8 @@ void rewrite(arith::SelectOp pick) {
     op->moveBefore(yield);
 }
 
-struct SparseTokenPass : PassWrapper<SparseTokenPass, OperationPass<ModuleOp>> {
+struct SparseTokenPass
+    : public PassWrapper<SparseTokenPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SparseTokenPass)
   StringRef getArgument() const final {
     return "sparse-crossing-with-last-positive";

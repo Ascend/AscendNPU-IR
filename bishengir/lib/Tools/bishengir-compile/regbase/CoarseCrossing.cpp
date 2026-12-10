@@ -331,7 +331,7 @@ void rewrite(triton::ReduceOp prefix, bool deferTotal) {
 }
 
 struct CoarseCrossingPass
-    : PassWrapper<CoarseCrossingPass, OperationPass<ModuleOp>> {
+    : public PassWrapper<CoarseCrossingPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoarseCrossingPass)
   explicit CoarseCrossingPass(bool deferTotal = false)
       : deferTotal(deferTotal) {}

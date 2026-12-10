@@ -18,4 +18,9 @@
 // The contract header moved with the DMA/Fixpipe layout. This path remains so
 // existing includes, including InsertFixpipe.cpp, keep compiling.
 
+#ifndef BISHENGIR_DIALECT_HIVM_IR_CONTRACTS_FIXPIPEPREQUANTCONTRACT_H
+#define BISHENGIR_DIALECT_HIVM_IR_CONTRACTS_FIXPIPEPREQUANTCONTRACT_H
+
 #include "bishengir/Dialect/HIVM/IR/Contracts/DMA/Fixpipe/FixpipePreQuantContract.h"
+
+#endif // BISHENGIR_DIALECT_HIVM_IR_CONTRACTS_FIXPIPEPREQUANTCONTRACT_H

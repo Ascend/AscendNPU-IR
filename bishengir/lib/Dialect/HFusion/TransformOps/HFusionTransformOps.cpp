@@ -319,7 +319,7 @@ static bool mayOverlap(tensor::ExtractSliceOp extract,
   return failed(overlap) || overlap.value();
 }
 
-struct ForwardExtract final : OpRewritePattern<tensor::ExtractSliceOp> {
+struct ForwardExtract final : public OpRewritePattern<tensor::ExtractSliceOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(tensor::ExtractSliceOp extract,

@@ -334,8 +334,11 @@ bool inlineFixpipeWithQuantScale(PatternRewriter &rewriter, hivm::FixpipeOp op,
     return false;
   }
   rewriter.setInsertionPointAfter(vMulOp);
-  quantScale =
-      utils::extractScalarValue(rewriter, op.getLoc(), quantScale).value();
+  std::optional<Value> scalarQuantScale =
+      utils::extractScalarValue(rewriter, op.getLoc(), quantScale);
+  if (!scalarQuantScale)
+    return false;
+  quantScale = *scalarQuantScale;
   auto newFixpipe = FixpipeOp::clone(
       rewriter, op, op.getSource(), dst,
       {rewriter.getNamedAttr(

@@ -41,6 +41,8 @@ using namespace mlir;
 namespace {
 
 static FailureOr<hivm::TCoreType> getSplitCoreType(Operation *op) {
+  if (!op)
+    return failure();
   if (op->hasAttr(hivm::VectorFunctionAttr::name))
     return hivm::TCoreType::VECTOR;
   return hivm::getCoreType(op);
@@ -95,7 +97,7 @@ static FailureOr<bool> isFiltered(Operation *op, hivm::TCoreType filteredCore) {
 }
 
 /// Drop marks that would otherwise keep an unused buffer allocation alive.
-struct EraseUnusedBufferMarks : OpRewritePattern<annotation::MarkOp> {
+struct EraseUnusedBufferMarks : public OpRewritePattern<annotation::MarkOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(annotation::MarkOp mark,

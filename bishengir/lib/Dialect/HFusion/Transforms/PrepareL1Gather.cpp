@@ -595,7 +595,8 @@ void prepareGather(annotation::MarkOp hint, IRRewriter &rewriter) {
   }
 }
 
-struct PrepareL1GatherPass : impl::PrepareL1GatherBase<PrepareL1GatherPass> {
+struct PrepareL1GatherPass
+    : public impl::PrepareL1GatherBase<PrepareL1GatherPass> {
   void runOnOperation() override {
     IRRewriter rewriter(&getContext());
     getOperation().walk(

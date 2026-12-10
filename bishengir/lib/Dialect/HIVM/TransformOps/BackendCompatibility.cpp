@@ -90,7 +90,7 @@ struct PredicateExtension : RewritePattern {
   }
 };
 
-struct OrderPredicate : OpRewritePattern<arith::CmpFOp> {
+struct OrderPredicate : public OpRewritePattern<arith::CmpFOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(arith::CmpFOp op,
@@ -122,7 +122,7 @@ struct OrderPredicate : OpRewritePattern<arith::CmpFOp> {
   }
 };
 
-struct SingletonBroadcast : OpRewritePattern<vector::BroadcastOp> {
+struct SingletonBroadcast : public OpRewritePattern<vector::BroadcastOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::BroadcastOp op,
@@ -168,7 +168,7 @@ getNativeReductionKind(vector::CombiningKind kind) {
   }
 }
 
-struct NativeReduction : OpRewritePattern<vector::ReductionOp> {
+struct NativeReduction : public OpRewritePattern<vector::ReductionOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::ReductionOp op,

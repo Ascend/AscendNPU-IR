@@ -95,7 +95,8 @@ struct ViewStoreOpInterface
 
 template <typename OpTy>
 struct CoreTypeInterface
-    : hivm::CoreTypeInterface::ExternalModel<CoreTypeInterface<OpTy>, OpTy> {
+    : public hivm::CoreTypeInterface::ExternalModel<CoreTypeInterface<OpTy>,
+                                                    OpTy> {
   std::optional<hivm::TCoreType> getCoreType(Operation *) const {
     return hivm::TCoreType::VECTOR;
   }
