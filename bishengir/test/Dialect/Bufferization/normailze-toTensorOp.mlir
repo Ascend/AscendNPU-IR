@@ -29,6 +29,34 @@ func.func @test_to_tensorOp(%arg0: i32, %arg1 : memref<256xf16>,
 
 // -----
 
+// CHECK-LABEL: func.func @test_clone_use_after_write_in_SCFIf_for_buffer(
+// CHECK-ONE-SHOT-LABEL: func.func @test_clone_use_after_write_in_SCFIf_for_buffer(
+func.func @test_clone_use_after_write_in_SCFIf_for_buffer(%arg0: i32, %arg1 : tensor<256xf16>,
+                                      %arg2 : tensor<256xf16>) -> tensor<256xf16> {
+  %c1_i32 = arith.constant 1 : i32
+  %cst_0 = arith.constant 0.000000e+00 : f16
+  %alloc = memref.alloc() : memref<256xf16, #hivm.address_space<ub>>
+  annotation.mark %alloc {hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<2>} : memref<256xf16, #hivm.address_space<ub>>
+  // CHECK-ONE-SHOT: %[[CASTED_ALLOC:.*]] = memref.memory_space_cast {{.*}} : memref<256xf16, #hivm.address_space<ub>> to memref<256xf16>
+  %0 = memref.memory_space_cast %alloc : memref<256xf16, #hivm.address_space<ub>> to memref<256xf16>
+  %1 = bufferization.to_tensor %0 restrict writable : memref<256xf16>
+  %2 = arith.cmpi eq, %arg0, %c1_i32 : i32
+  %3 = scf.if %2 -> tensor<256xf16> {
+    %4 = tensor.empty() : tensor<256xf16>
+    %5 = hivm.hir.vadd ins(%arg1, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%4 : tensor<256xf16>) -> tensor<256xf16>
+    hivm.hir.debug {debugtype = "print", hex = false, prefix = " %1 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %1 : tensor<256xf16>
+    scf.yield %5 : tensor<256xf16>
+  // CHECK-ONE-SHOT: } else {
+  } else {
+    // CHECK-ONE-SHOT: memref.copy %[[CASTED_ALLOC]], %[[ALLOC_0:.*]] : memref<256xf16> to memref<256xf16>
+    // CHECK-ONE-SHOT-NEXT: scf.yield %[[ALLOC_0]] : memref<256xf16>
+    scf.yield %1 : tensor<256xf16>
+  }
+  return %3 : tensor<256xf16>
+}
+
+// -----
+
 // Test: a writable to_tensor whose memref was DPS-written before is exposed
 // as an alloc_tensor(copy...) {to_be_replaced}, making the memref-level write
 // visible to One-Shot Bufferization. The copy operand provides the shape, so

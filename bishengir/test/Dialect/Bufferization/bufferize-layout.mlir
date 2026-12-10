@@ -28,3 +28,34 @@ func.func @test_clone_yield_operands_alias_by_for_operands(%arg0: i32, %arg1 : t
   }
   return %2 : tensor<256xf16>
 }
+
+// -----
+
+func.func private @make_init() -> tensor<16xf32> {
+  %cst = arith.constant 0.0 : f32
+  %0 = tensor.empty() : tensor<16xf32>
+  %1 = hivm.hir.vbrc ins(%cst : f32) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
+  return %1 : tensor<16xf32>
+}
+
+// Returning the original call result forces the loop init to use a copy.
+// One-Shot must infer its buffer type before converting the callee signature.
+// CHECK-LABEL: func.func @copy_call_result_for_init(
+// CHECK-IDENTITY-LABEL: func.func @copy_call_result_for_init(
+// CHECK: %[[CALL:[^ ]+]] = call @make_init() : () -> memref<16xf32>
+// CHECK-IDENTITY: %[[CALL:[^ ]+]] = call @make_init() : () -> memref<16xf32>
+// CHECK: memref.copy %[[CALL]], %[[INIT:[^ ]+]] : memref<16xf32> to memref<16xf32>
+// CHECK-IDENTITY: memref.copy %[[CALL]], %[[INIT:[^ ]+]] : memref<16xf32> to memref<16xf32>
+// CHECK: scf.for {{.*}} iter_args({{.*}} = %[[INIT]])
+// CHECK-IDENTITY: scf.for {{.*}} iter_args({{.*}} = %[[INIT]])
+func.func @copy_call_result_for_init() -> (tensor<16xf32>, tensor<16xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %0 = func.call @make_init() : () -> tensor<16xf32>
+  %1 = scf.for %arg0 = %c0 to %c2 step %c1 iter_args(%arg1 = %0) -> tensor<16xf32> {
+    %2 = hivm.hir.vadd ins(%arg1, %arg1 : tensor<16xf32>, tensor<16xf32>) outs(%arg1 : tensor<16xf32>) -> tensor<16xf32>
+    scf.yield %2 : tensor<16xf32>
+  }
+  return %0, %1 : tensor<16xf32>, tensor<16xf32>
+}
