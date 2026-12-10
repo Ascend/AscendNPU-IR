@@ -265,7 +265,8 @@ struct DecomposeUnalignedSubview : public OpRewritePattern<memref::SubViewOp> {
     if (op.getDroppedDims().back())
       return failure();
     auto slicedDims = getExtractOrInsertDim(op);
-    if (slicedDims.size() != 1 || *slicedDims.begin() != srcType.getRank() - 1)
+    if (slicedDims.size() != 1 ||
+        *slicedDims.begin() != static_cast<size_t>(srcType.getRank() - 1))
       return failure();
     if (llvm::any_of(op->getUses(), [&](auto &use) {
           auto dstOp =

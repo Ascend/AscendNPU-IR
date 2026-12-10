@@ -67,7 +67,7 @@ constexpr StringLiteral kBoolAttr = "BoolAttr";
 constexpr StringLiteral kValue = "Value";
 
 static const Record *getEnumDomainRecord(const Record *record) {
-  if (record->isSubClassOf("EnumAttrCapabilityDomain"))
+  if (record && record->isSubClassOf("EnumAttrCapabilityDomain"))
     return record;
   return nullptr;
 }
@@ -77,7 +77,7 @@ static bool isBoolDomain(const Record *record) {
 }
 
 static bool isTypeDomain(const Record *record) {
-  return record->isSubClassOf("MLIRTypeCapabilityDomain");
+  return record && record->isSubClassOf("MLIRTypeCapabilityDomain");
 }
 
 // Named records derive each omitted name independently from the TD record.

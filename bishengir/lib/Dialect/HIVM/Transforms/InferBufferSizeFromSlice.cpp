@@ -136,8 +136,8 @@ struct BufferSizeUpperBoundPattern
     // The byte size uses the dst element type: quantizing ops (e.g. an
     // F322F16 fixpipe) must bound the narrower dst buffer, not the wider src.
     int64_t elemBits = getElementTypeOrSelf(dst).getIntOrFloatBitWidth();
-    int64_t sizeInBytes =
-        llvm::divideCeil(numElems.value() * elemBits, utils::kBitsToByte);
+    int64_t sizeInBytes = static_cast<int64_t>(
+        llvm::divideCeil(numElems.value() * elemBits, utils::kBitsToByte));
     auto markOp = rewriter.create<annotation::MarkOp>(op.getLoc(), dst);
     markOp->setAttr(utils::kBufferSizeInByteAttr,
                     rewriter.getI64IntegerAttr(sizeInBytes));

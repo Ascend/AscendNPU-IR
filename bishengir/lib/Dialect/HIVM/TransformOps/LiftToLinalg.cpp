@@ -474,7 +474,7 @@ FailureOr<ElementwiseForm> getElementwiseOperands(Operation *op,
     reportUnsupported(op, "requires tensor results", error);
     return failure();
   }
-  unsigned rank = firstOutputType.getRank();
+  unsigned rank = static_cast<unsigned>(firstOutputType.getRank());
   for (Value output : outputs) {
     auto tensor = dyn_cast<RankedTensorType>(output.getType());
     if (!tensor) {
