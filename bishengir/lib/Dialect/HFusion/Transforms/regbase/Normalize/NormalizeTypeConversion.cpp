@@ -37,15 +37,6 @@ struct HFusionReduceI1AndOrToI16Traits;
 
 struct HFusionReduceNormalize910_95Traits;
 
-template <typename CumOpType>
-struct HFusionNormalizeCumOpTraitsBase;
-
-template <typename CumOpType>
-struct HFusionNormalizeCumOpF16ToF32Traits;
-
-template <typename CumOpType>
-struct HFusionNormalizeCumOpI8ToTargetTraits;
-
 struct HFusionNormalizeGatherIndexToI32Traits;
 
 template <typename FuncType, typename FuncAttrType, typename OpType>
@@ -174,7 +165,7 @@ struct HFusionNormalizeToTargetTypeTraits : public NormalizeTraitsBase {
       if constexpr (std::is_same_v<OpType, linalg::ElemwiseBinaryOp>) {
         // The following ops support i8 type in c310
         // Could compute on i8 directly and no need cast to f16 nor f32
-        if (archisAscend950) {
+        if (isAscend950()) {
           auto binOp = cast<linalg::ElemwiseBinaryOp>(op);
           linalg::BinaryFn func = binOp.getFun();
           static DenseSet<linalg::BinaryFn> binarySet950 = {
@@ -420,7 +411,7 @@ struct HFusionNormalizeF16ToF32Traits : public NormalizeTraitsBase {
 };
 
 template <typename CumOpType>
-struct HFusionNormalizeCumOpTraitsBase : public NormalizeTraitsBase {
+struct HFusionNormalizeCumOpF16ToF32Traits : public NormalizeTraitsBase {
   static bool shouldNormalize(CumOpType op) {
     return std::is_same_v<CumOpType, hfusion::CumsumOp> ||
            std::is_same_v<CumOpType, hfusion::CumprodOp> ||
@@ -446,13 +437,82 @@ struct HFusionNormalizeCumOpTraitsBase : public NormalizeTraitsBase {
   }
 };
 
+/// Normalizes cumulative ops whose semantic input/output are `i8` by promoting
+/// them into an f32 compute domain and then casting the cumulative result back
+/// to the original output type.
 template <typename CumOpType>
-struct HFusionNormalizeCumOpF16ToF32Traits
-    : public HFusionNormalizeCumOpTraitsBase<CumOpType> {};
+struct NormalizeCumOpI8ToTargetTypeRegBase
+    : public OpRewritePattern<CumOpType> {
+  using OpRewritePattern<CumOpType>::OpRewritePattern;
 
-template <typename CumOpType>
-struct HFusionNormalizeCumOpI8ToTargetTraits
-    : public HFusionNormalizeCumOpTraitsBase<CumOpType> {};
+  LogicalResult matchAndRewrite(CumOpType op,
+                                PatternRewriter &rewriter) const override {
+    if (!(std::is_same_v<CumOpType, hfusion::CumsumOp> ||
+          std::is_same_v<CumOpType, hfusion::CumprodOp> ||
+          std::is_same_v<CumOpType, hfusion::CummaxOp> ||
+          std::is_same_v<CumOpType, hfusion::CumminOp>)) {
+      return failure();
+    }
+
+    SmallVector<Value> inputs = {op.getInput()};
+    SmallVector<Value> outputs = {op.getOutput()};
+    if (!llvm::any_of(
+            inputs,
+            [](Value input) {
+              return getElementTypeOrSelf(input.getType()).isInteger(8);
+            }) &&
+        !llvm::any_of(outputs, [](Value output) {
+          return getElementTypeOrSelf(output.getType()).isInteger(8);
+        })) {
+      return failure();
+    }
+
+    // Step 1: cast the semantic input/output pair into f32 and rebuild the same
+    // cumulative op in that widened domain.
+    Location loc = op.getLoc();
+    auto newInputs = normalizeI8ValuesToF32(rewriter, loc, inputs);
+    auto newOutputs = normalizeI8ValuesToF32(rewriter, loc, outputs);
+
+    auto newOp =
+        rewriter.create<CumOpType>(loc, TypeRange{newOutputs[0]}, newInputs[0],
+                                   op.getCumDims(), op.getReverse());
+
+    // Preserve the NaN-propagation flag across normalization for cummax/cummin
+    // (cumsum/cumprod have no such attribute).
+    if constexpr (std::is_same_v<CumOpType, hfusion::CummaxOp> ||
+                  std::is_same_v<CumOpType, hfusion::CumminOp>) {
+      newOp.setPropagateNan(op.getPropagateNan());
+    }
+
+    // Step 2: cast the cumulative result back to the original output type.
+    Value castBack = NormalizeTraitsBase::createCastOp(
+        rewriter, loc, newOp->getResult(0),
+        getElementTypeOrSelf(outputs[0].getType()), CastRoundKind::Default);
+    rewriter.replaceOp(op, castBack);
+    return success();
+  }
+
+private:
+  /// Casts only the semantic `i8` input/output slots to f32 and leaves all
+  /// other semantic values untouched.
+  SmallVector<Value> normalizeI8ValuesToF32(PatternRewriter &rewriter,
+                                            Location loc,
+                                            ValueRange values) const {
+    SmallVector<Value> result;
+    result.reserve(values.size());
+    for (Value value : values) {
+      Type elemType = getElementTypeOrSelf(value.getType());
+      if (!elemType.isInteger(8)) {
+        result.push_back(value);
+        continue;
+      }
+
+      result.push_back(NormalizeTraitsBase::createCastOp(
+          rewriter, loc, value, rewriter.getF32Type(), CastRoundKind::Default));
+    }
+    return result;
+  }
+};
 
 struct HFusionNormalizeReduceBoolToLogicalTraits : public NormalizeTraitsBase {
   static bool shouldNormalize(linalg::ReduceOp op) {
@@ -555,8 +615,6 @@ struct HFusionNormalizeReduceBoolToLogicalTraits : public NormalizeTraitsBase {
 struct HFusionReduceI1AddToSelectXorCompareTraits : public NormalizeTraitsBase {
   static bool shouldNormalize(linalg::ReduceOp reduceOp) {
     if (!reduceOp.hasPureTensorSemantics())
-      return false;
-    if (!hacc::utils::isAscend950(reduceOp->getParentOfType<ModuleOp>()))
       return false;
     SmallVector<Value> inputs = reduceOp.getInputs();
     SmallVector<Value> inits = reduceOp.getInits();
@@ -689,8 +747,6 @@ struct HFusionReduceI1AddToSelectXorCompareTraits : public NormalizeTraitsBase {
 struct HFusionReduceI1AndOrToI16Traits : public NormalizeTraitsBase {
   static bool shouldNormalize(linalg::ReduceOp reduceOp) {
     if (!reduceOp.hasPureTensorSemantics())
-      return false;
-    if (!hacc::utils::isRegBasedArch(reduceOp->getParentOfType<ModuleOp>()))
       return false;
     SmallVector<Value> inputs = reduceOp.getInputs();
     SmallVector<Value> inits = reduceOp.getInits();
@@ -956,9 +1012,6 @@ private:
 
 struct HFusionReduceNormalize910_95Traits : public NormalizeTraitsBase {
   static bool shouldNormalize(linalg::ReduceOp op) {
-    if (!hacc::utils::isRegBasedArch(op->getParentOfType<ModuleOp>()) ||
-        !hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
-      return false;
     if (!op.hasPureTensorSemantics())
       return false;
     auto &region = op.getRegion();
@@ -1486,7 +1539,7 @@ struct HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>
 };
 
 void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
-  if (archisAscend950)
+  if (NormalizeTraitsBase::isAscend950())
     addTypeConversionPatterns<mlir::ReduceI1AddToSelectCompareTemplate<
         linalg::ReduceOp, HFusionReduceI1AddToSelectXorCompareTraits>>(
         patterns);
@@ -1494,7 +1547,7 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
                                linalg::BroadcastOp>(patterns);
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       linalg::ReduceOp, HFusionNormalizeReduceBoolToLogicalTraits>>(patterns);
-  if (archIsRegbased) {
+  if (NormalizeTraitsBase::isRegbasedArch()) {
     addTypeConversionPatterns<
         mlir::NormalizeToTargetTypeI1SelectTemplate<
             hfusion::SelectOp, HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>>,
@@ -1508,28 +1561,21 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
 }
 
 void populateNormalizeI8ToTargetPatterns(RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (NormalizeTraitsBase::isMembasedArch()) {
+    addNormalizeToTargetPatterns<
+        int8_t, hfusion::ElemwiseBinaryOp, hfusion::ElemwiseUnaryOp,
+        linalg::ElemwiseBinaryOp, linalg::ElemwiseUnaryOp, hfusion::SelectOp,
+        linalg::ReduceOp, hfusion::InterleaveOp, hfusion::DeinterleaveOp,
+        hfusion::GatherOp, linalg::BroadcastOp>(patterns);
+    addTypeConversionPatterns<
+        NormalizeCumOpI8ToTargetTypeRegBase<hfusion::CumsumOp>,
+        NormalizeCumOpI8ToTargetTypeRegBase<hfusion::CumprodOp>,
+        NormalizeCumOpI8ToTargetTypeRegBase<hfusion::CummaxOp>,
+        NormalizeCumOpI8ToTargetTypeRegBase<hfusion::CumminOp>>(patterns);
+  }
+  if (NormalizeTraitsBase::isAscend950()) {
     addTypeConversionPatterns<mlir::ReduceNormalize910_95Template<
         linalg::ReduceOp, HFusionReduceNormalize910_95Traits>>(patterns);
-  if (!archIsRegbased) {
-    addNormalizeToTargetPatterns<int8_t, hfusion::ElemwiseBinaryOp,
-                                 hfusion::ElemwiseUnaryOp,
-                                 linalg::ElemwiseBinaryOp,
-                                 linalg::ElemwiseUnaryOp,
-                                 hfusion::SelectOp, linalg::ReduceOp,
-                                 hfusion::InterleaveOp,
-                                 hfusion::DeinterleaveOp, hfusion::GatherOp,
-                                 linalg::BroadcastOp>(patterns);
-    addTypeConversionPatterns<mlir::NormalizeCumOpI8ToTargetType<
-        hfusion::CumsumOp, HFusionNormalizeCumOpI8ToTargetTraits<hfusion::CumsumOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hfusion::CumprodOp, HFusionNormalizeCumOpI8ToTargetTraits<hfusion::CumprodOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hfusion::CummaxOp, HFusionNormalizeCumOpI8ToTargetTraits<hfusion::CummaxOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hfusion::CumminOp, HFusionNormalizeCumOpI8ToTargetTraits<hfusion::CumminOp>>>(patterns);
-  }
-  if (archisAscend950) {
     addNormalizeToTargetPatterns<int8_t, linalg::ElemwiseBinaryOp>(patterns);
   }
   // TODO: support regbase i8 template function implementation
@@ -1547,17 +1593,28 @@ void populateNormalizeF8ToF16Patterns(RewritePatternSet &patterns) {
 
 void populateNormalizeF16ToF32Patterns(RewritePatternSet &patterns) {
   addTypeConversionPatterns<
-      mlir::NormalizeF16ToF32Type<linalg::ElemwiseUnaryOp, HFusionNormalizeF16ToF32Traits<linalg::ElemwiseUnaryOp>>,
-      mlir::NormalizeF16ToF32Type<hfusion::ElemwiseBinaryOp, HFusionNormalizeF16ToF32Traits<hfusion::ElemwiseBinaryOp>>,
-      mlir::NormalizeF16ToF32Type<hfusion::ElemwiseUnaryOp, HFusionNormalizeF16ToF32Traits<hfusion::ElemwiseUnaryOp>>>(patterns);
-  addTypeConversionPatterns<mlir::NormalizeCumOpF16ToF32Type<
-      hfusion::CumsumOp, HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumsumOp>>,
+      mlir::NormalizeF16ToF32Type<
+          linalg::ElemwiseUnaryOp,
+          HFusionNormalizeF16ToF32Traits<linalg::ElemwiseUnaryOp>>,
+      mlir::NormalizeF16ToF32Type<
+          hfusion::ElemwiseBinaryOp,
+          HFusionNormalizeF16ToF32Traits<hfusion::ElemwiseBinaryOp>>,
+      mlir::NormalizeF16ToF32Type<
+          hfusion::ElemwiseUnaryOp,
+          HFusionNormalizeF16ToF32Traits<hfusion::ElemwiseUnaryOp>>>(patterns);
+  addTypeConversionPatterns<
       mlir::NormalizeCumOpF16ToF32Type<
-          hfusion::CumprodOp, HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumprodOp>>,
+          hfusion::CumsumOp,
+          HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumsumOp>>,
       mlir::NormalizeCumOpF16ToF32Type<
-          hfusion::CummaxOp, HFusionNormalizeCumOpF16ToF32Traits<hfusion::CummaxOp>>,
+          hfusion::CumprodOp,
+          HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumprodOp>>,
       mlir::NormalizeCumOpF16ToF32Type<
-          hfusion::CumminOp, HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumminOp>>>(patterns);
+          hfusion::CummaxOp,
+          HFusionNormalizeCumOpF16ToF32Traits<hfusion::CummaxOp>>,
+      mlir::NormalizeCumOpF16ToF32Type<
+          hfusion::CumminOp,
+          HFusionNormalizeCumOpF16ToF32Traits<hfusion::CumminOp>>>(patterns);
 }
 
 } // namespace mlir::hfusion

@@ -1,4 +1,4 @@
-// RUN: bishengir-opt --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
 
 // CHECK-LABEL: func.func @preserve_saturation_broadcast_true
 // CHECK: %[[CAST:.*]] = hivm.hir.vcast {{.*}}enable_saturate = true
@@ -186,26 +186,23 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: %[[EMPTY2:.*]] = tensor.empty() : tensor<8xi1>
 // CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[CAST0]], %[[BRC]] : tensor<8xf16>, tensor<8xf16>) outs(%[[EMPTY2]] : tensor<8xi1>) compare_mode = <ne> -> tensor<8xi1>
 // CHECK: return %[[CMP]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeCastLowering_cast_i16_to_i1(%arg0: tensor<8xi16>) -> tensor<8xi1> {
     %0 = tensor.empty() : tensor<8xi1>
     %1 = hivm.hir.vcast ins(%arg0 : tensor<8xi16>) outs(%0 : tensor<8xi1>)
         round_mode = <rint> -> tensor<8xi1>
     return %1 : tensor<8xi1>
   }
-}
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeCastLowering_cast_f32_to_i16
-// CHECK-SAME: (%[[ARG0:.*]]: tensor<4x4xf32>) -> tensor<4x4xi16>
-// CHECK: %[[EMPTY0:.*]] = tensor.empty() : tensor<4x4xi32>
-// CHECK: %[[CAST0:.*]] = hivm.hir.vcast
-// CHECK-SAME: ins(%[[ARG0]] : tensor<4x4xf32>) outs(%[[EMPTY0]] : tensor<4x4xi32>) round_mode = <trunc> -> tensor<4x4xi32>
-// CHECK: annotation.mark %[[CAST0]] {overflow_mode = "trunc"} : tensor<4x4xi32>
-// CHECK: %[[EMPTY1:.*]] = tensor.empty() : tensor<4x4xi16>
-// CHECK: %[[CAST1:.*]] = hivm.hir.vcast ins(%[[CAST0]] : tensor<4x4xi32>) outs(%[[EMPTY1]] : tensor<4x4xi16>) round_mode = <truncwithoverflow> -> tensor<4x4xi16>
-// CHECK: return %[[CAST1]]
+// CHECK-LABEL: func.func @test_NormalizeCastLowering_cast_f32_to_i16(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x4xi32>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x4xf32>) outs(%[[EMPTY]] : tensor<4x4xi32>) round_mode = <truncwithoverflow> -> tensor<4x4xi32>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<4x4xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[CAST]] : tensor<4x4xi32>) outs(%[[EMPTY_1]] : tensor<4x4xi16>) round_mode = <trunc> -> tensor<4x4xi16>
+// CHECK: annotation.mark %[[CAST_1]] {overflow_mode = "trunc"} : tensor<4x4xi16>
+// CHECK: annotation.mark %[[CAST_1]] : tensor<4x4xi16>
+// CHECK: return %[[CAST_1]] : tensor<4x4xi16>
 func.func @test_NormalizeCastLowering_cast_f32_to_i16(%arg0: tensor<4x4xf32>) -> tensor<4x4xi16> {
   %0 = tensor.empty() : tensor<4x4xi16>
   %1 = hivm.hir.vcast ins(%arg0 : tensor<4x4xf32>) outs(%0 : tensor<4x4xi16>)
@@ -321,13 +318,11 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: %[[EMPTY2:.*]] = tensor.empty() : tensor<8xi1>
 // CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[CAST0]], %[[BRC]] : tensor<8xf32>, tensor<8xf32>) outs(%[[EMPTY2]] : tensor<8xi1>) compare_mode = <ne> -> tensor<8xi1>
 // CHECK: return %[[CMP]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeCastLowering_i32_cast_i1(%arg0: tensor<8xi32>) -> tensor<8xi1> {
     %0 = tensor.empty() : tensor<8xi1>
     %1 = hivm.hir.vcast ins(%arg0 : tensor<8xi32>) outs(%0 : tensor<8xi1>)
         round_mode = <rint> -> tensor<8xi1>
     return %1 : tensor<8xi1>
-  }
 }
 
 // -----
@@ -353,7 +348,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizefillCastToTensorBrc_opt_cast_IToF_fill
+// CHECK-LABEL: func.func @test_NormalizefillCastToTensorBrc_opt_cast_IToF_fill(
 // CHECK: %[[CST:.*]] = arith.constant dense<1> : tensor<1xi32>
 // CHECK: %[[EMPTY0:.*]] = tensor.empty() : tensor<1xf32>
 // CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%[[CST]] : tensor<1xi32>) outs(%[[EMPTY0]] : tensor<1xf32>) -> tensor<1xf32>
@@ -371,16 +366,22 @@ func.func @test_NormalizefillCastToTensorBrc_opt_cast_IToF_fill(%arg0: tensor<24
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizefillCastToTensorBrc_opt_cast_FToI_fill_rint
-// CHECK: %[[CST:.*]] = arith.constant 1.500000e+00 : f32
-// CHECK: %[[EMPTY0:.*]] = tensor.empty() : tensor<f32>
-// CHECK: %[[FILL0:.*]] = hivm.hir.vbrc ins(%[[CST]] : f32) outs(%[[EMPTY0]] : tensor<f32>) -> tensor<f32>
-// CHECK: %[[EMPTY1:.*]] = tensor.empty() : tensor<i32>
-// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%[[FILL0]] : tensor<f32>) outs(%[[EMPTY1]] : tensor<i32>) round_mode = <ceil> -> tensor<i32>
-// CHECK: %[[EMPTY2:.*]] = tensor.empty() : tensor<24x32xi32>
-// CHECK: %[[EXTRACT:.*]] = tensor.extract %[[CAST]][] : tensor<i32>
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[EXTRACT]] : i32) outs(%[[EMPTY2]] : tensor<24x32xi32>) -> tensor<24x32xi32>
-// CHECK: return %[[BRC]] : tensor<24x32xi32>
+// CHECK-LABEL: func.func @test_NormalizefillCastToTensorBrc_opt_cast_FToI_fill_rint(
+// CHECK: %[[CST:.*]] = arith.constant 0 : index
+// CHECK: %[[CST_1:.*]] = arith.constant 1.500000e+00 : f32
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<f32>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CST_1]] : f32) outs(%[[EMPTY]] : tensor<f32>) -> tensor<f32>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<i32>
+// CHECK: %[[EXTRACTED:.*]] = tensor.extract %[[BRC]][] : tensor<f32>
+// CHECK: %[[FROM:.*]] = tensor.from_elements %[[EXTRACTED]] : tensor<1xf32>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<1xi32>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%[[FROM]] : tensor<1xf32>) outs(%[[EMPTY_2]] : tensor<1xi32>) round_mode = <ceil> -> tensor<1xi32>
+// CHECK: %[[EXTRACTED_1:.*]] = tensor.extract %[[CAST]][%[[CST]]] : tensor<1xi32>
+// CHECK: %[[INSERTED:.*]] = tensor.insert %[[EXTRACTED_1]] into %[[EMPTY_1]][] : tensor<i32>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<24x32xi32>
+// CHECK: %[[EXTRACTED_2:.*]] = tensor.extract %[[INSERTED]][] : tensor<i32>
+// CHECK: %[[BRC_1:.*]] = hivm.hir.vbrc ins(%[[EXTRACTED_2]] : i32) outs(%[[EMPTY_3]] : tensor<24x32xi32>) -> tensor<24x32xi32>
+// CHECK: return %[[BRC_1]] : tensor<24x32xi32>
 func.func @test_NormalizefillCastToTensorBrc_opt_cast_FToI_fill_rint(%arg0: tensor<24x32xf32>) -> tensor<24x32xi32> {
   %c1_f32 = arith.constant 1.5 : f32
   %0 = hivm.hir.vbrc ins(%c1_f32 : f32) outs(%arg0 : tensor<24x32xf32>) -> tensor<24x32xf32>
@@ -450,10 +451,8 @@ func.func @test_NormalizeScalarExtension_scalar_bf16_to_f32(%arg0: bf16) -> f32 
 // CHECK: %[[EXTRACT1:.*]] = tensor.extract %[[CAST]][%[[C0]]] : tensor<1xbf16>
 // CHECK: %[[INSERT:.*]] = tensor.insert %[[EXTRACT1]] into %[[EMPTY0]][] : tensor<bf16>
 // CHECK: return %[[INSERT]] : tensor<bf16>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeScalarCast_rank0_f32_to_bf16(%arg0: tensor<f32>) -> tensor<bf16> {
     %0 = tensor.empty() : tensor<bf16>
     %1 = hivm.hir.vcast ins(%arg0 : tensor<f32>) outs(%0 : tensor<bf16>) -> tensor<bf16>
     return %1 : tensor<bf16>
   }
-}

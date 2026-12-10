@@ -135,9 +135,11 @@ public:
   static UnsignedMode mapCastUnsignedModeKind(CastUnsignedModeKind kind,
                                               UnsignedMode preserveMode);
 
-  static bool archIsRegbased();
+  static bool isRegbasedArch();
 
-  static bool archIsAscend950();
+  static bool isMembasedArch();
+
+  static bool isAscend950();
 
   static Value createIsNanOp(PatternRewriter &rewriter, Location loc, Value src);
 

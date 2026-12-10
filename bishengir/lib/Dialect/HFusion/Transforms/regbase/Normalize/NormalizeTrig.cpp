@@ -140,16 +140,60 @@ public:
   }
 };
 
-struct HFusionNormalizeCoshTraits : public hfusion::NormalizeTraitsBase {
-public:
-  static bool shouldNormalizeCosh(hfusion::ElemwiseUnaryOp op) {
+/// Rewrites `cosh(x)` using the exponential identity:
+///   cosh(x) = (exp(x) + exp(-x)) * 0.5
+///
+/// F16 inputs are promoted to F32 for the exponential work and cast back after,
+/// matching the existing sinh-style normalization behavior.
+struct NormalizeCoshOpRegBase
+    : public OpRewritePattern<hfusion::ElemwiseUnaryOp> {
+  using OpRewritePattern<hfusion::ElemwiseUnaryOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hfusion::ElemwiseUnaryOp op,
+                                PatternRewriter &rewriter) const override {
     if (!op.hasPureTensorSemantics() || op.getFun() != hfusion::UnaryFn::cosh) {
-      return false;
+      return failure();
     }
-    Type inputType = getElementTypeOrSelf(op.getDpsInputs()[0].getType());
-    if (!inputType.isF16() && !inputType.isF32())
+
+    Value originalInput = op.getDpsInputs()[0];
+    Type inputType = getElementTypeOrSelf(originalInput.getType());
+    if (!inputType.isF16() && !inputType.isF32()) {
       llvm::report_fatal_error("only support input Type is f16 or f32");
-    return true;
+    }
+
+    Location loc = op.getLoc();
+    Value input = originalInput;
+    if (inputType.isF16()) {
+      input = hfusion::NormalizeTraitsBase::createCastOp(
+          rewriter, loc, input, rewriter.getF32Type(), CastRoundKind::Round);
+    }
+
+    Type elementType = getElementTypeOrSelf(input.getType());
+    Value empty = utils::createEmptyOp(rewriter, loc, input);
+
+    Value expX = hfusion::NormalizeTraitsBase::createUnaryOp(
+        rewriter, loc, input, empty, UnaryKind::Exp);
+
+    Value negOne = createFloatConstant(rewriter, loc, elementType, -1.0);
+    Value negX = hfusion::NormalizeTraitsBase::createBinaryOp(
+        rewriter, loc, input, negOne, empty, BinaryKind::Mul);
+    Value expNegX = hfusion::NormalizeTraitsBase::createUnaryOp(
+        rewriter, loc, negX, empty, UnaryKind::Exp);
+
+    Value sum = hfusion::NormalizeTraitsBase::createBinaryOp(
+        rewriter, loc, expX, expNegX, empty, BinaryKind::Add);
+
+    Value half = createFloatConstant(rewriter, loc, elementType, 0.5);
+    Value result = hfusion::NormalizeTraitsBase::createBinaryOp(
+        rewriter, loc, sum, half, empty, BinaryKind::Mul);
+
+    if (inputType.isF16()) {
+      result = hfusion::NormalizeTraitsBase::createCastOp(
+          rewriter, loc, result, rewriter.getF16Type(), CastRoundKind::Round);
+    }
+
+    rewriter.replaceOp(op, result);
+    return success();
   }
 };
 
@@ -170,9 +214,6 @@ using NormalizeTanOpRegBase =
 using NormalizeTanhOpRegBase =
     NormalizeTanhOpTemplate<hfusion::ElemwiseUnaryOp,
                             HFusionNormalizeTanhTraits>;
-using NormalizeCoshOpRegBase =
-    NormalizeCoshOpTemplate<hfusion::ElemwiseUnaryOp,
-                            HFusionNormalizeCoshTraits>;
 } // namespace mlir
 
 namespace mlir::hfusion {

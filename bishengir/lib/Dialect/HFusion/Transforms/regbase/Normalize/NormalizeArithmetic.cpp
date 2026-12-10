@@ -159,32 +159,58 @@ public:
 /// fb = castTo<f32>(b)
 /// fc = fa / fb
 /// c = castTo<integer>(fc, mode = TRUNC)
-struct HFusionNormalizeDivSIandDivUIOpTraits
-    : public hfusion::NormalizeTraitsBase {
-  static bool shouldNormalizeDivSIandDivUIOp(linalg::ElemwiseBinaryOp op) {
-    if (!op.hasPureTensorSemantics())
-      return false;
-    if ((op.getFun() != linalg::BinaryFn::div) &&
-        (op.getFun() != linalg::BinaryFn::div_unsigned))
-      return false;
+struct NormalizeDivSIandDivUIOpRegBase
+    : public OpRewritePattern<linalg::ElemwiseBinaryOp>,
+      public NormalizeTraitsBase {
+public:
+  using OpRewritePattern<linalg::ElemwiseBinaryOp>::OpRewritePattern;
 
-    auto resTensor = op.getResultTensors()[0];
-    auto resTy = dyn_cast<TensorType>(resTensor.getType());
-    if (!resTy)
-      return false;
-    auto elemTySrc = getElementTypeOrSelf(resTy);
-    if (archisMembased)
-      return elemTySrc.isInteger();
-    if (archIsRegbased())
-      return elemTySrc.isInteger(8);
-    return true;
+  LogicalResult matchAndRewrite(linalg::ElemwiseBinaryOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!shouldNormalize(op)) {
+      return failure();
+    }
+
+    if (isMembasedArch()) {
+      rewriteDivViaF32(op, rewriter);
+      return success();
+    }
+    if (isRegbasedArch()) {
+      rewriteI8DivViaI16(op, rewriter);
+      return success();
+    }
+
+    return failure();
   }
 
-  static LogicalResult rewriteDivSIandDivUIOp(linalg::ElemwiseBinaryOp op,
-                                              PatternRewriter &rewriter) {
-    if (!archisMembased)
-      return failure();
+private:
+  bool shouldNormalize(linalg::ElemwiseBinaryOp op) const {
+    if (!op.hasPureTensorSemantics()) {
+      return false;
+    }
+    if ((op.getFun() != linalg::BinaryFn::div) &&
+        (op.getFun() != linalg::BinaryFn::div_unsigned)) {
+      return false;
+    }
 
+    auto resTensor = op.getResultTensors()[0];
+    auto resultType = dyn_cast<TensorType>(resTensor.getType());
+    if (!resultType) {
+      return false;
+    }
+
+    auto elementType = getElementTypeOrSelf(resultType);
+    if (isMembasedArch()) {
+      return elementType.isInteger();
+    }
+    if (isRegbasedArch()) {
+      return elementType.isInteger(8);
+    }
+    return false;
+  }
+
+  void rewriteDivViaF32(linalg::ElemwiseBinaryOp op,
+                        PatternRewriter &rewriter) const {
     rewriter.setInsertionPoint(op);
     auto resTensor = op.getResultTensors()[0];
     auto elemTySrc = getElementTypeOrSelf(resTensor.getType());
@@ -193,14 +219,10 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
                                          inputs[0], inputs[1], resTensor,
                                          hfusion::RoundMode::TRUNC);
     rewriter.replaceOp(op, res);
-    return success();
   }
 
-  static LogicalResult rewriteI8IntegerDivThroughI16(
-      linalg::ElemwiseBinaryOp op, PatternRewriter &rewriter) {
-    if (archisMembased)
-      return failure();
-
+  void rewriteI8DivViaI16(linalg::ElemwiseBinaryOp op,
+                          PatternRewriter &rewriter) const {
     rewriter.setInsertionPoint(op);
     auto loc = op.getLoc();
     auto resTensor = op.getResultTensors()[0];
@@ -224,17 +246,17 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
             ValueRange(divInit))
             ->getResults()[0];
 
-    if (!archisAscend950) {
+    if (!isAscend950()) {
       Value res = hfusion::castTo(rewriter, divI16, elemTySrc,
                                   hfusion::RoundMode::TRUNC);
       rewriter.replaceOp(op, res);
-      return success();
+      return;
     }
     if (op.getFun() == linalg::BinaryFn::div_unsigned) {
       Value res = hfusion::castTo(rewriter, divI16, elemTySrc,
                                   hfusion::RoundMode::TRUNC);
       rewriter.replaceOp(op, res);
-      return success();
+      return;
     }
 
     // avoid -128/-1 overflow error in i8 with div.i16
@@ -262,7 +284,6 @@ struct HFusionNormalizeDivSIandDivUIOpTraits
                           /*enableOverflow*/ false, /*enableSaturate*/ true,
                           castIntegerType, hfusion::UnsignedMode::SI2SI);
     rewriter.replaceOp(op, res);
-    return success();
   }
 };
 
@@ -396,12 +417,8 @@ using NormalizeMulExtOpRegBase =
     NormalizeMulExtOpTemplate<hfusion::MulExtOp, HFusionNormalizeMulExtTraits>;
 using NormalizeMulExtUiOpRegBase = NormalizeMulExtOpTemplate<
     hfusion::MulExtUiOp, HFusionNormalizeMulExtUiTraits, /*IsUnsigned=*/true>;
-using NormalizeSubVSToVMulAndVAddRegBase =
-    NormalizeSubVSToVMulAndVAddTemplate<linalg::ElemwiseBinaryOp,
-                                        HFusionNormalizeSubVSToVMulAndVAddTraits>;
-using NormalizeDivSIandDivUIOpRegBase =
-    NormalizeDivSIandDivUIOpTemplate<linalg::ElemwiseBinaryOp,
-                                     HFusionNormalizeDivSIandDivUIOpTraits>;
+using NormalizeSubVSToVMulAndVAddRegBase = NormalizeSubVSToVMulAndVAddTemplate<
+    linalg::ElemwiseBinaryOp, HFusionNormalizeSubVSToVMulAndVAddTraits>;
 
 void populateNormalizeMulRecPatterns(RewritePatternSet &patterns) {
   patterns.add<NormalizeMulRecOpRegBase>(patterns.getContext());

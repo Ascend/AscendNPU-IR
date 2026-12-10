@@ -1,6 +1,4 @@
-// REQUIRES: regbase
-// TODO: enable when convert-hfusion-to-hivm will is migrated
-// RUN: bishengir-opt --convert-hfusion-to-hivm --hivm-normalize-ops  %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --convert-hfusion-to-hivm --hivm-normalize-ops  %s -split-input-file -verify-diagnostics | FileCheck %s
 // This file mirrors HFusion scalar-normalize source cases and checks the
 // HFusion -> HIVM conversion and HIVM normalization path.
 
@@ -106,11 +104,9 @@ func.func @test_NormalizeScalarLikeTensor_scalar_like_tensor_conversion_hfusion_
     %src: tensor<1xi64>) -> tensor<1xi1> {
   // CHECK-LABEL: func.func @test_NormalizeScalarLikeTensor_scalar_like_tensor_conversion_hfusion_compare(
   // CHECK: %[[CST:.+]] = arith.constant 5 : i64
-  // CHECK: %[[OUT0:.+]] = tensor.empty() : tensor<1xi1>
-  // CHECK: %[[OUT1:.+]] = tensor.empty() : tensor<1xi1>
-  // CHECK: %[[CMP:.+]] = hivm.hir.vcmp ins(%arg0, %[[CST]] : tensor<1xi64>, i64) outs(%[[OUT1]] : tensor<1xi1>) -> tensor<1xi1>
-  // CHECK: %[[NOT:.+]] = hivm.hir.vnot ins(%[[CMP]] : tensor<1xi1>) outs(%[[OUT0]] : tensor<1xi1>) -> tensor<1xi1>
-  // CHECK: return %[[NOT]] : tensor<1xi1>
+  // CHECK: %[[OUT:.+]] = tensor.empty() : tensor<1xi1>
+  // CHECK: %[[CMP:.+]] = hivm.hir.vcmp ins(%arg0, %[[CST]] : tensor<1xi64>, i64) outs(%[[OUT]] : tensor<1xi1>) compare_mode = <ne> -> tensor<1xi1>
+  // CHECK: return %[[CMP]] : tensor<1xi1>
   %cst = arith.constant dense<5> : tensor<1xi64>
   %dst = tensor.empty() : tensor<1xi1>
   %res = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>}
@@ -182,8 +178,13 @@ func.func @test_NormalizeScalarLikeTensor_scalar_like_tensor_conversion_hfusion_
   // CHECK: %[[OUT:.+]] = tensor.empty() : tensor<f16>
   // CHECK: %[[TMP:.+]] = tensor.empty() : tensor<f32>
   // CHECK: %[[BRC:.+]] = hivm.hir.vbrc ins(%[[CST]] : f32) outs(%[[TMP]] : tensor<f32>) -> tensor<f32>
-  // CHECK: %[[CAST:.+]] = hivm.hir.vcast {enable_overflow = true, enable_saturate = false, hivm.unsigned_mode = #hivm.unsigned_mode<si2si>} ins(%[[BRC]] : tensor<f32>) outs(%[[OUT]] : tensor<f16>) round_mode = <trunc> -> tensor<f16>
-  // CHECK: return %[[CAST]] : tensor<f16>
+  // CHECK: %[[EXT0:.+]] = tensor.extract %[[BRC]][] : tensor<f32>
+  // CHECK: %[[FROM:.+]] = tensor.from_elements %[[EXT0]] : tensor<1xf32>
+  // CHECK: %[[TMP1:.+]] = tensor.empty() : tensor<1xf16>
+  // CHECK: %[[CAST:.+]] = hivm.hir.vcast {enable_overflow = true} ins(%[[FROM]] : tensor<1xf32>) outs(%[[TMP1]] : tensor<1xf16>) round_mode = <trunc> -> tensor<1xf16>
+  // CHECK: %[[EXT1:.+]] = tensor.extract %[[CAST]][%{{.*}}] : tensor<1xf16>
+  // CHECK: %[[INS:.+]] = tensor.insert %[[EXT1]] into %[[OUT]][] : tensor<f16>
+  // CHECK: return %[[INS]] : tensor<f16>
   %src = arith.constant dense<0.86956521739130432> : tensor<f32>
   %dst = tensor.empty() : tensor<f16>
   %res = hfusion.cast {enable_overflow = true,
@@ -218,10 +219,15 @@ func.func @test_NormalizeScalarLikeTensor_scalar_like_tensor_conversion_hfusion_
   // CHECK-LABEL: func.func @test_NormalizeScalarLikeTensor_scalar_like_tensor_conversion_hfusion_cast_nonconstant_rank0_no_rewrite(
   // CHECK: %[[OUT:.+]] = tensor.empty() : tensor<f16>
   // CHECK: %[[TMP:.+]] = tensor.empty() : tensor<f32>
-  // CHECK: %[[EXTRACT:.+]] = tensor.extract %arg0[] : tensor<f32>
-  // CHECK: %[[BRC:.+]] = hivm.hir.vbrc ins(%[[EXTRACT]] : f32) outs(%[[TMP]] : tensor<f32>) -> tensor<f32>
-  // CHECK: %[[CAST:.+]] = hivm.hir.vcast {enable_overflow = true, enable_saturate = false, hivm.unsigned_mode = #hivm.unsigned_mode<si2si>} ins(%[[BRC]] : tensor<f32>) outs(%[[OUT]] : tensor<f16>) round_mode = <trunc> -> tensor<f16>
-  // CHECK: return %[[CAST]] : tensor<f16>
+  // CHECK: %[[EXT0:.+]] = tensor.extract %arg0[] : tensor<f32>
+  // CHECK: %[[BRC:.+]] = hivm.hir.vbrc ins(%[[EXT0]] : f32) outs(%[[TMP]] : tensor<f32>) -> tensor<f32>
+  // CHECK: %[[EXT1:.+]] = tensor.extract %[[BRC]][] : tensor<f32>
+  // CHECK: %[[FROM:.+]] = tensor.from_elements %[[EXT1]] : tensor<1xf32>
+  // CHECK: %[[TMP1:.+]] = tensor.empty() : tensor<1xf16>
+  // CHECK: %[[CAST:.+]] = hivm.hir.vcast {enable_overflow = true} ins(%[[FROM]] : tensor<1xf32>) outs(%[[TMP1]] : tensor<1xf16>) round_mode = <trunc> -> tensor<1xf16>
+  // CHECK: %[[EXT2:.+]] = tensor.extract %[[CAST]][%{{.*}}] : tensor<1xf16>
+  // CHECK: %[[INS:.+]] = tensor.insert %[[EXT2]] into %[[OUT]][] : tensor<f16>
+  // CHECK: return %[[INS]] : tensor<f16>
   %dst = tensor.empty() : tensor<f16>
   %res = hfusion.cast {enable_overflow = true,
                        round_mode = #hfusion.round_mode<trunc>}

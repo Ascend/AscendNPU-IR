@@ -19,11 +19,10 @@
 #include "bishengir/Dialect/HIVM/IR/HIVMTraits.h"
 #include "bishengir/Dialect/HIVM/Transforms/NormalizePatterns.h"
 #include "bishengir/Dialect/HIVM/Transforms/NormalizeTraitsBase.h"
-#include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/Util.h"
 #include "bishengir/Transforms/regbase/Normalize/NormalizeTypeConversionTemplate.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "bishengir/Dialect/Utils/Util.h"
 
 namespace mlir {
 
@@ -196,8 +195,7 @@ struct HIVMNormalizeReduceBoolToLogicalTraits : public hivm::NormalizeTraitsBase
 struct HIVMReduceI1AddToSelectXorCompareTraits
     : public hivm::NormalizeTraitsBase {
   static bool shouldNormalize(hivm::VReduceOp op) {
-    if (!hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()) ||
-        !op.hasPureTensorSemantics() || isReduceWithIndex(op))
+    if (!op.hasPureTensorSemantics() || isReduceWithIndex(op))
       return false;
 
     auto srcType = dyn_cast<RankedTensorType>(op.getSrc().getType());
@@ -266,8 +264,7 @@ struct HIVMReduceI1AddToSelectXorCompareTraits
 
 struct HIVMReduceI1AndOrToI16Traits : public hivm::NormalizeTraitsBase {
   static bool shouldNormalize(hivm::VReduceOp op) {
-    if (!hacc::utils::isRegBasedArch(op->getParentOfType<ModuleOp>()) ||
-        !op.hasPureTensorSemantics() || isReduceWithIndex(op))
+    if (!op.hasPureTensorSemantics() || isReduceWithIndex(op))
       return false;
 
     auto srcType = dyn_cast<RankedTensorType>(op.getSrc().getType());
@@ -330,10 +327,9 @@ struct HIVMReduceI1AndOrToI16Traits : public hivm::NormalizeTraitsBase {
 
 struct HIVMReduceNormalize910_95Traits : public hivm::NormalizeTraitsBase {
   static bool shouldNormalize(hivm::VReduceOp op) {
-    if (!hacc::utils::isRegBasedArch(op->getParentOfType<ModuleOp>()) ||
-        !hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()) ||
-        !op.hasPureTensorSemantics() || isReduceWithIndex(op))
+    if (!op.hasPureTensorSemantics() || isReduceWithIndex(op)) {
       return false;
+    }
 
     auto srcType = dyn_cast<RankedTensorType>(op.getSrc().getType());
     auto dstType = dyn_cast<RankedTensorType>(op.getDstValue().getType());
@@ -475,7 +471,7 @@ struct HIVMNormalizeToTargetTypeTraits<int8_t, OpType>
                   std::is_same_v<OpType, hivm::VSubOp> ||
                   std::is_same_v<OpType, hivm::VMaxOp> ||
                   std::is_same_v<OpType, hivm::VMinOp>) {
-      if (hivm::archisAscend950)
+      if (mlir::hivm::NormalizeTraitsBase::isAscend950())
         return false;
     }
 
@@ -768,10 +764,6 @@ template <typename CumOpType>
 struct HIVMNormalizeCumOpF16ToF32Traits
     : public HIVMNormalizeCumOpTraitsBase<CumOpType> {};
 
-template <typename CumOpType>
-struct HIVMNormalizeCumOpI8ToTargetTraits
-    : public HIVMNormalizeCumOpTraitsBase<CumOpType> {};
-
 template <typename... Patterns>
 void addTypeConversionPatterns(RewritePatternSet &patterns) {
   patterns.add<Patterns...>(patterns.getContext());
@@ -791,21 +783,18 @@ void addNormalizeToTargetPatterns(RewritePatternSet &patterns) {
 
 void mlir::hivm::populateNormalizeI1ToTargetPatterns(
     RewritePatternSet &patterns) {
-  if (archisAscend950)
+  if (NormalizeTraitsBase::isAscend950())
     addTypeConversionPatterns<mlir::ReduceI1AddToSelectCompareTemplate<
         hivm::VReduceOp, HIVMReduceI1AddToSelectXorCompareTraits>>(patterns);
   addNormalizeToTargetPatterns<bool, hivm::VInterleaveOp,
                                hivm::VBrcOp>(patterns);
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       hivm::VReduceOp, HIVMNormalizeReduceBoolToLogicalTraits>>(patterns);
-  if (archIsRegbased) {
-    addTypeConversionPatterns<
-        mlir::NormalizeToTargetTypeI1SelectTemplate<
-            hivm::VSelOp, HIVMNormalizeToTargetTypeTraits<bool, hivm::VSelOp>>,
-        mlir::ReduceI1AndOrToI16Template<hivm::VReduceOp,
-                                         HIVMReduceI1AndOrToI16Traits>>(
-        patterns);
-  }
+  addTypeConversionPatterns<
+      mlir::NormalizeToTargetTypeI1SelectTemplate<
+          hivm::VSelOp, HIVMNormalizeToTargetTypeTraits<bool, hivm::VSelOp>>,
+      mlir::ReduceI1AndOrToI16Template<hivm::VReduceOp,
+                                       HIVMReduceI1AndOrToI16Traits>>(patterns);
   addNormalizeToTargetPatterns<bool, hivm::VCmpOp, hivm::VTransposeOp,
                                hivm::VConcatOp, hivm::VReduceOp>(patterns);
 }
@@ -828,29 +817,12 @@ void mlir::hivm::populateNormalizeF16ToF32Patterns(
 
 void mlir::hivm::populateNormalizeI8ToTargetPatterns(
     RewritePatternSet &patterns) {
-  if (archIsRegbased)
+  if (NormalizeTraitsBase::isAscend950()) {
     addTypeConversionPatterns<mlir::ReduceNormalize910_95Template<
         hivm::VReduceOp, HIVMReduceNormalize910_95Traits>>(patterns);
-  if (!archIsRegbased) {
     addNormalizeToTargetPatterns<int8_t, hivm::VAddOp, hivm::VSubOp,
-                                 hivm::VMulOp, hivm::VMaxOp, hivm::VMinOp,
-                                 hivm::VModOp, hivm::VModUIOp,
-                                 hivm::VAbsOp, hivm::VSelOp,
-                                 hivm::VReduceOp, hivm::VInterleaveOp,
-                                 hivm::VDeinterleaveOp, hivm::VGatherOp,
-                                 hivm::VBrcOp>(patterns);
-    addTypeConversionPatterns<mlir::NormalizeCumOpI8ToTargetType<
-        hivm::VCumsumOp, HIVMNormalizeCumOpI8ToTargetTraits<hivm::VCumsumOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hivm::VCumprodOp, HIVMNormalizeCumOpI8ToTargetTraits<hivm::VCumprodOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hivm::VCummaxOp, HIVMNormalizeCumOpI8ToTargetTraits<hivm::VCummaxOp>>,
-        mlir::NormalizeCumOpI8ToTargetType<
-            hivm::VCumminOp, HIVMNormalizeCumOpI8ToTargetTraits<hivm::VCumminOp>>>(patterns);
-  }
-  if (archisAscend950) {
-    addNormalizeToTargetPatterns<int8_t, hivm::VAddOp, hivm::VSubOp,
-                                 hivm::VMulOp, hivm::VMaxOp, hivm::VMinOp>(patterns);
+                                 hivm::VMulOp, hivm::VMaxOp, hivm::VMinOp>(
+        patterns);
   }
   addNormalizeToTargetPatterns<int8_t, hivm::VReduceOp>(patterns);
 }

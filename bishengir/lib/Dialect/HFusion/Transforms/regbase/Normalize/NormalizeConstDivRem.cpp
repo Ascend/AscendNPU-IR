@@ -140,7 +140,7 @@ Value createZeroTensor(PatternRewriter &rewriter, Location loc,
 std::optional<std::tuple<Value, IntegerType, unsigned>>
 matchPow2DivRem(Operation *op, Value init, Value x, Value rhs,
                 bool isUnsignedOp) {
-  if (!NormalizeTraitsBase::archIsAscend950())
+  if (!NormalizeTraitsBase::isAscend950())
     return std::nullopt;
 
   // The two input type variables of elemwise_binary are independent, so a
@@ -380,7 +380,7 @@ struct NormalizeConstDivRemPattern : public OpRewritePattern<SourceOp>,
       isUnsigned = op.getFun() == hfusion::BinaryFn::modui;
       isRemainder = true;
     }
-    if (!archIsAscend950() || !op.hasPureTensorSemantics())
+    if (!isAscend950() || !op.hasPureTensorSemantics())
       return failure();
 
     Value x = op.getDpsInputs()[0];

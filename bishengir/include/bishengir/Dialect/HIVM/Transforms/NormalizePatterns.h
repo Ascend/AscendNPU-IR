@@ -26,10 +26,9 @@
 
 namespace mlir::hivm {
 
-extern thread_local bool archIsRegbased;
-extern thread_local bool archisAscend950;
-extern thread_local bool archisAscend310B;
-extern thread_local bool archisMembased;
+extern thread_local bool isRegbasedArch;
+extern thread_local bool isAscend950;
+extern thread_local bool isMembasedArch;
 
 void populateNormalizeMulRecPatterns(RewritePatternSet &patterns);
 void populateNormalizeArithmeticPatterns(RewritePatternSet &patterns);
@@ -43,15 +42,11 @@ void populateNormalizeLateMathPatterns(RewritePatternSet &patterns);
 void populateNormalizeCastingPatterns(RewritePatternSet &patterns);
 void populateNormalizeReluPatterns(RewritePatternSet &patterns);
 void populateNormalizeFinalCastingPatterns(RewritePatternSet &patterns);
-void populateNormalizeI8I32CmpPatterns(RewritePatternSet &patterns);
-void populateNormalizeCmpToCastPatterns(RewritePatternSet &patterns);
 void populateNormalizeComparisonCleanupPatterns(RewritePatternSet &patterns);
-void populateNormalizeBitwiseComparisonPatterns(RewritePatternSet &patterns);
 void populateNormalizeShiftI8ToI16(RewritePatternSet &patterns);
-void populateNormalizeCmpVnePatterns(RewritePatternSet &patterns);
 void populateNormalizeScalarLikeHIVMPatterns(RewritePatternSet &patterns);
 void populateNormalizeNonDenseScalarLikeBroadcastPatterns(
-    RewritePatternSet &patterns, bool isRegbased);
+    RewritePatternSet &patterns);
 void populateNormalizePreReductionPatterns(RewritePatternSet &patterns);
 void populateNormalizeAtomicPatterns(RewritePatternSet &patterns,
                                      bool supportsRegBaseAtomic);
