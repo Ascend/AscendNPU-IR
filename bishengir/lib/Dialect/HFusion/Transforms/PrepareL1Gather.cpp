@@ -221,7 +221,8 @@ private:
     if (!fillScope || !fillScope->isBeforeInBlock(copy))
       return false;
     for (Operation *between = copy->getNextNode();
-         between != loop->getNextNode(); between = between->getNextNode()) {
+         between && between != loop->getNextNode();
+         between = between->getNextNode()) {
       // compile_hint records an optimization request, not a memory write.
       if (isa<annotation::MarkOp>(between) &&
           between->hasAttr(hivm::EnableL1GatherAttr::name))

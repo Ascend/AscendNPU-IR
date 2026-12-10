@@ -105,17 +105,18 @@ std::optional<std::array<int64_t, bmu::kNumBufferSegments>>
 bmu::decodeSegmentEnds(int64_t value) {
   if (value < 0)
     return std::nullopt;
+  uint64_t bits = static_cast<uint64_t>(value);
   std::array<int64_t, kNumBufferSegments> ends = {};
   for (size_t index = 0; index < kNumBufferSegments; ++index) {
-    int64_t end =
-        (value >> (kSegmentFieldBits * static_cast<int64_t>(index))) & 0xFF;
+    int64_t end = static_cast<int64_t>(
+        (bits >> (kSegmentFieldBits * static_cast<int64_t>(index))) & 0xFF);
     if (index > 0 && end < ends[index - 1])
       return std::nullopt;
     ends[index] = end;
   }
   // Reject values with bits above the four fields: they are not a register
   // content produced by packSegmentTails.
-  if ((value >>
+  if ((bits >>
        (kSegmentFieldBits * static_cast<int64_t>(kNumBufferSegments))) != 0)
     return std::nullopt;
   return ends;

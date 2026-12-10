@@ -608,7 +608,8 @@ static LogicalResult cleanupReplacedBuffers(ModuleOp module, ArrayAttr groups) {
       Operation *forwarder = user;
       if (isa<scf::YieldOp>(user))
         forwarder = user->getParentOp();
-      if (!isa<ViewLikeOpInterface, arith::SelectOp, scf::IfOp>(forwarder) ||
+      if (!forwarder ||
+          !isa<ViewLikeOpInterface, arith::SelectOp, scf::IfOp>(forwarder) ||
           !isMemoryEffectFree(forwarder))
         continue;
       add(forwarder);

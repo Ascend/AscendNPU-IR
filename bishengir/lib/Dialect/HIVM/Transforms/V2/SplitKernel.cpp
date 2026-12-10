@@ -114,7 +114,7 @@ struct EraseUnusedBufferMarks : OpRewritePattern<annotation::MarkOp> {
   }
 };
 
-struct FilterCoreOps : RewritePattern {
+struct FilterCoreOps : public RewritePattern {
   FilterCoreOps(MLIRContext *ctx, hivm::TCoreType filteredCore)
       : RewritePattern(MatchAnyOpTypeTag(), 1, ctx),
         filteredCore(filteredCore) {}

@@ -84,6 +84,8 @@ static OpResult getResultForYield(scf::YieldOp yield, unsigned index) {
     }
     return result;
   }
+  if (!parent)
+    return {};
   return index < parent->getNumResults() ? parent->getOpResult(index)
                                          : OpResult{};
 }
