@@ -1432,9 +1432,9 @@ void writeScopeDependenceGraphToDotFile(scf::ForOp forOp, StringRef prefix,
                                : (prefix + "." + graphInfo.funcName).str();
     if (scopedLoops.size() > 1) {
       auto it = llvm::find(scopedLoops, forOp);
-      unsigned idx = (it != scopedLoops.end())
-                         ? std::distance(scopedLoops.begin(), it)
-                         : 0;
+      auto idx = (it != scopedLoops.end())
+                     ? std::distance(scopedLoops.begin(), it)
+                     : 0;
       outFilename = llvm::formatv("{0}.{1}.dot", baseName, idx).str();
     } else {
       outFilename = baseName + ".dot";

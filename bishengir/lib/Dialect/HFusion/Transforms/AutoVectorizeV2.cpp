@@ -434,7 +434,7 @@ static Value foldTreeReductionTail(
     llvm::function_ref<void(Value, const std::string &, ArrayRef<int64_t>)>
         annotateForVectorization) {
   SmallVector<int64_t> tailTileSizes(tileSize.size(), 0);
-  tailTileSizes[reductionDim] = mainRedSize;
+  tailTileSizes[reductionDim] = static_cast<int64_t>(mainRedSize);
 
   auto tailTiling =
       builder.create<transform::TileReductionUsingForOp>(handle, tailTileSizes);

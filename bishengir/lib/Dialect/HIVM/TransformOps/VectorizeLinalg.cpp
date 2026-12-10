@@ -883,7 +883,7 @@ FailureOr<Value> castIndexVector(Value value, VectorType target,
   return rewriter.create(state)->getResult(0);
 }
 
-struct FoldIndexVectorCast : OpRewritePattern<arith::IndexCastOp> {
+struct FoldIndexVectorCast : public OpRewritePattern<arith::IndexCastOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(arith::IndexCastOp op,
