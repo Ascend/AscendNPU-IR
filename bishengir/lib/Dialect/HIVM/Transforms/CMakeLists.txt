@@ -25,6 +25,8 @@ file(GLOB BUFFER_POOL CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/BufferPool/*.cpp)
 file(GLOB PIPELINE_V2 CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/PipelineV2/*.cpp)
+file(GLOB PLAN_MEMORY CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/PlanMemory/*.cpp)
 
 set(HIVM_VECTORIZE_SEQUENCE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/HIVMVectorize/Sequences/HIVMVectorize.mlir")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HIVM_VECTORIZE_SEQUENCE_FILE}")
@@ -51,6 +53,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   ${PARTITION_AND_BIND_SUB_BLOCK}
   ${PIPELINE_V2}
   ${BUFFER_POOL}
+  ${PLAN_MEMORY}
   ${NORMALIZE}
   ${SMS_ALG_UTILS}
   ${MS_COST_MODEL_UTILS}
@@ -58,7 +61,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   AddFFTSToSyncBlockSetOp.cpp
   AllocExtraBuffer.cpp
   AllocToAlloca.cpp
-  AllocToPointerCast.cpp
   AnnotateVFAlias.cpp
   AutoBlockifyParallelLoop.cpp
   AutoScope.cpp
@@ -159,19 +161,16 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   MarkRealCoreType.cpp
   MarkTightlyCoupledBuffer.cpp
   MaterializeSimtVFMemScope.cpp
-  MemoryDisplay.cpp
   MergeSamePreloadScopes.cpp
   NormalizeBitwiseSelect.cpp
   NormalizeConvOps.cpp
   NormalizeMatmul.cpp
   NormalizeTmpBufferInVf.cpp
-  OptMemPlanForPipeline.cpp
   OptimizeTransposePlacement/OptimizeTransposePlacement.cpp
   OptimizeTransposePlacement/RootReachability.cpp
   OptimizeTransposePlacement/Utils.cpp
   OutlineAllocInVF.cpp
   OutlineCopyInVF.cpp
-  PlanMemory.cpp
   RecognizeDeinterleaveOp.cpp
   RecognizeDiscontiguousStore.cpp
   ReduceRankSubview.cpp

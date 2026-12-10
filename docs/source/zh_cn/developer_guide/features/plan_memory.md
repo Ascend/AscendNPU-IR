@@ -45,7 +45,7 @@
 
 ### 核心流程总览
 
-源文件路径：`bishengir/lib/Dialect/HIVM/Transforms/PlanMemory.cpp`
+源文件路径：`bishengir/lib/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.cpp`
 
 主流程包含：
 
@@ -217,7 +217,7 @@
 
 ### 测试用例
 
-文件：`bishengir/test/Dialect/HIVM/plan-memory.mlir`
+文件：`bishengir/test/Dialect/HIVM/PlanMemory/plan-memory.mlir`
 
 典型CHECK：
 

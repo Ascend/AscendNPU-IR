@@ -18,7 +18,7 @@
 #define BISHENG_DIALECT_HIVM_TRANSFORMS_MEMORY_DISPLAY_H
 
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Transforms/PlanMemory.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "llvm/Support/JSON.h"
 
 namespace mlir {
