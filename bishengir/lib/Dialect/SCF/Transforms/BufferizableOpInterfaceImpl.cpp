@@ -70,7 +70,8 @@ LogicalResult copyLoopInitIfNeeded(LoopLikeOpInterface loopOp,
   OpBuilder::InsertionGuard guard(rewriter);
   rewriter.setInsertionPoint(loopOp);
   FailureOr<Value> alloc = allocateTensorForShapedValue(
-      rewriter, loopOp->getLoc(), initValue, oneShotState.getOptions());
+      rewriter, loopOp->getLoc(), initValue, oneShotState.getOptions(),
+      !oneShotState.canOmitTensorCopy(initOperand));
   if (failed(alloc))
     return failure();
   rewriter.modifyOpInPlace(loopOp, [&]() { initOperand.set(alloc.value()); });
