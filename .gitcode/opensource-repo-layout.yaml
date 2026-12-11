@@ -1,0 +1,20 @@
+project: Ascend/AscendNPU-IR
+version: "1.0"
+
+directories:
+  - path: "./bishengir/triton/"
+    type: upstream
+  - path: "./bishengir/lib/Template/lib/RegBase/Cube/include/ascendc_bisheng/"
+    type: upstream
+  - path: "./bishengir/lib/Template/lib/RegBase/Cube/include/catlass/"
+    type: upstream
+
+files:
+  - path: "./LICENSE"
+    type: license
+  - path: "./NOTICE"
+    type: notice
+  - path: "./Third_Party_Open_Source_Software_Notice"
+    type: notice
+  - path: "./.gitcode/opensource-repo-layout.yaml"
+    type: compliance-config
