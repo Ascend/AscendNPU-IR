@@ -4456,10 +4456,11 @@ struct HIVMPredicateBinaryLogicOpLowering
     Value lhs = getVLRegValueOrSelf(adaptLhs, rewriter);
     Value rhs = getVLRegValueOrSelf(adaptRhs, rewriter);
     auto newOpResTy = createVLVectorType(rewriter.getI1Type());
-    // Handle VFPAndOp, VFPOrOp, VFPXorOp
+    // Handle VFPAndOp, VFPOrOp, VFPXorOp, VFPSelOp
     if constexpr (std::is_same_v<OpToBeConverted, PregAndOp> ||
                   std::is_same_v<OpToBeConverted, PregOrOp> ||
-                  std::is_same_v<OpToBeConverted, PregXorOp>) {
+                  std::is_same_v<OpToBeConverted, PregXorOp> ||
+                  std::is_same_v<OpToBeConverted, PregSelOp>) {
 
       if constexpr (std::is_same_v<OpToBeConverted, PregAndOp>)
         newOp = rewriter.create<PandB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
@@ -4467,6 +4468,8 @@ struct HIVMPredicateBinaryLogicOpLowering
         newOp = rewriter.create<PorB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
       else if constexpr (std::is_same_v<OpToBeConverted, PregXorOp>)
         newOp = rewriter.create<PxorB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
+      else if constexpr (std::is_same_v<OpToBeConverted, PregSelOp>)
+        newOp = rewriter.create<PselB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
     } else {
       llvm::report_fatal_error("Unsupported operation type.");
       return failure();
@@ -4721,6 +4724,7 @@ void populateHIVMAVEToAVEIntrinPatterns(LLVMTypeConverter &converter,
                HIVMPredicateBinaryLogicOpLowering<PregAndOp>,
                HIVMPredicateBinaryLogicOpLowering<PregOrOp>,
                HIVMPredicateBinaryLogicOpLowering<PregXorOp>,
+               HIVMPredicateBinaryLogicOpLowering<PregSelOp>,
                HIVMInterleaveOpLowering,HIVMDeInterleaveOpLowering,
                HIVMExpdifOpLowering, HIVMMemBarOpLowering,
                HIVMVmullOpLowering,

@@ -772,18 +772,11 @@ struct storeBroadcastPattern
           rewriter.create<UnrealizedConversionCastOp>(loc, pregTy, valueAll)
               .getResult(0);
 
-    // TODO: Replace this RMW sequence with PSEL once the PSEL op is available.
-    // Step 5: Replace only the selected bit:
-    //   newBlock = oldBlock XOR ((oldBlock XOR valueAll) AND oneHot).
-    auto diff = rewriter.create<hivmave::PregXorOp>(
+    // Step 5: Select the new value at the destination bit and preserve all
+    // others.
+    auto newBlock = rewriter.create<hivmave::PregSelOp>(
         loc, pregTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        oldBlock, valueAll, allMask);
-    auto delta = rewriter.create<hivmave::PregAndOp>(
-        loc, pregTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        diff->getResult(0), oneHot->getResult(0), allMask);
-    auto newBlock = rewriter.create<hivmave::PregXorOp>(
-        loc, pregTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        oldBlock, delta->getResult(0), allMask);
+        valueAll, oldBlock, oneHot->getResult(0));
 
     // Step 6: Store the updated B8 block and mark it processed to avoid
     // re-rewriting.

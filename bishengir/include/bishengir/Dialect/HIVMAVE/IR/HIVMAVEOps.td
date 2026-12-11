@@ -1266,6 +1266,7 @@ def AVE_PregNotOp : AVE_PregUnaryOp<"not">;
 def AVE_PregAndOp : AVE_PregBinaryOp<"and">;
 def AVE_PregOrOp : AVE_PregBinaryOp<"or">;
 def AVE_PregXorOp : AVE_PregBinaryOp<"xor">;
+def AVE_PregSelOp : AVE_PregBinaryOp<"psel">;
 
 def AVE_VFSlideOp : AVE_Op<"vslide", [Pure, AllTypesMatch<["src1", "src2", "result"]>,DeclareOpInterfaceMethods<AVELibraryFunctionOpInterface,["getOpLibraryCallName"]>]> {
   let summary = "Vector slide operation";
