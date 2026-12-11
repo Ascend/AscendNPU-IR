@@ -261,14 +261,20 @@ void CodeGenerator::retargetStageCounters() {
   // the loop's counter both advance once per source iteration, while a counter
   // in any other block counts another loop's iterations and keeps its chain.
   //
-  // Safety of giving every stage its own counter without reading the flags of
-  // the handshake that protects a buffer:
+  // Safety of giving a stage its own counter without reading the flags of the
+  // handshake that protects a buffer:
   //   A stage is one slice of the loop body, so an entry into it performs one
   //   iteration's worth of work on the buffers it holds -> a counter advancing
   //   once per entry, i.e. once per rotation of those buffers.
   //   A conflict GSS believes crosses stages keeps its sync at the loop body
   //   holding both, which is stronger than either stage's own sync, so the
   //   per-stage counter cannot weaken a real cross-stage dependence.
+  // A stage whose own ops all run on the loop's counter keeps the loop's chain.
+  // `retargetStage` returns for it on an empty `foreignUses`, index included.
+  // A flag with both ends inside one stage gets a dynamic id.
+  // So a static id here means the WAR crosses two stages.
+  // That WAR's sync sits at the loop body, not inside the guard.
+  // A multi-buffered cast nothing orders buys no rotation.
   llvm::SmallVector<Block *> stages = collectSsbufferStages(funcOp);
   if (stages.empty())
     return;
@@ -281,6 +287,7 @@ void CodeGenerator::retargetStageCounters() {
   });
 
   llvm::SmallVector<Value> slots = collectedSlotValues();
+
   IRRewriter rewriter(funcOp->getContext());
   // Continues after the ids a previous run over this function left, so a new
   // record never reuses one.
@@ -313,7 +320,13 @@ void CodeGenerator::retargetStage(IRRewriter &rewriter, Block *stage,
       if (stage->findAncestorOpInBlock(*use.getOwner()) &&
           readsStageLoopCounter(use.get(), stage, readsLoopCounter))
         foreignUses.push_back(&use);
-  if (records.empty() && foreignUses.empty())
+  // No flag in this stage is ordered on the loop's counter.
+  // Its ids are static, because the two ends sit in different stages.
+  // `getMultiBufferScope` returns nothing unless both ends share one scope.
+  // The rotation is therefore ordered at the loop body.
+  // The buffer's slot index stays on the loop counter there.
+  // Moved onto a stage counter, it would name a different slot than that id.
+  if (foreignUses.empty())
     return;
 
   Value counter = ensureBlockCounter(rewriter, stage);
