@@ -3500,7 +3500,7 @@ LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
         break;
 
       bool tryNextCandidate =
-          *candidate % ubAlignSize != 0 ||
+          *candidate % static_cast<uint64_t>(ubAlignSize) != 0 ||
           IsSamePlanAsLastRollBack(*candidate, e->childIdx, si);
       if (tryNextCandidate) {
         candidate = llvm::checkedAddUnsigned(

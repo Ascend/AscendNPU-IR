@@ -106,7 +106,8 @@ static std::optional<Type>
 selectTmpElementTypeForUBAlign(int64_t lastDimElems,
                                PatternRewriter &rewriter) {
   for (Type type : {Type(rewriter.getF16Type()), Type(rewriter.getF32Type())}) {
-    int64_t lastDimBits = lastDimElems * type.getIntOrFloatBitWidth();
+    int64_t lastDimBits =
+        lastDimElems * static_cast<int64_t>(type.getIntOrFloatBitWidth());
     if (lastDimBits % utils::kUBAlignSizeInBits == 0)
       return type;
   }

@@ -75,7 +75,7 @@ static bool preservesTensorShape(Value value, Value source) {
 /// Refine shape-preserving loops even when their results have multiple users.
 /// Casts at the body and result boundaries keep existing users well-typed while
 /// tensor canonicalizations propagate the refined shape through those users.
-struct RefineLoopCarriedTensorShape : OpRewritePattern<scf::ForOp> {
+struct RefineLoopCarriedTensorShape : public OpRewritePattern<scf::ForOp> {
   using OpRewritePattern<scf::ForOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(scf::ForOp loop,

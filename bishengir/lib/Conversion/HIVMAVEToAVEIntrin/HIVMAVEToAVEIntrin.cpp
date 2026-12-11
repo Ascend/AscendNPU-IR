@@ -5277,8 +5277,8 @@ static void emitPackedStore(ArrayRef<StorePayload> stores,
   auto first = payload.store;
   Location loc = stores.back().store->getLoc();
   Value data = packStoreValues(stores, rewriter);
-  int64_t count = payload.elements * stores.size();
-  int64_t stride = payload.laneStride / stores.size();
+  int64_t count = payload.elements * static_cast<int64_t>(stores.size());
+  int64_t stride = payload.laneStride / static_cast<int64_t>(stores.size());
   auto element = payload.view.getType().getElementType();
   auto dataType = VectorType::get({count}, element);
   FunctionDistType dist = FunctionDistType::NORM;
