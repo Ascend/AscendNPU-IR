@@ -1492,22 +1492,8 @@ FailureOr<SmallVector<Value>> StoreOp::decomposeOperation(PatternRewriter &b) {
   Value tmp = buildAlignedBuffer(b, loc, src);
   if (!tmp)
     return failure();
-  b.create<hivm::CopyOp>(loc, TypeRange{}, src, tmp);
-
-  // The store reads the temporary asynchronously, so the buffer must not be
-  // written again before that read completes. Memory planning gives a
-  // loop-local allocation the same address on every iteration, so hoist the
-  // allocation, which has no operands, out of every enclosing loop instead.
-  Operation *allocOp = tmp.getDefiningOp();
-  if (auto subview = dyn_cast_or_null<memref::SubViewOp>(allocOp))
-    allocOp = subview.getSource().getDefiningOp();
-  scf::ForOp outermostLoop;
-  for (Operation *parent = getOperation()->getParentOp(); parent;
-       parent = parent->getParentOp())
-    if (auto forOp = dyn_cast<scf::ForOp>(parent))
-      outermostLoop = forOp;
-  if (outermostLoop && allocOp)
-    b.moveOpBefore(allocOp, outermostLoop);
+  auto copy = b.create<hivm::CopyOp>(loc, TypeRange{}, src, tmp);
+  copy->setAttr(kUnalignedScalarCopyAttr, b.getUnitAttr());
 
   // An empty result list makes the decompose pattern erase this store, so the
   // rewritten store is created next to it.

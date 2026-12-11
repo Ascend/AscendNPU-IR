@@ -102,6 +102,11 @@ constexpr llvm::StringLiteral kSimtVFTileLoopAttrName =
 static constexpr llvm::StringLiteral kDisableDCacheAttr = "disableDCache";
 static constexpr llvm::StringLiteral kMarkDCacheVisitedAttr =
     "markDCacheInvalidatePatternVisited";
+// When set on hivm.hir.copy, membase (A3) lowering calls the scalar UB→UB copy
+// templates (`copy_ubuf_to_ubuf_{1,2,3}d_*_by_scalar`) instead of the default
+// vector copy.
+inline constexpr llvm::StringLiteral kUnalignedScalarCopyAttr =
+    "unaligned_scalar_copy";
 
 static constexpr llvm::StringLiteral kHIVMDataLayoutAttrName =
     "hivm_data_layout";
@@ -640,6 +645,18 @@ inline int64_t ceilFactor(int64_t x, int64_t y) { return (x + y - 1) / y * y; }
 inline int64_t ceilDiv(int64_t x, int64_t y) { return (x + y - 1) / y; }
 
 bool isLastDimContiguous(Value operand);
+
+/// Supports inplace layouts with static, nonnegative strides where:
+/// - Each read stride in bits is at least the corresponding write stride.
+/// - Offsets are equal unless allowOffsetDecrease permits a smaller write
+/// offset.
+/// - allowDynamicOffset permits both offsets to be dynamic; with
+///   allowOffsetDecrease, only a dynamic strided read offset and zero write
+///   offset are accepted.
+/// The caller must ensure the copy traversal is safe for overlapping buffers.
+bool haveCoveredInplaceLayout(Value read, Value write,
+                              bool allowDynamicOffset = false,
+                              bool allowOffsetDecrease = false);
 
 /// Check if the operation is hivm::PointerCastOp with GM space
 /// Used to check if it is lowered from triton::IntToPtrOp

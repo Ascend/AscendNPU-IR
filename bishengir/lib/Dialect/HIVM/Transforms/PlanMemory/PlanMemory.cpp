@@ -1767,6 +1767,12 @@ bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
 
 bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
                             const Value &killBuffer) const {
+  if (auto copy = dyn_cast<hivm::CopyOp>(op);
+      copy && copy->hasAttrOfType<UnitAttr>(kUnalignedScalarCopyAttr))
+    return util::haveCoveredInplaceLayout(copy.getSrc(), copy.getDst(),
+                                          /*allowDynamicOffset=*/true,
+                                          /*allowOffsetDecrease=*/true);
+
   auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(op);
   if (!hivmOp || !isReusableByOffset(hivmOp))
     return false;
