@@ -7719,17 +7719,21 @@ public:
     rewriter.replaceOp(op, res);
   }
 
-  float getFillValue(Operation *fillOp) const {
+  std::optional<float> getFillValue(Operation *fillOp) const {
     Value constValue = fillOp->getOperand(0);
     bool isInt = constValue.getType().isIntOrIndex();
     auto constOp =
         dyn_cast_or_null<arith::ConstantOp>(constValue.getDefiningOp());
+    if (!constOp)
+      return std::nullopt;
     if (isInt) {
-      auto constFloatAttr = dyn_cast<IntegerAttr>(constOp.getValue());
-      return llvm::APIntOps::RoundAPIntToFloat(constFloatAttr.getValue());
+      if (auto attr = dyn_cast<IntegerAttr>(constOp.getValue()))
+        return llvm::APIntOps::RoundAPIntToFloat(attr.getValue());
+      return std::nullopt;
     }
-    auto constFloatAttr = dyn_cast<FloatAttr>(constOp.getValue());
-    return constFloatAttr.getValue().convertToFloat();
+    if (auto attr = dyn_cast<FloatAttr>(constOp.getValue()))
+      return attr.getValue().convertToFloat();
+    return std::nullopt;
   }
 
   arith::ConstantOp getExponentConstOp(Value exponent,
@@ -7738,11 +7742,13 @@ public:
       if (auto fillOp =
               castOp.getDpsInputs()[0].getDefiningOp<linalg::FillOp>()) {
         auto fillValue = getFillValue(fillOp);
+        if (!fillValue)
+          return nullptr;
         auto loc = castOp->getLoc();
         auto elementType =
             getElementTypeOrSelf(castOp.getDpsInits()[0].getType());
         auto insertInit = rewriter.create<arith::ConstantOp>(
-            loc, elementType, rewriter.getFloatAttr(elementType, fillValue));
+            loc, elementType, rewriter.getFloatAttr(elementType, *fillValue));
         return insertInit;
       }
     }
@@ -7757,10 +7763,14 @@ public:
       return constOp;
     auto shapedType = dyn_cast<ShapedType>(constOp.getType());
     if (shapedType) {
+      auto denseAttr = dyn_cast<DenseIntOrFPElementsAttr>(constOp.getValue());
+      if (!denseAttr || !denseAttr.isSplat())
+        return nullptr;
       auto scalarElem =
           getScalarFromConstantOp(rewriter, exponent.getLoc(), constOp);
       if (scalarElem.has_value())
         return dyn_cast_or_null<arith::ConstantOp>(scalarElem->getDefiningOp());
+      return nullptr;
     }
     return constOp;
   }
@@ -7788,6 +7798,8 @@ public:
       return failure();
     auto inType = getElementTypeOrSelf(baseNum.getType());
     auto constFloatAttr = dyn_cast<FloatAttr>(exponentConstOp.getValue());
+    if (!constFloatAttr)
+      return failure();
     auto constFloatValue = constFloatAttr.getValue();
     llvm::APFloat zeroFloat(constFloatValue.getSemantics(), 0);
     if (constFloatValue.isZero()) {

@@ -725,6 +725,9 @@ struct HFusionNormalizePowfTraits : public NormalizeTraitsBase {
             exponent.getDefiningOp())) {
       if (!isa<ShapedType>(constOp.getType()))
         return constOp;
+      auto denseAttr = dyn_cast<DenseIntOrFPElementsAttr>(constOp.getValue());
+      if (!denseAttr || !denseAttr.isSplat())
+        return nullptr;
       auto scalarElem =
           getScalarFromConstantOp(rewriter, exponent.getLoc(), constOp);
       if (scalarElem.has_value())
