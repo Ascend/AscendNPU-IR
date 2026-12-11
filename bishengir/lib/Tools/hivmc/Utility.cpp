@@ -286,6 +286,26 @@ std::optional<std::pair<ModuleOp, ModuleOp>> splitMixModule(ModuleOp mod) {
   return std::make_pair(aicModule, aivModule);
 }
 
+static StringRef getCANNV2InterleaveElementSuffix(llvm::Type *element) {
+  if (element->isIntegerTy(8))
+    return "s8";
+  if (element->isIntegerTy(16))
+    return "s16";
+  if (element->isIntegerTy(32))
+    return "s32";
+#ifdef BSPUB_DAVINCI_BISHENGIR_A5
+  if (element->isFloat8E4M3Ty())
+    return "f8e4m3";
+  if (element->isFloat8E5M2Ty())
+    return "f8e5m2";
+#endif
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+  if (element->isHiFloat8Ty())
+    return "hif8";
+#endif
+  return {};
+}
+
 std::unique_ptr<llvm::Module>
 translateModuleToLegacyLLVMIR(mlir::Operation *module,
                               llvm::LLVMContext &context) {
@@ -295,8 +315,9 @@ translateModuleToLegacyLLVMIR(mlir::Operation *module,
   llvmModule->setIsNewDbgInfoFormat(false);
   if (module->hasAttr(
           mlir::hivm_regbaseintrins::kDavinciV2IntrinsicsModuleAttrName)) {
-    // CANN names integer shuffles by signedness. The lane permutation is
-    // identical for signed and unsigned data.
+    // CANN names integer shuffles by signedness (identical lane permutation
+    // for signed and unsigned data) and uses short FP8 suffixes (f8e4m3,
+    // f8e5m2, hif8) instead of LLVM's float8e4m3/float8e5m2/hifloat8 mangling.
     SmallVector<llvm::Function *> replacedDeclarations;
     for (llvm::Function &function : *llvmModule) {
       auto id = function.getIntrinsicID();
@@ -307,13 +328,12 @@ translateModuleToLegacyLLVMIR(mlir::Operation *module,
       if (!type || function.getName() !=
                        llvm::Intrinsic::getName(id, {type}, llvmModule.get()))
         continue;
-      auto *element = type->getElementType();
-      if (!element->isIntegerTy(8) && !element->isIntegerTy(16) &&
-          !element->isIntegerTy(32))
+      StringRef elemSuffix =
+          getCANNV2InterleaveElementSuffix(type->getElementType());
+      if (elemSuffix.empty())
         continue;
       std::string name = (llvm::Intrinsic::getBaseName(id) + ".v" +
-                          Twine(type->getNumElements()) + "s" +
-                          Twine(element->getIntegerBitWidth()))
+                          Twine(type->getNumElements()) + elemSuffix)
                              .str();
       if (auto *symbol = llvmModule->getNamedValue(name)) {
         auto *decl = dyn_cast<llvm::Function>(symbol);
