@@ -84,6 +84,8 @@ static OpResult getResultForYield(scf::YieldOp yield, unsigned index) {
     }
     return result;
   }
+  if (!parent)
+    return {};
   return index < parent->getNumResults() ? parent->getOpResult(index)
                                          : OpResult{};
 }
@@ -289,7 +291,7 @@ Operation *getInsertPointOutOfIf(Operation *op, int &resultIndx) {
   auto forwarded = getResultForYield(yieldOperand, *yieldValueIndx);
   if (!forwarded)
     return op;
-  resultIndx = forwarded.getResultNumber();
+  resultIndx = static_cast<int>(forwarded.getResultNumber());
   return getInsertPointOutOfIf(yieldOperand->getParentOp(), resultIndx);
 }
 
@@ -329,7 +331,7 @@ Operation *getInsertPoint(Operation *op, int &resultIndx) {
   auto forwarded = getResultForYield(yieldOperand, *yieldValueIndx);
   if (!forwarded)
     return op;
-  resultIndx = forwarded.getResultNumber();
+  resultIndx = static_cast<int>(forwarded.getResultNumber());
   return getInsertPoint(yieldParentOp, resultIndx);
 }
 

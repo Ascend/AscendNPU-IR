@@ -792,7 +792,7 @@ buildReductionStagePlan(const LogicalReductionShape &logicalShape) {
     if (beginIt == currentDims.end())
       return failure();
     int64_t begin = std::distance(currentDims.begin(), beginIt);
-    int64_t end = begin + group.size();
+    int64_t end = begin + static_cast<int64_t>(group.size());
     if (end > static_cast<int64_t>(currentDims.size()) ||
         !std::equal(group.begin(), group.end(), currentDims.begin() + begin))
       return failure();
@@ -810,7 +810,7 @@ buildReductionStagePlan(const LogicalReductionShape &logicalShape) {
     stage.dimR = *dimR;
     stage.inner = *inner;
     stage.reductionBegin = begin;
-    stage.reductionRank = group.size();
+    stage.reductionRank = static_cast<int64_t>(group.size());
 
     currentShape.erase(currentShape.begin() + begin,
                        currentShape.begin() + end);

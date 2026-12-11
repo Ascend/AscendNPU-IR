@@ -17,6 +17,7 @@
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
+#include "bishengir/Dialect/HIVM/Interfaces/FlattenInterface.h"
 #include "bishengir/Dialect/HIVM/Transforms/AlignBuffer/Util.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -25,6 +26,8 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/Sequence.h"
+#include <type_traits>
 
 #define DEBUG_TYPE "hivm-align-alloc-size"
 #define DBGS() (llvm::dbgs() << '[' << DEBUG_TYPE << "] ")
@@ -135,7 +138,12 @@ LogicalResult alignAllocSize(HIVMOP op, OpBuilder &builder) {
   }
 
   std::vector<std::unique_ptr<util::OperAlignInfo>> operAlignInfoList;
-  if (failed(getUnAlignSizeInfo(op, &operAlignInfoList))) {
+  if constexpr (std::is_same_v<HIVMOP, hivm::VTransposeOp>) {
+    if (failed(getUnAlignSizeInfo(op, &operAlignInfoList,
+                                  /*skipUnitDim=*/!op.getDisableAlign()))) {
+      return failure();
+    }
+  } else if (failed(getUnAlignSizeInfo(op, &operAlignInfoList))) {
     return failure();
   }
 
@@ -159,6 +167,17 @@ LogicalResult markAllocAlign(func::FuncOp funcOp) {
 
       if (transposeOp.getDisableAlign()) {
         return WalkResult::skip();
+      }
+
+      if (transposeOp.hasPureBufferSemantics()) {
+        auto unitFlat = hivm::detail::getFlattenedUnitTransposableOTF(
+            cast<hivm::HIVMStructuredOp>(op), hivm::FlattenOptions(),
+            transposeOp.getPermutation());
+        if (llvm::equal(
+                unitFlat.adjustedTargetDims,
+                llvm::seq<int64_t>(0, unitFlat.adjustedTargetDims.size()))) {
+          return WalkResult::skip();
+        }
       }
 
       if (failed(alignAllocSize(transposeOp, builder))) {

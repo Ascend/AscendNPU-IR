@@ -120,7 +120,7 @@ struct MoveExpandBeforeUBToCBufCopy
 
 /// Pack a sliced matmul operand at its UB-to-L1 copy. The conversion can
 /// apply to the completed matrix or to the live slice before insertion.
-struct PackSlicedMatmulOperand : OpRewritePattern<ConvertLayoutOp> {
+struct PackSlicedMatmulOperand : public OpRewritePattern<ConvertLayoutOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(ConvertLayoutOp convert,

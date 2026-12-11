@@ -600,8 +600,10 @@ static LogicalResult verifyCustomOpInplaceOperandsAttr(CustomOpT op) {
           return op.emitOpError(
               "inplace_outs supports one static byte-view tensor pair");
         if (!isa<ArrayAttr>(binding) &&
-            output.getNumElements() * output.getElementTypeBitWidth() >
-                input.getNumElements() * input.getElementTypeBitWidth())
+            output.getNumElements() *
+                    static_cast<int64_t>(output.getElementTypeBitWidth()) >
+                input.getNumElements() *
+                    static_cast<int64_t>(input.getElementTypeBitWidth()))
           return op.emitOpError(
               "inplace_outs output byte view exceeds the input capacity");
         hasByteAlias = true;

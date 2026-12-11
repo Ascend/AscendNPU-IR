@@ -166,8 +166,10 @@ bool hasNotAlignedLastAxis(Operation *op, int64_t alignBytes) {
     if (!shapedType || shapedType.getRank() < 1)
       continue;
     int64_t lastSize = shapedType.getShape().back();
-    int64_t lastBits = lastSize * shapedType.getElementTypeBitWidth();
-    int64_t lastBytes = llvm::divideCeil(lastBits, kBitsPerByte);
+    int64_t lastBits =
+        lastSize * static_cast<int64_t>(shapedType.getElementTypeBitWidth());
+    int64_t lastBytes =
+        static_cast<int64_t>(llvm::divideCeil(lastBits, kBitsPerByte));
     if (lastBytes % alignBytes != 0)
       return true;
   }
@@ -803,7 +805,8 @@ LogicalResult vectorizeFunction(func::FuncOp function,
 } // namespace
 
 namespace {
-struct LowerUnitReduction : OpRewritePattern<vector::MultiDimReductionOp> {
+struct LowerUnitReduction
+    : public OpRewritePattern<vector::MultiDimReductionOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::MultiDimReductionOp op,
@@ -882,7 +885,7 @@ FailureOr<Value> castIndexVector(Value value, VectorType target,
   return rewriter.create(state)->getResult(0);
 }
 
-struct FoldIndexVectorCast : OpRewritePattern<arith::IndexCastOp> {
+struct FoldIndexVectorCast : public OpRewritePattern<arith::IndexCastOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(arith::IndexCastOp op,
@@ -900,7 +903,7 @@ struct FoldIndexVectorCast : OpRewritePattern<arith::IndexCastOp> {
   }
 };
 
-struct LowerMaskedFloatingExtrema : OpRewritePattern<vector::MaskOp> {
+struct LowerMaskedFloatingExtrema : public OpRewritePattern<vector::MaskOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(vector::MaskOp op,
@@ -978,8 +981,9 @@ DiagnosedSilenceableFailure HIVMVectorizeOp::apply(TransformRewriter &,
   }
 
   VectorizeOptions options;
-  options.vectorLength = getVectorLength();
-  options.maxVectorizeAxes = getMaxVectorizeAxes();
+  options.vectorLength = static_cast<int64_t>(getVectorLength());
+  auto maxAxes = getMaxVectorizeAxesAttr();
+  options.maxVectorizeAxes = maxAxes ? maxAxes.getInt() : -1;
 
   std::string error;
   if (failed(vectorizeFunctions(functions, options, error)))

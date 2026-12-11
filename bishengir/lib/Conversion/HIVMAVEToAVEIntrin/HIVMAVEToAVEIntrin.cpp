@@ -118,11 +118,11 @@ inline Value createCorrespondingIntr(OpBuilder &builder, const Location &loc,
 static Value getFullRegisterMask(Value mask, VectorType dataType,
                                  ConversionPatternRewriter &rewriter) {
   auto arg = dyn_cast<BlockArgument>(mask);
-  unsigned bits = dataType.getElementTypeBitWidth();
+  int64_t bits = dataType.getElementTypeBitWidth();
   if (!arg || !arg.getOwner()->isEntryBlock() ||
       !isa<func::FuncOp>(arg.getOwner()->getParentOp()) ||
       (bits != 16 && bits != 32) ||
-      dataType.getNumElements() * bits != util::VL_BITS ||
+      dataType.getNumElements() * bits != static_cast<int64_t>(util::VL_BITS) ||
       mask.getType() != dataType.clone(rewriter.getI1Type()) ||
       !hacc::utils::isAscend960(
           arg.getOwner()->getParentOp()->getParentOfType<ModuleOp>()))
@@ -365,7 +365,7 @@ static Value castFromVLVector(Value value, Type type,
 }
 
 template <typename OpTy, auto BuildOp>
-struct HIVMPregPackOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMPregPackOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
 
   LogicalResult
@@ -384,7 +384,7 @@ struct HIVMPregPackOpLowering : ConvertOpToLLVMPattern<OpTy> {
 
 template <typename OpTy, typename B8InstrTy, typename B16InstrTy,
           typename B32InstrTy>
-struct HIVMPregInterleaveOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMPregInterleaveOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   explicit HIVMPregInterleaveOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<OpTy>(converter) {}
 
@@ -422,7 +422,7 @@ struct HIVMPregInterleaveOpLowering : ConvertOpToLLVMPattern<OpTy> {
 };
 
 struct HIVMRegisterGatherOpLowering
-    : ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp> {
+    : public ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp> {
   explicit HIVMRegisterGatherOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VFRegisterGatherOp>(converter) {}
 
@@ -452,7 +452,7 @@ struct HIVMRegisterGatherOpLowering
 };
 
 struct HIVMGroupReductionOpLowering
-    : ConvertOpToLLVMPattern<hivmave::GroupReductionOp> {
+    : public ConvertOpToLLVMPattern<hivmave::GroupReductionOp> {
   explicit HIVMGroupReductionOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::GroupReductionOp>(converter) {}
 
@@ -570,7 +570,7 @@ static Value castToVLVector(Value value, Type elementType,
       .getResult(0);
 }
 
-struct HIVMVcpaddOpLowering : ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
+struct HIVMVcpaddOpLowering : public ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
   explicit HIVMVcpaddOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VcpaddOp>(converter) {}
 
@@ -594,7 +594,7 @@ struct HIVMVcpaddOpLowering : ConvertOpToLLVMPattern<hivmave::VcpaddOp> {
   }
 };
 
-struct HIVMVsqzOpLowering : ConvertOpToLLVMPattern<hivmave::VsqzOp> {
+struct HIVMVsqzOpLowering : public ConvertOpToLLVMPattern<hivmave::VsqzOp> {
   explicit HIVMVsqzOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VsqzOp>(converter) {}
 
@@ -623,7 +623,7 @@ struct HIVMVsqzOpLowering : ConvertOpToLLVMPattern<hivmave::VsqzOp> {
   }
 };
 
-struct HIVMVusqzOpLowering : ConvertOpToLLVMPattern<hivmave::VusqzOp> {
+struct HIVMVusqzOpLowering : public ConvertOpToLLVMPattern<hivmave::VusqzOp> {
   explicit HIVMVusqzOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<hivmave::VusqzOp>(converter) {}
 
@@ -655,7 +655,7 @@ struct HIVMVusqzOpLowering : ConvertOpToLLVMPattern<hivmave::VusqzOp> {
 
 template <typename OpTy, typename SignedInstrTy, typename UnsignedInstrTy,
           bool HasCarryIn>
-struct HIVMCarryOpLowering : ConvertOpToLLVMPattern<OpTy> {
+struct HIVMCarryOpLowering : public ConvertOpToLLVMPattern<OpTy> {
   explicit HIVMCarryOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<OpTy>(converter) {}
 
@@ -1133,7 +1133,7 @@ static OpFoldResult getPackedPredicatePrefix(VFMaskedStoreOp store) {
   if (width != 16 && width != 32)
     return {};
 
-  unsigned capacity = util::VL_BITS / width;
+  unsigned capacity = util::VL_BITS / static_cast<unsigned>(width);
   unsigned lanes;
   if (auto pge = store.getMask().getDefiningOp<VFPgeOp>()) {
     auto pattern = pge.getPattern();
@@ -1271,9 +1271,10 @@ preparePackedPrefixStore(Value data, Value mask, Value ptr, int width,
     return rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32Type(), n);
   };
   auto constant = mlir::getConstantIntValue(prefix);
-  unsigned maxBytes = constant
-                          ? llvm::divideCeil(*constant, util::BITS_PER_BYTE)
-                          : util::VL_BITS / width / util::BITS_PER_BYTE;
+  unsigned maxBytes =
+      constant
+          ? llvm::divideCeil(*constant, util::BITS_PER_BYTE)
+          : util::VL_BITS / static_cast<unsigned>(width) / util::BITS_PER_BYTE;
   Value packed = packPredicateBytes(data, width, maxBytes, rewriter);
   if (constant && *constant % util::BITS_PER_BYTE == 0)
     return {packed, i32(maxBytes)};
@@ -2016,7 +2017,8 @@ struct HIVMGatherOpLowering : public ConvertOpToLLVMPattern<VFGatherOp> {
   }
 };
 
-struct HIVMBlockGatherOpLowering : ConvertOpToLLVMPattern<VFBlockGatherOp> {
+struct HIVMBlockGatherOpLowering
+    : public ConvertOpToLLVMPattern<VFBlockGatherOp> {
   using ConvertOpToLLVMPattern<VFBlockGatherOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
@@ -4905,7 +4907,8 @@ static bool areAdjacentStores(memref::ReinterpretCastOp first,
                          map.getNumSymbols()));
   if (!delta || delta.getValue() != elements)
     return false;
-  offsetDivisor = map.getResult(0).getLargestKnownDivisor();
+  offsetDivisor =
+      static_cast<uint64_t>(map.getResult(0).getLargestKnownDivisor());
   return true;
 }
 
@@ -4989,7 +4992,7 @@ static std::optional<int64_t> getStoreAccessSizeBits(VFMaskedStoreOp store) {
       auto active = getConstantIntValue(plt.getTrueShape());
       if (!active)
         return std::nullopt;
-      count = *active;
+      count = static_cast<uint32_t>(*active);
     } else if (auto pge = dyn_cast_or_null<VFPgeOp>(maskOp)) {
       count = getNumfromPgePattern(pge);
     } else {
@@ -4997,7 +5000,8 @@ static std::optional<int64_t> getStoreAccessSizeBits(VFMaskedStoreOp store) {
       return util::VL_BITS;
     }
     // Match the i32 byte count used by VSTUS before converting it to bits.
-    uint32_t bytes = count * (elementBits / 8);
+    uint32_t elementBytes = static_cast<uint32_t>(elementBits / 8);
+    uint32_t bytes = count * elementBytes;
     return int64_t(bytes) * 8;
   }
 
@@ -5099,7 +5103,7 @@ static bool hasAlignedStoreBase(Value root, int64_t alignment,
     // Alloc alignment may be zero or not a power of two; require a positive
     // multiple of the target alignment.
     return baseAlignment && *baseAlignment != 0 &&
-           *baseAlignment % alignment == 0;
+           *baseAlignment % static_cast<uint64_t>(alignment) == 0;
   }
   auto argument = dyn_cast<BlockArgument>(root);
   if (argument && isa<func::FuncOp>(argument.getOwner()->getParentOp()) &&

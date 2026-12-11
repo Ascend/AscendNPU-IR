@@ -556,7 +556,7 @@ SmallVector<SmallVector<Operation *>> ScopeDependenceGraph::formGroups() const {
 
   SmallVector<SmallVector<Operation *>> groups;
   for (SmallVector<unsigned> &comp : computeSCCs(combined)) {
-    unsigned numScopes = llvm::count_if(
+    auto numScopes = llvm::count_if(
         comp, [&](unsigned i) { return isa<scope::ScopeOp>(nodes[i]); });
     if (numScopes < 2)
       continue;

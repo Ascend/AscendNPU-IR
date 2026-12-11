@@ -434,7 +434,7 @@ static Value foldTreeReductionTail(
     llvm::function_ref<void(Value, const std::string &, ArrayRef<int64_t>)>
         annotateForVectorization) {
   SmallVector<int64_t> tailTileSizes(tileSize.size(), 0);
-  tailTileSizes[reductionDim] = mainRedSize;
+  tailTileSizes[reductionDim] = static_cast<int64_t>(mainRedSize);
 
   auto tailTiling =
       builder.create<transform::TileReductionUsingForOp>(handle, tailTileSizes);
@@ -462,15 +462,17 @@ static Value foldTreeReductionTail(
 static uint64_t getMaxRowsPerTree(linalg::LinalgOp reductionOp) {
   // Take into account only the tensor inputs.
   // Scalar inputs do not generate VLoad operations.
-  unsigned numTensorIns =
+  unsigned numTensorIns = static_cast<unsigned>(
       llvm::count_if(reductionOp.getDpsInputs(),
-                     [](Value inp) { return isa<TensorType>(inp.getType()); });
+                     [](Value inp) { return isa<TensorType>(inp.getType()); }));
+  assert(numTensorIns > 0 && "reduction needs at least one tensor input");
 
   // A limit of 16 vector loads per tree was chosen based on performance
   // measurements.
   constexpr unsigned maxVLoadsInsideLoop = 16;
+  unsigned numVLoadRows = std::max(1u, numTensorIns);
   unsigned maxTreeSize =
-      std::max<unsigned>(1u, maxVLoadsInsideLoop / numTensorIns);
+      std::max<unsigned>(1u, maxVLoadsInsideLoop / numVLoadRows);
   return llvm::bit_floor(maxTreeSize);
 }
 

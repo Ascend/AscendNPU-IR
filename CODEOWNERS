@@ -14,12 +14,9 @@
 /bishengir/**/PassPipelineV2.* @cxtjjcz @liupengcheng2012 @Zackc @kang-ingu @hocky @hid90099092 @tanshengshun
 
 # Memory management.
-/bishengir/**/AllocToPointerCast.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/PlanMemory.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/*InplaceReuse* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/OptMemPlanForPipeline.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+/bishengir/**/Dialect/HIVM/Transforms/PlanMemory/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/test/**/*plan-memory* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/docs/**/*PlanMemory* @wuying123wy @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+/bishengir/test/Dialect/HIVM/PlanMemory/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /docs/**/*plan_memory* @wuying123wy @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Bufferization.
@@ -237,6 +234,41 @@
 /bishengir/**/AutoVectorizeVerifier.* @Hu_JJN @lijiawei_123 @lipschitz_von @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/**/Conversion/HFusionToVector/ @Hu_JJN @lijiawei_123 @lipschitz_von @lingfei_wu @hid90099092 @tanshengshun
 
+# HIVM vectorize.
+/bishengir/**/Dialect/HIVM/Transforms/HIVMVectorize*.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/Transforms/HIVMVectorize/ @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Agglomerate.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/AnnotateVF.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/BackendCompatibility.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/ExtractGroups.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Groups.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/LiftToLinalg.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Outline.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Partition.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Transaction.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/TransformOps/Vectorize*.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/Interfaces/VectorizableOpInterface.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/Analysis/AgglomerationBlock.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/include/bishengir/Analysis/Partition.h @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/SelectHIVMVectorize.* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/Vectorize/ @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-agglomerate* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-include* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-lift-to-linalg* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-outline* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-partition* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-plan* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-transaction* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/TransformOps/hivm-vectorize-* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HFusion/select-hivm-vectorize* @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Analysis/AgglomerationBlockTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/AgglomerationTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/LiftToLinalgTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/OutlineTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/PartitionTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/TransactionTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/unittests/Dialect/HIVM/VectorizeLinalgTest.cpp @tarvlad @hocky @Zackc @lingfei_wu @hid90099092 @tanshengshun
+
 # memory reuse.
 /bishengir/**/OutlineAllocInVF.* @lipschitz_von @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/**/VFOperandSubstitution.* @lipschitz_von @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
@@ -275,5 +307,5 @@
 /docs/**/*custom_op* @wuying123wy @hid90099092 @tanshengshun @danielcm585 @Zackc
 
 # TensorView.
-/bishengir/**/TensorView/ @wcleungaj @hid90099092 @tanshengshun
-/bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @hid90099092 @tanshengshun
+/bishengir/**/TensorView/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
+/bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun

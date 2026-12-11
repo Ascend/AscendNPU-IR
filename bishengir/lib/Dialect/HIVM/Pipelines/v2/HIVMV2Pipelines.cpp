@@ -24,6 +24,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/MemRef/Transforms/Passes.h"
 #include "bishengir/Dialect/SCF/Transforms/Passes.h"
+#include "bishengir/Dialect/Scope/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
 
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
@@ -285,6 +286,10 @@ void buildV2PerCoreTail(OpPassManager &pm, const V2PipelineOptions &options) {
   addFuncPass(pm, createLiftLowestStridePass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createHIVMVectorizePhasePass("tail"));
+  // Inline core scopes while their loops are still structured. SIMT scopes
+  // retain their execution boundary.
+  pm.addPass(createMarkSimtScopeNoInlinePass());
+  pm.addPass(scope::createInlineScopePass());
 }
 
 void buildV2HIVMPipeline(OpPassManager &pm, const V2PipelineOptions &options) {

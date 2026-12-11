@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+# -*- coding: utf-8 -*-
 """Local CODEOWNERS impact checker — two subcommands, all local git.
 
   diff    — owner changes a CODEOWNERS edit makes; `--flat`/`--tree` shape the output
@@ -266,7 +268,7 @@ def _src_resolve_paths(src, paths):
     for p in paths:
         if p in found:
             continue
-        prefix = p.rstrip("/") + "/"
+        prefix = "/".join((p.rstrip("/"), ""))
         if not any(f.startswith(prefix) for f in files):
             missing.append(p)
     return files, missing

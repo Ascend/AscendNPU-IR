@@ -200,7 +200,8 @@ static TensorViewWindow createTensorViewWindow(
 template <bool IsLoad>
 static void copyTile(OpBuilder &builder, Location loc, Value dataBuffer,
                      Value tempBuffer, const TensorViewWindow &window) {
-  unsigned rank = cast<MemRefType>(dataBuffer.getType()).getRank();
+  unsigned rank =
+      static_cast<unsigned>(cast<MemRefType>(dataBuffer.getType()).getRank());
   Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
   Value one = builder.create<arith::ConstantIndexOp>(loc, 1);
   OpBuilder::InsertionGuard guard(builder);
@@ -320,7 +321,8 @@ static LogicalResult convertViewAccessOp(OpTy viewOp,
   // copies.
   int64_t alignmentElements = std::max<int64_t>(1, 32 / elementBytes);
   SmallVector<int64_t> tempShape(viewInfo.tileShape);
-  tempShape.back() = llvm::alignTo(tempShape.back(), alignmentElements);
+  tempShape.back() =
+      static_cast<int64_t>(llvm::alignTo(tempShape.back(), alignmentElements));
   auto tempType = MemRefType::get(tempShape, elementType,
                                   MemRefLayoutAttrInterface{}, ubSpace);
   Value tempBuffer = rewriter.create<memref::AllocOp>(

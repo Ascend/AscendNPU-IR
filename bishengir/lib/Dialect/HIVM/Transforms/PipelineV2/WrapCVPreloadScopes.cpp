@@ -123,7 +123,8 @@ static LogicalResult wrapStages(Block &block) {
 }
 
 struct WrapCVPreloadScopesPass
-    : mlir::hivm::impl::WrapCVPreloadScopesBase<WrapCVPreloadScopesPass> {
+    : public mlir::hivm::impl::WrapCVPreloadScopesBase<
+          WrapCVPreloadScopesPass> {
   void runOnOperation() override {
     func::FuncOp funcOp = getOperation();
     if (isCVPipelineSnapshot(funcOp) || hasLegacyCVPipelinedLoop(funcOp))

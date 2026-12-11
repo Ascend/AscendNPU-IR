@@ -47,7 +47,7 @@ static bool hasTruncatingRounding(Operation *op) {
 }
 
 struct LiftBroadcastScalarProducer final
-    : OpRewritePattern<vector::BroadcastOp> {
+    : public OpRewritePattern<vector::BroadcastOp> {
   LiftBroadcastScalarProducer(MLIRContext *context, LiftedScalarMap &lifted)
       : OpRewritePattern(context), lifted(lifted) {}
   LiftedScalarMap &lifted;

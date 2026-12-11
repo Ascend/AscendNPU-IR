@@ -172,7 +172,7 @@ static LogicalResult reserveMetadata(ModuleOp module,
     if (address + bytes <= start)
       break;
     if (address < end)
-      address = llvm::alignTo(end, int64_t(4));
+      address = static_cast<int64_t>(llvm::alignTo(end, int64_t(4)));
   }
   if (address + bytes > *partition)
     return module.emitError("no free SSBUF interval for TCB metadata");
@@ -608,7 +608,8 @@ static LogicalResult cleanupReplacedBuffers(ModuleOp module, ArrayAttr groups) {
       Operation *forwarder = user;
       if (isa<scf::YieldOp>(user))
         forwarder = user->getParentOp();
-      if (!isa<ViewLikeOpInterface, arith::SelectOp, scf::IfOp>(forwarder) ||
+      if (!forwarder ||
+          !isa<ViewLikeOpInterface, arith::SelectOp, scf::IfOp>(forwarder) ||
           !isMemoryEffectFree(forwarder))
         continue;
       add(forwarder);
@@ -664,7 +665,7 @@ static LogicalResult preparePoolConfig(ModuleOp module, DictionaryAttr plan,
 }
 
 struct TcbPoolOpInsertionPass
-    : impl::TcbPoolOpInsertionBase<TcbPoolOpInsertionPass> {
+    : public impl::TcbPoolOpInsertionBase<TcbPoolOpInsertionPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
     auto attr = module->getAttrOfType<DictionaryAttr>("hivm.tcb_pool_plan");

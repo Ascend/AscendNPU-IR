@@ -319,7 +319,7 @@ static bool supportedModule(ModuleOp module, std::string &reason) {
 }
 
 struct RequestWarpLayoutPass final
-    : PassWrapper<RequestWarpLayoutPass, OperationPass<ModuleOp>> {
+    : public PassWrapper<RequestWarpLayoutPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RequestWarpLayoutPass)
   BiShengIRCompileMainConfig config;
   RequestWarpLayoutPass(const BiShengIRCompileMainConfig &c) : config(c) {}

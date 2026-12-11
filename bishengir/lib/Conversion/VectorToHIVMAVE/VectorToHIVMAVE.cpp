@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/VectorToHIVMAVE/VectorToHIVMAVE.h"
-#include "bishengir/Conversion/VectorToHIVMAVE/PartialStridedStore.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -292,7 +291,7 @@ static SmallVector<int64_t> reshapeMaskBounds(ArrayRef<int64_t> bounds,
 
   SmallVector<int64_t> reshapedBounds(targetShape.size(), 0);
   int64_t innerExtent = 1;
-  for (int64_t dim = targetShape.size(); dim-- > 0;) {
+  for (int64_t dim = static_cast<int64_t>(targetShape.size()); dim-- > 0;) {
     // A prefix ending within a later row is not a rectangle in this shape.
     if (enabledLanes > innerExtent && enabledLanes % innerExtent != 0)
       return {};
@@ -825,19 +824,14 @@ lowerStridedTransferWrite(vector::TransferWriteOp write, Value flatData,
       hivm::getOptionalHIVMAddressSpace(memref) == hivm::AddressSpace::UB ||
       (numericSpace &&
        numericSpace.getInt() == static_cast<int64_t>(hivm::AddressSpace::UB));
-  bool isAscend960 =
-      hacc::utils::isAscend960(write->getParentOfType<ModuleOp>());
   if (!inUB || (bits != 16 && bits != 32) ||
-      !memref.getElementType().isIntOrFloat() || (bits == 16 && !isAscend960) ||
-      type.isScalable() || !write.getPermutationMap().isMinorIdentity() ||
-      write.hasOutOfBoundsDim())
+      !memref.getElementType().isIntOrFloat() ||
+      (bits == 16 &&
+       !hacc::utils::isAscend960(write->getParentOfType<ModuleOp>())) ||
+      type.isScalable() ||
+      type.getNumElements() != hivm::util::VL_BITS / bits ||
+      !write.getPermutationMap().isMinorIdentity() || write.hasOutOfBoundsDim())
     return std::nullopt;
-
-  if (type.getNumElements() != hivm::util::VL_BITS / bits) {
-    if (!isAscend960)
-      return std::nullopt;
-    return hivmave::vector_lowering::lowerPartialStridedStore(write, rewriter);
-  }
 
   SmallVector<int64_t> physicalStrides;
   int64_t offset;

@@ -15,7 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/HIVM/Analysis/VFInplaceReuseAnalyzer.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "llvm/ADT/DenseSet.h"

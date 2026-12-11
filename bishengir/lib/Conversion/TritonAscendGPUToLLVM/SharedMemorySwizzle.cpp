@@ -83,10 +83,12 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
   auto kReg = StringAttr::get(ctx, "register");
   auto kLane = StringAttr::get(ctx, "lane");
   auto kOffset = *transfer.getOutDimNames().begin();
-  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / bitwidth);
+  unsigned elementBits = static_cast<unsigned>(bitwidth);
+  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / elementBits);
   unsigned transactionBits = bankInfo.numBanks * bankInfo.bankWidthBits;
-  unsigned numLanes = transfer.getInDimSize(kLane);
-  unsigned phases = std::max(1u, numLanes * vec * bitwidth / transactionBits);
+  unsigned numLanes = static_cast<unsigned>(transfer.getInDimSize(kLane));
+  unsigned phases =
+      std::max(1u, numLanes * vec * elementBits / transactionBits);
   assert(llvm::isPowerOf2_32(phases) && phases <= numLanes &&
          "a service transaction must accommodate a thread's vector");
   unsigned laneBits = llvm::Log2_32(numLanes / phases);
@@ -103,7 +105,11 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
 
   // The bank projection's kernel counts distinct aligned words per resource.
   // Taking rank after the word shift merges subword accesses and broadcasts.
-  return getBinaryRank(wordBases) - getBinaryRank(bankBases);
+  // The bank projection cannot increase rank, so the subtraction cannot wrap.
+  unsigned wordRank = getBinaryRank(wordBases);
+  unsigned bankRank = getBinaryRank(bankBases);
+  assert(bankRank <= wordRank && "bank projection must not increase rank");
+  return wordRank - bankRank;
 }
 
 } // namespace
@@ -147,7 +153,7 @@ LinearLayout refineSharedMemorySwizzle(const LinearLayout &src,
       getBankConflictLog2(load->first, load->second, bitwidth, bankInfo),
       getBankConflictLog2(store->first, store->second, bitwidth, bankInfo));
   const auto base = best;
-  unsigned bankBits = base.getInDimSizeLog2(kBank);
+  unsigned bankBits = static_cast<unsigned>(base.getInDimSizeLog2(kBank));
   for (unsigned lowWordBasis = 1; lowWordBasis < bankBits; ++lowWordBasis) {
     SmallVector<size_t> order;
     for (unsigned i = 0; i < bankBits; ++i)

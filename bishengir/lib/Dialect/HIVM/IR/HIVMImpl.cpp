@@ -381,6 +381,8 @@ bool isCopytoL1(Operation *op) {
 }
 
 FailureOr<TCoreType> getCoreType(Operation *op) {
+  if (!op)
+    return failure();
   // VF calls and copies to L1 run on VECTOR even with an explicit core type.
   if (isVFCall(op) || isCopytoL1(op))
     return TCoreType::VECTOR;
@@ -891,7 +893,8 @@ static LogicalResult getCastDstUnAlignSizeInfo(
 static void collectOpAlignInfo(
     Operation *op, SmallVector<int64_t> checkDims,
     llvm::SmallDenseMap<Value, uint32_t> *alignBytes,
-    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList) {
+    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList,
+    bool skipUnitDim = false) {
   assert(alignBytes != nullptr);
   for (auto oper : op->getOperands()) {
     auto elemTypeBytes = getElementTypeOrSelf(oper).getIntOrFloatBitWidth() / 8;
@@ -899,6 +902,10 @@ static void collectOpAlignInfo(
     for (auto checkDim : checkDims) {
       assert(checkDim >= 0 && checkDim < static_cast<int64_t>(shape.size()));
       assert((*alignBytes)[oper] != 0);
+      if (skipUnitDim && !ShapedType::isDynamic(shape[checkDim]) &&
+          shape[checkDim] == 1) {
+        continue;
+      }
       if (ShapedType::isDynamic(shape[checkDim]) ||
           (shape[checkDim] * elemTypeBytes) % (*alignBytes)[oper] != 0) {
         auto operAlignInfo = std::make_unique<OperAlignInfo>(
@@ -949,7 +956,8 @@ LogicalResult getUnAlignSizeInfo(
 
 LogicalResult getUnAlignSizeInfo(
     VTransposeOp op,
-    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList) {
+    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList,
+    bool skipUnitDim) {
   // get alignment bytes
   auto srcType = op.getSrc().getType();
   auto maybeHwAlignBytes = getHWAlignBytes(srcType);
@@ -968,7 +976,7 @@ LogicalResult getUnAlignSizeInfo(
     operHwAlignBytes[oper] = hwAlignBytes;
   }
   collectOpAlignInfo(op.getOperation(), transposeLoopDims, &operHwAlignBytes,
-                     operAlignInfoList);
+                     operAlignInfoList, skipUnitDim);
 
   auto elemTypeBytes = getElementTypeOrSelf(srcType).getIntOrFloatBitWidth() /
                        mlir::utils::INTR_BITS_PER_BYTE;
@@ -983,6 +991,13 @@ LogicalResult getUnAlignSizeInfo(
   auto srcShape = cast<ShapedType>(op.getSrc().getType()).getShape();
   bool isAlreadyDoubleAlign = false;
   for (auto transDim : transposeLoopDims) {
+    if (ShapedType::isDynamic(srcShape[transDim])) {
+      isAlreadyDoubleAlign = true;
+      break;
+    }
+    if (skipUnitDim && srcShape[transDim] == 1) {
+      continue;
+    }
     auto alignedSrcDimBytes =
         CEIL_FACTOR(static_cast<uint64_t>(srcShape[transDim]) * elemTypeBytes,
                     hwAlignBytes);
@@ -1002,19 +1017,19 @@ LogicalResult getUnAlignSizeInfo(
 
   operAlignInfoList->clear();
   // choose transdim 0 as double align dim
-  auto srcTrans0AlignInfo = std::make_unique<OperAlignInfo>(
-      op.getSrc(), transposeLoopDims[0], hwAlignBytes);
-  operAlignInfoList->push_back(std::move(srcTrans0AlignInfo));
-  auto srcTrans1AlignInfo = std::make_unique<OperAlignInfo>(
-      op.getSrc(), transposeLoopDims[1], hwAlignBytes * 2);
-  operAlignInfoList->push_back(std::move(srcTrans1AlignInfo));
-
-  auto dstTrans0AlignInfo = std::make_unique<OperAlignInfo>(
-      op.getDst(), transposeLoopDims[0], hwAlignBytes * 2);
-  operAlignInfoList->push_back(std::move(dstTrans0AlignInfo));
-  auto dstTrans1AlignInfo = std::make_unique<OperAlignInfo>(
-      op.getDst(), transposeLoopDims[1], hwAlignBytes);
-  operAlignInfoList->push_back(std::move(dstTrans1AlignInfo));
+  auto pushAlign = [skipUnitDim, operAlignInfoList](Value oper, int64_t dim,
+                                                    uint32_t align) {
+    auto shape = cast<ShapedType>(oper.getType()).getShape();
+    if (skipUnitDim && !ShapedType::isDynamic(shape[dim]) && shape[dim] == 1) {
+      return;
+    }
+    operAlignInfoList->push_back(
+        std::make_unique<OperAlignInfo>(oper, dim, align));
+  };
+  pushAlign(op.getSrc(), transposeLoopDims[0], hwAlignBytes);
+  pushAlign(op.getSrc(), transposeLoopDims[1], hwAlignBytes * 2);
+  pushAlign(op.getDst(), transposeLoopDims[0], hwAlignBytes * 2);
+  pushAlign(op.getDst(), transposeLoopDims[1], hwAlignBytes);
   return success();
 }
 

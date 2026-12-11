@@ -1,9 +1,11 @@
-// RUN: bishengir-opt %s -insert-loop-init-copies="analysis-heuristic=top-down allow-return-allocs-from-loops bufferize-function-boundaries" -hivm-decompose-alloc-tensor-copy \
-// RUN:    -one-shot-bufferize="allow-return-allocs-from-loops bufferize-function-boundaries analysis-heuristic=top-down function-boundary-type-conversion=identity-layout-map unknown-type-conversion=identity-layout-map" -split-input-file | FileCheck %s
-// RUN: bishengir-opt %s -insert-loop-init-copies="analysis-heuristic=top-down allow-return-allocs-from-loops bufferize-function-boundaries" -hivm-decompose-alloc-tensor-copy \
-// RUN:    -tensor-copy-insertion="analysis-heuristic=top-down allow-return-allocs-from-loops bufferize-function-boundaries" -hivm-decompose-alloc-tensor-copy \
-// RUN:    -tensor-copy-insertion="allow-return-allocs-from-loops bufferize-function-boundaries analysis-heuristic=top-down" \
-// RUN:    -bufferize-module-op="function-boundary-type-conversion=identity-layout-map unknown-type-conversion=identity-layout-map" -split-input-file | FileCheck %s --check-prefix=CHECK-DOUBLE
+// DEFINE: %{oneshot-analysis-options}=analysis-heuristic=top-down allow-return-allocs-from-loops bufferize-function-boundaries
+// DEFINE: %{bufferize-options}=function-boundary-type-conversion=identity-layout-map unknown-type-conversion=identity-layout-map
+// RUN: bishengir-opt %s -insert-loop-init-copies="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
+// RUN:    -one-shot-bufferize="%{oneshot-analysis-options} %{bufferize-options}" -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -insert-loop-init-copies="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
+// RUN:    -tensor-copy-insertion="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
+// RUN:    -tensor-copy-insertion="%{oneshot-analysis-options}" -bufferize-module-op="%{bufferize-options}" \
+// RUN:    -split-input-file | FileCheck %s --check-prefix=CHECK-DOUBLE
 
 // -----
 // CHECK-LABEL: func.func @test_clone_same_yield_operands
@@ -1235,93 +1237,121 @@ func.func @for_yield_other_constant(%src0: tensor<16xf32>, %src1: tensor<16xf32>
 
 // -----
 
-// The inner loop advances by one slice. The outer loop defines a fresh
-// destination on every iteration, so the slice write can reuse it.
-// CHECK-LABEL: func.func @nested_for_slice_fresh_dest(
-// CHECK: scf.for
-// CHECK: hivm.hir.vbrc {{.*}} outs(%[[DEST:[^ ]+]] : memref<8xf32>)
-// CHECK: scf.for %[[J:[^ ]+]]
-// CHECK: %[[READ_SLICE:[^ ]+]] = memref.subview %[[DEST]][%[[J]]] [4] [1]
-// CHECK-NEXT: vector.transfer_read %[[READ_SLICE]]
-// CHECK-NEXT: %[[WRITE_SLICE:[^ ]+]] = memref.subview %[[DEST]][%[[J]]] [4] [1]
-// CHECK-NEXT: memref.copy {{.*}}, %[[WRITE_SLICE]] : memref<4xf32>
-// CHECK-NEXT: vector.transfer_read %[[DEST]][%[[J]]]
-// CHECK-DOUBLE-LABEL: func.func @nested_for_slice_fresh_dest(
-// CHECK-DOUBLE-NOT: hivm.hir.copy
-// CHECK-DOUBLE-NOT: memref<8xf32> to memref<8xf32>
-func.func @nested_for_slice_fresh_dest() -> vector<1xf32> {
-  %cst = arith.constant 0 : index
-  %cst_0 = arith.constant 1 : index
-  %cst_1 = arith.constant 2 : index
-  %cst_2 = arith.constant 4 : index
-  %cst_3 = arith.constant 8 : index
-  %cst_4 = arith.constant 0.0 : f32
-  %cst_5 = arith.constant 1.0 : f32
-  %0 = tensor.empty() : tensor<4xf32>
-  %1 = hivm.hir.vbrc ins(%cst_5 : f32) outs(%0 : tensor<4xf32>) -> tensor<4xf32>
-  %cst_6 = arith.constant dense<0.0> : vector<1xf32>
-  %2 = scf.for %arg0 = %cst to %cst_1 step %cst_0 iter_args(%arg1 = %cst_6) -> (vector<1xf32>) {
-    %3 = tensor.empty() : tensor<8xf32>
-    %4 = hivm.hir.vbrc ins(%cst_4 : f32) outs(%3 : tensor<8xf32>) -> tensor<8xf32>
-    %5 = scf.for %arg2 = %cst to %cst_3 step %cst_2 iter_args(%arg3 = %arg1) -> (vector<1xf32>) {
-      %6 = tensor.extract_slice %4[%arg2] [4] [1] : tensor<8xf32> to tensor<4xf32>
-      %7 = vector.transfer_read %6[%cst], %cst_4 {in_bounds = [true]} : tensor<4xf32>, vector<1xf32>
-      %8 = tensor.insert_slice %1 into %4[%arg2] [4] [1] : tensor<4xf32> into tensor<8xf32>
-      %9 = vector.transfer_read %8[%arg2], %cst_4 {in_bounds = [true]} : tensor<8xf32>, vector<1xf32>
-      %10 = arith.addf %7, %9 : vector<1xf32>
-      %11 = arith.addf %arg3, %10 : vector<1xf32>
-      scf.yield %11 : vector<1xf32>
+// Repeat the matching-slice update in an outer loop without iter_args.
+// CHECK-LABEL: func.func @triple_nested_for_slice_fresh_dest(
+// CHECK: scf.for %{{[^ ]+}} = %{{[^ ]+}} to %{{[^ ]+}} step %{{[^ ]+}} {
+// CHECK: %[[RESULT:[^ ]+]] = scf.for {{.*}} iter_args(
+// CHECK: %[[INNER:[^ ]+]] = scf.for {{.*}} iter_args(
+// CHECK: hivm.hir.vabs
+// CHECK: scf.yield
+// CHECK-NEXT: }
+// CHECK-NEXT: %[[YIELD_BUF:[^ ]+]] = memref.alloc()
+// CHECK-NEXT: memref.copy %[[INNER]], %[[YIELD_BUF]] : memref<16xf32> to memref<16xf32>
+// CHECK-NEXT: scf.yield %[[YIELD_BUF]] : memref<16xf32>
+// CHECK: hivm.hir.store ins(%[[RESULT]] : memref<16xf32>)
+// CHECK-DOUBLE-LABEL: func.func @triple_nested_for_slice_fresh_dest(
+// CHECK-DOUBLE: memref.copy {{.*}} : memref<4xf32,
+// CHECK-DOUBLE: hivm.hir.copy ins({{.*}} : memref<16xf32>)
+// CHECK-DOUBLE-NOT: {{(hivm\.hir|memref)\.copy}}
+// CHECK-DOUBLE: return
+func.func @triple_nested_for_slice_fresh_dest(%arg0: memref<16xf32>) {
+  %0 = arith.constant 0 : index
+  %1 = arith.constant 1 : index
+  %2 = arith.constant 2 : index
+  %3 = arith.constant 4 : index
+  %4 = arith.constant 16 : index
+  %5 = arith.constant 0.0 : f32
+  scf.for %arg1 = %0 to %2 step %1 {
+    %6 = tensor.empty() : tensor<16xf32>
+    %7 = hivm.hir.vbrc ins(%5 : f32) outs(%6 : tensor<16xf32>) -> tensor<16xf32>
+    %8 = scf.for %arg2 = %0 to %2 step %1 iter_args(%arg3 = %7) -> tensor<16xf32> {
+      %9 = tensor.empty() : tensor<16xf32>
+      %10 = scf.for %arg4 = %0 to %4 step %3 iter_args(%arg5 = %9) -> tensor<16xf32> {
+        %11 = tensor.extract_slice %arg3[%arg4] [4] [1] : tensor<16xf32> to tensor<4xf32>
+        %12 = tensor.extract_slice %arg5[%arg4] [4] [1] : tensor<16xf32> to tensor<4xf32>
+        %13 = hivm.hir.vabs ins(%11 : tensor<4xf32>) outs(%12 : tensor<4xf32>) -> tensor<4xf32>
+        %14 = tensor.insert_slice %13 into %arg5[%arg4] [4] [1] : tensor<4xf32> into tensor<16xf32>
+        scf.yield %14 : tensor<16xf32>
+      }
+      scf.yield %10 : tensor<16xf32>
     }
-    scf.yield %5 : vector<1xf32>
+    hivm.hir.store ins(%8 : tensor<16xf32>) outs(%arg0 : memref<16xf32>)
   }
-  return %2 : vector<1xf32>
+  return
 }
 
 // -----
 
-// The outer loop revisits the same slices of a destination defined before
-// both loops. Preserve the original contents for the next outer iteration.
-// CHECK-LABEL: func.func @nested_for_slice_shared_dest(
-// CHECK: hivm.hir.vbrc {{.*}} outs(%[[DEST:[^ ]+]] : memref<8xf32>)
+// Matching slices in the inner loop must be checked when yielding its result
+// from the outer loop.
+// CHECK-LABEL: func.func @nested_matching_slice_sources
 // CHECK: scf.for
-// CHECK: scf.for %[[J:[^ ]+]]
-// CHECK: %[[READ_SLICE:[^ ]+]] = memref.subview %[[DEST]][%[[J]]] [4] [1]
-// CHECK-NEXT: vector.transfer_read %[[READ_SLICE]]
-// CHECK: memref.copy %[[DEST]], %[[COPY:[^ ]+]] : memref<8xf32> to memref<8xf32>
-// CHECK-NEXT: %[[WRITE_SLICE:[^ ]+]] = memref.subview %[[COPY]][%[[J]]] [4] [1]
-// CHECK-NEXT: memref.copy {{.*}}, %[[WRITE_SLICE]] : memref<4xf32>
-// CHECK-NEXT: vector.transfer_read %[[COPY]][%[[J]]]
-// CHECK-DOUBLE-LABEL: func.func @nested_for_slice_shared_dest(
-// CHECK-DOUBLE: hivm.hir.vbrc {{.*}} outs(%[[DEST:[^ ]+]] : memref<8xf32>)
-// CHECK-DOUBLE: scf.for
-// CHECK-DOUBLE: scf.for %[[J:[^ ]+]]
-// CHECK-DOUBLE: hivm.hir.copy ins(%[[DEST]] : memref<8xf32>) outs(%[[COPY:[^ ]+]] : memref<8xf32>)
-// CHECK-DOUBLE-NEXT: memref.subview %[[COPY]][%[[J]]] [4] [1]
-// CHECK-DOUBLE-NOT: hivm.hir.copy
-func.func @nested_for_slice_shared_dest() -> vector<1xf32> {
-  %cst = arith.constant 0 : index
-  %cst_0 = arith.constant 1 : index
-  %cst_1 = arith.constant 2 : index
-  %cst_2 = arith.constant 4 : index
-  %cst_3 = arith.constant 8 : index
-  %cst_4 = arith.constant 0.0 : f32
-  %cst_5 = arith.constant 1.0 : f32
-  %0 = tensor.empty() : tensor<4xf32>
-  %1 = hivm.hir.vbrc ins(%cst_5 : f32) outs(%0 : tensor<4xf32>) -> tensor<4xf32>
-  %2 = tensor.empty() : tensor<8xf32>
-  %3 = hivm.hir.vbrc ins(%cst_4 : f32) outs(%2 : tensor<8xf32>) -> tensor<8xf32>
-  %cst_6 = arith.constant dense<0.0> : vector<1xf32>
-  %4 = scf.for %arg0 = %cst to %cst_1 step %cst_0 iter_args(%arg1 = %cst_6) -> (vector<1xf32>) {
-    %5 = scf.for %arg2 = %cst to %cst_3 step %cst_2 iter_args(%arg3 = %arg1) -> (vector<1xf32>) {
-      %6 = tensor.extract_slice %3[%arg2] [4] [1] : tensor<8xf32> to tensor<4xf32>
-      %7 = vector.transfer_read %6[%cst], %cst_4 {in_bounds = [true]} : tensor<4xf32>, vector<1xf32>
-      %8 = tensor.insert_slice %1 into %3[%arg2] [4] [1] : tensor<4xf32> into tensor<8xf32>
-      %9 = vector.transfer_read %8[%arg2], %cst_4 {in_bounds = [true]} : tensor<8xf32>, vector<1xf32>
-      %10 = arith.addf %7, %9 : vector<1xf32>
-      %11 = arith.addf %arg3, %10 : vector<1xf32>
-      scf.yield %11 : vector<1xf32>
+// CHECK: %[[INNER:.*]] = scf.for
+// CHECK: hivm.hir.vabs
+// CHECK: scf.yield
+// CHECK-NEXT: }
+// CHECK-NEXT: %[[YIELD_BUF:[^ ]+]] = memref.alloc()
+// CHECK-NEXT: memref.copy %[[INNER]], %[[YIELD_BUF]] : memref<16xf32> to memref<16xf32>
+// CHECK-NEXT: scf.yield %[[YIELD_BUF]] : memref<16xf32>
+func.func @nested_matching_slice_sources(%arg0: memref<16xf32>) {
+  %0 = arith.constant 0 : index
+  %1 = arith.constant 1 : index
+  %2 = arith.constant 2 : index
+  %3 = arith.constant 4 : index
+  %4 = arith.constant 16 : index
+  %5 = arith.constant 0.0 : f32
+  %6 = tensor.empty() : tensor<16xf32>
+  %7 = hivm.hir.vbrc ins(%5 : f32) outs(%6 : tensor<16xf32>) -> tensor<16xf32>
+  %8 = scf.for %arg1 = %0 to %2 step %1 iter_args(%arg2 = %7) -> tensor<16xf32> {
+    %9 = tensor.empty() : tensor<16xf32>
+    %10 = scf.for %arg3 = %0 to %4 step %3 iter_args(%arg4 = %9) -> tensor<16xf32> {
+      %11 = tensor.extract_slice %arg2[%arg3] [4] [1] : tensor<16xf32> to tensor<4xf32>
+      %12 = tensor.extract_slice %arg4[%arg3] [4] [1] : tensor<16xf32> to tensor<4xf32>
+      %13 = hivm.hir.vabs ins(%11 : tensor<4xf32>) outs(%12 : tensor<4xf32>) -> tensor<4xf32>
+      %14 = tensor.insert_slice %13 into %arg4[%arg3] [4] [1] : tensor<4xf32> into tensor<16xf32>
+      scf.yield %14 : tensor<16xf32>
     }
-    scf.yield %5 : vector<1xf32>
+    scf.yield %10 : tensor<16xf32>
   }
-  return %4 : vector<1xf32>
+  hivm.hir.store ins(%8 : tensor<16xf32>) outs(%arg0 : memref<16xf32>)
+  return
+}
+
+// -----
+
+// The insert overwrites the same subset in every iteration, so its
+// destination operand can bufferize in place.
+// CHECK-LABEL: func.func @loop_invariant_size(
+// CHECK: %[[ZERO:[^ ]+]] = arith.constant 0.000000e+00 : f32
+// CHECK: hivm.hir.vbrc ins(%[[ZERO]] : f32) outs(%[[DEST:[^ ]+]] : memref<8xf32>)
+// CHECK: scf.for
+// CHECK-NOT: {{(memref|hivm\.hir)\.copy}}
+// CHECK: %[[SLICE:[^ ]+]] = memref.subview %[[DEST]][0] [%arg0] [1]
+// CHECK-NEXT: memref.copy %{{[^,]+}}, %[[SLICE]] : memref<?xf32>
+// CHECK-NEXT: %{{[^ ]+}} = memref.load %[[DEST]]
+// CHECK-DOUBLE-LABEL: func.func @loop_invariant_size(
+// CHECK-DOUBLE: %[[ZERO:[^ ]+]] = arith.constant 0.000000e+00 : f32
+// CHECK-DOUBLE: hivm.hir.vbrc ins(%[[ZERO]] : f32) outs(%[[DEST:[^ ]+]] : memref<8xf32>)
+// CHECK-DOUBLE: scf.for
+// CHECK-DOUBLE-NOT: {{(memref|hivm\.hir)\.copy}}
+// CHECK-DOUBLE: %[[SLICE:[^ ]+]] = memref.subview %[[DEST]][0] [%arg0] [1]
+// CHECK-DOUBLE-NEXT: memref.copy %{{[^,]+}}, %[[SLICE]] : memref<?xf32>
+// CHECK-DOUBLE-NEXT: %{{[^ ]+}} = memref.load %[[DEST]]
+func.func @loop_invariant_size(%arg0: index) -> f32 {
+  %0 = arith.constant 0 : index
+  %1 = arith.constant 1 : index
+  %2 = arith.constant 2 : index
+  %3 = arith.constant 0.0 : f32
+  %4 = arith.constant 1.0 : f32
+  %5 = tensor.empty(%arg0) : tensor<?xf32>
+  %6 = hivm.hir.vbrc ins(%4 : f32) outs(%5 : tensor<?xf32>) -> tensor<?xf32>
+  %7 = tensor.empty() : tensor<8xf32>
+  %8 = hivm.hir.vbrc ins(%3 : f32) outs(%7 : tensor<8xf32>) -> tensor<8xf32>
+  %9 = scf.for %arg1 = %0 to %2 step %1 iter_args(%arg2 = %3) -> f32 {
+    %10 = tensor.insert_slice %6 into %8[0] [%arg0] [1] : tensor<?xf32> into tensor<8xf32>
+    %11 = tensor.extract %10[%0] : tensor<8xf32>
+    %12 = arith.addf %arg2, %11 : f32
+    scf.yield %12 : f32
+  }
+  return %9 : f32
 }

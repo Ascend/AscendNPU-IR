@@ -679,7 +679,8 @@ std::string getTypeName(Location loc, Type type,
 
 LogicalResult getUnAlignSizeInfo(
     VTransposeOp op,
-    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList);
+    std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList,
+    bool skipUnitDim = false);
 
 LogicalResult getUnAlignSizeInfo(
     VCastOp op, std::vector<std::unique_ptr<OperAlignInfo>> *operAlignInfoList);
