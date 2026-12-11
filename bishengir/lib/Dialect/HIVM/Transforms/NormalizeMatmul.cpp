@@ -316,9 +316,13 @@ getRealShapeFromMemrefOrTensor(Value val, Location loc,
                                   loc, rewriter);
 
   FailureOr<memref::AllocOp> status = getMemRefAlloc(val);
-  if (failed(status))
+  if (failed(status)) {
+    if (isa<MemRefType>(val.getType()))
+      return getShapeFromMixedSizes(memref::getMixedSizes(rewriter, loc, val),
+                                    loc, rewriter);
     return getShapeFromMixedSizes(tensor::getMixedSizes(rewriter, loc, val),
                                   loc, rewriter);
+  }
 
   memref::AllocOp rootAlloc = *(status);
   SmallVector<Operation *> candidateSubViews;
@@ -1977,6 +1981,10 @@ struct NormalizeMmadCCFPattern
   LogicalResult matchAndRewrite(LocalMatmulLikeOpInterface op,
                                 PatternRewriter &rewriter) const override {
     Operation *mmadOp = op.getOperation();
+    // Accumulator normalization follows and replaces an SSA tensor result.
+    if (mmadOp->getNumResults() == 0)
+      return rewriter.notifyMatchFailure(mmadOp, "no tensor result");
+
     auto scopeOp = mmadOp->getParentOfType<scope::ScopeOp>();
     if (scopeOp && !scopeOp->hasAttr(hivm::MatmulLimitedInCubeAttr::name)) {
       LDBG("Affinity pattern already applied");
@@ -2103,6 +2111,9 @@ struct ReuseL0CAddIfPattern
   LogicalResult matchAndRewrite(LocalMatmulLikeOpInterface op,
                                 PatternRewriter &rewriter) const override {
     Operation *mmadOp = op.getOperation();
+    if (mmadOp->getNumResults() == 0)
+      return rewriter.notifyMatchFailure(mmadOp, "no tensor result");
+
     if (!mmadOp->hasAttr(kDeferredTailFallback))
       return failure();
 
@@ -2189,6 +2200,13 @@ struct DecomposeMatmulWithBiasPattern
   LogicalResult matchAndRewrite(LocalMatmulLikeOpInterface op,
                                 PatternRewriter &rewriter) const override {
     Operation *mmadOp = op.getOperation();
+    // Bias detection and decomposition follow tensor def-use chains, including
+    // the matmul result yielded by a loop. A memref accumulator has no such SSA
+    // result, and its buffer contents must not be replaced with tensor bias
+    // ops.
+    if (mmadOp->getNumResults() == 0)
+      return rewriter.notifyMatchFailure(mmadOp, "no tensor result");
+
     if (mmadOp->hasAttr(kNormalizedInitOrBias) ||
         mmadOp->hasAttr(kNormalizedInL0C)) {
       LDBG("Pattern already applied");

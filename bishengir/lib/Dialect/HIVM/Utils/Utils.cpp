@@ -118,7 +118,10 @@ FailureOr<memref::AllocOp> getMemRefForBlockArgument(BlockArgument bbArg) {
     auto *operand = loopOp.getTiedLoopInit(bbArg);
     return getMemRefAlloc(operand->get());
   }
-  return bbParentOp->emitError("Unsupported block op type");
+  // A function argument, for example, need not have a local allocation.
+  // Let callers fall back when this optional allocation lookup fails.
+  LDBG("Unsupported block op type for finding the root alloc.");
+  return failure();
 }
 
 /// Find the root memerf alloc for the OpResult.
