@@ -11,10 +11,12 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/PlanContext.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/TreeReduce.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Scope/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -28,6 +30,43 @@ using namespace mlir;
 
 namespace mlir {
 namespace hfusion {
+
+static bool isTreeReduceRACandidate(Operation *op, ArrayRef<int64_t> shape) {
+  auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
+  if (!linalgOp)
+    return false;
+  auto reductionDim = getRATreeReductionDim(linalgOp);
+  if (!reductionDim ||
+      llvm::any_of(shape, [](int64_t extent) { return extent <= 0; }) ||
+      llvm::none_of(shape.drop_front(*reductionDim + 1),
+                    [](int64_t extent) { return extent > 1; }) ||
+      (isa<linalg::GenericOp>(op) && linalgOp.hasIndexSemantics()) ||
+      llvm::any_of(op->getOperandTypes(), [](Type type) {
+        auto tensor = dyn_cast<RankedTensorType>(type);
+        return tensor && !tensor.hasStaticShape();
+      }))
+    return false;
+  auto computation = analyzeRARowComputation(linalgOp);
+  if (!computation || !computation->directInput)
+    return false;
+  return linalgOp.getNumDpsInputs() == 1 &&
+         linalgOp.getMatchingIndexingMap(linalgOp.getDpsInputOperand(0))
+             .isIdentity();
+}
+
+// Select the route once with the original tiling priority.
+static TilingRoute getTilingRoute(Operation *op, bool treeReduce,
+                                  ArrayRef<int64_t> shape) {
+  if (hfusion::shouldUseTileReductionUsingForV2(op))
+    return TilingRoute::ParallelReduction;
+  if (treeReduce && hfusion::shouldUseRegisterTreeReduction(op))
+    return TilingRoute::RegisterTree;
+  if (treeReduce && hfusion::shouldUseTreeReduction(op))
+    return TilingRoute::SplitTree;
+  if (treeReduce && isTreeReduceRACandidate(op, shape))
+    return TilingRoute::RA;
+  return TilingRoute::Plain;
+}
 
 //===----------------------------------------------------------------------===//
 // Initialization
@@ -122,6 +161,8 @@ void PlanContext::registerAndAnalyzeOp(Operation *op,
     maxElemBitWidth = std::max(maxElemBitWidth, currElemBitWidth);
   }
   opInfo.maxElemBitWidth = maxElemBitWidth;
+
+  opInfo.tilingRoute = getTilingRoute(op, treeReduce, opInfo.shape);
 }
 
 void PlanContext::initFusableOpInfoFrom(func::FuncOp func) {

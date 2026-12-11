@@ -336,6 +336,15 @@ bool isSupportedTreeReductionCandidate(Operation *op);
 /// This is intentionally stricter than the reshape-based tree-reduction
 /// predicate: the register lowering consumes one canonical rank-2 RA input.
 bool isRegisterTreeReductionCandidate(Operation *op);
+/// Trace the RA tree-reduce's DPS input through the view ops whose results
+/// alias their source's buffer (extract_slice/cast/expand_shape/collapse_shape)
+/// down to the root tensor whose buffer the tree would write in place.
+Value getTreeReduceInputRoot(linalg::LinalgOp reduceOp);
+/// True when the visible users of the input root and its views are the
+/// reduction or the view ops above, and any `bufferization.to_tensor` root
+/// has `writable`. For block-argument roots, AutoVectorizeV2 also requires
+/// the VFFusion attestation (kTreeInputReusableAttr).
+bool isTreeReduceInputChainReusable(linalg::LinalgOp reduceOp);
 /// Select the direct register-tree strategy using a scope-level code-size
 /// budget.  The budget prevents large groups of reductions from being
 /// unrolled independently when the regular fused reduction is cheaper.
@@ -361,6 +370,11 @@ inline constexpr llvm::StringLiteral kRegularTreeReductionScopeAttr =
     "hfusion.regular_tree_reduction_scope";
 inline constexpr llvm::StringLiteral kLegacyTreeReductionScopeAttr =
     "hfusion.legacy_tree_reduction_scope";
+/// Before outlining, VFFusion attests that the reduction has an op-produced
+/// input root and passes `isTreeReduceInputChainReusable`. AutoVectorizeV2
+/// honors this attestation for block-argument roots.
+inline constexpr llvm::StringLiteral kTreeInputReusableAttr =
+    "hfusion.tree_input_reusable";
 
 bool isSimtOps(Operation *op);
 

@@ -19,6 +19,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   AutoVectorize/FusionUtils.cpp
   AutoVectorize/LiftScalarProducer.cpp
   AutoVectorize/PlanContext.cpp
+  AutoVectorize/TreeReduce.cpp
   AutoVectorize/Ordering/OrderingConstraint.cpp
   AutoVectorize/Ordering/Rule/SsaOrderingRule.cpp
   AutoVectorize/Ordering/Rule/MemrefValueFlowOrderingRule.cpp

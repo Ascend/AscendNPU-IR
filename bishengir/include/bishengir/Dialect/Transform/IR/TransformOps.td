@@ -43,9 +43,10 @@ def ApplyLoopInvariantCodeMotionWithSliceBoundaryOp :
 
     Like `apply_licm`, this operation processes each targeted loop without
     recursively applying LICM to nested loops. At an scf.for carrying an
-    `outlined-loop-target-*` attribute, extract_slice operations cannot leave
-    the loop. This includes moving a region operation containing a slice.
-    Other invariant operations use the ordinary LICM legality checks.
+    `outlined-loop-target-*` attribute, `tensor.extract_slice`,
+    `vector.create_mask`, and `vector.constant_mask` cannot leave the loop,
+    including as part of a larger region operation. Other invariant operations
+    use the ordinary LICM legality checks.
     Unmarked loops retain upstream slice-hoisting behavior. Operations carrying
     an `hfusion-auto-vectorize-target-*` attribute cannot be hoisted from any
     loop, including as part of a larger region operation. These existing AV2

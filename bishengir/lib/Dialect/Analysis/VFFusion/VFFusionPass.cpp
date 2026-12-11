@@ -152,6 +152,7 @@ void VFFusionPass::runOnOperation() {
     moduleOp.walk([&](Operation *op) {
       op->removeAttr(hfusion::kRegisterTreeReductionSelectedAttr);
       op->removeAttr(hfusion::kRegularTreeReductionSelectedAttr);
+      op->removeAttr(hfusion::kTreeInputReusableAttr);
       if (hfusion::isRegisterTreeReductionCandidate(op))
         registerCandidates.push_back(op);
     });
@@ -168,6 +169,20 @@ void VFFusionPass::runOnOperation() {
           selected ? hfusion::kRegisterTreeReductionSelectedAttr
                    : hfusion::kRegularTreeReductionSelectedAttr;
       op->setAttr(selectedAttr, UnitAttr::get(&getContext()));
+      // Attest input reuse before outlining can hide the producer and users.
+      // For block-argument roots, AutoVectorizeV2 later combines
+      // this attestation with its own in-function user walk.  Attest only
+      // op-produced roots — an argument root of the kernel entry is a
+      // host-visible input and never reusable — and let the attestation
+      // travel with the op when VFFusion outlines it into a vector function.
+      auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
+      if (!linalgOp)
+        continue;
+      Value root = hfusion::getTreeReduceInputRoot(linalgOp);
+      if (!isa<BlockArgument>(root) &&
+          hfusion::isTreeReduceInputChainReusable(linalgOp))
+        op->setAttr(hfusion::kTreeInputReusableAttr,
+                    UnitAttr::get(&getContext()));
     }
     if (enableNewTreeReducePolicy) {
       if (selectedAnyLegacyTree)

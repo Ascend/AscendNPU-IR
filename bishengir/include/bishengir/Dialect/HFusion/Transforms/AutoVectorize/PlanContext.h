@@ -24,6 +24,14 @@
 namespace mlir {
 namespace hfusion {
 
+enum class TilingRoute {
+  Plain,
+  ParallelReduction,
+  RegisterTree,
+  SplitTree,
+  RA
+};
+
 // Every fusable op(including LinalgOp and interleave/deinterleave) corresponds
 // to a FusableOpInfo.
 struct FusableOpInfo {
@@ -33,6 +41,7 @@ struct FusableOpInfo {
   SmallVector<int64_t> shape;
   SmallVector<int64_t> tileSize;
   SmallVector<int64_t> tileInterchange;
+  TilingRoute tilingRoute = TilingRoute::Plain;
   unsigned maxElemBitWidth = 1;
   // Copy/sync conflicts are still tracked as op sets; op/group conflicts are
   // now derived from OrderingConstraint (see computeConflictLists).
@@ -71,14 +80,18 @@ class PlanContext {
 
   OrderingConstraint orderingConstraint;
 
+  bool treeReduce;
+
 public:
   PlanContext(const RetriedOptions &options,
-              analysis::VFStackInfoBuilder &vfStack, bool enableScopeWrapping)
+              analysis::VFStackInfoBuilder &vfStack, bool treeReduce,
+              bool enableScopeWrapping)
       : maxFusedOps(options.maxFusedOps),
         enableMultipleConsumerFusion(options.enableMultipleConsumerFusion),
         enableCrossIfFusion(options.enableCrossIfFusion),
         vectorLength(options.vectorLength),
-        enableScopeWrapping(enableScopeWrapping), vfStack(vfStack) {}
+        enableScopeWrapping(enableScopeWrapping), vfStack(vfStack),
+        treeReduce(treeReduce) {}
 
   bool canFitStack(ArrayRef<Operation *> ops) const {
     return vfStack.fitsStack(ops);

@@ -195,6 +195,7 @@ struct HFusionGeneralizationPatterns
         op->getAttr(hfusion::kRegisterTreeReductionSelectedAttr);
     Attribute regularTreeSelection =
         op->getAttr(hfusion::kRegularTreeReductionSelectedAttr);
+    Attribute treeInputReusable = op->getAttr(hfusion::kTreeInputReusableAttr);
     FailureOr<linalg::GenericOp> generic = generalizeNamedOp(rewriter, op);
     if (failed(generic))
       return failure();
@@ -204,6 +205,8 @@ struct HFusionGeneralizationPatterns
     if (regularTreeSelection)
       (*generic)->setAttr(hfusion::kRegularTreeReductionSelectedAttr,
                           regularTreeSelection);
+    if (treeInputReusable)
+      (*generic)->setAttr(hfusion::kTreeInputReusableAttr, treeInputReusable);
     return success();
   }
 };

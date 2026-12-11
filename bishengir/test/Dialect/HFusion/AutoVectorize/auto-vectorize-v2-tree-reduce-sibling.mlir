@@ -15,16 +15,23 @@
 // outlined separately even though their full iteration shapes match.
 // CHECK-COUNT-2: func.func @opposite_reduction_siblings_outlined_vf_
 
-// Multiple direct-tree candidates in one vector function stay on the compact
-// regular lowering so horizontal fusion is preserved.  Both reductions share
-// one outer loop and one parallel-tile loop with two iter_args/results.
+// Two candidates exceed the single register-tree budget. Both select RA
+// and keep separate column loops because their reduction axis is zero.
 // CHECK-LABEL: func.func @parallel_tree_reduction_siblings_outlined_vf_1
-// CHECK: %[[PAR_C1:[0-9A-Za-z_]+]] = arith.constant 1 : index
-// CHECK: %[[PAR_C16:[0-9A-Za-z_]+]] = arith.constant 16 : index
 // CHECK: %[[PAR_C64:[0-9A-Za-z_]+]] = arith.constant 64 : index
-// CHECK: %[[PAR_OUTER:[0-9A-Za-z_]+]]:2 = scf.for {{.*}} to %[[PAR_C16]] step %[[PAR_C1]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
-// CHECK: %{{[0-9A-Za-z_]+}}:2 = scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>, tensor<64xf32>) {
-// CHECK: return %[[PAR_OUTER]]#0, %[[PAR_OUTER]]#1 : tensor<64xf32>, tensor<64xf32>
+// CHECK: %[[COL0:[0-9A-Za-z_]+]] = scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>) {
+// CHECK: scf.for {{.*}} iter_args({{.*}}) -> (tensor<1x64xf32>) {
+// CHECK-COUNT-15: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<1x64xf32>
+// CHECK: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<64xf32>
+// CHECK: %[[COL1:[0-9A-Za-z_]+]] = scf.for {{.*}} to %[[PAR_C64]] step %[[PAR_C64]] iter_args({{.*}}) -> (tensor<64xf32>) {
+// CHECK: scf.for {{.*}} iter_args({{.*}}) -> (tensor<1x64xf32>) {
+// CHECK-COUNT-15: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<1x64xf32>
+// CHECK: arith.addf {{.*}} : vector<64xf32>
+// CHECK: scf.yield {{.*}} : tensor<64xf32>
+// CHECK: return %[[COL0]], %[[COL1]] : tensor<64xf32>, tensor<64xf32>
 
 // The same invariant applies when a node acquires one tree through producer
 // fusion and then considers a second tree producer for the same consumer.
@@ -44,6 +51,16 @@
 // from the iteration domain rather than from a particular input operand.
 // TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.computed_reduction_value
 // TRANSFORM: transform.structured.split_reduction
+
+// TRANSFORM-LABEL: transform.sequence {{.*}}auto_vectorize_v2.transform.parallel_tree_reduction_siblings
+// TRANSFORM: %{{[^,]+}}, %[[RA0:[^ ]+]] = transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM: annotate %[[RA0]] "outlined-loop-target-1"
+// TRANSFORM: %{{[^,]+}}, %[[RA1:[^ ]+]] = transform.structured.tile_using_for {{.*}} tile_sizes [0, 64]
+// TRANSFORM: transform.structured.tree_reduce_ra {{.*}} vector_length = 64
+// TRANSFORM: annotate %[[RA1]] "outlined-loop-target-2"
+// TRANSFORM-NOT: transform.loop.fuse_sibling %[[RA0]] into %[[RA1]]
+// TRANSFORM: transform.structured.vectorize
 
 #identity = affine_map<(d0, d1) -> (d0, d1)>
 #identity_3d = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
