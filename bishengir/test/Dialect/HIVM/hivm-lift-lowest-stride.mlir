@@ -221,8 +221,8 @@ module {
   func.func @test_copy_collapse(%src: memref<16x4xf16, strided<[32, 8]>>, %dst: memref<16x4xf16, strided<[4, 1]>>) {
     // CHECK: memref.extract_strided_metadata
     // CHECK: hivm.hir.copy
-    // CHECK-SAME: collapse_reassociation = {{\[}}[0, 1], [2]]
-    hivm.hir.copy ins(%src : memref<16x4xf16, strided<[32, 8]>>) outs(%dst : memref<16x4xf16, strided<[4, 1]>>) collapse_reassociation = [[0, 1]]
+    // CHECK-SAME: {unaligned_scalar_copy} collapse_reassociation = {{\[}}[0, 1], [2]]
+    hivm.hir.copy ins(%src : memref<16x4xf16, strided<[32, 8]>>) outs(%dst : memref<16x4xf16, strided<[4, 1]>>) {test.unrelated, unaligned_scalar_copy} collapse_reassociation = [[0, 1]]
     return
   }
 }
@@ -248,6 +248,17 @@ module attributes {hacc.target = #hacc.target<"Ascend310B4">} {
       tie_break_left = true
       reduce_dims = [1]
 
+    return
+  }
+}
+
+// -----
+
+module {
+  // CHECK-LABEL: func.func @test_copy_preserve_marker
+  func.func @test_copy_preserve_marker(%src: memref<8xf32, strided<[2]>>, %dst: memref<8xf32>) {
+    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<8x1xf32, strided<[2, 1]>>) outs(%{{.*}} : memref<8x1xf32, strided<[1, 1]>>) {unaligned_scalar_copy}
+    hivm.hir.copy ins(%src : memref<8xf32, strided<[2]>>) outs(%dst : memref<8xf32>) {test.unrelated, unaligned_scalar_copy}
     return
   }
 }
