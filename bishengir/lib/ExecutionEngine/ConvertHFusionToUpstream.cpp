@@ -507,7 +507,21 @@ struct ConvertHFusionToUpstream
     // Apply all rewrite patterns greedily.
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
       signalPassFailure();
+      return;
     }
+
+    // CPU execution does not use NPU metadata. Remove it before the IR is
+    // parsed by the upstream runner, which does not register the HACC dialect.
+    getOperation()->walk([](Operation *op) {
+      SmallVector<StringAttr> attrsToRemove;
+      for (NamedAttribute attr : op->getAttrs()) {
+        StringRef name = attr.getName().getValue();
+        if (name.starts_with("hacc.") || name == "dlti.target_system_spec")
+          attrsToRemove.push_back(attr.getName());
+      }
+      for (StringAttr name : attrsToRemove)
+        op->removeAttr(name);
+    });
   }
 };
 
