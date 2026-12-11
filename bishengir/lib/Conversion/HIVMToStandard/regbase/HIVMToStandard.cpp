@@ -1,5 +1,6 @@
 //===- HIVMToStandard.cpp - conversion from HIVM to Standard dialect ------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
