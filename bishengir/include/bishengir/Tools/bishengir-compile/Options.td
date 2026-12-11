@@ -1409,9 +1409,8 @@ def HfusionMaxFusedElementwiseOps : HFusionOptimizationControlOptions<
   let passGroup = ["HFUSION"];
 }
 
-def EnableOptimizeScalarTransfers : HFusionOptimizationControlOptions<
-  "Lift intermediate scalar chains onto tensor<1xelem>. "
-  "Turned off for one retry after a UB overflow or an autovectorize failure.",
+def EnableScalarPromotion : HFusionOptimizationControlOptions<
+  "Lift intermediate scalar chains onto tensor<1xelem>.",
   "bool",
   "true"
 >;

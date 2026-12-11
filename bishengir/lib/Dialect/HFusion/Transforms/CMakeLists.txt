@@ -74,7 +74,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   UnfoldSymbolicDim.cpp
   UpliftWhileToFor.cpp
   LegalizeScalar.cpp
-  OptimizeScalarTransfers.cpp
+  ScalarPromotion.cpp
   VectorizeOps.cpp
   LegalizeBF16.cpp
   LegalizeFP8.cpp
