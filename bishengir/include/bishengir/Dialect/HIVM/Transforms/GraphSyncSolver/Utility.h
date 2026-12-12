@@ -83,9 +83,6 @@ struct SyncSolverOptions {
   // Decompose MMAD L1 ops into simpler ops for better sync handling.
   bool decomposeMmadl1Op{false};
 
-  // Only V2 may replace recognized BufferPool hazards with slot-indexed IDs.
-  bool enablePoolSlotSync{false};
-
   // Enable unit-flag feature handling.
   bool enableUnitFlagFeature{false};
 
