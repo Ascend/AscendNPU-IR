@@ -327,13 +327,18 @@ struct CopyOpLiftLowestStridePattern : public OpRewritePattern<hivm::CopyOp> {
       // The last dimension is not contiguous with the second-to-last dimension.
       newReassociation.push_back({srcRank});
     }
-    rewriter.replaceOpWithNewOp<hivm::CopyOp>(
+    // Preserve the marker used by PlanMemory to consider inplace reuse.
+    auto marker = dyn_cast_or_null<UnitAttr>(
+        op->getDiscardableAttr(kUnalignedScalarCopyAttr));
+    auto newCopy = rewriter.replaceOpWithNewOp<hivm::CopyOp>(
         op, TypeRange(), srcCast, dstCast, op.getPadModeAttr(),
         op.getPadValue(),
         /*collapse_reassociation=*/
         maybeCollapseReassociation.has_value()
             ? getReassociationIndicesAttribute(rewriter, newReassociation)
             : nullptr);
+    if (marker)
+      newCopy->setAttr(kUnalignedScalarCopyAttr, marker);
     return success();
   }
 };

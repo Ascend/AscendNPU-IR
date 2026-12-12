@@ -41,7 +41,8 @@ getScratchTransfer(const LinearLayout &layout, const LinearLayout &smem,
     cvt = *quotient;
   }
   cvt = cvt.reshapeOuts({{kOffset, cvt.getTotalOutDimSize()}});
-  for (unsigned vec = 128 / bitwidth; vec >= 1; vec /= 2) {
+  for (unsigned vec = static_cast<unsigned>(128 / bitwidth); vec >= 1;
+       vec /= 2) {
     auto tile = LinearLayout::identity1D(vec, kReg, kOffset);
     auto permutation = regPermForDivide(cvt, tile, /*left=*/true);
     if (!permutation)

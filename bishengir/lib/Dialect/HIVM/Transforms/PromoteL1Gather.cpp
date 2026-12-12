@@ -338,7 +338,7 @@ SmallVector<Gather> adjacentGathers(Gather first, DataLayoutAttr layout) {
   return group;
 }
 
-struct PromoteL1Gather : OpRewritePattern<MmadL1Op> {
+struct PromoteL1Gather : public OpRewritePattern<MmadL1Op> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(MmadL1Op matmul,

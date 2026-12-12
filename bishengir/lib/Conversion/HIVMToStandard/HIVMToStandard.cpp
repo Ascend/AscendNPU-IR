@@ -920,6 +920,17 @@ public:
     MemRefType srcType = dyn_cast<MemRefType>(op.getSrcOperandType());
 
     int64_t rank = srcType.getRank();
+    if constexpr (std::is_same_v<CopyOpType, hivm::CopyOp>) {
+      if (op->hasAttr(kUnalignedScalarCopyAttr)) {
+        ModuleOp mod = op->template getParentOfType<ModuleOp>();
+        if (mod && !hacc::utils::isRegBasedArch(mod)) {
+          if (getHIVMAddressSpace(op.getSrc().getType()) != AddressSpace::UB ||
+              getHIVMAddressSpace(op.getDst().getType()) != AddressSpace::UB)
+            return op.emitOpError(
+                "unaligned_scalar_copy requires UB-to-UB hivm.hir.copy");
+        }
+      }
+    }
     std::string fnName =
         opWithLibCall.getOpLibraryCallName(/*isOpsAligned=*/std::nullopt);
 
@@ -994,6 +1005,11 @@ private:
                            SmallVector<Value> &inputOperands) const {
     if constexpr (std::is_same_v<CopyOpType, hivm::CopyOp> ||
                   std::is_same_v<CopyOpType, hivm::LoadOp>) {
+      if constexpr (std::is_same_v<CopyOpType, hivm::CopyOp>) {
+        if (getHIVMAddressSpace(op.getSrc().getType()) == AddressSpace::UB &&
+            getHIVMAddressSpace(op.getDst().getType()) == AddressSpace::UB)
+          return;
+      }
       Value padMode;
       if (op.getPadMode()) {
         padMode = this->constantI32(
