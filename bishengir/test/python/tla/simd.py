@@ -92,9 +92,15 @@ with ir.Context(), ir.Location.unknown():
                 s.pand(mask, mask)
                 s.pst(byte_view[0], mask)
                 s.pld(byte_view[0])
-                s.vextf(s.vlds(f16[0]), tla.float32)
+                half = s.vlds(f16[0])
+                s.vextf(half, tla.float32)
+                assert s.vcvt(half, tla.bfloat16).dtype == tla.bfloat16
                 assert s.vcvt(f, tla.float16).dtype == tla.float16
                 count = len(ir.InsertionPoint.current.block.operations)
+                with raises(ValueError, "ROUND.R"):
+                    s.vcvt(half, tla.bfloat16, round=s.ROUND.Z)
+                with raises(ValueError, "PART.EVEN"):
+                    s.vcvt(half, tla.bfloat16, part=s.PART.ODD)
                 with raises(ValueError, "use vbitcast"):
                     s.vcvt(u, tla.uint16)
                 assert len(ir.InsertionPoint.current.block.operations) == count

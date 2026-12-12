@@ -718,10 +718,10 @@ static bool sameLogicalVectorType(VectorType lhs, VectorType rhs) {
 
 static LogicalResult verifyRegisterMask(Operation *op, VectorType src,
                                         Value mask) {
-  if (!sameLogicalVectorType(
-          cast<VectorType>(mask.getType()),
-          VectorType::get(src.getShape(),
-                          IntegerType::get(op->getContext(), 1))))
+  auto maskType = dyn_cast<VectorType>(mask.getType());
+  auto i1 = IntegerType::get(op->getContext(), 1);
+  if (!maskType ||
+      !sameLogicalVectorType(maskType, VectorType::get(src.getShape(), i1)))
     return op->emitOpError("mask must have the source logical lane count");
   return success();
 }
@@ -800,6 +800,17 @@ LogicalResult VFVpackOp::verify() {
 }
 
 LogicalResult VFExtFOp::verify() {
+  if (getElementTypeOrSelf(getSrc().getType()).isF16() &&
+      getElementTypeOrSelf(getRes().getType()).isBF16()) {
+    if (getPart() != VCVT_PartType::PART_EVEN)
+      return emitOpError("FP16 to BF16 conversion requires part_even");
+    auto src = dyn_cast<VectorType>(getSrc().getType());
+    auto dst = dyn_cast<VectorType>(getRes().getType());
+    if (!src || !dst || !isFullVectorRegister(src) ||
+        !isFullVectorRegister(dst))
+      return emitOpError("FP16 to BF16 conversion requires 128 lanes");
+    return verifyRegisterMask(*this, src, getMask());
+  }
 #if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
   if (isa<HiFloat8Type>(getElementTypeOrSelf(getSrc().getType())) &&
       !getElementTypeOrSelf(getRes().getType()).isF32())

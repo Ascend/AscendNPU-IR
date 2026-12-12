@@ -44,6 +44,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -3222,7 +3223,11 @@ struct HIVMTypeConvertionOpLowering
     // to interleave/deinterleave when type cast, otherwise need.
     Operation *newOp = nullptr;
     if constexpr (std::is_same_v<OpToBeConverted, VFExtFOp>) {
-      if (outElemType.isF32()) {
+      if (inElemType.isF16() && outElemType.isBF16()) {
+        newOp = rewriter.create<VcvtffF162BF16InstrOp>(
+            loc, dstVLVectorTy, srcCasted, mask,
+            cstValue(hivm::RoundMode::RINT));
+      } else if (outElemType.isF32()) {
         if (inElemType.isBF16()) {
           newOp = rewriter.create<VcvtffBF162F32InstrOp>(
 #if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
@@ -5717,6 +5722,13 @@ struct HIVMAVEToAVEIntrinPass
         return WalkResult::interrupt();
       }
 #endif
+      if (auto ext = dyn_cast<VFExtFOp>(op);
+          ext && getElementTypeOrSelf(ext.getSrc().getType()).isF16() &&
+          getElementTypeOrSelf(ext.getResult().getType()).isBF16() &&
+          !hacc::utils::isAscend950(moduleOp)) {
+        ext.emitOpError("FP16 to BF16 conversion requires Ascend950");
+        return WalkResult::interrupt();
+      }
       if (isa<GroupReductionOp>(op) && !hacc::utils::isAscend950(moduleOp)) {
         op->emitOpError("group reduction currently supports only Ascend950");
         return WalkResult::interrupt();
