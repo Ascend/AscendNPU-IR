@@ -18,22 +18,27 @@
 
 template <typename T>
 __aiv__ __attribute__((always_inline)) bool
-check_3d_ubuf_stride_align(memref_t<__ubuf__ T, 3> *ub, int64_t left_padding_num = 0) {
+check_3d_ubuf_stride_align(memref_t<__ubuf__ T, 3> *ub,
+                           int64_t left_padding_num = 0) {
   auto stride0_ub = ub->strides[0];
   auto stride1_ub = ub->strides[1];
   auto stride2_ub = ub->strides[2];
   auto size0_ub = ub->sizes[0];
   auto size1_ub = ub->sizes[1];
   auto size2_ub = ub->sizes[2] + left_padding_num;
-  return (((isSizeAlignedToBlock<T>(stride0_ub) || stride0_ub == 1 || size0_ub == 1) &&
-           (isSizeAlignedToBlock<T>(stride1_ub) || stride1_ub == 1 || size1_ub == 1) &&
-           (isSizeAlignedToBlock<T>(stride2_ub) || stride2_ub == 1 || size2_ub == 1)));
+  return (((isSizeAlignedToBlock<T>(stride0_ub) || stride0_ub == 1 ||
+            size0_ub == 1) &&
+           (isSizeAlignedToBlock<T>(stride1_ub) || stride1_ub == 1 ||
+            size1_ub == 1) &&
+           (isSizeAlignedToBlock<T>(stride2_ub) || stride2_ub == 1 ||
+            size2_ub == 1)));
 }
 
 // Constraints: padding_num should be contained in memref.sizes.
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
-padding_value_3d_by_scalar_on_load(T padding_value, memref_t<__ubuf__ T, 3> *dst) {
+padding_value_3d_by_scalar_on_load(T padding_value,
+                                   memref_t<__ubuf__ T, 3> *dst) {
   INTRINSIC(set_flag, PIPE_MTE2, PIPE_S, LIB_EVENT_ID0);
   INTRINSIC(wait_flag, PIPE_MTE2, PIPE_S, LIB_EVENT_ID0);
   auto padding_start = dst->aligned + dst->offset;
@@ -64,12 +69,11 @@ padding_value_3d(T padding_value, memref_t<__ubuf__ T, 3> *dst) {
         dst->aligned,
         dst->offset + dst->strides[0] * i,
         {dst->sizes[1], dst->sizes[2]},
-        {dst->strides[1], dst->strides[2]}
-      };
+        {dst->strides[1], dst->strides[2]}};
     if constexpr (sizeof(T) == 1) {
-        brc_scalar_2d_by_scalar(padding_value, &dst_padding_memref);
+      brc_scalar_2d_by_scalar(padding_value, &dst_padding_memref);
     } else {
-        broadcast_scalar<T, 2>(padding_value, &dst_padding_memref);
+      broadcast_scalar<T, 2>(padding_value, &dst_padding_memref);
     }
   }
 }
@@ -96,7 +100,8 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
     return;
   }
 
-  auto dst_ptr = dst->aligned + dst->offset - left_padding_num * dst->strides[2];
+  auto dst_ptr =
+      dst->aligned + dst->offset - left_padding_num * dst->strides[2];
   if (!isAddress32ByteAligned(dst_ptr) && dst->strides[2] != 1) {
     load_gm_to_ubuf_3d_by_scalar<T>(src, dst, left_padding_num, pad_value);
     return;
@@ -108,9 +113,14 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
   // the starting address of dst is not 32byte aligned
   if (!isAddress32ByteAligned(dst_ptr)) {
     // Use scalar to load first block and use dma to load others
-    int64_t distance = ((UB_ALIGN_BYTES - (reinterpret_cast<uintptr_t>(dst_ptr) & 0x1F)) % UB_ALIGN_BYTES) / sizeof(T);
-    memref_t<__gm__ T, 3> src_memref_unaligned_head = copy_memref<__gm__ T, 3>(src);
-    memref_t<__ubuf__ T, 3> dst_memref_unaligned_head = copy_memref<__ubuf__ T, 3>(dst);
+    int64_t distance =
+        ((UB_ALIGN_BYTES - (reinterpret_cast<uintptr_t>(dst_ptr) & 0x1F)) %
+         UB_ALIGN_BYTES) /
+        sizeof(T);
+    memref_t<__gm__ T, 3> src_memref_unaligned_head =
+        copy_memref<__gm__ T, 3>(src);
+    memref_t<__ubuf__ T, 3> dst_memref_unaligned_head =
+        copy_memref<__ubuf__ T, 3>(dst);
 
     if (distance <= left_padding_num) {
       dst_memref_unaligned_head.sizes[2] = distance;
@@ -125,7 +135,9 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
 
       src_memref_unaligned_head.sizes[2] = load_num;
       dst_memref_unaligned_head.sizes[2] = load_num;
-      load_gm_to_ubuf_3d_by_scalar<T>(&src_memref_unaligned_head, &dst_memref_unaligned_head, left_padding_num, pad_value);
+      load_gm_to_ubuf_3d_by_scalar<T>(&src_memref_unaligned_head,
+                                      &dst_memref_unaligned_head,
+                                      left_padding_num, pad_value);
 
       // step 2-2: update left_padding_num and src/dst memref.
       src_memref_aligned.offset += load_num;
@@ -146,37 +158,36 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
 
   // do padding for pad more than 32B.
   // step 0: find main block
-  int64_t left_padding_num_tail = left_padding_num % (UB_ALIGN_BYTES / sizeof(T));
+  int64_t left_padding_num_tail =
+      left_padding_num % (UB_ALIGN_BYTES / sizeof(T));
   int64_t left_padding_num_main = left_padding_num - left_padding_num_tail;
   // step 1: brc paddinng
   if (left_padding_num_main > 0) {
-      // reshape dst memref for padding.
-      memref_t<__ubuf__ T, 3> dst_padding_memref = {
+    // reshape dst memref for padding.
+    memref_t<__ubuf__ T, 3> dst_padding_memref = {
         dst->allocated,
         dst->aligned,
         dst->offset - left_padding_num * dst->strides[2],
         {dst->sizes[0], dst->sizes[1], left_padding_num_main},
-        {dst->strides[0], dst->strides[1], dst->strides[2]}
-      };
-      INTRINSIC(pipe_barrier, PIPE_V);
-      padding_value_3d<T>(pad_value, &dst_padding_memref);
+        {dst->strides[0], dst->strides[1], dst->strides[2]}};
+    INTRINSIC(pipe_barrier, PIPE_V);
+    padding_value_3d<T>(pad_value, &dst_padding_memref);
 
-      int64_t span_2 = (dst->sizes[2] + left_padding_num - 1) * dst->strides[2] + 1;
-      int64_t span_1 = (dst->sizes[1] - 1) * dst->strides[1] +
-                       (dst->sizes[2] + left_padding_num - 1) * dst->strides[2] + 1;
-      if (
-        (dst->strides[0] < span_1) ||
-        (dst->strides[1] < span_2)
-      ) {
-        // inject sync if padding and load overlap.
-        if (dst->strides[2] == 1) {
-          INTRINSIC(set_flag, PIPE_V, PIPE_MTE2, LIB_EVENT_ID0);
-          INTRINSIC(wait_flag, PIPE_V, PIPE_MTE2, LIB_EVENT_ID0);
-        } else {
-          INTRINSIC(set_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
-          INTRINSIC(wait_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
-        }
+    int64_t span_2 =
+        (dst->sizes[2] + left_padding_num - 1) * dst->strides[2] + 1;
+    int64_t span_1 = (dst->sizes[1] - 1) * dst->strides[1] +
+                     (dst->sizes[2] + left_padding_num - 1) * dst->strides[2] +
+                     1;
+    if ((dst->strides[0] < span_1) || (dst->strides[1] < span_2)) {
+      // inject sync if padding and load overlap.
+      if (dst->strides[2] == 1) {
+        INTRINSIC(set_flag, PIPE_V, PIPE_MTE2, LIB_EVENT_ID0);
+        INTRINSIC(wait_flag, PIPE_V, PIPE_MTE2, LIB_EVENT_ID0);
+      } else {
+        INTRINSIC(set_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
+        INTRINSIC(wait_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
       }
+    }
   }
 
   // step 2: clamp left_padding_num under 32B:
@@ -200,24 +211,26 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
       INTRINSIC(set_flag, PIPE_MTE2, PIPE_V, LIB_EVENT_ID0);
       INTRINSIC(wait_flag, PIPE_MTE2, PIPE_V, LIB_EVENT_ID0);
       memref_t<__ubuf__ T, 3> dst_padding_b64_memref_lp = {
-        dst->allocated,
-        dst->aligned,
-        dst->offset - left_padding_num, // findal stride always 1
-        {dst->sizes[0], dst->sizes[1], left_padding_num},
-        {dst->strides[0], dst->strides[1], dst->strides[2]}
-      };
+          dst->allocated,
+          dst->aligned,
+          dst->offset - left_padding_num, // findal stride always 1
+          {dst->sizes[0], dst->sizes[1], left_padding_num},
+          {dst->strides[0], dst->strides[1], dst->strides[2]}};
       padding_value_3d<T>(pad_value, &dst_padding_b64_memref_lp);
 
       auto load_end_ptr = (dst->aligned + dst->offset + dst->sizes[2]);
-      int64_t right_padding_num = ((UB_ALIGN_BYTES - (reinterpret_cast<uintptr_t>(load_end_ptr) & 0x1F)) % UB_ALIGN_BYTES) / sizeof(T);
+      int64_t right_padding_num =
+          ((UB_ALIGN_BYTES -
+            (reinterpret_cast<uintptr_t>(load_end_ptr) & 0x1F)) %
+           UB_ALIGN_BYTES) /
+          sizeof(T);
       // repadding value for B64.
       memref_t<__ubuf__ T, 3> dst_padding_b64_memref_rp = {
-        dst->allocated,
-        dst->aligned,
-        dst->offset + dst->sizes[2], // final stride always 1
-        {dst->sizes[0], dst->sizes[1], right_padding_num},
-        {dst->strides[0], dst->strides[1], dst->strides[2]}
-      };
+          dst->allocated,
+          dst->aligned,
+          dst->offset + dst->sizes[2], // final stride always 1
+          {dst->sizes[0], dst->sizes[1], right_padding_num},
+          {dst->strides[0], dst->strides[1], dst->strides[2]}};
       padding_value_3d<T>(pad_value, &dst_padding_b64_memref_rp);
     }
     return;
@@ -239,10 +252,13 @@ load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
   // we need deal with padding outside.
   if (left_padding_num > 0) {
     // do padding via scalar since we do not have brc_3d.
-    memref_t<__ubuf__ T, 3> dst_memref_non_contiguous_padding = copy_memref<__ubuf__ T, 3>(dst);
-    dst_memref_non_contiguous_padding.offset -= left_padding_num * dst->strides[2];
+    memref_t<__ubuf__ T, 3> dst_memref_non_contiguous_padding =
+        copy_memref<__ubuf__ T, 3>(dst);
+    dst_memref_non_contiguous_padding.offset -=
+        left_padding_num * dst->strides[2];
     dst_memref_non_contiguous_padding.sizes[2] = left_padding_num;
-    padding_value_3d_by_scalar_on_load<T>(pad_value, &dst_memref_non_contiguous_padding);
+    padding_value_3d_by_scalar_on_load<T>(pad_value,
+                                          &dst_memref_non_contiguous_padding);
     INTRINSIC(set_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
     INTRINSIC(wait_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
   }
@@ -374,7 +390,8 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
     return;
   }
 
-  // Check whether we need fall back to scalar when stride2_gm>1 and stride2_ub=1
+  // Check whether we need fall back to scalar when stride2_gm>1 and
+  // stride2_ub=1
 
   // last dimension is not contiguous,
   // view the src (size0, size1, size2) with stride [stride0, stride1, stride2]
@@ -531,8 +548,7 @@ copy_ubuf_to_ubuf_3d_core(memref_t<__ubuf__ T, 3> *src,
   // Copy using 1d contiguous method if the last 2 dim tensor is contiguous in
   // memory
   if (is_offset_aligned && is32ByteAligned<T>(src_stride0) &&
-      is32ByteAligned<T>(dst_stride0) &&
-      is_all_continuous(src, dst)) {
+      is32ByteAligned<T>(dst_stride0) && is_all_continuous(src, dst)) {
     for (int i = 0; i < size0; ++i) {
       memref_t<__ubuf__ T, 1> src_1d{src->allocated,
                                      src->aligned,
@@ -551,15 +567,16 @@ copy_ubuf_to_ubuf_3d_core(memref_t<__ubuf__ T, 3> *src,
     return;
   }
 
-  /// For 3D copy scenarios where last 2 dims of dst is a contiguous memory region,
-  /// and for src, all strides except the last dimension are 32B-aligned with offset
-  /// alignment, vreduceV2 can be used to avoid scalar copy performance degradation.
-  /// e.g. src sizes(8, 128, 4) strides(1024, 8, 1) dst sizes(8, 128, 4) strides(512, 4, 1)
-  /// select PatternMode::ALL_ELEMENTS to copy all of elements of src
+  /// For 3D copy scenarios where last 2 dims of dst is a contiguous memory
+  /// region, and for src, all strides except the last dimension are 32B-aligned
+  /// with offset alignment, vreduceV2 can be used to avoid scalar copy
+  /// performance degradation. e.g. src sizes(8, 128, 4) strides(1024, 8, 1) dst
+  /// sizes(8, 128, 4) strides(512, 4, 1) select PatternMode::ALL_ELEMENTS to
+  /// copy all of elements of src
   if constexpr (sizeof(T) == 2 || sizeof(T) == 4) {
     if (is_offset_aligned && is32ByteAligned<T>(src_stride0) &&
-      is32ByteAligned<T>(dst_stride0) &&
-      is_unalign_collapsible_dims<T, 3>(src, dst)) {
+        is32ByteAligned<T>(dst_stride0) &&
+        is_unalign_collapsible_dims<T, 3>(src, dst)) {
       copy_with_last_two_dims_collapsed<T>(src, dst);
       return;
     }
@@ -654,6 +671,30 @@ REGISTE_DMA_STORE(3, uint64_t);
 REGISTE_DMA_STORE(3, half);
 REGISTE_DMA_STORE(3, float);
 REGISTE_DMA_STORE(3, bfloat16_t);
+
+//===-------------------------------------------------------------------===//
+// ub to ub, 3 dim (scalar path for user-tagged unaligned_scalar_copy)
+//===-------------------------------------------------------------------===//
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int8_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint8_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int16_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint16_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int32_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint32_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int64_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint64_t)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, half)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, float)
+REGISTE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, bfloat16_t)
+
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, bool) {
+  memref_t<__ubuf__ int8_t, 3> src_as_int8;
+  memref_t<__ubuf__ int8_t, 3> dst_as_int8;
+  view_as<bool, int8_t, 3>(src, &src_as_int8);
+  view_as<bool, int8_t, 3>(dst, &dst_as_int8);
+  copy_ubuf_to_ubuf_3d_core_by_scalar(&src_as_int8, &dst_as_int8,
+                                      src->sizes[2]);
+}
 
 //===-------------------------------------------------------------------===//
 // ub to ub, 3 dim

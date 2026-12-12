@@ -315,9 +315,15 @@ func.func @liveTransposeMemref(%arg0: memref<1x16xf32>, %arg1: memref<16x1xf32>)
 
 // -----
 
-// Check not to remove live transpose (tensor)
+// A live 1xA tensor transpose is a packed copy.
 // CHECK-LABEL: func @liveTransposeTensor
-// CHECK: linalg.transpose
+// CHECK-SAME: %[[ARG0:.*]]: tensor<1x16xf32>
+// CHECK-NOT: linalg.transpose
+// CHECK: %[[FLAT:.*]] = tensor.collapse_shape %[[ARG0]] {{\[\[}}0, 1{{\]\]}} : tensor<1x16xf32> into tensor<16xf32>
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[COPIED:.*]] = linalg.copy ins(%[[FLAT]] : tensor<16xf32>) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[OUT:.*]] = tensor.expand_shape %[[COPIED]] {{\[\[}}0, 1{{\]\]}} output_shape [16, 1] : tensor<16xf32> into tensor<16x1xf32>
+// CHECK: return %[[OUT]]
 func.func @liveTransposeTensor(%arg0: tensor<1x16xf32>) -> tensor<16x1xf32> {
   %empty = tensor.empty() : tensor<16x1xf32>
   %0 = linalg.transpose ins(%arg0 : tensor<1x16xf32>) outs(%empty : tensor<16x1xf32>) permutation = [1, 0]
@@ -350,10 +356,15 @@ func.func @TransposeChain0(%arg0: tensor<1x16xf32>) -> tensor<1x16xf32> {
 
 // -----
 
+// The chain folds to one 1xA -> Ax1 transpose, which is then a packed copy.
 // CHECK-LABEL: func @TransposeChain1
 // CHECK: (%[[arg0:.*]]: tensor<1x16xf32>)
-// CHECK: %[[trans:.*]] = linalg.transpose ins(%[[arg0]]
-// CHECK: return %[[trans]]
+// CHECK-NOT: linalg.transpose
+// CHECK: %[[FLAT:.*]] = tensor.collapse_shape %[[arg0]] {{\[\[}}0, 1{{\]\]}} : tensor<1x16xf32> into tensor<16xf32>
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[COPIED:.*]] = linalg.copy ins(%[[FLAT]] : tensor<16xf32>) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[OUT:.*]] = tensor.expand_shape %[[COPIED]] {{\[\[}}0, 1{{\]\]}} output_shape [16, 1] : tensor<16xf32> into tensor<16x1xf32>
+// CHECK: return %[[OUT]]
 func.func @TransposeChain1(%arg0: tensor<1x16xf32>) -> tensor<16x1xf32> {
   %empty = tensor.empty() : tensor<16x1xf32>
   %empty_transpose = tensor.empty() : tensor<1x16xf32>

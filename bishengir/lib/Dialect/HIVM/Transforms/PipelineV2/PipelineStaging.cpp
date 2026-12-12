@@ -185,7 +185,7 @@ static void stageScopes(scf::ForOp &loopOp, int maxPipelineMultibuffer) {
     };
 
     for (scope::ScopeOp scopeOp : scopes) {
-      int32_t currentStage = stages.size();
+      int32_t currentStage = static_cast<int32_t>(stages.size());
       stages.push_back({scopeOp});
       scopeToStage[scopeOp] = currentStage;
       scheduledScopes.push_back(scopeOp);

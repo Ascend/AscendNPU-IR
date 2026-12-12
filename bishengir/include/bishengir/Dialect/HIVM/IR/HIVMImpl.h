@@ -20,6 +20,7 @@
 
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -437,6 +438,18 @@ void traceDefOpsImpl(Value v, bool isSingleChain, TraceResultMode traceMode,
       return;
     }
     traceSources(sources);
+  } else if (auto scopeOp = v.getDefiningOp<scope::ScopeOp>()) {
+    // A scope result is the matching scope.return operand. Preload exports
+    // values out of a work-item scope this way, so without this a trace that
+    // starts outside the scope stops at its boundary.
+    const unsigned index = cast<OpResult>(v).getResultNumber();
+    Block &body = scopeOp.getRegion().front();
+    if (auto retOp = dyn_cast<scope::ReturnOp>(body.getTerminator());
+        retOp && index < retOp.getNumOperands()) {
+      traceSource(retOp.getOperand(index));
+    } else {
+      traceDefState = TraceDefState::NoMatch;
+    }
   } else if (auto extractSliceOp = v.getDefiningOp<tensor::ExtractSliceOp>()) {
     traceSource(extractSliceOp.getSource());
   } else if (auto insertSliceOp = v.getDefiningOp<tensor::InsertSliceOp>()) {

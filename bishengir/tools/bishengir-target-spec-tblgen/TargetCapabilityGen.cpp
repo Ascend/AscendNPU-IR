@@ -327,7 +327,7 @@ static bool isUnset(const Record *record, StringRef field) {
 }
 
 static bool isEnumDomain(const Record *domain) {
-  return domain->isSubClassOf("EnumAttrCapabilityDomain");
+  return domain && domain->isSubClassOf("EnumAttrCapabilityDomain");
 }
 
 static const Record *getDomainCarrierAttr(const Record *domain) {

@@ -52,11 +52,13 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
@@ -116,7 +118,10 @@ FailureOr<memref::AllocOp> getMemRefForBlockArgument(BlockArgument bbArg) {
     auto *operand = loopOp.getTiedLoopInit(bbArg);
     return getMemRefAlloc(operand->get());
   }
-  return bbParentOp->emitError("Unsupported block op type");
+  // A function argument, for example, need not have a local allocation.
+  // Let callers fall back when this optional allocation lookup fails.
+  LDBG("Unsupported block op type for finding the root alloc.");
+  return failure();
 }
 
 /// Find the root memerf alloc for the OpResult.
@@ -1676,6 +1681,61 @@ bool isLastDimContiguous(Value operand) {
   assert(!strides.empty() && "strides should not be empty.");
 
   return *shape.rbegin() == 1 || *strides.rbegin() == 1;
+}
+
+bool haveCoveredInplaceLayout(Value read, Value write, bool allowDynamicOffset,
+                              bool allowOffsetDecrease) {
+  auto readType = dyn_cast<MemRefType>(read.getType());
+  auto writeType = dyn_cast<MemRefType>(write.getType());
+  if (!readType || !writeType || readType.getRank() != writeType.getRank())
+    return false;
+  Type readElem = readType.getElementType();
+  Type writeElem = writeType.getElementType();
+  if (!readElem.isIntOrFloat() || !writeElem.isIntOrFloat())
+    return false;
+
+  SmallVector<int64_t> readStrides;
+  SmallVector<int64_t> writeStrides;
+  int64_t readOffset = 0;
+  int64_t writeOffset = 0;
+  if (failed(utils::getStridesAndOffsetCompat(readType, readStrides,
+                                              readOffset)) ||
+      failed(utils::getStridesAndOffsetCompat(writeType, writeStrides,
+                                              writeOffset)))
+    return false;
+  bool readOffsetDynamic = ShapedType::isDynamic(readOffset);
+  bool writeOffsetDynamic = ShapedType::isDynamic(writeOffset);
+  if (readOffsetDynamic || writeOffsetDynamic) {
+    if (!allowDynamicOffset)
+      return false;
+    if (allowOffsetDecrease) {
+      // StridedLayoutAttr requires even dynamic offsets to be nonnegative.
+      if (!readOffsetDynamic || writeOffset != 0 ||
+          !isa<StridedLayoutAttr>(readType.getLayout()))
+        return false;
+    } else if (readOffsetDynamic != writeOffsetDynamic) {
+      return false;
+    }
+  } else if (readOffset < writeOffset ||
+             (!allowOffsetDecrease && readOffset != writeOffset)) {
+    return false;
+  }
+
+  int64_t readBits = readElem.getIntOrFloatBitWidth();
+  int64_t writeBits = writeElem.getIntOrFloatBitWidth();
+  for (auto [readStride, writeStride] : llvm::zip(readStrides, writeStrides)) {
+    if (ShapedType::isDynamic(readStride) ||
+        ShapedType::isDynamic(writeStride) || readStride < 0 || writeStride < 0)
+      return false;
+    int64_t readSpan = 0;
+    int64_t writeSpan = 0;
+    if (llvm::MulOverflow(readStride, readBits, readSpan) ||
+        llvm::MulOverflow(writeStride, writeBits, writeSpan))
+      return false;
+    if (readSpan < writeSpan)
+      return false;
+  }
+  return true;
 }
 
 bool isGMPointerCastOp(Operation *op) {
