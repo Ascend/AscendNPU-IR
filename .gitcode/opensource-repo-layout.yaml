@@ -8,6 +8,10 @@ directories:
     type: upstream
   - path: "./bishengir/lib/Template/lib/RegBase/Cube/include/catlass/"
     type: upstream
+  - path: "./bishengir/test/"
+    type: test
+  - path: "./bishengir/unittests/"
+    type: test
 
 files:
   - path: "./LICENSE"
