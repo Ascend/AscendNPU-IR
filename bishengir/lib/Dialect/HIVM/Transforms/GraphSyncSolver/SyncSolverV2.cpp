@@ -449,23 +449,9 @@ void SyncSolverV2::processOrder(Occurrence *occ1, Occurrence *occ2,
     this->perfInfo.memoryConflictsFoundNum += 1;
     auto [corePipeInfo1, corePipeInfo2] =
         getFixedCorePipeInfoPair(corePipeSrc, corePipeDst);
-    auto poolSlotMemInfoPair =
-        getPoolSlotMemInfoPair(rwOp1, rwOp2, corePipeInfo1, corePipeInfo2);
     auto [eventIdInfo, setWaitPairInfo] = getEventIdSetWaitPairInfo(
-        occ1, occ2, rwOp1, rwOp2, corePipeInfo1, corePipeInfo2,
-        poolSlotMemInfoPair ? poolSlotMemInfoPair->first : nullptr,
-        poolSlotMemInfoPair ? poolSlotMemInfoPair->second : nullptr);
-    // Only one Set/Wait handshake per resource and direction; duplicate
-    // candidates are covered by the chosen pool pair (slot events are
-    // one-shot flags and duplicate waits would deadlock).
-    if (eventIdInfo.poolSlotSyncInfo &&
-        hasPoolSlotPair(*eventIdInfo.poolSlotSyncInfo)) {
-      continue;
-    }
-    // Pool pairs skip the ordinary graph-coverage check (see the
-    // queue-path comment).
-    if (eventIdInfo.poolSlotSyncInfo ||
-        checkGraphConflict(occ1, occ2, corePipeInfo1, corePipeInfo2,
+        occ1, occ2, rwOp1, rwOp2, corePipeInfo1, corePipeInfo2);
+    if (checkGraphConflict(occ1, occ2, corePipeInfo1, corePipeInfo2,
                            eventIdInfo)) {
       handleConflict(occ1, occ2, rwOp1, rwOp2, corePipeInfo1, corePipeInfo2,
                      eventIdInfo, setWaitPairInfo, isUseless);
@@ -475,7 +461,7 @@ void SyncSolverV2::processOrder(Occurrence *occ1, Occurrence *occ2,
 
 bool SyncSolverV2::processOrder(ProcessingOrderV2 processingOrder) {
   auto [lcaOcc1, lcaOcc2, occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst,
-        isUseless, memInfo1, memInfo2] = processingOrder;
+        isUseless] = processingOrder;
 
   assert(occ1 != occ2);
   assert(occ1->syncIrIndex < occ2->syncIrIndex);
@@ -524,22 +510,8 @@ bool SyncSolverV2::processOrder(ProcessingOrderV2 processingOrder) {
   this->perfInfo.conflictsProcessedNum += 1;
   this->perfInfo.memoryConflictsFoundNum += 1;
   auto [eventIdInfo, setWaitPairInfo] = getEventIdSetWaitPairInfo(
-      occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst, memInfo1, memInfo2);
-  // Only one Set/Wait handshake per resource and direction (see the
-  // 5-arg path comment). The slot handshake is per pool root: a duplicate
-  // candidate of one root must not mark the whole (corePipeSrc,
-  // corePipeDst) edge as handled, or other roots sharing this edge would
-  // lose their own handshakes.
-  if (eventIdInfo.poolSlotSyncInfo &&
-      hasPoolSlotPair(*eventIdInfo.poolSlotSyncInfo)) {
-    return false;
-  }
-  // Pool pairs skip the ordinary graph-coverage check: the slot protocol is
-  // an independent resource-level handshake and must be established before
-  // ordinary multibuffer/preload edges, or the Free entry/exit
-  // initialization would be missing entirely.
-  if (!eventIdInfo.poolSlotSyncInfo &&
-      !checkGraphConflict(occ1, occ2, corePipeSrc, corePipeDst, eventIdInfo)) {
+      occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst);
+  if (!checkGraphConflict(occ1, occ2, corePipeSrc, corePipeDst, eventIdInfo)) {
     if (!checkGraphConflict(parOcc1, parOcc2, corePipeSrc, corePipeDst,
                             EventIdInfo(1))) {
       return true;
@@ -727,10 +699,9 @@ void SyncSolverV2::generateProcessingOrders(
                    << queueElement.node2->rootMemInfo.str() << '\n';
     });
 
-    ProcessingOrderV2 processingOrder(
-        lcaOcc1, lcaOcc2, occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst,
-        isUseless, &queueElement.node1->rootMemInfo,
-        &queueElement.node2->rootMemInfo);
+    ProcessingOrderV2 processingOrder(lcaOcc1, lcaOcc2, occ1, occ2, rwOp1,
+                                      rwOp2, corePipeSrc, corePipeDst,
+                                      isUseless);
     if (!processOrder(processingOrder)) {
       return false;
     }

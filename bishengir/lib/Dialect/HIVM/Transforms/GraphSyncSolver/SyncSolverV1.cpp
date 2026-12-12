@@ -506,22 +506,11 @@ void SyncSolverV1::buildOfflineProcessingOrders(Occurrence *occ,
 void SyncSolverV1::handleConflict(Occurrence *occ1, Occurrence *occ2,
                                   RWOperation *rwOp1, RWOperation *rwOp2,
                                   CorePipeInfo corePipeSrc,
-                                  CorePipeInfo corePipeDst, bool isUseless,
-                                  const MemInfo *memInfo1,
-                                  const MemInfo *memInfo2) {
+                                  CorePipeInfo corePipeDst, bool isUseless) {
   this->perfInfo.handledConflictsNum += 1;
   auto [eventIdInfo, setWaitPairInfo] = getEventIdSetWaitPairInfo(
-      occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst, memInfo1, memInfo2);
-  // Only one Set/Wait handshake per resource and direction (same as the
-  // V2 5-arg path).
-  if (eventIdInfo.poolSlotSyncInfo &&
-      hasPoolSlotPair(*eventIdInfo.poolSlotSyncInfo)) {
-    return;
-  }
-  // Pool pairs skip the ordinary graph-coverage check (same as the V2
-  // 5-arg path).
-  if (!eventIdInfo.poolSlotSyncInfo &&
-      !checkGraphConflict(occ1, occ2, corePipeSrc, corePipeDst, eventIdInfo)) {
+      occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst);
+  if (!checkGraphConflict(occ1, occ2, corePipeSrc, corePipeDst, eventIdInfo)) {
     return;
   }
 
@@ -555,12 +544,8 @@ void SyncSolverV1::processConflict(Occurrence *occ1, Occurrence *occ2,
     this->perfInfo.memoryConflictsFoundNum += 1;
     auto [corePipeInfo1, corePipeInfo2] =
         getFixedCorePipeInfoPair(corePipeSrc, corePipeDst);
-    auto poolSlotMemInfoPair =
-        getPoolSlotMemInfoPair(rwOp1, rwOp2, corePipeInfo1, corePipeInfo2);
     handleConflict(occ1, occ2, rwOp1, rwOp2, corePipeInfo1, corePipeInfo2,
-                   isUseless,
-                   poolSlotMemInfoPair ? poolSlotMemInfoPair->first : nullptr,
-                   poolSlotMemInfoPair ? poolSlotMemInfoPair->second : nullptr);
+                   isUseless);
   }
 }
 
