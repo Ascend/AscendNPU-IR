@@ -494,22 +494,15 @@ struct CVPreloadingInfo {
         preloadOffset2(preloadOffset2) {};
 };
 
-// GSS shares one set of event IDs across the slot accesses of one pool and
-// loop.
-struct PoolSlotSyncInfo {
-  Loop *loop{nullptr};
+/// Explicit dependency supplied by EnableBufferPool. The loop/resource and
+/// directed pipes identify a shared event node; SET and WAIT select it using
+/// independent slot values. Scopes bound placement to the corresponding issue.
+struct BufferPoolInfo {
   Value resource;
-  Value root;
-  Value setSlot;
-  Value waitSlot;
-  // The pool_slot binding op of each end; the sinking boundary is derived
-  // from its block.
-  Operation *setBinding{nullptr};
-  Operation *waitBinding{nullptr};
-  int64_t poolId{-1};
-  int64_t slotCount{0};
-  bool hasPoolId{false};
-  bool ready{false};
+  Value setSlot, waitSlot;
+  Scope *setScope, *waitScope;
+  Loop *loop;
+  bool ready;
 };
 
 struct EventIdInfo {
@@ -518,7 +511,9 @@ struct EventIdInfo {
   std::optional<MultiBufferInfo> multiBufferInfo;
   std::optional<CVPreloadingInfo> cvPreloadingInfo;
   std::optional<CVPipeliningInfo> cvPipeliningInfo;
-  std::optional<PoolSlotSyncInfo> poolSlotSyncInfo;
+  std::optional<BufferPoolInfo> bufferPoolInfo;
+  // Explicit pool accesses use their own slot instead of loop rotation.
+  Value bufferSlot;
   bool cannotRepeatFlagId{false};
 
   EventIdInfo() {};

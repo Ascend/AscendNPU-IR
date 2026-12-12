@@ -73,7 +73,6 @@ private:
                  std::map<llvm::SmallVector<int64_t>, Value>>
       bufferSelectedMem;
 
-  // Cache mapping a pool-slot SSA + event id list to the created select Value.
   llvm::DenseMap<Value, std::map<llvm::SmallVector<int64_t>, Value>>
       explicitBufferSelectedMem;
 
@@ -87,6 +86,7 @@ private:
   llvm::DenseMap<LoopLikeOpInterface, Value> loopDBCondMap;
 
   CustomMacroSyncCodegenState customMacroCodegen;
+  BufferPoolSync bufferPoolSync;
 
 public:
   CodeGenerator(const SyncSolverOptions &options) : options(options) {}
@@ -100,6 +100,8 @@ public:
     auto [syncBefore, syncAfter] = solver->getBeforeAfterSyncMaps();
     syncMapBefore = std::move(syncBefore);
     syncMapAfter = std::move(syncAfter);
+    bufferPoolSync = std::move(solver->bufferPoolSync);
+    bufferPoolSync.clearEventIdNodes();
     funcOp = solver->funcOp;
     funcIr = std::move(solver->funcIr);
     syncIr = std::move(solver->syncIr);
@@ -142,17 +144,6 @@ private:
   Value getEventIdValue(IRRewriter &rewriter, SetWaitOp *setWaitOp,
                         Location loc);
 
-  // Map a PoolSlot SSA index to the actually allocated event IDs;
-  // non-contiguous IDs are supported.
-  Value getPoolSlotSelectOp(IRRewriter &rewriter, SetWaitOp *syncOp,
-                            Location loc);
-
-  // Erase legacy ready/release marks already consumed by the slot protocol.
-  void erasePoolSlotBoundaries();
-
-  bool emitExtraMmadRelease(IRRewriter &rewriter, OperationBase *load,
-                            Operation *mmad, SetFlagOp *release);
-
   llvm::LogicalResult handleMmadL1SyncOps(IRRewriter &rewriter,
                                           OperationBase *opBase,
                                           SyncOp *syncOp);
@@ -164,6 +155,8 @@ private:
   Value getNestedIndexModular(IRRewriter &rewriter,
                               LoopLikeOpInterface multibufferLoop, int64_t mod,
                               int64_t offset = 0);
+
+  Value getPoolSlotEventId(IRRewriter &rewriter, SetWaitOp *syncOp);
 
   Value getMultiBufferSelectOp(IRRewriter &rewriter, SetWaitOp *syncOp);
 
