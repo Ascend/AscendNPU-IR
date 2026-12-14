@@ -230,6 +230,17 @@ scalar_cast_value<half, float>(half val, CastMode cast_mode) {
   return static_cast<float>(val);
 }
 
+template <>
+__aiv__ __attribute__((always_inline)) float
+scalar_cast_value<bfloat16_t, float>(bfloat16_t val, CastMode cast_mode) {
+  const uint16_t bits = __builtin_bit_cast(uint16_t, val);
+  // Use the canonical FP32 quiet NaN for BF16 NaN inputs.
+  const uint32_t result = (bits & 0x7fffU) > 0x7f80U
+                              ? 0x7fc00000U
+                              : static_cast<uint32_t>(bits) << 16;
+  return __builtin_bit_cast(float, result);
+}
+
 // Scalar cast 1d with specified rounding mode
 template <typename SRC_T, typename DST_T>
 __aiv__ __attribute__((always_inline)) void
@@ -239,11 +250,11 @@ scalar_cast_1d_with_mode(memref_t<__ubuf__ SRC_T, 1> *src,
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
   WARN_SCALAR_IMPL("cast 1d unaligned");
 #endif
-  if constexpr (std::is_same<SRC_T, bfloat16_t>::value ||
-                std::is_same<DST_T, bfloat16_t>::value) {
-    // scalar cast bfloat16_t is not supported yet
+  if constexpr (std::is_same<DST_T, bfloat16_t>::value ||
+                (std::is_same<SRC_T, bfloat16_t>::value &&
+                 !std::is_same<DST_T, float>::value)) {
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
-    WARN_UNSUPPORTED_IMPL("scalar cast bfloat16_t is not supported yet, skipped");
+    WARN_UNSUPPORTED_IMPL("unsupported scalar bfloat16_t cast, skipped");
 #endif
     return;
   }
@@ -266,6 +277,12 @@ scalar_cast_1d_with_mode(memref_t<__ubuf__ SRC_T, 1> *src,
   INTRINSIC(set_flag, PIPE_S, PIPE_V, LIB_EVENT_ID0);
   INTRINSIC(wait_flag, PIPE_S, PIPE_V, LIB_EVENT_ID0);
 }
+
+// The 2D fallback also calls this specialization from Cast2D.cpp.
+template __aiv__ __attribute__((always_inline)) void
+scalar_cast_1d_with_mode<bfloat16_t, float>(memref_t<__ubuf__ bfloat16_t, 1> *,
+                                            memref_t<__ubuf__ float, 1> *,
+                                            CastMode);
 
 template <typename SRC_T, typename DST_T>
 __aiv__ __attribute__((always_inline)) bool

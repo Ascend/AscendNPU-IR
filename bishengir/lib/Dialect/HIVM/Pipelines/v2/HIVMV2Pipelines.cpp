@@ -1,5 +1,18 @@
 //===- HIVMV2Pipelines.cpp - HIVM v2 pipeline ---------------------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -24,6 +37,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/MemRef/Transforms/Passes.h"
 #include "bishengir/Dialect/SCF/Transforms/Passes.h"
+#include "bishengir/Dialect/Scope/Transforms/Passes.h"
 #include "bishengir/Transforms/Passes.h"
 
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
@@ -285,6 +299,10 @@ void buildV2PerCoreTail(OpPassManager &pm, const V2PipelineOptions &options) {
   addFuncPass(pm, createLiftLowestStridePass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createHIVMVectorizePhasePass("tail"));
+  // Inline core scopes while their loops are still structured. SIMT scopes
+  // retain their execution boundary.
+  pm.addPass(createMarkSimtScopeNoInlinePass());
+  pm.addPass(scope::createInlineScopePass());
 }
 
 void buildV2HIVMPipeline(OpPassManager &pm, const V2PipelineOptions &options) {

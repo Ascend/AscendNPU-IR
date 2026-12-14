@@ -382,7 +382,8 @@ static void applyPlan(FunctionPlan &plan) {
   }
 }
 
-struct MarkBufferPoolPass : impl::MarkBufferPoolBase<MarkBufferPoolPass> {
+struct MarkBufferPoolPass
+    : public impl::MarkBufferPoolBase<MarkBufferPoolPass> {
   void runOnOperation() override {
     SmallVector<std::unique_ptr<FunctionPlan>, 4> plans;
     for (func::FuncOp function : getOperation().getOps<func::FuncOp>()) {

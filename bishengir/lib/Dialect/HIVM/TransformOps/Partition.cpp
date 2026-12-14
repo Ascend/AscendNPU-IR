@@ -22,6 +22,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Visitors.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -128,12 +129,16 @@ private:
 } // namespace
 
 bool isVectorizationCompute(Operation &operation) {
-  // These forms have no supported vectorization path yet:
-  // vpow is normalize-only or lowered as a library call, and rounded vshr
-  // requires backend rounding semantics that the linalg lifting cannot express.
-  if (isa<VPowOp>(operation) ||
-      (isa<VShROp>(operation) && cast<VShROp>(operation).getRound()))
+  // vpow is normalize-only or lowered as a library call.
+  if (isa<VPowOp>(operation))
     return false;
+  if (auto shift = dyn_cast<VShROp>(operation)) {
+    // Linalg right shifts do not round. Keep signed i64 on its scalar-loop
+    // path: the register-pair implementation can lose the sign bits.
+    Type elementType = getElementTypeOrSelf(shift.getSrc().front());
+    if (shift.getRound() || (shift.getIsSigned() && elementType.isInteger(64)))
+      return false;
+  }
   if (auto vectorizable = dyn_cast<VectorizableOpInterface>(operation))
     if (vectorizable.isVectorizable())
       return true;

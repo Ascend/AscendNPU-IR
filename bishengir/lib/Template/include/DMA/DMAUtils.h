@@ -1229,6 +1229,18 @@ is_unalign_collapsible_dims(memref_t<__ubuf__ T, DIM> *src,
     copy_##src_scope##_to_##dst_scope##_##dim##d_core<type>(src, dst);         \
   }
 
+#define DECLARE_DMA_UB_COPY_SCALAR(src_scope, dst_scope, dim, type)                 \
+  __aiv__ __attribute__((always_inline)) void                                       \
+      _mlir_ciface_copy_##src_scope##_to_##dst_scope##_##dim##d_##type##_by_scalar( \
+          memref_t<__##src_scope##__ type, dim> *src,                               \
+          memref_t<__##dst_scope##__ type, dim> *dst)
+
+#define REGISTE_DMA_UB_COPY_SCALAR(src_scope, dst_scope, dim, type)            \
+  DECLARE_DMA_UB_COPY_SCALAR(src_scope, dst_scope, dim, type) {                \
+    copy_##src_scope##_to_##dst_scope##_##dim##d_core_by_scalar<type>(         \
+        src, dst, src->sizes[dim - 1]);                                        \
+  }
+
 #define REGISTE_DMA_L1_LOAD(dim, type)                                         \
   DECLARE_DMA_L1_LOAD(dim, type) {                                             \
     load_gm_to_cbuf_##dim##d_core<type>(src, dst, pad_mode);                   \
@@ -1375,6 +1387,19 @@ DECLARE_DMA_STORE(3, bfloat16_t);
 //===-------------------------------------------------------------------===//
 // ub to ub, 1 dim
 //===-------------------------------------------------------------------===//
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, bool);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, int8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, uint8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, int16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, uint16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, int32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, uint32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, int64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, uint64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, half);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, float);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 1, bfloat16_t);
+
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 1, bool);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 1, int8_t);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 1, uint8_t);
@@ -1391,6 +1416,19 @@ DECLARE_DMA_UB_COPY(ubuf, ubuf, 1, bfloat16_t);
 //===-------------------------------------------------------------------===//
 // ub to ub, 2 dim
 //===-------------------------------------------------------------------===//
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, bool);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, int8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, uint8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, int16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, uint16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, int32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, uint32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, int64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, uint64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, half);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, float);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 2, bfloat16_t);
+
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 2, bool);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 2, int8_t);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 2, uint8_t);
@@ -1407,6 +1445,19 @@ DECLARE_DMA_UB_COPY(ubuf, ubuf, 2, bfloat16_t);
 //===-------------------------------------------------------------------===//
 // ub to ub, 3 dim
 //===-------------------------------------------------------------------===//
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, bool);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint8_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint16_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint32_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, int64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, uint64_t);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, half);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, float);
+DECLARE_DMA_UB_COPY_SCALAR(ubuf, ubuf, 3, bfloat16_t);
+
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 3, bool);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 3, int8_t);
 DECLARE_DMA_UB_COPY(ubuf, ubuf, 3, uint8_t);

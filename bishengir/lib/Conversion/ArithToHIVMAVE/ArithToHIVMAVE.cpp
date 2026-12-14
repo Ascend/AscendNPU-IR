@@ -1,5 +1,18 @@
 //===- ArithToHIVMAVE.cpp - convert arith op to ave op --------------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -7,7 +20,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Conversion/ArithToHIVMAVE/ArithToHIVMAVE.h"
-#include "SegmentIndex.h"
 #include "bishengir/Conversion/HFusionToHIVM/Utils.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
@@ -1844,22 +1856,20 @@ struct ConstantOpToHivmSegmentedVCILowering
       result = rewriter.create<hivmave::VFMulsOp>(
           loc, tileType, idx, makeScalar(form.innerStep), mask);
 
-    // result += gap_j * (idx / len_j) for every staircase term.
-    bool isAscend960 =
-        hacc::utils::isAscend960(constantOp->getParentOfType<ModuleOp>());
+    // result += gap_j * (idx / len_j) for every staircase term
+    //
+    // TODO: each term costs a vdiv plus a vmuls and a vadd.  A power-of-two
+    // `len` could use `VFShrOp` instead, once the index is known to be
+    // unsigned and the target dtype is confirmed.  Measure the instruction
+    // count and register pressure before changing this.
     for (const GapTerm &term : form.terms) {
-      Value seg;
-      if (isAscend960)
-        seg = hivmave::vector_lowering::shiftSegmentIndex(rewriter, loc, idx,
-                                                          term.len, mask);
-      if (!seg) {
-        Value lenSplat =
-            getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
-                ->getResult(0);
-        seg = rewriter.create<hivmave::VFDivOp>(
-            loc, tileType, idx, lenSplat, mask,
-            TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
-      }
+      // %seg = idx / len   (unsigned: gather indices are non-negative)
+      Value lenSplat =
+          getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
+              ->getResult(0);
+      Value seg = rewriter.create<hivmave::VFDivOp>(
+          loc, tileType, idx, lenSplat, mask,
+          TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
 
       Value gapTerm = seg;
       if (term.gap != 1)

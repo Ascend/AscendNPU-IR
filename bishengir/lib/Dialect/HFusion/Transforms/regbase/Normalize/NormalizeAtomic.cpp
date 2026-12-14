@@ -73,7 +73,8 @@ using XCHG =
 /// Hardware ADD/MAX/MIN stores stay as `hfusion.store`. A preceding GM
 /// snapshot used as the returned old value still has to share their critical
 /// section. Software kinds are decomposed by `Elemwise` instead.
-struct HardwareAtomicStoreSnapshotSync : OpRewritePattern<hfusion::StoreOp> {
+struct HardwareAtomicStoreSnapshotSync
+    : public OpRewritePattern<hfusion::StoreOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(hfusion::StoreOp op,
@@ -121,7 +122,7 @@ struct HardwareAtomicStoreSnapshotSync : OpRewritePattern<hfusion::StoreOp> {
 /// RMW into `hivm.store` with the same kind. Do that rewrite here so the store
 /// patterns above decompose software kinds and lock a returned GM snapshot.
 /// An SSA result is the old GM value and still lowers through HIVM.
-struct AtomicRMWToStore : OpRewritePattern<hfusion::AtomicRMWOp> {
+struct AtomicRMWToStore : public OpRewritePattern<hfusion::AtomicRMWOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(hfusion::AtomicRMWOp op,

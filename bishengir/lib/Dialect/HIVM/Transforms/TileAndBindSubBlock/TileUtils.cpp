@@ -25,6 +25,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
 #include "bishengir/Dialect/HIVM/Utils/HIVMAliasAnalysis.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -414,6 +415,10 @@ static LogicalResult tileAndSliceOpAIC(
       func.getContext(), tightlyCoupledBufferToTilingDim, batchMatmul);
   patterns.add<BufferizationPropagateUpPattern,
                BufferizationPropagateDownPattern>(func.getContext());
+  // Detaching a preload read view leaves a dead scope result behind; without
+  // dead-return elimination the view stays live through scope.return and the
+  // fixpipe dst slice has nowhere to propagate.
+  scope::ScopeOp::getCanonicalizationPatterns(patterns, func.getContext());
   if (failed(applyPatternsGreedily(func, std::move(patterns)))) {
     return failure();
   }

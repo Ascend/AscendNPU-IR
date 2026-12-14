@@ -1,5 +1,18 @@
 //===- TensorViewToHIVM.cpp - TensorView to HIVM conversion ---------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -200,7 +213,8 @@ static TensorViewWindow createTensorViewWindow(
 template <bool IsLoad>
 static void copyTile(OpBuilder &builder, Location loc, Value dataBuffer,
                      Value tempBuffer, const TensorViewWindow &window) {
-  unsigned rank = cast<MemRefType>(dataBuffer.getType()).getRank();
+  unsigned rank =
+      static_cast<unsigned>(cast<MemRefType>(dataBuffer.getType()).getRank());
   Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
   Value one = builder.create<arith::ConstantIndexOp>(loc, 1);
   OpBuilder::InsertionGuard guard(builder);
@@ -320,7 +334,8 @@ static LogicalResult convertViewAccessOp(OpTy viewOp,
   // copies.
   int64_t alignmentElements = std::max<int64_t>(1, 32 / elementBytes);
   SmallVector<int64_t> tempShape(viewInfo.tileShape);
-  tempShape.back() = llvm::alignTo(tempShape.back(), alignmentElements);
+  tempShape.back() =
+      static_cast<int64_t>(llvm::alignTo(tempShape.back(), alignmentElements));
   auto tempType = MemRefType::get(tempShape, elementType,
                                   MemRefLayoutAttrInterface{}, ubSpace);
   Value tempBuffer = rewriter.create<memref::AllocOp>(

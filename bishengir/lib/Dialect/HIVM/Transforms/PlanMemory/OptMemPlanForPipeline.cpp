@@ -15,7 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/HIVM/Transforms/OptMemPlanForPipeline.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/OptMemPlanForPipeline.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
 using namespace mlir;

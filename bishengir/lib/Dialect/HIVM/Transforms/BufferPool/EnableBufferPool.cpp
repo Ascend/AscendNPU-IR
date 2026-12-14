@@ -639,7 +639,8 @@ static LogicalResult enableFunction(func::FuncOp function) {
   return applyPatternsGreedily(function, std::move(cleanup));
 }
 
-struct EnableBufferPoolPass : impl::EnableBufferPoolBase<EnableBufferPoolPass> {
+struct EnableBufferPoolPass
+    : public impl::EnableBufferPoolBase<EnableBufferPoolPass> {
   void runOnOperation() override {
     for (func::FuncOp function : getOperation().getOps<func::FuncOp>())
       if (failed(enableFunction(function)))

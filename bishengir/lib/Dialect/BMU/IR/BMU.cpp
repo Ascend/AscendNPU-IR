@@ -1,12 +1,18 @@
 //===- BMU.cpp - BMU dialect implementation -----------------------*- C++
 //-*-===//
 //
-// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+// Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
 //    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 //===----------------------------------------------------------------------===//
 
@@ -105,17 +111,18 @@ std::optional<std::array<int64_t, bmu::kNumBufferSegments>>
 bmu::decodeSegmentEnds(int64_t value) {
   if (value < 0)
     return std::nullopt;
+  uint64_t bits = static_cast<uint64_t>(value);
   std::array<int64_t, kNumBufferSegments> ends = {};
   for (size_t index = 0; index < kNumBufferSegments; ++index) {
-    int64_t end =
-        (value >> (kSegmentFieldBits * static_cast<int64_t>(index))) & 0xFF;
+    int64_t end = static_cast<int64_t>(
+        (bits >> (kSegmentFieldBits * static_cast<int64_t>(index))) & 0xFF);
     if (index > 0 && end < ends[index - 1])
       return std::nullopt;
     ends[index] = end;
   }
   // Reject values with bits above the four fields: they are not a register
   // content produced by packSegmentTails.
-  if ((value >>
+  if ((bits >>
        (kSegmentFieldBits * static_cast<int64_t>(kNumBufferSegments))) != 0)
     return std::nullopt;
   return ends;
@@ -132,10 +139,11 @@ bmu::decodeSegmentTails(int64_t value, int64_t capSlices) {
 }
 
 int64_t bmu::packSegmentTails(llvm::ArrayRef<int64_t> tails) {
-  int64_t value = 0;
+  uint64_t value = 0;
   for (auto [index, tail] : llvm::enumerate(tails))
-    value |= (tail & 0xFF) << (kSegmentFieldBits * static_cast<int64_t>(index));
-  return value;
+    value |= (static_cast<uint64_t>(tail) & 0xFF)
+             << (kSegmentFieldBits * static_cast<int64_t>(index));
+  return static_cast<int64_t>(value);
 }
 
 int64_t bmu::getSegmentCapacity(llvm::ArrayRef<int64_t> tails, int64_t seg) {

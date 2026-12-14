@@ -1771,7 +1771,8 @@ static bool optimizeRowGather(scf::ForOp loop, bool fallbackLoop,
 
 } // namespace
 
-struct OptimizeRowLoadsPass : impl::OptimizeRowLoadsBase<OptimizeRowLoadsPass> {
+struct OptimizeRowLoadsPass
+    : public impl::OptimizeRowLoadsBase<OptimizeRowLoadsPass> {
   using Base::Base;
 
   void getDependentDialects(DialectRegistry &registry) const override {

@@ -859,10 +859,35 @@ void EnableStrideAlignPass::runOnOperation() {
       failedPass = true;
       return WalkResult::interrupt();
     }
-    if (archIsRegbased &&
-        failed(materializeRemainingStaticUBLayoutCasts(rewriter, funcOp))) {
+    // Leftover UB layout casts are fatal on every target: PlanMemory rejects
+    // operations it does not know that touch a UB buffer, so materialize the
+    // remaining ones on membase as well instead of only on regbase.
+    if (failed(materializeRemainingStaticUBLayoutCasts(rewriter, funcOp))) {
       failedPass = true;
       return WalkResult::interrupt();
+    }
+    // The failure fallback above hands each cast a buffer of the cast's own
+    // type, which may carry a strided layout. Only a view can keep a
+    // non-identity layout in the LLVM conversion, so lower those allocations
+    // into a padded dense allocation plus the view that carries the layout.
+    // The rewrite is applied to the allocations themselves: a greedy walk of
+    // the whole function would also fold unrelated operations.
+    SmallVector<Operation *> stridedAllocs;
+    funcOp.walk([&](memref::AllocOp alloc) {
+      auto type = dyn_cast<MemRefType>(alloc.getType());
+      if (type && type.hasStaticShape() &&
+          isa<StridedLayoutAttr>(type.getLayout()))
+        stridedAllocs.push_back(alloc);
+    });
+    if (!stridedAllocs.empty()) {
+      RewritePatternSet lowerStridedAllocs(context);
+      populateLowerStridedAllocPatterns(lowerStridedAllocs);
+      FrozenRewritePatternSet frozenLowering(std::move(lowerStridedAllocs));
+      if (failed(applyOpPatternsGreedily(stridedAllocs, frozenLowering))) {
+        LDBG("lower strided alloc failed");
+        failedPass = true;
+        return WalkResult::interrupt();
+      }
     }
 
     // Master metadata contract, membase only: regbase (A5) targets must not

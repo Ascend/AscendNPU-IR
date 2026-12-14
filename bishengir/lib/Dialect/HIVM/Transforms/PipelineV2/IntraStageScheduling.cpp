@@ -360,7 +360,8 @@ void populateSchedulingRules(SchedulingRuleList &rules) {
 //===----------------------------------------------------------------------===//
 
 struct IntraStageSchedulingPass
-    : mlir::hivm::impl::IntraStageSchedulingBase<IntraStageSchedulingPass> {
+    : public mlir::hivm::impl::IntraStageSchedulingBase<
+          IntraStageSchedulingPass> {
   void runOnOperation() override {
     func::FuncOp funcOp = getOperation();
     if (isCVPipelineSnapshot(funcOp) || hasLegacyCVPipelinedLoop(funcOp))

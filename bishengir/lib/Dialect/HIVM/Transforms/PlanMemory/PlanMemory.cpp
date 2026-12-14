@@ -15,11 +15,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/HIVM/Transforms/PlanMemory.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
-#include "bishengir/Dialect/HIVM/Transforms/AllocToPointerCast.h"
-#include "bishengir/Dialect/HIVM/Transforms/MemoryDisplay.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/AllocToPointerCast.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/MemoryDisplay.h"
 #include "bishengir/Dialect/HIVM/Transforms/TcbPoolPlan.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -29,12 +29,10 @@
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -171,6 +169,19 @@ LogicalResult validateExplicitCubeAllocs(func::FuncOp func, ModuleOp module) {
     return WalkResult::advance();
   });
   return failure(result.wasInterrupted());
+}
+
+bool isCVModule(ModuleOp op) {
+  bool hasAIV = false;
+  bool hasAIC = false;
+  op->walk([&](func::FuncOp funcOp) {
+    if (queryFuncCoreType(funcOp) == TFuncCoreType::AIV) {
+      hasAIV = true;
+    } else if (queryFuncCoreType(funcOp) == TFuncCoreType::AIC) {
+      hasAIC = true;
+    }
+  });
+  return hasAIV && hasAIC;
 }
 
 bool isReusableCastOp(hivm::VCastOp &castOp, Value output, Value input) {
@@ -479,12 +490,10 @@ void MemLivenessAnalysis::RecursiveForOp(scf::ForOp forOp,
   //          scf.yield %alloc0 : memref<16xf16,#hivm.address_space<ub>>
   // need to handle kill buffer.
   auto *forBeginSeq = UpdateLinearOperation(forOp.getOperation());
-  activeLoopEntries.push_back(forBeginSeq);
-  UpdateOpGenInfo(forBeginSeq, forOp.getInitArgs());
+  UpdateOpGenInfo(forBeginSeq, GetLiveBuffersInLoop(forOp, live));
   UpdateForOpInitArgsAlias(forOp);
   UpdateForOpBufferAlias(forOp);
   RecursionIR(&forOp.getRegion(), live);
-  activeLoopEntries.pop_back();
 
   // Select-init loop-carried values use hasCond aliases, so
   // InitializeInplacePairList will not mark the yielded dest ignoreInplace.
@@ -565,14 +574,12 @@ void MemLivenessAnalysis::RecursiveWhileOp(scf::WhileOp whileOp,
   //          scf.yield %allocA
   // need to handle kill buffer.
   auto *whileBeginSeq = UpdateLinearOperation(whileOp.getOperation());
-  activeLoopEntries.push_back(whileBeginSeq);
-  UpdateOpGenInfo(whileBeginSeq, whileOp.getInits());
+  UpdateOpGenInfo(whileBeginSeq, GetLiveBuffersInLoop(whileOp, live));
   UpdateWhileOpInitArgsAlias(whileOp);
   UpdateWhileOpBufferAlias(whileOp);
   UpdateConditionOpBufferAlias(whileOp.getConditionOp());
   RecursionIR(&whileOp.getBefore(), live);
   RecursionIR(&whileOp.getAfter(), live);
-  activeLoopEntries.pop_back();
   auto *whileEndSeq = UpdateLinearOperation(whileOp.getOperation());
   OpKillHandle(whileEndSeq, live, whileOp->getBlock());
 }
@@ -656,6 +663,34 @@ void MemLivenessAnalysis::RecursiveScopeOp(scope::ScopeOp scopeOp,
   RecursionIR(&scopeRegion, live);
   auto *scopeEndSeq = UpdateLinearOperation(scopeOp.getOperation());
   OpKillHandle(scopeEndSeq, live, scopeOp->getBlock());
+}
+
+SmallVector<Value>
+MemLivenessAnalysis::GetLiveBuffersInLoop(LoopLikeOpInterface loopOp,
+                                          const Liveness &live) {
+  SmallVector<Value> allocBeforeLoopBuffers;
+  const auto *liveBlockInfo = live.getLiveness(loopOp->getBlock());
+  assert(liveBlockInfo != nullptr);
+
+  SetVector<Value> currentLiveValues =
+      currentlyLiveValuesOrdered(liveBlockInfo, loopOp.getOperation());
+  if (currentLiveValues.empty()) {
+    return allocBeforeLoopBuffers;
+  }
+
+  // TODO: Remove once plan-memory no longer depends on traversal order.
+  auto currentLiveValuesShuffled =
+      getShuffledRange(currentLiveValues.takeVector());
+  for (const Value &operand : currentLiveValuesShuffled) {
+    auto aliasBuffers = GetAliasBuffers(operand);
+    aliasBuffers.insert(operand);
+    for (auto buffer : aliasBuffers) {
+      auto iter = buffer2status.find(buffer);
+      if (iter != buffer2status.end())
+        allocBeforeLoopBuffers.push_back(buffer);
+    }
+  }
+  return allocBeforeLoopBuffers;
 }
 
 void MemLivenessAnalysis::UpdateMultiBufferInfo(annotation::MarkOp markOp,
@@ -877,30 +912,11 @@ void MemLivenessAnalysis::UpdateOpGenInfo(OpInfo *opInfo,
   }
 }
 
-OpInfo *MemLivenessAnalysis::GetLoopGenInfo(OpInfo *opInfo,
-                                            Value operand) const {
-  // A buffer captured from outside a loop can carry data across iterations:
-  //   %buf = memref.alloc() : memref<1xf32>
-  //   scf.for %i = %c0 to %cN step %c1 {
-  //     memref.store %v, %buf[%c0] : memref<1xf32>
-  //   }
-  // Start its gen at the loop entry to cover the backedge. `operand` is the
-  // allocation root, so subviews created inside the loop do not look local.
-  Operation *defOp = operand.getDefiningOp();
-  assert(defOp && "tracked buffer must have a defining operation");
-  for (OpInfo *entry : activeLoopEntries) {
-    if (!entry->operation->isAncestor(defOp))
-      return entry;
-  }
-  return opInfo;
-}
-
 void MemLivenessAnalysis::UpdateOperandGenInfo(OpInfo *opInfo, Value operand) {
   auto iterBuffer = buffer2status.find(operand);
   if (iterBuffer == buffer2status.end())
     return;
   if (iterBuffer->second == BufferStatus::DEFFINED) {
-    opInfo = GetLoopGenInfo(opInfo, operand);
     if (IsPreloadBuffer(operand))
       preloadBufferReuseableInfo[operand].genInfo = opInfo;
     genKillMap[opInfo].gen.push_back(operand);
@@ -910,7 +926,6 @@ void MemLivenessAnalysis::UpdateOperandGenInfo(OpInfo *opInfo, Value operand) {
         "The buffer memory has been released and cannot be used again! ");
   }
 }
-
 bool MemLivenessAnalysis::IsPreloadBuffer(Value operand) const {
   auto aliasBuffers = GetAliasBuffers(operand);
   aliasBuffers.insert(operand);
@@ -1115,26 +1130,26 @@ void MemLivenessAnalysis::GeneratePreloadBufferReuseableInfo() {
     auto parentScope = opInfo->operation->getParentOfType<scope::ScopeOp>();
     // Independent Load scopes do not carry a compute preload stage. Keep
     // extending their buffer lifetimes without deriving scope reuse windows.
-    if (parentScope && parentScope->hasAttr(hivm::PreloadNumAttr::name)) {
-      // Get scope start index(line 6) and preload num. Scope start will be
-      // reuseableBufferLifeBeforeGen's allocTime.
-      if (opInfo->operation == &parentScope.getBody()->front()) {
-        auto preloadNumAttr = parentScope->getAttr(hivm::PreloadNumAttr::name);
-        assert(llvm::isa<IntegerAttr>(preloadNumAttr) &&
-               "preload_num attr's value must be an integer");
-        preloadNum = cast<IntegerAttr>(preloadNumAttr).getInt();
-        scopeStart = opInfo->index;
-      }
-      // Save scope end index(line 14) to reuseableBufferLifeAfterKill's
-      // freeTime.
-      if (llvm::isa<scope::ReturnOp>(opInfo->operation)) {
-        for (auto killBuffer : killBuffers) {
-          preloadBufferReuseableInfo[killBuffer]
-              .reuseableBufferLifeAfterKill->freeTime = opInfo->index;
-        }
-        killBuffers.clear();
-      }
+    if (parentScope && parentScope->hasAttr(hivm::LoadPreloadAttr::name))
+      parentScope = nullptr;
+    // Get scope start index(line 6) and preload num. Scope start will be
+    // reuseableBufferLifeBeforeGen's allocTime.
+    if (parentScope && opInfo->operation == &parentScope.getBody()->front()) {
+      auto preloadNumAttr = parentScope->getAttr(hivm::PreloadNumAttr::name);
+      assert(llvm::isa_and_nonnull<IntegerAttr>(preloadNumAttr) &&
+             "preload_num must be set and its value must be an integer");
+      preloadNum = cast<IntegerAttr>(preloadNumAttr).getInt();
+      scopeStart = opInfo->index;
     }
+    // Save scope end index(line 14) to reuseableBufferLifeAfterKill's freeTime.
+    if (llvm::isa_and_nonnull<scope::ReturnOp>(opInfo->operation)) {
+      for (auto killBuffer : killBuffers) {
+        preloadBufferReuseableInfo[killBuffer]
+            .reuseableBufferLifeAfterKill->freeTime = opInfo->index;
+      }
+      killBuffers.clear();
+    }
+
     auto it = genKillMap.find(opInfo);
     if (it == genKillMap.end()) {
       continue;
@@ -1519,8 +1534,9 @@ void MemLivenessAnalysis::collectUBCopyBankCopies(bool preserveTcbRoots) {
          << srcAccess->second << " bits -> dst " << dstAccess->first << " + "
          << dstAccess->second << " bits: " << copyOp << "\n");
     bankCopies.push_back({copyOp, srcAccess->first, dstAccess->first,
-                          srcAccess->second, dstAccess->second, copyBits,
-                          *srcKinds, *dstKinds});
+                          srcAccess->second, dstAccess->second,
+                          static_cast<uint64_t>(copyBits), *srcKinds,
+                          *dstKinds});
   }
 
   LDBG("[bank-copy] inspected "
@@ -1751,6 +1767,12 @@ bool MemPlan::InplaceStallPipeline(Value gen, Value kill,
 
 bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
                             const Value &killBuffer) const {
+  if (auto copy = dyn_cast<hivm::CopyOp>(op);
+      copy && copy->hasAttrOfType<UnitAttr>(kUnalignedScalarCopyAttr))
+    return util::haveCoveredInplaceLayout(copy.getSrc(), copy.getDst(),
+                                          /*allowDynamicOffset=*/true,
+                                          /*allowOffsetDecrease=*/true);
+
   auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(op);
   if (!hivmOp || !isReusableByOffset(hivmOp))
     return false;
@@ -2161,12 +2183,12 @@ void MemPlan::buildEnabledBankGraph() {
 
     bankGraph[srcSE].push_back({dstSE, static_cast<uint64_t>(copy.srcBiasBits),
                                 static_cast<uint64_t>(copy.dstBiasBits),
-                                static_cast<uint64_t>(copy.copyBits),
-                                copy.copyOp, srcNormal, dstNormal});
+                                copy.copyBits, copy.copyOp, srcNormal,
+                                dstNormal});
     bankGraph[dstSE].push_back({srcSE, static_cast<uint64_t>(copy.dstBiasBits),
                                 static_cast<uint64_t>(copy.srcBiasBits),
-                                static_cast<uint64_t>(copy.copyBits),
-                                copy.copyOp, dstNormal, srcNormal});
+                                copy.copyBits, copy.copyOp, dstNormal,
+                                srcNormal});
   }
   pruneBankCycles();
   size_t addedEdges = 0;
@@ -2260,9 +2282,9 @@ uint64_t MemPlan::bankResidueFromPeer(uint64_t peerOffset, uint64_t thisBias,
                                       uint64_t peerBias) {
   // Match the accessed addresses: this base = peer base + peer bias - this
   // bias.
-  constexpr uint64_t mask = utils::kUBCopyBankSizeInBits - 1;
-  return (peerOffset + peerBias + utils::kUBCopyBankSizeInBits - thisBias) &
-         mask;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t mask = bankBits - 1;
+  return (peerOffset + peerBias + bankBits - thisBias) & mask;
 }
 
 BankResidueResult
@@ -2693,7 +2715,8 @@ void MemPlan::ExpandMultiBufferStorageEntry() {
 void MemPlan::LayoutNoReuseOffsets(
     StorageEntry *rootStorageEntry, size_t alignUnit,
     DenseMap<const StorageEntry *, uint64_t> &offsets, uint64_t &requiredSize) {
-  constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t bankMask = bankBits - 1;
   SmallVector<StorageEntry *> entries{rootStorageEntry};
   entries.append(rootStorageEntry->mergedChildren.begin(),
                  rootStorageEntry->mergedChildren.end());
@@ -2713,8 +2736,7 @@ void MemPlan::LayoutNoReuseOffsets(
     if (result.status != BankResidueStatus::Unconstrained) {
       uint64_t residue = result.residue;
       uint64_t adjustment =
-          (residue + utils::kUBCopyBankSizeInBits - (candidate & bankMask)) &
-          bankMask;
+          (residue + bankBits - (candidate & bankMask)) & bankMask;
       assert(candidate <= UINT64_MAX - adjustment && "bank padding overflows");
       candidate += adjustment;
       assert(candidate % alignUnit == 0 && "bank residue violates alignment");
@@ -3452,11 +3474,11 @@ MemPlan::SpecAllocConflictBoundChange(MemBoundList &outline, PlanRecHis &his,
 
 static std::optional<uint64_t>
 findBankCandidate(const MemoryBound &bound, uint64_t residue, uint64_t align) {
-  constexpr uint64_t bankMask = utils::kUBCopyBankSizeInBits - 1;
+  constexpr uint64_t bankBits = utils::kUBCopyBankSizeInBits;
+  constexpr uint64_t bankMask = bankBits - 1;
   uint64_t alignedOffset = AlignUp(bound.offset, align);
   uint64_t adjustment =
-      (residue + utils::kUBCopyBankSizeInBits - (alignedOffset & bankMask)) &
-      bankMask;
+      (residue + bankBits - (alignedOffset & bankMask)) & bankMask;
   auto candidate = llvm::checkedAddUnsigned(alignedOffset, adjustment);
   if (!candidate || *candidate >= bound.offset + bound.extent ||
       *candidate % align != 0)
@@ -3484,7 +3506,7 @@ LogicalResult MemPlan::SpecAllocConflictCrossBoundSplit(
         break;
 
       bool tryNextCandidate =
-          *candidate % ubAlignSize != 0 ||
+          *candidate % static_cast<uint64_t>(ubAlignSize) != 0 ||
           IsSamePlanAsLastRollBack(*candidate, e->childIdx, si);
       if (tryNextCandidate) {
         candidate = llvm::checkedAddUnsigned(

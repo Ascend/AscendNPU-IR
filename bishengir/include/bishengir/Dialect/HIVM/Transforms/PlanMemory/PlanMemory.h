@@ -19,17 +19,14 @@
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/IR/HACCInterfaces.h"
-#include "bishengir/Dialect/HIVM/Analysis/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Transforms/BufferLifeVec.h"
-#include "bishengir/Dialect/HIVM/Transforms/InplaceReuseReachableMap.h"
-#include "bishengir/Dialect/HIVM/Transforms/OptMemPlanForPipeline.h"
-#include "bishengir/Dialect/HIVM/Transforms/Passes.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/BufferLifeVec.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/InplaceReuseReachableMap.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/OptMemPlanForPipeline.h"
+#include "bishengir/Dialect/HIVM/Transforms/PlanMemory/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
-#include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Analysis/Liveness.h"
-#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -183,7 +180,7 @@ struct StorageEntry {
   uint64_t alignedConstBits{0};
 
   /// The current entry's child index.
-  int childIdx;
+  int childIdx = -1;
 
   /// The starting address after the current entry allocation.
   uint64_t bitsOffset{0};
@@ -377,7 +374,7 @@ struct BankCopy {
   Value dstRoot;
   int64_t srcBiasBits{0};
   int64_t dstBiasBits{0};
-  int64_t copyBits{0};
+  uint64_t copyBits{0};
   /// Empty means normal; preserve special kinds across TCB pool fallback.
   BankBufferKinds srcKinds, dstKinds;
 };
@@ -465,13 +462,14 @@ public:
   void collectUBCopyBankCopies(bool preserveTcbRoots);
 
 private:
-  // Loop entry operations enclosing the current recursive traversal.
-  SmallVector<OpInfo *> activeLoopEntries;
-
   /// Return the special kinds of an eligible UB copy buffer.
   std::optional<BankBufferKinds> getBankBufferKinds(Value root);
 
   void RecursionIR(Region *region, const Liveness &live);
+
+  /// Get the buffer used within the loop and defined outside the loop.
+  SmallVector<Value> GetLiveBuffersInLoop(LoopLikeOpInterface loopOp,
+                                          const Liveness &live);
 
   /// Update for Op tensor init args and tensor result args alias info.
   void UpdateInitAndResAlias(DestinationStyleOpInterface dstStyleOp);
@@ -532,9 +530,6 @@ private:
 
   /// Update normal operand gen information on buffer.
   void UpdateOperandGenInfo(OpInfo *opInfo, Value operand);
-
-  /// Return the gen point covering enclosing loops that capture the buffer.
-  OpInfo *GetLoopGenInfo(OpInfo *opInfo, Value operand) const;
 
   /// Update temp buffer for DestinationStyleOpInterface op.
   void UpdateOpTempGenInfo(OpInfo *opInfo);

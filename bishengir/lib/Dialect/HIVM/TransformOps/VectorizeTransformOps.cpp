@@ -892,6 +892,8 @@ HIVMTransactionSelectOp::apply(TransformRewriter &, TransformResults &results,
   auto winnerCost = 0.0;
   if (best) {
     auto session = TransactionSession::get(state);
+    if (!session)
+      return emitDefiniteFailure() << "no transaction session is active";
     auto &winner = best->ticket.get();
     if (failed(publishCandidate(getOperation(), session->get(), root, winner,
                                 liveBytes)))

@@ -514,3 +514,129 @@ func.func @test_transpose_non_unit_last_dim_regbase() {
   return
 }
 }
+
+// -----
+
+// Swapping unit dimensions while preserving the relative order of all non-unit
+// dimensions (80, 2) is a logical no-op and must skip alloc size alignment.
+// CHECK-LABEL: func @test_transpose_noop_swapping_unit_dims
+module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
+func.func @test_transpose_noop_swapping_unit_dims() {
+// CHECK: memref.alloc() : memref<1x1x80x1x2x1x1xbf16
+// CHECK-NOT: memref.subview
+// CHECK: memref.alloc() : memref<1x1x80x1x2x1x1xbf16
+// CHECK-NOT: memref.subview
+  %src = memref.alloc() : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>)
+                      outs(%dst : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>)
+                      permutation = [5, 1, 2, 3, 4, 0, 6]
+  return
+}
+}
+
+// -----
+
+// Chained 7D transposes (no-op feeding real transpose): the no-op is skipped
+// and the real transpose pads only non-unit transposed axes.
+// CHECK-LABEL: func @test_transpose_noop_chained_with_real_transpose
+module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
+func.func @test_transpose_noop_chained_with_real_transpose() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<1x1x80x1x2x1x1xbf16
+// CHECK: %[[MID:.*]] = memref.alloc() : memref<1x1x80x1x16x1x1xbf16
+// CHECK: %[[MID_VIEW:.*]] = memref.subview %[[MID]][0, 0, 0, 0, 0, 0, 0] [1, 1, 80, 1, 2, 1, 1] [1, 1, 1, 1, 1, 1, 1]
+// CHECK: hivm.hir.vtranspose ins(%[[SRC]] : {{.*}}) outs(%[[MID_VIEW]] : {{.*}}) permutation = [6, 1, 2, 3, 4, 5, 0]
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<16x1x80x1x1x1x1xbf16
+// CHECK: %[[DST_VIEW:.*]] = memref.subview %[[DST]][0, 0, 0, 0, 0, 0, 0] [2, 1, 80, 1, 1, 1, 1] [1, 1, 1, 1, 1, 1, 1]
+// CHECK: hivm.hir.vtranspose ins(%[[MID_VIEW]] : {{.*}}) outs(%[[DST_VIEW]] : {{.*}}) permutation = [4, 1, 2, 3, 0, 5, 6]
+  %src = memref.alloc() : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>
+  %mid = memref.alloc() : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>)
+                      outs(%mid : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>)
+                      permutation = [6, 1, 2, 3, 4, 5, 0]
+  %dst = memref.alloc() : memref<2x1x80x1x1x1x1xbf16, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%mid : memref<1x1x80x1x2x1x1xbf16, #hivm.address_space<ub>>)
+                      outs(%dst : memref<2x1x80x1x1x1x1xbf16, #hivm.address_space<ub>>)
+                      permutation = [4, 1, 2, 3, 0, 5, 6]
+  return
+}
+}
+
+// -----
+
+// Chained 6D real transposes sharing %mid (4x5x3x1x2x1): skipping extent-1
+// transposed axes keeps %mid at 4x16x16x1x16x1 instead of 4x16x16x1x16x16.
+// CHECK-LABEL: func @test_transpose_chained_real_with_unit_dim
+module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
+func.func @test_transpose_chained_real_with_unit_dim() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<4x16x3x1x16x1xi16
+// CHECK: %[[MID:.*]] = memref.alloc() : memref<4x16x16x1x16x1xi16
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<4x5x1x1x2x16xi16
+  %src = memref.alloc() : memref<4x2x3x1x5x1xi16, #hivm.address_space<ub>>
+  %mid = memref.alloc() : memref<4x5x3x1x2x1xi16, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<4x2x3x1x5x1xi16, #hivm.address_space<ub>>)
+                      outs(%mid : memref<4x5x3x1x2x1xi16, #hivm.address_space<ub>>)
+                      permutation = [0, 4, 2, 3, 1, 5]
+  %dst = memref.alloc() : memref<4x5x1x1x2x3xi16, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%mid : memref<4x5x3x1x2x1xi16, #hivm.address_space<ub>>)
+                      outs(%dst : memref<4x5x1x1x2x3xi16, #hivm.address_space<ub>>)
+                      permutation = [0, 1, 5, 3, 4, 2]
+  return
+}
+}
+
+// -----
+
+// Exchanged outer unit dim on both membased and regbase skips padding the
+// extent-1 axis and pads only the non-unit transposed axis (3000 -> 3008).
+// CHECK-LABEL: func @test_transpose_exchanged_outer_unit_dim
+func.func @test_transpose_exchanged_outer_unit_dim() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<1x4x3008x1xf32
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<3008x4x1x1xf32
+  %src = memref.alloc() : memref<1x4x3000x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<3000x4x1x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x4x3000x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<3000x4x1x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func @test_transpose_exchanged_outer_unit_dim_regbase
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @test_transpose_exchanged_outer_unit_dim_regbase() {
+// CHECK: %[[SRC:.*]] = memref.alloc() : memref<1x4x3008x1xf32
+// CHECK: %[[DST:.*]] = memref.alloc() : memref<3008x4x1x1xf32
+  %src = memref.alloc() : memref<1x4x3000x1xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<3000x4x1x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src : memref<1x4x3000x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst : memref<3000x4x1x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0, 3]
+  return
+}
+}
+
+// -----
+
+// All-unit and single-non-unit transposes have <= 1 non-unit dims and are
+// pure no-ops.
+// CHECK-LABEL: func @test_transpose_noop_all_unit_and_single_non_unit
+func.func @test_transpose_noop_all_unit_and_single_non_unit() {
+// CHECK: memref.alloc() : memref<1x13x1xf32
+// CHECK: memref.alloc() : memref<13x1x1xf32
+// CHECK: memref.alloc() : memref<1x1x1xf32
+// CHECK: memref.alloc() : memref<1x1x1xf32
+// CHECK-NOT: memref.subview
+  %src0 = memref.alloc() : memref<1x13x1xf32, #hivm.address_space<ub>>
+  %dst0 = memref.alloc() : memref<13x1x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src0 : memref<1x13x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst0 : memref<13x1x1xf32, #hivm.address_space<ub>>)
+                      permutation = [1, 0, 2]
+  %src1 = memref.alloc() : memref<1x1x1xf32, #hivm.address_space<ub>>
+  %dst1 = memref.alloc() : memref<1x1x1xf32, #hivm.address_space<ub>>
+  hivm.hir.vtranspose ins(%src1 : memref<1x1x1xf32, #hivm.address_space<ub>>)
+                      outs(%dst1 : memref<1x1x1xf32, #hivm.address_space<ub>>)
+                      permutation = [2, 1, 0]
+  return
+}

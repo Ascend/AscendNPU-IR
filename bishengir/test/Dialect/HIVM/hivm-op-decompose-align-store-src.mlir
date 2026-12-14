@@ -1,5 +1,6 @@
 // RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align}))" -split-input-file %s | FileCheck %s
 // RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=after-hivm-recognize-broadcast}))" -split-input-file %s | FileCheck %s --check-prefix=OFF
+// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align},hivm-flatten-ops))" -split-input-file %s | FileCheck %s --check-prefix=FLATTEN
 
 // The rewrite only happens in the BEFORE_HIVM_STRIDE_ALIGNMENT phase.
 // OFF-LABEL: func.func @other_phase_leaves_misaligned_source
@@ -33,13 +34,11 @@ func.func @f16_subblock_offset_needs_materialization(%dst: memref<16x16xf16, #hi
       : memref<16x16xf16, #hivm.address_space<gm>>
      to memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
     // The copy starts on a 32-byte boundary, which is what the store needs.
-    // The temporary is allocated before the loop, not inside it: the store
-    // reads it asynchronously, so the next iteration must not overwrite it
-    // before that read completes.
+    // The temporary stays next to the copy inside the loop.
     // CHECK: memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+    // CHECK: scf.for
     // CHECK: %[[TMP:.*]] = memref.alloc() : memref<16x8xf16, #hivm.address_space<ub>>
-    // CHECK-NEXT: scf.for
-    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>)
+    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
     // CHECK: hivm.hir.store ins(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>) outs({{.*}})
     hivm.hir.store ins(%src : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>)
                    outs(%sub : memref<16x8xf16, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
@@ -55,7 +54,7 @@ func.func @f16_subblock_offset_needs_materialization(%dst: memref<16x16xf16, #hi
 // CHECK-LABEL: func.func @f32_subblock_runtime_offset_materialized
 // CHECK: memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<16x8xf32, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf32, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf32, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf32, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<16x8xf32, #hivm.address_space<ub>>) outs({{.*}})
 func.func @f32_subblock_runtime_offset_materialized(%dst: memref<16x16xf32, #hivm.address_space<gm>>) {
   %c0 = arith.constant 0 : index
@@ -93,9 +92,11 @@ func.func @whole_buffer_is_aligned(%dst: memref<16x16xf16, #hivm.address_space<g
 // lost writes were reported on: the template would store it element by element
 // through the data cache. The source is copied into a compact buffer, which
 // starts aligned and has a unit stride, so the store takes the DMA path.
+// FLATTEN-LABEL: func.func @plain_1d_misaligned_start_materialized
+// FLATTEN: hivm.hir.copy {{.*}} {unaligned_scalar_copy}
 // CHECK-LABEL: func.func @plain_1d_misaligned_start_materialized
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) outs(%{{.*}} : memref<8xf16, #hivm.address_space<gm>>)
 // CHECK-NOT: atomic
 func.func @plain_1d_misaligned_start_materialized(%dst: memref<8xf16, #hivm.address_space<gm>>) {
@@ -114,7 +115,7 @@ func.func @plain_1d_misaligned_start_materialized(%dst: memref<8xf16, #hivm.addr
 // template, so its misaligned sources are rewritten in the same way.
 // CHECK-LABEL: func.func @plain_1d_store_materialized_on_910_93
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) outs({{.*}} : memref<8xf16, #hivm.address_space<gm>>)
 module attributes {hacc.target = #hacc.target<"Ascend910_9362">} {
 
@@ -223,7 +224,7 @@ func.func @static_misaligned_offset_materialized(%dst: memref<16x16xf16, #hivm.a
    to memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>
   // CHECK: memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
   // CHECK: %[[TMP:.*]] = memref.alloc() : memref<16x8xf16, #hivm.address_space<ub>>
-  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>)
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
   // CHECK: hivm.hir.store ins(%[[TMP]] : memref<16x8xf16, #hivm.address_space<ub>>) outs({{.*}})
   hivm.hir.store ins(%src : memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<ub>>)
                  outs(%sub : memref<16x8xf16, strided<[16, 1], offset: 8>, #hivm.address_space<gm>>)
@@ -237,15 +238,14 @@ func.func @static_misaligned_offset_materialized(%dst: memref<16x16xf16, #hivm.a
 // zero-offset subview carrying the dynamic extents.
 // CHECK-LABEL: func.func @dynamic_shape_materialized_via_root_alloc
 // CHECK: %[[BUF:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
-// The clone keeps the root's static shape, so planning can size it. Like
-// every temporary it is allocated outside the loop.
-// CHECK-NEXT: %[[TMPROOT:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
+// The temporary keeps the root's static shape and stays inside the loop.
 // CHECK: %[[SRC:.*]] = memref.subview %[[BUF]][0, %{{.*}}]
 // The zero offset is what makes the result aligned.
 // The stride multipliers are 1, so the view keeps the root's row stride of
 // 16 and stays row-major.
+// CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0, 0] [16, %{{.*}}] [1, 1]
-// CHECK: hivm.hir.copy ins(%[[SRC]] : {{.*}}) outs(%[[TMP]] : memref<16x?xf16, strided<[16, 1]>, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%[[SRC]] : {{.*}}) outs(%[[TMP]] : memref<16x?xf16, strided<[16, 1]>, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<16x?xf16, strided<[16, 1]>, #hivm.address_space<ub>>)
 func.func @dynamic_shape_materialized_via_root_alloc(%dst: memref<16x16xf16, #hivm.address_space<gm>>, %n: index) {
   %c0 = arith.constant 0 : index
@@ -339,7 +339,7 @@ func.func @view_then_misaligned_subview_clones_f32(%dst: memref<64xf32, #hivm.ad
    to memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<gm>>
   // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<64xf32, #hivm.address_space<ub>>
   // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0]
-  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>) outs(%[[TMP]]
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>) outs(%[[TMP]]{{.*}} {unaligned_scalar_copy}
   // CHECK: hivm.hir.store ins(%[[TMP]]
   hivm.hir.store ins(%src : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<ub>>)
                  outs(%sub : memref<?xf32, strided<[1], offset: 4>, #hivm.address_space<gm>>)
@@ -406,7 +406,7 @@ func.func @static_shape_with_dynamic_offset_layout(%dst: memref<1x64xf32, #hivm.
   // The clone is compact: no layout, so no symbol operands are required.
   // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<1x64xf32, #hivm.address_space<ub>>
   // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0, 0] [%{{.*}}, %{{.*}}] [1, 1]
-  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<ub>>)
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<ub>>) {unaligned_scalar_copy}
   // CHECK: hivm.hir.store ins(%[[TMP]] : memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<ub>>)
   hivm.hir.store ins(%src : memref<?x?xf32, strided<[64, 1], offset: ?>, #hivm.address_space<ub>>)
                  outs(%sub : memref<?x?xf32, strided<[64, 1]>, #hivm.address_space<gm>>)
@@ -420,10 +420,10 @@ func.func @static_shape_with_dynamic_offset_layout(%dst: memref<1x64xf32, #hivm.
 // the rewrite can see, so the source is materialized.
 // CHECK-LABEL: func.func @affine_apply_offset_materialized
 // CHECK: %[[BUF:.*]] = memref.alloc() : memref<16384xf32, #hivm.address_space<ub>>
-// CHECK-NEXT: %[[TMPROOT:.*]] = memref.alloc() : memref<16384xf32, #hivm.address_space<ub>>
-// CHECK-NEXT: scf.for
+// CHECK: scf.for
+// CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<16384xf32, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0] [%{{.*}}] [1]
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<?xf32, strided<[1]>, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xf32, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<?xf32, strided<[1]>, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<?xf32, strided<[1]>, #hivm.address_space<ub>>) outs({{.*}})
 func.func @affine_apply_offset_materialized(%gm: memref<?xf32, #hivm.address_space<gm>>, %ub: index, %n: index) {
   %c0 = arith.constant 0 : index
@@ -472,7 +472,7 @@ func.func @rank_reducing_subview_src(%gm: memref<16x16xi32, #hivm.address_space<
     // The clone takes the kept dimension's static size, 16, and is 1D.
     // CHECK: %[[TMPROOT:.*]] = memref.alloc() : memref<16xi32, #hivm.address_space<ub>>
     // CHECK: %[[TMP:.*]] = memref.subview %[[TMPROOT]][0]
-    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]]
+    // CHECK: hivm.hir.copy ins(%{{.*}} : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]]{{.*}} {unaligned_scalar_copy}
     // CHECK: hivm.hir.store ins(%[[TMP]]
     hivm.hir.store ins(%src : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<ub>>)
                    outs(%dst : memref<?xi32, strided<[1], offset: ?>, #hivm.address_space<gm>>)
@@ -506,7 +506,7 @@ func.func @strided_1d_src_left_alone(%dst: memref<16xf32, #hivm.address_space<gm
 // CHECK-LABEL: func.func @subview_3d_misaligned_offset_materialized
 // CHECK: memref.alloc() : memref<4x4x8xf32, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<4x4x5xf32, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x4x5xf32, strided<[32, 8, 1], offset: 4>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x4x5xf32, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x4x5xf32, strided<[32, 8, 1], offset: 4>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x4x5xf32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<4x4x5xf32, #hivm.address_space<ub>>) outs({{.*}})
 func.func @subview_3d_misaligned_offset_materialized(%dst: memref<4x4x8xf32, #hivm.address_space<gm>>) {
   %buf = memref.alloc() : memref<4x4x8xf32, #hivm.address_space<ub>>
@@ -530,7 +530,7 @@ func.func @subview_3d_misaligned_offset_materialized(%dst: memref<4x4x8xf32, #hi
 // CHECK-LABEL: func.func @static_2d_pitched_dst_gets_compact_temp
 // CHECK: memref.alloc() : memref<4x8xf32, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<4x5xf32, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x5xf32, strided<[8, 1], offset: 1>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x5xf32, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x5xf32, strided<[8, 1], offset: 1>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x5xf32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<4x5xf32, #hivm.address_space<ub>>) outs(%{{.*}} : memref<4x5xf32, strided<[8, 1]>, #hivm.address_space<gm>>)
 func.func @static_2d_pitched_dst_gets_compact_temp(%gm: memref<4x8xf32, #hivm.address_space<gm>>) {
   %buf = memref.alloc() : memref<4x8xf32, #hivm.address_space<ub>>
@@ -555,7 +555,7 @@ func.func @static_2d_pitched_dst_gets_compact_temp(%gm: memref<4x8xf32, #hivm.ad
 // CHECK: scf.for
 // CHECK: }
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<16xf16, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16xf16, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<16xf16, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<16xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<16xf16, #hivm.address_space<ub>>) outs({{.*}})
 func.func @loop_result_of_allocs_materialized(%dst: memref<16xf16, #hivm.address_space<gm>>, %n: index) {
   %c0 = arith.constant 0 : index
@@ -576,7 +576,7 @@ func.func @loop_result_of_allocs_materialized(%dst: memref<16xf16, #hivm.address
 // loop result may start halfway into a 32-byte block.
 // CHECK-LABEL: func.func @loop_result_with_misaligned_yield_materialized
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) outs({{.*}})
 func.func @loop_result_with_misaligned_yield_materialized(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index) {
   %c0 = arith.constant 0 : index
@@ -657,7 +657,7 @@ func.func @f32_runtime_row_offset_left_alone(%dst: memref<16x16xf32, #hivm.addre
 // misaligned: the one-element column shift is 4 bytes.
 // CHECK-LABEL: func.func @f32_runtime_row_offset_with_column_shift_materialized
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<4x15xf32, #hivm.address_space<ub>>
-// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x15xf32, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x15xf32, #hivm.address_space<ub>>)
+// CHECK: hivm.hir.copy ins(%{{.*}} : memref<4x15xf32, strided<[16, 1], offset: ?>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<4x15xf32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
 // CHECK: hivm.hir.store ins(%[[TMP]] : memref<4x15xf32, #hivm.address_space<ub>>) outs({{.*}})
 func.func @f32_runtime_row_offset_with_column_shift_materialized(%dst: memref<16x16xf32, #hivm.address_space<gm>>, %row: index) {
   %buf = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
@@ -733,5 +733,242 @@ func.func @collapse_expand_source_left_alone(%dst: memref<?x5xf32, #hivm.address
    into memref<?x5xf32, strided<[5, 1], offset: 15>, #hivm.address_space<ub>>
   hivm.hir.store ins(%src : memref<?x5xf32, strided<[5, 1], offset: 15>, #hivm.address_space<ub>>)
                  outs(%dst : memref<?x5xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// The marker identifies corrective copies created by StoreOp decomposition,
+// not arbitrary existing UB copies or the resulting store.
+// CHECK-LABEL: func.func @ordinary_copy_is_not_marked
+// CHECK: hivm.hir.copy ins(%{{.*}}) outs(%{{.*}})
+// CHECK-NOT: unaligned_scalar_copy
+// CHECK: return
+func.func @ordinary_copy_is_not_marked(%src: memref<16xf32, #hivm.address_space<ub>>, %dst: memref<16xf32, #hivm.address_space<ub>>) {
+  hivm.hir.copy ins(%src : memref<16xf32, #hivm.address_space<ub>>) outs(%dst : memref<16xf32, #hivm.address_space<ub>>)
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_no_loop
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_no_loop(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+  %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+  hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_inner_for
+// CHECK: scf.for
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_inner_for(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %i = %c0 to %n step %c1 {
+    %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+    %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_nested_for
+// CHECK: scf.for
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: scf.for
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_nested_for(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %i = %c0 to %n step %c1 {
+    %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+    scf.for %j = %c0 to %n step %c1 {
+      %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+      hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    }
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_select_fallback
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: scf.for
+// CHECK: %[[CHOSEN:.*]] = arith.select %{{.*}}, %[[ROOT]], %{{.*}}
+// CHECK-NEXT: memref.subview %[[CHOSEN]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK-NEXT: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_select_fallback(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+  %other = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+  scf.for %j = %c0 to %n step %c1 {
+    %chosen = arith.select %cond, %root, %other : memref<16xf16, #hivm.address_space<ub>>
+    %src = memref.subview %chosen[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_argument_fallback
+// CHECK: scf.for
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK-NEXT: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_argument_fallback(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1, %arg: memref<16xf16, #hivm.address_space<ub>>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.for %j = %c0 to %n step %c1 {
+    %src = memref.subview %arg[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_if
+// CHECK: scf.if
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_if(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  scf.if %cond {
+    %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+    %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_while_before_alloc
+// CHECK: scf.while
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK-NEXT: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_while_before_alloc(%dst: memref<8xf16, #hivm.address_space<gm>>, %input: memref<16xf16, #hivm.address_space<ub>>, %cond: i1) {
+  %result = scf.while (%arg = %input) : (memref<16xf16, #hivm.address_space<ub>>) -> memref<16xf16, #hivm.address_space<ub>> {
+    %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+    %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    scf.condition(%cond) %arg : memref<16xf16, #hivm.address_space<ub>>
+  } do {
+  ^bb0(%next: memref<16xf16, #hivm.address_space<ub>>):
+    scf.yield %next : memref<16xf16, #hivm.address_space<ub>>
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_while_before_argument
+// CHECK: scf.while
+// CHECK: memref.subview
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK-NEXT: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK-NEXT: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_while_before_argument(%dst: memref<8xf16, #hivm.address_space<gm>>, %input: memref<16xf16, #hivm.address_space<ub>>, %cond: i1) {
+  %result = scf.while (%arg = %input) : (memref<16xf16, #hivm.address_space<ub>>) -> memref<16xf16, #hivm.address_space<ub>> {
+    %src = memref.subview %arg[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    scf.condition(%cond) %arg : memref<16xf16, #hivm.address_space<ub>>
+  } do {
+  ^bb0(%next: memref<16xf16, #hivm.address_space<ub>>):
+    scf.yield %next : memref<16xf16, #hivm.address_space<ub>>
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_while_after_alloc
+// CHECK: scf.while
+// CHECK: } do {
+// CHECK: %[[ROOT:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+// CHECK: memref.subview %[[ROOT]]
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK-NEXT: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_while_after_alloc(%dst: memref<8xf16, #hivm.address_space<gm>>, %input: memref<16xf16, #hivm.address_space<ub>>, %cond: i1) {
+  %result = scf.while (%arg = %input) : (memref<16xf16, #hivm.address_space<ub>>) -> memref<16xf16, #hivm.address_space<ub>> {
+    scf.condition(%cond) %arg : memref<16xf16, #hivm.address_space<ub>>
+  } do {
+  ^bb0(%next: memref<16xf16, #hivm.address_space<ub>>):
+    %root = memref.alloc() : memref<16xf16, #hivm.address_space<ub>>
+    %src = memref.subview %root[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    scf.yield %next : memref<16xf16, #hivm.address_space<ub>>
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_while_after_argument
+// CHECK: scf.while
+// CHECK: } do {
+// CHECK: memref.subview
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK-NEXT: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK-NEXT: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_while_after_argument(%dst: memref<8xf16, #hivm.address_space<gm>>, %input: memref<16xf16, #hivm.address_space<ub>>, %cond: i1) {
+  %result = scf.while (%arg = %input) : (memref<16xf16, #hivm.address_space<ub>>) -> memref<16xf16, #hivm.address_space<ub>> {
+    scf.condition(%cond) %arg : memref<16xf16, #hivm.address_space<ub>>
+  } do {
+  ^bb0(%next: memref<16xf16, #hivm.address_space<ub>>):
+    %src = memref.subview %next[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    scf.yield %next : memref<16xf16, #hivm.address_space<ub>>
+  }
+  return
+}
+
+// -----
+
+// CHECK-LABEL: func.func @temporary_placement_for_iter_arg
+// CHECK: scf.for
+// CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
+// CHECK-NEXT: hivm.hir.copy {{.*}} outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+// CHECK: hivm.hir.store ins(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>)
+func.func @temporary_placement_for_iter_arg(%dst: memref<8xf16, #hivm.address_space<gm>>, %n: index, %cond: i1, %arg: memref<16xf16, #hivm.address_space<ub>>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %j = %c0 to %n step %c1 iter_args(%iter = %arg) -> (memref<16xf16, #hivm.address_space<ub>>) {
+    %src = memref.subview %iter[8] [8] [1] : memref<16xf16, #hivm.address_space<ub>> to memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
+    scf.yield %iter : memref<16xf16, #hivm.address_space<ub>>
+  }
   return
 }

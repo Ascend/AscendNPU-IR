@@ -1,5 +1,18 @@
 //===-- TileDotLoads.cpp - Tile tt.dot load inputs to reduce reg spill ---===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -2125,10 +2138,14 @@ static void setStartAndEndOfShmLiveness(triton::FuncOp func, Value value,
   shmLivenessStart = nullptr;
   shmLivenessEnd = nullptr;
   Operation *valDefOp = value.getDefiningOp();
+  // Staging right after the definition is only possible when a successor
+  // exists. A value-defining op at the end of an unterminated block falls
+  // back to the use-based analysis below.
+  Operation *stagingPos = valDefOp ? valDefOp->getNextNode() : nullptr;
 
-  if (valDefOp) {
-    shmLivenessStart = valDefOp->getNextNode();
-    lcaBlock = shmLivenessStart->getBlock();
+  if (stagingPos) {
+    shmLivenessStart = stagingPos;
+    lcaBlock = stagingPos->getBlock();
   } else {
     lcaBlock = getLCABlock(func, value);
   }
@@ -2144,14 +2161,12 @@ static void setStartAndEndOfShmLiveness(triton::FuncOp func, Value value,
       userOp = userOp->getParentOp();
     }
 
-    // Don't try to find earliest use if value has a defining op
-    // since the value will be staged right after it is defined
-    // and that will be the beginning of its shm use liveness.
-    // Otherwise find the earliest use location since this will
-    // be the staging location, i.e., start of shm liveness
-    if (!valDefOp && userOp &&
-        (!shmLivenessStart ||
-          userOp->isBeforeInBlock(shmLivenessStart))) {
+    // Don't try to find earliest use if the value will be staged right
+    // after it is defined; that is the beginning of its shm use
+    // liveness. Otherwise find the earliest use location since this
+    // will be the staging location, i.e., start of shm liveness
+    if (!stagingPos && userOp &&
+        (!shmLivenessStart || userOp->isBeforeInBlock(shmLivenessStart))) {
       shmLivenessStart = userOp;
     }
 

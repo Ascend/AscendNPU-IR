@@ -537,7 +537,7 @@ static void populateI1ArithmeticPatterns(RewritePatternSet &patterns) {
 }
 
 // Gather i1 predicates as i16 values, then compare the result with zero.
-struct LegalizeI1Gather : OpRewritePattern<hfusion::GatherOp> {
+struct LegalizeI1Gather : public OpRewritePattern<hfusion::GatherOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(hfusion::GatherOp op,

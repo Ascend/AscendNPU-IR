@@ -89,7 +89,8 @@ template <typename OpTy> std::string getCumOpLibraryCallName(OpTy op) {
       ss << baseName.data() << "_" << rank << "d_"
          << getTypeName(op.getLoc(), elemType);
       // i32 src → i64 dst 1D dim0 has a fused SIMT symbol that folds the sext
-      // into the per-thread read; other mixed shapes fall back to same-type name.
+      // into the per-thread read; other mixed shapes fall back to same-type
+      // name.
       if (elemType.isInteger(32) && dstElemType.isInteger(64) && rank == 1 &&
           cumDim == 0) {
         ss << "_to_" << getTypeName(op.getLoc(), dstElemType);
@@ -114,8 +115,8 @@ template <typename OpTy> std::string getCumOpLibraryCallName(OpTy op) {
       if (isa<FloatType>(dstElemType) && dstElemType.isF32() &&
           srcVecType.getRank() == 1 && cumDim == 0 && !op.getReverse()) {
         std::stringstream ss;
-        ss << baseName.data() << "_1d_"
-           << getTypeName(op.getLoc(), elemType) << "_dim0";
+        ss << baseName.data() << "_1d_" << getTypeName(op.getLoc(), elemType)
+           << "_dim0";
         return ss.str();
       }
     }
@@ -200,6 +201,16 @@ std::string getCopyLikeOpLibraryCallName(OpTy op,
   auto baseCallName = getLibraryCallNameForCopyLikeOp(
       op.getOpName().str(), op.getSrc().getType(), op.getDst().getType(),
       op.getLoc(), getOpLibraryCallRankImpl(op.getOperation(), rank));
+  if constexpr (std::is_same_v<OpTy, CopyOp>) {
+    if (!op->hasAttr(kUnalignedScalarCopyAttr))
+      return baseCallName;
+    auto mod = op->template getParentOfType<ModuleOp>();
+    if (!mod || hacc::utils::isRegBasedArch(mod))
+      return baseCallName;
+    if (getHIVMAddressSpace(op.getSrc().getType()) == AddressSpace::UB &&
+        getHIVMAddressSpace(op.getDst().getType()) == AddressSpace::UB)
+      baseCallName += "_by_scalar";
+  }
   return baseCallName;
 }
 
@@ -250,8 +261,7 @@ std::string getVCastOpLibraryCallName(VCastOp concreteOp,
     // Per-op attribute set by AlignAllocSize for high-rank VCast.
     // Only honour it when the current rank is still > 3 — FlattenOps may
     // have collapsed the shape after the attribute was set.
-    auto curRank =
-        cast<ShapedType>(concreteOp.getSrc()[0].getType()).getRank();
+    auto curRank = cast<ShapedType>(concreteOp.getSrc()[0].getType()).getRank();
     if (curRank > 3 &&
         concreteOp->hasAttr(hivm::DisableSizeAlignForCastAttr::name)) {
       disableSizeAlignForCast = true;
@@ -390,15 +400,15 @@ std::string getVGatherOpLibraryCallName(VGatherOp concreteOp,
                                                static_cast<int>(rank));
     ShapedType idxVecType = cast<ShapedType>(concreteOp.getIndices().getType());
     Type idxElemType = idxVecType.getElementType();
-    std::string idxElemTypeName =
-        getTypeName(concreteOp.getLoc(), idxElemType);
+    std::string idxElemTypeName = getTypeName(concreteOp.getLoc(), idxElemType);
     // SIMT path: all gather operations use the SIMT template.
     // Generates: gather_simt_<dim>d_<dtype>_<itype>
     return concatVectorOpLibraryCallName(baseName.str() + "_simt", libCallRank,
                                          elemTypeName + "_" + idxElemTypeName);
   } else {
     std::stringstream ss;
-    ss << baseName.data() << "_1d_" << getTypeName(concreteOp.getLoc(), elemType);
+    ss << baseName.data() << "_1d_"
+       << getTypeName(concreteOp.getLoc(), elemType);
     return ss.str();
   }
 }
@@ -655,8 +665,8 @@ struct StaticMaxRankExternalModel
     // Op-specific impl.
     if (isRegBased) {
       if constexpr (std::is_same_v<ConcreteOp, VCummaxOp> ||
-                  std::is_same_v<ConcreteOp, VCumminOp>) {
-      return getCumOpLibraryCallName(concreteOp);
+                    std::is_same_v<ConcreteOp, VCumminOp>) {
+        return getCumOpLibraryCallName(concreteOp);
       }
     }
     if constexpr (std::is_same_v<ConcreteOp, VCumsumOp> ||
@@ -842,10 +852,9 @@ struct StaticMaxRankExternalModel
             hivm::TypeFn casting = hivm::TypeFn::cast_signed;
             if constexpr (std::is_same_v<ConcreteOp, VDivOp>) {
               casting = concreteOp.getIsSigned() ? hivm::TypeFn::cast_signed
-                                                  : hivm::TypeFn::cast_unsigned;
+                                                 : hivm::TypeFn::cast_unsigned;
             }
-            elemTypeName = getTypeName(concreteOp.getLoc(), elemType,
-                                       casting);
+            elemTypeName = getTypeName(concreteOp.getLoc(), elemType, casting);
           }
           int rank = static_cast<int>(concreteOp.getNumLoops());
           return concatVectorOpLibraryCallName(baseCallName + suffix,
@@ -985,8 +994,7 @@ int InferMaxRankExternalModel<VBrcOp>::inferOpLibraryMaxRank(
   VBrcOp op = cast<VBrcOp>(operation);
   MemRefType dstVecType = cast<MemRefType>(op.getDst().getType());
   auto dstMemSpaceAttr = dstVecType.getMemorySpace();
-  auto dstAddrSpace =
-      cast<AddressSpaceAttr>(dstMemSpaceAttr).getAddressSpace();
+  auto dstAddrSpace = cast<AddressSpaceAttr>(dstMemSpaceAttr).getAddressSpace();
   if (dstAddrSpace == AddressSpace::L1)
     return 1;
 
@@ -1298,11 +1306,10 @@ std::string NoMaxRankExternalModel<BatchMmadL1Op>::getOpLibraryCallName(
     auto biasTypeName = getTypeName(
         concreteOp.getLoc(),
         getElementTypeOrSelf(concreteOp.getPerChannelBias().getType()));
-    return baseCallName + "_with_" + biasTypeName + "_bias_" +
-           srcTypeName + "_to_" + dstTypeName + suffix;
+    return baseCallName + "_with_" + biasTypeName + "_bias_" + srcTypeName +
+           "_to_" + dstTypeName + suffix;
   }
-  return baseCallName + "_" + srcTypeName + "_to_" + dstTypeName +
-         suffix;
+  return baseCallName + "_" + srcTypeName + "_to_" + dstTypeName + suffix;
 }
 
 // Symbol token of one packed MatmulMx dataformat enumerator, shared by the
@@ -1347,9 +1354,9 @@ std::string NoMaxRankExternalModel<MmadMxL1Op>::getOpLibraryCallName(
 
   auto srcTypeName = getTypeName(concreteOp.getLoc(), elemAType);
   auto bTypeName = getTypeName(concreteOp.getLoc(), elemBType);
-  auto dstTypeName = getTypeName(
-      concreteOp.getLoc(),
-      getElementTypeOrSelf(concreteOp.getDpsInits()[0].getType()));
+  auto dstTypeName =
+      getTypeName(concreteOp.getLoc(),
+                  getElementTypeOrSelf(concreteOp.getDpsInits()[0].getType()));
 
   std::string finalName = baseCallName;
   if (concreteOp.getPerChannelBias()) {
@@ -1686,8 +1693,7 @@ static std::string getGatherLoadLibraryCallName(CustomOpT op) {
   const std::string idxTypeStr =
       getTypeName(op->getLoc(), getElementTypeOrSelf(idxType));
 
-  return "gather_out_to_ub_" + libCallDim + "_" + srcTypeStr + "_" +
-         idxTypeStr;
+  return "gather_out_to_ub_" + libCallDim + "_" + srcTypeStr + "_" + idxTypeStr;
 }
 
 template <typename CustomOpT>

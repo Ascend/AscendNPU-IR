@@ -1,5 +1,18 @@
 //===- OutlineCVScopes.cpp - Outline CV Scopes for CV Pipelining V2 -------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -1691,6 +1704,37 @@ void CVScopeOutliner::collectConditionalMerges() {
   }
 }
 
+// Find the empty tensor to yield on the inactive branch. Follow each result's
+// tied destination so the active branch keeps the original computed values.
+static Value
+getIntermediateInitValue(Value res,
+                         SmallVectorImpl<Operation *> *reshapeOps = nullptr) {
+  auto dpsOp = res.getDefiningOp<DestinationStyleOpInterface>();
+  if (!dpsOp || !isa<TensorType>(res.getType()))
+    return nullptr;
+  Value init = dpsOp.getTiedOpOperand(cast<OpResult>(res))->get();
+  while (true) {
+    Operation *def = init.getDefiningOp();
+    if (!def)
+      return nullptr;
+    if (isa<tensor::EmptyOp>(def))
+      break;
+    if (auto producer = dyn_cast<DestinationStyleOpInterface>(def)) {
+      init = producer.getTiedOpOperand(cast<OpResult>(init))->get();
+    } else if (isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp,
+                   tensor::ReshapeOp>(def)) {
+      if (reshapeOps)
+        reshapeOps->push_back(def);
+      init = def->getOperand(0);
+    } else {
+      return nullptr;
+    }
+  }
+  assert(init.getDefiningOp<tensor::EmptyOp>() &&
+         "expected intermediate tensor init to be defined by tensor.empty");
+  return init;
+}
+
 bool CVScopeOutliner::canExportValueFromWorkItem(Value val) const {
   Operation *def = val ? val.getDefiningOp() : nullptr;
   if (!def || isa<scf::IfOp>(def))
@@ -1702,19 +1746,8 @@ bool CVScopeOutliner::canExportValueFromWorkItem(Value val) const {
     return true;
   if (!isa<TensorType>(val.getType()))
     return false;
-  if (auto dpsOp = dyn_cast<DestinationStyleOpInterface>(def)) {
-    Value initVal = dpsOp.getTiedOpOperand(cast<OpResult>(val))->get();
-    while (Operation *initOp = initVal.getDefiningOp()) {
-      if (auto brc = dyn_cast<VBrcOp>(initOp))
-        initVal = brc.getDst();
-      else if (isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp,
-                   tensor::ReshapeOp>(initOp))
-        initVal = initOp->getOperand(0);
-      else
-        break;
-    }
-    return isa_and_nonnull<tensor::EmptyOp>(initVal.getDefiningOp());
-  }
+  if (isa<DestinationStyleOpInterface>(def))
+    return static_cast<bool>(getIntermediateInitValue(val));
   if (auto toTensor = dyn_cast<bufferization::ToTensorOp>(def)) {
     Operation *rootAlloc = getRootAlloc(toTensor.getOperand());
     if (!rootAlloc)
@@ -2288,34 +2321,6 @@ LogicalResult CVScopeOutliner::sortPopulatedWorkItems() {
   return success();
 }
 
-static Value
-getIntermediateInitValue(Value res,
-                         SmallVectorImpl<Operation *> *reshapeOps = nullptr) {
-  if (!isa<TensorType>(res.getType()))
-    return nullptr;
-  auto dpsOp = res.getDefiningOp<DestinationStyleOpInterface>();
-  assert(dpsOp && "expected intermediate tensor value to be defined by DPS op");
-  Value initVal = dpsOp.getTiedOpOperand(cast<OpResult>(res))->get();
-  // Preserve broadcasts on the active path. The inactive path reuses their
-  // backing empty tensor, with the same reshapes as the original destination.
-  while (Operation *initOp = initVal.getDefiningOp()) {
-    if (auto broadcast = dyn_cast<VBrcOp>(initOp)) {
-      initVal = broadcast.getDst();
-    } else if (isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp,
-                   tensor::ReshapeOp>(initOp)) {
-      if (reshapeOps)
-        reshapeOps->push_back(initOp);
-      initVal = initOp->getOperand(0);
-    } else {
-      break;
-    }
-  }
-  assert(initVal.getDefiningOp<tensor::EmptyOp>() &&
-         "expected outs() of intermediate tensor value to be rooted in "
-         "tensor.empty");
-  return initVal;
-}
-
 void CVScopeOutliner::computeHoistedOps(WorkItem *item) {
   for (auto &[_, cOps] : item->condOps) {
     scf::IfOp enclosingIf = cOps.ifOp;
@@ -2811,7 +2816,7 @@ LogicalResult CVScopeOutliner::rewriteForOp(scf::ForOp origForOp) {
             // through if results before they are returned from the scope.
             auto populateBranch = [&](Block *block, ArrayRef<Operation *> ops,
                                       ArrayRef<Value> values,
-                                      Location yieldLoc) {
+                                      Location yieldLoc) -> LogicalResult {
               builder.setInsertionPointToStart(block);
               for (Operation *op : ops)
                 builder.clone(*op, scopeMap);
@@ -2823,19 +2828,36 @@ LogicalResult CVScopeOutliner::rewriteForOp(scf::ForOp origForOp) {
                 // path.
                 Value mapped = value ? scopeMap.lookupOrDefault(value)
                                      : getInitValue(ifOrigResultsToMap[idx]);
+                if (!mapped &&
+                    isa<TensorType>(ifOrigResultsToMap[idx].getType()))
+                  return failure();
                 operands.push_back(getOrCreateElseYieldValue(
                     builder, loc,
                     scopeMap.lookupOrDefault(ifOrigResultsToMap[idx]), mapped));
               }
               builder.create<scf::YieldOp>(yieldLoc, operands);
+              return success();
             };
-            populateBranch(newIfOp.thenBlock(), thenOpsToClone, ifThenYieldVals,
-                           enclosingIf.thenYield().getLoc());
-            if (needElse)
-              populateBranch(
-                  newIfOp.elseBlock(), elseOpsToClone, ifElseYieldVals,
-                  enclosingIf.elseBlock() ? enclosingIf.elseYield().getLoc()
-                                          : loc);
+            LogicalResult thenResult = populateBranch(
+                newIfOp.thenBlock(), thenOpsToClone, ifThenYieldVals,
+                enclosingIf.thenYield().getLoc());
+            if (failed(thenResult)) {
+              newForOp.erase();
+              return failure();
+            }
+
+            if (needElse) {
+              Location elseLoc = enclosingIf.elseBlock()
+                                     ? enclosingIf.elseYield().getLoc()
+                                     : loc;
+              LogicalResult elseResult =
+                  populateBranch(newIfOp.elseBlock(), elseOpsToClone,
+                                 ifElseYieldVals, elseLoc);
+              if (failed(elseResult)) {
+                newForOp.erase();
+                return failure();
+              }
+            }
 
             // Map results of newIfOp
             auto mapIfValues = [&](ArrayRef<Value> vals, bool checkAncestor) {

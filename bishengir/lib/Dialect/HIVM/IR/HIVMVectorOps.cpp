@@ -989,6 +989,14 @@ bool VTransposeOp::isLastDimTranspose() {
     }
   }
 
+  SmallVector<int64_t> transposeLoopDims;
+  getTransposeLoopDims(transposeLoopDims);
+  auto dimSize = getNumLoops();
+  if (std::find(transposeLoopDims.begin(), transposeLoopDims.end(),
+                dimSize - 1) == transposeLoopDims.end()) {
+    return false;
+  }
+
   return true;
 }
 

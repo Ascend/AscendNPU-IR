@@ -17,6 +17,7 @@
 #include "bishengir/Dialect/HIVM/Utils/WorklistBuilder.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+#include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -41,7 +42,6 @@ using llvm::dbgs;
 namespace mlir {
 using namespace hivm;
 using bishengir::memref_ext::AllocWorkspaceOp;
-using hivm::detail::queryCoreTypeHelper;
 
 static constexpr llvm::StringLiteral CubeOnlyAttrName = "pipeline.cubeonly";
 static constexpr llvm::StringLiteral VecOnlyAttrName = "pipeline.veconly";
@@ -422,7 +422,7 @@ bool WorklistBuilder::shouldDelayCoreOp(Operation *op) {
 /// `tensor.insert` form of the writeback rather than the post-bufferization
 /// `memref.store`. The 32x128 rectangular gathers go through `memref.copy`
 /// which earlier CV-communication passes rewrite to `hivm.hir.load` — those
-/// scf.fors get tagged via the regular HIVMDialect/queryCoreTypeHelper
+/// scf.fors get tagged via the regular HIVM core-type query
 /// path, so only the scalar (single-element) form needs this fallback.
 static bool isExtractedScalarGather(scf::ForOp forOp) {
   if (!forOp->hasAttr("ExtractedLoadOrStore"))
@@ -455,7 +455,7 @@ static bool illegalRegionedOp(Operation &op, bool isLoopMode) {
   WalkResult result = op.walk([&hasCube, &hasVector](Operation *curOp) {
     if (!isa_and_nonnull<HIVMDialect>(curOp->getDialect()))
       return WalkResult::advance();
-    auto core = queryCoreTypeHelper(curOp).value_or(TCoreType::CUBE_OR_VECTOR);
+    auto core = hivm::getCoreType(curOp).value_or(TCoreType::CUBE_OR_VECTOR);
     if (core == TCoreType::CUBE_OR_VECTOR && isCrossCoreCopy(curOp))
       core = TCoreType::VECTOR;
     if (core == TCoreType::VECTOR) {
@@ -645,7 +645,7 @@ static SameGMAliasDeferral findSameGMAliasDeferral(LoadOp load,
     if (isCoreOp(*current) &&
         (current->hasAttr(CubeOnlyAttrName) ||
          (!current->hasAttr(VecOnlyAttrName) &&
-          queryCoreTypeHelper(current).value_or(TCoreType::CUBE_OR_VECTOR) !=
+          hivm::getCoreType(current).value_or(TCoreType::CUBE_OR_VECTOR) !=
               TCoreType::VECTOR)))
       return {};
 
@@ -876,26 +876,26 @@ FailureOr<bool> WorklistBuilder::isCrossCoreLoad(const Value loaded) const {
       // Descend through view-like / passthrough ops that just rename the
       // loaded tensor; the real consumer (and thus the real core type)
       // is downstream.
-      if (isa<tensor::ExtractSliceOp, tensor::CastOp, tensor::ExpandShapeOp,
-              tensor::CollapseShapeOp, tensor::ReshapeOp>(user)) {
+      if (isa<BitcastOp, tensor::ExtractSliceOp, tensor::CastOp,
+              tensor::ExpandShapeOp, tensor::CollapseShapeOp,
+              tensor::ReshapeOp>(user)) {
         for (Value r : user->getResults())
           stack.push_back(r);
         continue;
       }
       if (isa<annotation::MarkOp, DebugOp>(user))
         continue;
-      // Per-op core hints set by `illegalRegionedOp` take precedence over
-      // the trait-based query.
-      std::optional<TCoreType> core;
+      // Per-op core hints set by `illegalRegionedOp` take precedence.
+      TCoreType core;
       if (user->hasAttr(CubeOnlyAttrName))
         core = TCoreType::CUBE;
       else if (user->hasAttr(VecOnlyAttrName))
         core = TCoreType::VECTOR;
+      else if (isa<CoreTypeInterface, InferCoreTypeInterface>(user))
+        core = hivm::getCoreType(user).value_or(TCoreType::CUBE_OR_VECTOR);
       else
-        core = queryCoreTypeHelper(user);
-      if (!core)
         continue;
-      switch (*core) {
+      switch (core) {
       case TCoreType::CUBE:
         hasCube = true;
         break;
@@ -1494,7 +1494,7 @@ static TCoreType inferBitcastOpCoreType(BitcastOp op) {
   // core. Otherwise it stays CUBE_OR_VECTOR and is resolved later.
   for (Operation *user : op.getResult().getUsers()) {
     TCoreType userCoreType =
-        queryCoreTypeHelper(user).value_or(TCoreType::CUBE_OR_VECTOR);
+        hivm::getCoreType(user).value_or(TCoreType::CUBE_OR_VECTOR);
 
     if (userCoreType == TCoreType::VECTOR || userCoreType == TCoreType::CUBE)
       return userCoreType;
@@ -1540,7 +1540,7 @@ WorklistBuilder::extractAvailableOps(SmallVector<Operation *> &extractedOps,
             (isa<BitcastOp>(&op) && loopCarriedDependentOps.contains(&op))) ||
           isLoadLikeOp(&op))
         continue;
-      maybeCore = queryCoreTypeHelper(&op).value_or(TCoreType::CUBE_OR_VECTOR);
+      maybeCore = hivm::getCoreType(&op).value_or(TCoreType::CUBE_OR_VECTOR);
       if (maybeCore != TCoreType::VECTOR && isCrossCoreCopy(&op))
         maybeCore = TCoreType::VECTOR;
       if (isa<BitcastOp>(&op) && loopCarriedDependentOps.contains(&op))
@@ -1584,8 +1584,7 @@ WorklistBuilder::extractAvailableOps(SmallVector<Operation *> &extractedOps,
       if (maybeCore == hivm::TCoreType::CUBE_OR_VECTOR) {
         if (!isCoreOp(op) || isLoadLikeOp(&op))
           continue;
-        maybeCore =
-            queryCoreTypeHelper(&op).value_or(TCoreType::CUBE_OR_VECTOR);
+        maybeCore = hivm::getCoreType(&op).value_or(TCoreType::CUBE_OR_VECTOR);
         if (maybeCore != TCoreType::VECTOR && isCrossCoreCopy(&op))
           maybeCore = TCoreType::VECTOR;
         if (!isLoopMode && maybeCore == TCoreType::CUBE_OR_VECTOR)
@@ -1687,7 +1686,7 @@ WorklistBuilder::extractAvailableOps(SmallVector<Operation *> &extractedOps,
         usr->hasAttr(CubeOnlyAttrName) ? TCoreType::CUBE
         : usr->hasAttr(VecOnlyAttrName)
             ? TCoreType::VECTOR
-            : queryCoreTypeHelper(usr).value_or(TCoreType::CUBE_OR_VECTOR);
+            : hivm::getCoreType(usr).value_or(TCoreType::CUBE_OR_VECTOR);
     if (usrCore != core)
       return nullptr;
     if (opToWorkItemMap.contains(usr))

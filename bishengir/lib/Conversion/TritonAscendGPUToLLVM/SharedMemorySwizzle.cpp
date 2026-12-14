@@ -1,5 +1,18 @@
 //===- SharedMemorySwizzle.cpp - Ascend scratch layouts -------------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -41,7 +54,8 @@ getScratchTransfer(const LinearLayout &layout, const LinearLayout &smem,
     cvt = *quotient;
   }
   cvt = cvt.reshapeOuts({{kOffset, cvt.getTotalOutDimSize()}});
-  for (unsigned vec = 128 / bitwidth; vec >= 1; vec /= 2) {
+  for (unsigned vec = static_cast<unsigned>(128 / bitwidth); vec >= 1;
+       vec /= 2) {
     auto tile = LinearLayout::identity1D(vec, kReg, kOffset);
     auto permutation = regPermForDivide(cvt, tile, /*left=*/true);
     if (!permutation)
@@ -83,10 +97,12 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
   auto kReg = StringAttr::get(ctx, "register");
   auto kLane = StringAttr::get(ctx, "lane");
   auto kOffset = *transfer.getOutDimNames().begin();
-  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / bitwidth);
+  unsigned elementBits = static_cast<unsigned>(bitwidth);
+  unsigned wordShift = llvm::Log2_32(bankInfo.bankWidthBits / elementBits);
   unsigned transactionBits = bankInfo.numBanks * bankInfo.bankWidthBits;
-  unsigned numLanes = transfer.getInDimSize(kLane);
-  unsigned phases = std::max(1u, numLanes * vec * bitwidth / transactionBits);
+  unsigned numLanes = static_cast<unsigned>(transfer.getInDimSize(kLane));
+  unsigned phases =
+      std::max(1u, numLanes * vec * elementBits / transactionBits);
   assert(llvm::isPowerOf2_32(phases) && phases <= numLanes &&
          "a service transaction must accommodate a thread's vector");
   unsigned laneBits = llvm::Log2_32(numLanes / phases);
@@ -103,7 +119,11 @@ int getBankConflictLog2(const LinearLayout &transfer, unsigned vec,
 
   // The bank projection's kernel counts distinct aligned words per resource.
   // Taking rank after the word shift merges subword accesses and broadcasts.
-  return getBinaryRank(wordBases) - getBinaryRank(bankBases);
+  // The bank projection cannot increase rank, so the subtraction cannot wrap.
+  unsigned wordRank = getBinaryRank(wordBases);
+  unsigned bankRank = getBinaryRank(bankBases);
+  assert(bankRank <= wordRank && "bank projection must not increase rank");
+  return wordRank - bankRank;
 }
 
 } // namespace
@@ -147,7 +167,7 @@ LinearLayout refineSharedMemorySwizzle(const LinearLayout &src,
       getBankConflictLog2(load->first, load->second, bitwidth, bankInfo),
       getBankConflictLog2(store->first, store->second, bitwidth, bankInfo));
   const auto base = best;
-  unsigned bankBits = base.getInDimSizeLog2(kBank);
+  unsigned bankBits = static_cast<unsigned>(base.getInDimSizeLog2(kBank));
   for (unsigned lowWordBasis = 1; lowWordBasis < bankBits; ++lowWordBasis) {
     SmallVector<size_t> order;
     for (unsigned i = 0; i < bankBits; ++i)

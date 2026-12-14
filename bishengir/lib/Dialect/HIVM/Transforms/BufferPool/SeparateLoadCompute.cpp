@@ -188,6 +188,8 @@ static bool analyzeGroup(LoadGroup &group, DominanceInfo &dominance) {
   for (Operation *parent = first->getParentOp();
        parent != group.schedulingBlock->getParentOp();
        parent = parent->getParentOp()) {
+    if (!parent)
+      return false;
     if (auto scopeOp = dyn_cast<scope::ScopeOp>(parent)) {
       if (scopeOp->hasAttr(LoadPreloadAttr::name))
         return false;
