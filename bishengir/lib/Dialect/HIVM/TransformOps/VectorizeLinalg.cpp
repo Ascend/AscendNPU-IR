@@ -286,7 +286,9 @@ bool isSupportedTileProduct(ArrayRef<int64_t> tileSizes) {
 SmallVector<int64_t> computeTileSizes(linalg::LinalgOp op,
                                       ArrayRef<Operation *> scope,
                                       const VectorizeOptions &options) {
-  unsigned elemBitWidth = std::max(getMaxElemBitWidth(op.getOperation()), 1u);
+  unsigned elemBitWidth = 1;
+  for (Operation *member : scope)
+    elemBitWidth = std::max(elemBitWidth, getMaxElemBitWidth(member));
   if (elemBitWidth == 64) {
     SmallVector<int64_t> tiles(op.getNumLoops(), 1);
     if (!tiles.empty())
