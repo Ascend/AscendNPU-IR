@@ -60,6 +60,26 @@ inline bool isStrideFullyStatic(const SmallVector<int64_t> &strides) {
                       [](int64_t s) { return s != ShapedType::kDynamic; });
 }
 
+LogicalResult OpTrait::impl::verifyCoreTypeTrait(Operation *op,
+                                                 TCoreType coreType) {
+  if (coreType == TCoreType::CUBE_OR_VECTOR)
+    return success();
+
+  auto attr = op->getAttr(TCoreTypeAttr::name);
+  if (!attr)
+    return success();
+  auto placement = dyn_cast<TCoreTypeAttr>(attr);
+  if (!placement)
+    return op->emitOpError("expected #hivm.tcore_type for 'hivm.tcore_type'");
+
+  TCoreType selected = placement.getTcoretype();
+  if (selected == coreType)
+    return success();
+  return op->emitOpError() << "requires " << stringifyTCoreType(coreType)
+                           << " execution but hivm.tcore_type specifies "
+                           << stringifyTCoreType(selected);
+}
+
 LogicalResult OpTrait::impl::verifyElementwiseNaryOpTrait(Operation *op,
                                                           int numOperands) {
   auto hivmOp = dyn_cast<HIVMStructuredOp>(op);
