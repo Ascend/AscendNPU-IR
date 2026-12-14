@@ -240,9 +240,13 @@ L1Mmad(__cc__ ElementACC *l0C, __cbuf__ ElementA *l1A, __cbuf__ ElementB *l1B,
     bool initC = isL1FirstK && (kL0Idx == 0);
     if constexpr (!std::is_void_v<ElementBias>) {
       if (hasBias && initC) {
+        const uint64_t biasByteAddress = reinterpret_cast<uint64_t>(l1Bias);
+        if (biasByteAddress % BYTE_PER_C0 != 0) {
+          trap();
+        }
         AscendCBisheng::LocalTensor<ElementBias> l1BiasTensor{
             AscendCBisheng::TPosition::A1,
-            (uint32_t) reinterpret_cast<int64_t>(l1Bias), actualN};
+            static_cast<uint32_t>(biasByteAddress), actualN};
         auto layoutBiasInL1 = tla::MakeLayout(actualN);
         auto tensorL1Bias =
             tla::MakeTensor(l1BiasTensor, layoutBiasInL1, Arch::PositionL1{});
@@ -590,7 +594,7 @@ mma_tile_core(memref_t<__cbuf__ SRC_TYPE, 4> *ma,
       true,                     // isL1LastK
       unit_flag_mode,           // unit_flag_mode
       false,                    // hasBias
-      0                         // l1BOuterStride
+      mb->strides[0]            // l1BOuterStride
   );
 }
 
@@ -663,7 +667,7 @@ mma_tile_bias(memref_t<__cbuf__ SRC_TYPE, 4> *ma,
       true,                         // isL1LastK
       unit_flag_mode,               // unit_flag_mode
       true,                         // hasBias
-      0                             // l1BOuterStride
+      mb->strides[0]                // l1BOuterStride
   );
 }
 

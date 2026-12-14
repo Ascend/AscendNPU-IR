@@ -8,7 +8,7 @@
 // RUN: sed 's/Ascend950PR_9589/Ascend960/g' %s | not bishengir-opt -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=REJECT
 // RUN: sed 's/2x4x16x16xbf16/2x4x16x16xf16/g' %s | not bishengir-opt -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=MIXED
 
-// MIXED: A5 mmadL0 requires matching f16 or bf16 inputs and an f32 accumulator
+// MIXED: 'hivm.hir.mmadL0' op requires A and B to have the same element type
 
 // Operands are already-backed memrefs. Allocation planning and automatic
 // synchronization are supplied outside this conversion test. Bufferization
@@ -26,14 +26,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // INIT-DAG: %[[ZERO:.*]] = arith.constant 0 : i64
     %false = arith.constant false
     %true = arith.constant true
-    // REJECT: failed to legalize operation 'hivm.hir.mmadL0'
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(
-    // INIT: call @mmadl0_a5_bfloat16_t_to_float({{.*}}, %[[ONE]])
+    // REJECT: 'hivm.hir.mmadL0' op requires an Ascend950 target
+    // CHECK: call @mmadl0_bfloat16_t_to_float(
+    // INIT: call @mmadl0_bfloat16_t_to_float({{.*}}, %[[ONE]])
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xbf16, #hivm.address_space<ca>>, memref<2x4x16x16xbf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(
-    // INIT: call @mmadl0_a5_bfloat16_t_to_float({{.*}}, %[[ZERO]])
+    // CHECK: call @mmadl0_bfloat16_t_to_float(
+    // INIT: call @mmadl0_bfloat16_t_to_float({{.*}}, %[[ZERO]])
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %false :
       memref<2x2x16x16xbf16, #hivm.address_space<ca>>, memref<2x4x16x16xbf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -59,7 +59,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // CHECK-DAG: %[[ADESC:.*]] = memref.cast %[[A]]
     // CHECK-DAG: %[[BDESC:.*]] = memref.cast %[[B]]
     // CHECK-DAG: %[[CDESC:.*]] = memref.cast %[[C]]
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(%[[ADESC]], %[[BDESC]], %[[CDESC]], %[[M]], %[[K]], %[[N]], %[[CLEAR64]])
+    // CHECK: call @mmadl0_bfloat16_t_to_float(%[[ADESC]], %[[BDESC]], %[[CDESC]], %[[M]], %[[K]], %[[N]], %[[CLEAR64]])
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %clear :
       memref<3x2x16x16xbf16, #hivm.address_space<ca>>, memref<3x4x16x16xbf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -78,11 +78,11 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // CHECK-DAG: %[[AO:.*]] = memref.cast %arg0 : memref<2x2x16x16xbf16, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<ca>>
     // CHECK-DAG: %[[BO:.*]] = memref.cast %arg1 : memref<2x4x16x16xbf16, strided<[1024, 256, 16, 1], offset: 512>, #hivm.address_space<cb>>
     // CHECK-DAG: %[[CO:.*]] = memref.cast %arg2 : memref<4x2x16x16xf32, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<cc>>
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(%[[AO]], %[[BO]], %[[CO]],
+    // CHECK: call @mmadl0_bfloat16_t_to_float(%[[AO]], %[[BO]], %[[CO]],
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xbf16, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<ca>>, memref<2x4x16x16xbf16, strided<[1024, 256, 16, 1], offset: 512>, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<cc>>)
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(
+    // CHECK: call @mmadl0_bfloat16_t_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %false :
       memref<2x2x16x16xbf16, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<ca>>, memref<2x4x16x16xbf16, strided<[1024, 256, 16, 1], offset: 512>, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, strided<[512, 256, 16, 1], offset: 256>, #hivm.address_space<cc>>)
@@ -96,12 +96,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %n = arith.constant 64 : index
     %false = arith.constant false
     %true = arith.constant true
-    // CHECK: call @mmadl0_a5_bfloat16_t_to_float(
+    // CHECK: call @mmadl0_bfloat16_t_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xbf16, strided<[512, 256, 16, 1], offset: ?>, #hivm.address_space<ca>>, memref<2x4x16x16xbf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
     return
   }
 
-  // DECL: func.func private @mmadl0_a5_bfloat16_t_to_float(memref<?x?x?x?xbf16, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<ca>>, memref<?x?x?x?xbf16, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<cb>>, memref<?x?x?x?xf32, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<cc>>, i64, i64, i64, i64){{.*}}llvm.emit_c_interface
+  // DECL: func.func private @mmadl0_bfloat16_t_to_float(memref<?x?x?x?xbf16, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<ca>>, memref<?x?x?x?xbf16, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<cb>>, memref<?x?x?x?xf32, strided<[?, ?, ?, ?], offset: ?>, #hivm.address_space<cc>>, i64, i64, i64, i64){{.*}}llvm.emit_c_interface
 }

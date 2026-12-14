@@ -121,7 +121,7 @@ struct MmadL0OpInterface
     // Physical L0/BT storage is supplied by the caller. Do not introduce
     // tensor copies or allocations with inferred layouts/address spaces.
     if (!cast<DestinationStyleOpInterface>(op).hasPureBufferSemantics())
-      return op->emitOpError("standalone mmadL0 requires explicit memrefs");
+      return op->emitOpError("requires pure buffer semantics");
     return success();
   }
 };

@@ -250,8 +250,7 @@ def HIVM_AddressSpaceAttr : HIVM_Attr<"AddressSpace", "address_space",
   let description = [{
     HIVM address space mapping attribute. Maps to GM, L1, L0A, L0B, L0C, UB and SSBUF.
     FixBUF does not participate in memory planning or scope inference. BiasBUF
-    supports explicit allocation planning on A5; its scope must be specified
-    explicitly rather than inferred.
+    supports allocation planning on Ascend950 and requires an explicit scope.
   }];
 }
 

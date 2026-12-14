@@ -58,9 +58,9 @@ checkedAddress(memref_t<QualifiedT, 4> *ref, uint32_t capacityBytes) {
   return static_cast<uint32_t>(address);
 }
 
-// One explicit copy, with no K loop, implicit L0 allocation or synchronization.
-// Both physical descriptors are [outer, inner, 16, C0]. L1 is zN when not
-// transposed and nZ otherwise; A5 L0A is zN and L0B is nZ.
+// Both descriptors have shape [outer, inner, 16, C0]. The L1 layout is zN
+// for non-transposed inputs and nZ for transposed inputs. The destination
+// layout is zN for L0A and nZ for L0B.
 template <typename T, typename DstT, bool ToA, bool Transposed>
 __aicore__ __attribute__((always_inline)) void
 copyL12L0(memref_t<__cbuf__ T, 4> *src, memref_t<DstT, 4> *dst,
@@ -85,6 +85,15 @@ copyL12L0(memref_t<__cbuf__ T, 4> *src, memref_t<DstT, 4> *dst,
       kPartCeil != CEIL_FACTOR(kPartActual, 16) ||
       (kPartIdx != kPartLoop - 1 && kPartActual != kPart))
     trap();
+  if constexpr (std::is_same_v<T, int8_t>) {
+    // All i8 copies require a single full K tile with K divisible by 32.
+    // The 32x32 byte transpose also requires M divisible by 32 for transposed
+    // copies to ca (nZ -> zN), and N divisible by 32 for non-transposed
+    // copies to cb (zN -> nZ).
+    if (kPartLoop != 1 || kPart % c0 || kPartActual != kPart ||
+        (ToA == Transposed && mn % c0))
+      trap();
+  }
   if (mn <= 0 || mn % 16 != 0 || mn > srcMN)
     trap();
   if (kPartIdx > srcK / kPart || kPartCeil > srcK - kPartIdx * kPart)
@@ -144,7 +153,7 @@ copyL12L0(memref_t<__cbuf__ T, 4> *src, memref_t<DstT, 4> *dst,
 
 } // namespace
 
-// Same C-interface ABI and names as membase: the target selects c310 bitcode.
+// The target selects the dav-c310 implementation of the common L12L0 ABI.
 // Rank-4 descriptors precede the six i64 fields; transpose is in the symbol.
 #define REGISTER_L12L0(type, scope, toA, transposed, suffix)                   \
   __aicore__ __attribute__((always_inline)) void                               \
@@ -164,6 +173,7 @@ copyL12L0(memref_t<__cbuf__ T, 4> *src, memref_t<DstT, 4> *dst,
   REGISTER_L12L0(type, cb, false, true, _transpose)
 
 extern "C" {
+REGISTER_L12L0_TYPE(int8_t)
 REGISTER_L12L0_TYPE(half)
 REGISTER_L12L0_TYPE(bfloat16_t)
 REGISTER_L12L0_TYPE(float)
