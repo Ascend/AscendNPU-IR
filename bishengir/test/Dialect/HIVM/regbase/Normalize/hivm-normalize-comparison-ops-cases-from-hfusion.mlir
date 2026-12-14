@@ -276,13 +276,16 @@ func.func @test_NormalizeCmpOp_remove_overflow_annotation(%arg0: tensor<8xf32>, 
 
 // -----
 
+// Widening the i8 right shift to i16 must preserve the unrounded semantics
+// of the HFusion shrsi operation.
 // CHECK-LABEL: func.func @test_NormalizeShiftI8ToI16_i8_shrsi(
 // CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<32xi16>
 // CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32xi8>) outs(%[[EMPTY]] : tensor<32xi16>) -> tensor<32xi16>
 // CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<32xi16>
 // CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%arg1 : tensor<32xi8>) outs(%[[EMPTY_1]] : tensor<32xi16>) -> tensor<32xi16>
 // CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<32xi16>
-// CHECK: %[[SHR:.*]] = hivm.hir.vshr ins(%[[CAST]], %[[CAST_1]] : tensor<32xi16>, tensor<32xi16>) outs(%[[EMPTY_2]] : tensor<32xi16>) -> tensor<32xi16>
+// CHECK: %[[SHR:.*]] = hivm.hir.vshr ins(%[[CAST]], %[[CAST_1]] : tensor<32xi16>, tensor<32xi16>) outs(%[[EMPTY_2]] : tensor<32xi16>)
+// CHECK-SAME: round : false -> tensor<32xi16>
 // CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<32xi8>
 // CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[SHR]] : tensor<32xi16>) outs(%[[EMPTY_3]] : tensor<32xi8>) round_mode = <truncwithoverflow> -> tensor<32xi8>
 // CHECK: return %[[CAST_2]] : tensor<32xi8>
