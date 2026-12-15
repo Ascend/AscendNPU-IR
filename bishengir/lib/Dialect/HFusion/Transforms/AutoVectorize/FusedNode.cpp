@@ -101,28 +101,10 @@ bool FusedNode::hasRankReducing() const {
   return llvm::any_of(ops(), hasRankReducingIndexingMap);
 }
 
-bool FusedNode::conflictsWith(Operation *candidate) const {
-  const FusableOpInfo &otherInfo = ctx.getInfo(candidate);
-  // Copy/sync conflicts are still tracked as op sets (op-level Cartesian
-  // product); op/group conflicts are the ordering constraint at unit level.
-  if (llvm::any_of(ops(), [&](Operation *op) {
-        return otherInfo.copyConflicts.contains(op) ||
-               otherInfo.syncConflicts.contains(op);
-      }))
-    return true;
-  return !ctx.constraint().canAccept(FusionUnit(this), ctx.getUnit(candidate));
-}
-
-bool FusedNode::canAccept(Operation *candidate, AcceptContext actx) const {
-  // TODO: Unify per-call-site flags after verifying no regression.
-  // checkReverseVsstb and countAllOpsForSize are pure bugfixes;
-  // checkIsMemref needs investigation (may be a legitimate distinction).
-  // See AcceptContext doc in FusedNode.h.
-  bool checkIsMemref = (actx != AcceptContext::Producer);
-
+bool FusedNode::canAccept(Operation *candidate, FusionType type) const {
   if (size() >= ctx.getMaxFusedOps())
     return false;
-  if (checkIsMemref && isMemref())
+  if (type == FusionType::Sibling && isMemref())
     return false;
   if (!canFitStack(candidate))
     return false;
@@ -130,7 +112,21 @@ bool FusedNode::canAccept(Operation *candidate, AcceptContext actx) const {
     return false;
   if (hasRankReducing() && analysis::isVsstbPatternTransposeOp(candidate))
     return false;
-  return hasCommonAxis(candidate) && !conflictsWith(candidate);
+  if (!hasCommonAxis(candidate))
+    return false;
+
+  const FusableOpInfo &info = ctx.getInfo(candidate);
+  for (Operation *op : ops()) {
+    if (info.copyConflicts.contains(op))
+      return false;
+    if (info.syncConflicts.contains(op))
+      return false;
+  }
+
+  // Reject merges that create a cycle in the SSA/memory ordering graph.
+  if (!ctx.constraint().canAccept(FusionUnit(this), ctx.getUnit(candidate)))
+    return false;
+  return true;
 }
 
 //===----------------------------------------------------------------------===//
@@ -248,8 +244,10 @@ bool FusedNode::canFuseProducer(Operation *producer) const {
     return false;
 
   SmallVector<int64_t> estimatedTileSize;
-  return !wouldBecomeTileLocal(producer, estimatedTileSize) ||
-         !reductionConsumerNeedsFullDomain(producer, estimatedTileSize);
+  if (wouldBecomeTileLocal(producer, estimatedTileSize) &&
+      reductionConsumerNeedsFullDomain(producer, estimatedTileSize))
+    return false;
+  return true;
 }
 
 bool FusedNode::wouldBecomeTileLocal(

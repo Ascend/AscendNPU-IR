@@ -35,28 +35,8 @@ class Operation;
 namespace hfusion {
 
 class PlanContext;
+enum class FusionType;
 struct FusableOpInfo;
-
-/// Per-call-site guard subsets, preserved exactly to keep behavioral
-/// equivalence during refactoring. The three flags differ because the old
-/// code was inconsistent; the gaps are intentionally not fixed here.
-///
-/// TODO: Unify the three flags after verifying no regression:
-/// - isMemref:       investigate whether Producer context also needs it.
-/// - reverse vsstb:  enable in Producer/FallbackLeaf (pure bugfix).
-/// - all-ops cap:    enable in Sibling/FallbackLeaf (pure bugfix).
-///
-/// planFuseSiblingForLeafNodes:
-/// isMemref, reverse vsstb, leaf cap.
-/// findBestFusedNodeForProducer:
-/// no isMemref, no reverse vsstb, all-ops cap.
-/// planFuseProducerIntoFusedNode fallback:
-/// isMemref, no reverse vsstb, leaf cap.
-enum class AcceptContext {
-  Sibling,
-  Producer,
-  FallbackLeaf,
-};
 
 /// A fusion group that simulates the fused result as a single operator.
 /// Members are kept contiguous and block-ordered, so later planning sees the
@@ -101,8 +81,8 @@ public:
   void addProducer(Operation *op);
   void addLeaf(Operation *op);
 
-  bool canAccept(Operation *candidate,
-                 AcceptContext actx = AcceptContext::Sibling) const;
+  // Producer-consumer fusion skips the memref-node check.
+  bool canAccept(Operation *candidate, FusionType type) const;
 
   bool hasVsstb() const {
     return llvm::any_of(ops(), analysis::isVsstbPatternTransposeOp);
@@ -129,7 +109,6 @@ private:
   reductionConsumerNeedsFullDomain(Operation *producer,
                                    ArrayRef<int64_t> estimatedTileSize) const;
 
-  bool conflictsWith(Operation *candidate) const;
   bool hasCommonAxis(Operation *op) const;
   bool canFitStack(Operation *candidate) const;
   bool hasRankReducing() const;

@@ -37,6 +37,12 @@
 namespace mlir {
 namespace hfusion {
 
+// The kind of fusion being attempted, including sibling fusion in fallback.
+enum class FusionType {
+  Sibling,
+  ProducerConsumer,
+};
+
 // Every fusable op(including LinalgOp and interleave/deinterleave) corresponds
 // to a FusableOpInfo.
 struct FusableOpInfo {
@@ -101,7 +107,6 @@ public:
   auto nodes() const {
     return llvm::make_range(fusedNodesInBlock.begin(), fusedNodesInBlock.end());
   }
-  size_t size() const { return fusedNodesInBlock.size(); }
   std::shared_ptr<FusedNode> add(Operation *op) {
     auto fusedNode = std::make_shared<FusedNode>(*this, nextLoopLabel());
     fusedNodesInBlock.push_back(fusedNode);
