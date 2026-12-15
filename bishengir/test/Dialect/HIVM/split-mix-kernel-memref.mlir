@@ -1,6 +1,17 @@
 // RUN: bishengir-opt %s --hivm-v2-split-kernel --split-input-file | FileCheck %s
 // RUN: bishengir-opt %s --pass-pipeline='builtin.module(hivm-v2-split-kernel,hivm-v2-split-kernel)' --split-input-file | FileCheck %s
 
+// CHECK-LABEL: func.func @both_core_call_mix_aic(
+// CHECK: hivm.hir.custom {{.*}}hivm.tcore_type = #hivm.tcore_type<CUBE>{{.*}}"dist.team_barrier" ins(
+// CHECK-LABEL: func.func @both_core_call_mix_aiv(
+// CHECK: hivm.hir.custom {{.*}}hivm.tcore_type = #hivm.tcore_type<VECTOR>{{.*}}"dist.team_barrier" ins(
+func.func @both_core_call(%team: i32) attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "team_barrier"} "dist.team_barrier" ins(%team : i32)
+  return
+}
+
+// -----
+
 // CHECK-LABEL: func.func @shared_results_mix_aic(
 // CHECK-SAME: hivm.func_core_type = #hivm.func_core_type<AIC>
 // CHECK-SAME: hivm.part_of_mix
