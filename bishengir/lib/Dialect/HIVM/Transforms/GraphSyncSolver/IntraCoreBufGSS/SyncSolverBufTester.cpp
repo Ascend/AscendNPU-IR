@@ -78,6 +78,30 @@ void BufSyncTester::fillPipelines(OperationBase *op, Scope *counterScope) {
     return;
   }
 
+  // A rotating flag selects its event from the counter of the owning loop.
+  if (auto *flag = dyn_cast<SetWaitOp>(op);
+      flag && !flag->allAtOnce && flag->eventIds.size() > 1) {
+    Scope *scope = counterScope;
+    int64_t offset = 0;
+    if (auto preload = flag->eventIdInfo.cvPreloadingInfo) {
+      scope = preload->cvPreloadingLoop;
+      offset = isa<SetFlagOp>(flag) ? preload->preloadOffset1
+                                    : preload->preloadOffset2;
+    } else if (auto multi = flag->eventIdInfo.multiBufferInfo) {
+      scope = multi->multibufferScope;
+    }
+    int64_t count = flag->eventIds.size();
+    int64_t slot = countersMap.lookup(scope) % count;
+    // The two-slot selector chooses its first event when the low bit is set.
+    if (count == 2)
+      slot = 1 - slot;
+    slot = ((slot - offset) % count + count) % count;
+    auto pipe = isa<SetFlagOp>(flag) ? flag->pipeSrc : flag->pipeDst;
+    pipelineQue[{flag->coreType, pipe}].push_back(
+        {{idx++, getRand()}, {op, static_cast<int>(slot)}});
+    return;
+  }
+
   // Unroll every serial loop, including when multibuffering is off, so a
   // loop-carried reuse is simulated. Preload loops stay on the base path.
   if (auto *loopOp = dyn_cast<Loop>(op)) {
@@ -133,6 +157,15 @@ llvm::LogicalResult BufSyncTester::runSimulation(int runId, bool debugPrint) {
       ret.push_back(addrs[loopIdx % static_cast<int>(addrs.size())]);
     }
     return ret;
+  };
+
+  // Each SET publishes one event for its directed pipe pair. Flag IDs and
+  // buffer IDs are independent even when their integer values coincide.
+  llvm::DenseMap<std::pair<hivm::PIPE, hivm::PIPE>, std::multiset<int64_t>>
+      triggeredFlags;
+  auto flagId = [](SetWaitOp *op, int loopIndex) {
+    assert(!op->eventIds.empty());
+    return op->eventIds[loopIndex % op->eventIds.size()];
   };
 
   struct Release {
@@ -231,7 +264,7 @@ llvm::LogicalResult BufSyncTester::runSimulation(int runId, bool debugPrint) {
   auto opRank = [](OperationBase *op) {
     if (isa<RWOperation>(op))
       return 0;
-    if (isa<RlsBufOpNode>(op))
+    if (isa<RlsBufOpNode, SetFlagOp>(op))
       return 1;
     if (isa<BarrierOp>(op))
       return 2;
@@ -283,7 +316,13 @@ llvm::LogicalResult BufSyncTester::runSimulation(int runId, bool debugPrint) {
     }
     if (pipeQue.empty())
       return;
-    if (isa<BarrierOp>(pipeQue.front().second.first) &&
+    auto [head, loopIndex] = pipeQue.front().second;
+    if (auto *wait = dyn_cast<WaitFlagOp>(head)) {
+      auto &events = triggeredFlags[{wait->pipeSrc, wait->pipeDst}];
+      if (!events.count(flagId(wait, loopIndex)))
+        return;
+    }
+    if (isa<SetFlagOp, BarrierOp>(head) &&
         earlierRelease(pipeQue.front().first.first,
                        [&](const Release &r) { return r.pipe == corePipe; }))
       return;
@@ -410,6 +449,16 @@ llvm::LogicalResult BufSyncTester::runSimulation(int runId, bool debugPrint) {
         return llvm::failure();
       }
       runningOps[curPipe].push_back(programIndex);
+    } else if (auto *set = dyn_cast<SetFlagOp>(curOp)) {
+      drainPipeBefore(curPipe, programIndex);
+      triggeredFlags[{set->pipeSrc, set->pipeDst}].insert(
+          flagId(set, curLoopIdx));
+      CorePipeInfo dst(set->coreType, set->pipeDst);
+      if (pipelineQue.count(dst))
+        refreshPipeQue(dst);
+    } else if (auto *wait = dyn_cast<WaitFlagOp>(curOp)) {
+      auto &events = triggeredFlags[{wait->pipeSrc, wait->pipeDst}];
+      events.erase(events.find(flagId(wait, curLoopIdx)));
     } else if (isa<RlsBufOpNode>(curOp)) {
       releases.at(programIndex).issued = true;
     } else if (auto *barrierOp = dyn_cast<BarrierOp>(curOp)) {

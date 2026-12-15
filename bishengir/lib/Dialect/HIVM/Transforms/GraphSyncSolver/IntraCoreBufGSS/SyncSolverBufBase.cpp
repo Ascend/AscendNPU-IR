@@ -29,6 +29,8 @@ BufSolverVersion
 mlir::hivm::syncsolver::parseBufSolverVersion(llvm::StringRef value) {
   if (value.equals_insensitive("v1"))
     return BufSolverVersion::V1;
+  if (value.equals_insensitive("v2"))
+    return BufSolverVersion::V2;
   llvm::report_fatal_error("unknown buffer solver version '" + value + "'");
 }
 
@@ -37,6 +39,8 @@ std::unique_ptr<SyncSolverBufBase> mlir::hivm::syncsolver::createBufSyncSolver(
   switch (irTranslator->options.bufSolverVersion) {
   case BufSolverVersion::V1:
     return createBufSyncSolverV1(std::move(irTranslator));
+  case BufSolverVersion::V2:
+    return createBufSyncSolverV2(std::move(irTranslator));
   }
   llvm::report_fatal_error("unsupported buffer solver version");
 }

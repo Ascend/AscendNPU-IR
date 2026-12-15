@@ -114,8 +114,8 @@ protected:
   bool dontMoveBackwardSyncPairsToOutmostLoop{false};
   bool enableSaveCVPreloadingEventIdsOpt{false};
 
-  // Per (pipeSrc, pipeDst) EventIdSolver used to allocate EventIdNodes.
-  llvm::DenseMap<std::tuple<hivm::PIPE, hivm::PIPE>,
+  // Intra-core flags have a solver per pipe pair. Buffer IDs share one solver.
+  llvm::DenseMap<std::tuple<SyncIdKind, hivm::PIPE, hivm::PIPE>,
                  std::unique_ptr<EventIdSolver>>
       eventIdSolver;
 
@@ -299,6 +299,9 @@ protected:
   Occurrence *getFirstIterOcc(Occurrence *occ, Occurrence *loopOcc);
   Occurrence *getLastIterOcc(Occurrence *occ, Occurrence *loopOcc);
 
+  Occurrence *getCounterpartOcc(Occurrence *occ, Occurrence *fromLoopOcc,
+                                Occurrence *toLoopOcc, bool lastIter);
+
   std::pair<CorePipeInfo, CorePipeInfo>
   getFixedCorePipeInfoPair(CorePipeInfo corePipeSrc, CorePipeInfo corePipeDst);
 
@@ -331,10 +334,16 @@ protected:
   // Whether unit-flag bookkeeping already covers this occurrence pair.
   bool checkAlreadySyncedWithUnitFlag(Occurrence *occ1, Occurrence *occ2);
 
-  // Whether two intra-core ConflictPairs' index ranges / EventIdNodes overlap.
-  bool checkIntraCoreIntersect(ConflictPair *conflictPair1,
-                               ConflictPair *conflictPair2);
-  // Whether two ConflictPairs intersect (dispatches to intra- or cross-core).
+  bool checkIntraCoreBufferIntersect(const ConflictPair *conflictPair1,
+                                     const ConflictPair *conflictPair2) const;
+  bool checkIntraCoreFlagIntersect(const ConflictPair *conflictPair1,
+                                   const ConflictPair *conflictPair2) const;
+
+  // Check intra-core ID interference for two pairs of the same kind.
+  bool checkIntraCoreIntersect(const ConflictPair *conflictPair1,
+                               const ConflictPair *conflictPair2) const;
+
+  // Whether the synchronization protocol requires distinct IDs for these pairs.
   bool checkIntersect(ConflictPair *conflictPair1, ConflictPair *conflictPair2);
 
   // Whether mmadl1 decomposed-loop handling should skip this pair.
@@ -503,6 +512,9 @@ protected:
   SetWaitPairInfo getSetWaitOcc(Occurrence *occ1, Occurrence *occ2,
                                 std::optional<EventIdInfo> eventIdInfo = {});
 
+  std::pair<Occurrence *, Occurrence *>
+  getParOccs(const SetWaitPairInfo &setWaitPairInfo);
+
   // Return the Occurrence where a barrier wait should be placed.
   Occurrence *getBarrierWaitOcc(Occurrence *occ1, Occurrence *occ2,
                                 std::optional<EventIdInfo> eventIdInfo = {});
@@ -513,12 +525,12 @@ protected:
   void insertBarrierAllBeforeOp(OperationBase *op, bool isUseless,
                                 bool isPersistent);
 
-  // When EventIdSolver cannot allocate more ids, insert one barrier-all and
-  // retry.
-  void pickAndInsertABarrierAll();
+  // Return whether ID exhaustion required a new persistent barrier site.
+  bool pickAndInsertABarrierAll();
 
-  // Return the EventIdSolver for (pipeSrc, pipeDst), creating it on first use.
-  std::unique_ptr<EventIdSolver> &getEventIdSolverRef(hivm::PIPE pipeSrc,
+  // Return the solver for this ID pool, creating it on first use.
+  std::unique_ptr<EventIdSolver> &getEventIdSolverRef(SyncIdKind idKind,
+                                                      hivm::PIPE pipeSrc,
                                                       hivm::PIPE pipeDst);
 
   // Optional mmadl0 last-iteration set placement rewrite.
@@ -725,6 +737,14 @@ protected:
   // DFS over syncIr: recurse into children, then generateProcessingOrders for
   // the current scope/loop (second loop iterations marked isUseless).
   void buildOfflineProcessingOrders(Occurrence *occ, bool isUseless = false);
+
+  // Return the chosen buffer or barrier pair, or nullptr for flag handling.
+  virtual ConflictPair *tryHandleBufferConflict(
+      Occurrence *occ1, Occurrence *occ2, CorePipeInfo corePipeSrc,
+      CorePipeInfo corePipeDst, const EventIdInfo &eventIdInfo,
+      const SetWaitPairInfo &setWaitPairInfo, bool isUseless) {
+    return nullptr;
+  }
 
   // Choose barrier / unit-flag / set-wait handling for a confirmed pipe-level
   // hazard and record the resulting ConflictPair.

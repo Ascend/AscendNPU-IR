@@ -118,11 +118,11 @@ void SyncSolverBase::reset(bool resetEventIdRanOutOpts) {
   customMacroSync.applyReservedEventIds(
       [&](hivm::PIPE pipeSrc,
           hivm::PIPE pipeDst) -> std::unique_ptr<EventIdSolver> & {
-        return getEventIdSolverRef(pipeSrc, pipeDst);
+        return getEventIdSolverRef(SyncIdKind::Flag, pipeSrc, pipeDst);
       });
   bufferPoolSync.reset(
       [&](PIPE src, PIPE dst) -> std::unique_ptr<EventIdSolver> & {
-        return getEventIdSolverRef(src, dst);
+        return getEventIdSolverRef(SyncIdKind::Flag, src, dst);
       });
 }
 
@@ -351,8 +351,10 @@ static size_t getCounterpartChildIndex(Occurrence *fromOcc, Occurrence *toOcc,
 // Find the occurrence of `occ`'s op under `toLoopOcc`, given `occ` under
 // `fromLoopOcc`, two occurrences of one loop. Descends through the first or
 // the last body copy of every split loop on the way.
-static Occurrence *getCounterpartOcc(Occurrence *occ, Occurrence *fromLoopOcc,
-                                     Occurrence *toLoopOcc, bool lastIter) {
+Occurrence *SyncSolverBase::getCounterpartOcc(Occurrence *occ,
+                                              Occurrence *fromLoopOcc,
+                                              Occurrence *toLoopOcc,
+                                              bool lastIter) {
   assert(fromLoopOcc->isAncestor(occ));
   assert(fromLoopOcc->op == toLoopOcc->op);
   Occurrence *fromOcc = fromLoopOcc;
@@ -572,8 +574,23 @@ bool SyncSolverBase::checkAlreadySyncedWithUnitFlag(Occurrence *occ1,
   return false;
 }
 
-bool SyncSolverBase::checkIntraCoreIntersect(ConflictPair *conflictPair1,
-                                             ConflictPair *conflictPair2) {
+// A buffer ID can only be reused by the same pipe group after its live range.
+bool SyncSolverBase::checkIntraCoreBufferIntersect(
+    const ConflictPair *conflictPair1,
+    const ConflictPair *conflictPair2) const {
+  if (!options.allowIdSharing ||
+      conflictPair1->setCorePipeInfo != conflictPair2->setCorePipeInfo ||
+      conflictPair1->waitCorePipeInfo != conflictPair2->waitCorePipeInfo) {
+    return true;
+  }
+  return conflictPair1->endIndex >= conflictPair2->startIndex &&
+         conflictPair2->endIndex >= conflictPair1->startIndex;
+}
+
+// A flag ID can be reused once its live range ends on the same pipe pair.
+bool SyncSolverBase::checkIntraCoreFlagIntersect(
+    const ConflictPair *conflictPair1,
+    const ConflictPair *conflictPair2) const {
   if (conflictPair1->setCorePipeInfo != conflictPair2->setCorePipeInfo ||
       conflictPair1->waitCorePipeInfo != conflictPair2->waitCorePipeInfo) {
     return false;
@@ -582,10 +599,21 @@ bool SyncSolverBase::checkIntraCoreIntersect(ConflictPair *conflictPair1,
          conflictPair2->endIndex >= conflictPair1->startIndex;
 }
 
+bool SyncSolverBase::checkIntraCoreIntersect(
+    const ConflictPair *conflictPair1,
+    const ConflictPair *conflictPair2) const {
+  if (conflictPair1->idKind == SyncIdKind::Buffer)
+    return checkIntraCoreBufferIntersect(conflictPair1, conflictPair2);
+  return checkIntraCoreFlagIntersect(conflictPair1, conflictPair2);
+}
+
 bool SyncSolverBase::checkIntersect(ConflictPair *conflictPair1,
                                     ConflictPair *conflictPair2) {
   assert(conflictPair1 != nullptr && conflictPair2 != nullptr);
   if (conflictPair1 == conflictPair2) {
+    return false;
+  }
+  if (conflictPair1->idKind != conflictPair2->idKind) {
     return false;
   }
   if (conflictPair1->isBarrier() || conflictPair2->isBarrier()) {
@@ -1927,6 +1955,27 @@ SyncSolverBase::getSetWaitOcc(Occurrence *occ1, Occurrence *occ2,
   return getFixedSetWaitOcc(occ1, occ2, eventIdInfo);
 }
 
+std::pair<Occurrence *, Occurrence *>
+SyncSolverBase::getParOccs(const SetWaitPairInfo &setWaitPairInfo) {
+  auto *setOcc = setWaitPairInfo.setOcc;
+  auto *waitOcc = setWaitPairInfo.waitOcc;
+  auto *parOcc1 = setOcc->parentOcc;
+  auto *parOcc2 = waitOcc->parentOcc;
+  if (setWaitPairInfo.isCVPipelining) {
+    parOcc1 = setOcc->getNthParent(3);
+    parOcc2 = waitOcc->getNthParent(3);
+  } else if (setWaitPairInfo.isCVPreloading) {
+    parOcc1 = setWaitPairInfo.setPreloadScopeOcc;
+    parOcc2 = setWaitPairInfo.waitPreloadScopeOcc;
+    assert(parOcc1 != nullptr && parOcc2 != nullptr);
+    assert(cast<Scope>(parOcc1->op)->preloadNum.has_value() &&
+           cast<Scope>(parOcc2->op)->preloadNum.has_value());
+  }
+  assert(parOcc1->op == parOcc2->op || setWaitPairInfo.isCVPreloading ||
+         setWaitPairInfo.setWaitInside);
+  return std::make_pair(parOcc1, parOcc2);
+}
+
 Occurrence *
 SyncSolverBase::getBarrierWaitOcc(Occurrence *occ1, Occurrence *occ2,
                                   std::optional<EventIdInfo> eventIdInfo) {
@@ -1978,7 +2027,7 @@ void SyncSolverBase::insertBarrierAllBeforeOp(OperationBase *op, bool isUseless,
   }
 }
 
-void SyncSolverBase::pickAndInsertABarrierAll() {
+bool SyncSolverBase::pickAndInsertABarrierAll() {
   assert(!insertedBarrierAllBefore.empty());
   OperationBase *chosenOp = nullptr;
   for (auto &[op, vec] : insertedBarrierAllBefore) {
@@ -1990,20 +2039,26 @@ void SyncSolverBase::pickAndInsertABarrierAll() {
     }
   }
   assert(chosenOp != nullptr);
+  for (const auto &pair : persistentChosenConflictedPairs) {
+    if (pair->waitOp == chosenOp)
+      return false;
+  }
   insertBarrierAllBeforeOp(chosenOp, /*isUseless=*/false,
                            /*isPersistent=*/true);
+  return true;
 }
 
 std::unique_ptr<EventIdSolver> &
-SyncSolverBase::getEventIdSolverRef(hivm::PIPE pipeSrc, hivm::PIPE pipeDst) {
-  if (options.isCrossCoreMode()) {
+SyncSolverBase::getEventIdSolverRef(SyncIdKind idKind, hivm::PIPE pipeSrc,
+                                    hivm::PIPE pipeDst) {
+  if (options.isCrossCoreMode() || idKind == SyncIdKind::Buffer) {
     pipeSrc = hivm::PIPE::PIPE_UNASSIGNED;
     pipeDst = hivm::PIPE::PIPE_UNASSIGNED;
   }
-  auto key = std::make_tuple(pipeSrc, pipeDst);
+  auto key = std::make_tuple(idKind, pipeSrc, pipeDst);
   if (!eventIdSolver.contains(key)) {
     int64_t eventIdNumMax =
-        getHWAvailableEventIdNum(options.syncMode, pipeSrc, pipeDst);
+        getHWAvailableEventIdNum(options.syncMode, idKind, pipeSrc, pipeDst);
     eventIdSolver[key] = std::make_unique<EventIdSolver>(
         eventIdNumMax, options.roundRobinEventIds);
   }
@@ -2338,8 +2393,6 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   assert(corePipeSrc != corePipeDst);
   assert(tempInsertedConflictPairs.empty());
 
-  auto [setOcc, waitOcc] =
-      std::tie(setWaitPairInfo.setOcc, setWaitPairInfo.waitOcc);
   if (setWaitPairInfo.isCVPreloading) {
     if (checkSkipCVPreloadingPair(occ1, occ2)) {
       return nullptr;
@@ -2357,21 +2410,9 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   Occurrence *parentLCALoopBeforePHOcc{nullptr};
   Occurrence *parentLCALoopAfterPHOcc{nullptr};
 
-  // calc norm scope occs
-  Occurrence *parOcc1 = setOcc->parentOcc;
-  Occurrence *parOcc2 = waitOcc->parentOcc;
-  if (setWaitPairInfo.isCVPipelining) {
-    parOcc1 = setOcc->getNthParent(3);
-    parOcc2 = waitOcc->getNthParent(3);
-  } else if (setWaitPairInfo.isCVPreloading) {
-    parOcc1 = setWaitPairInfo.setPreloadScopeOcc;
-    parOcc2 = setWaitPairInfo.waitPreloadScopeOcc;
-    assert(parOcc1 != nullptr && parOcc2 != nullptr);
-    assert(cast<Scope>(parOcc1->op)->preloadNum.has_value() &&
-           cast<Scope>(parOcc2->op)->preloadNum.has_value());
-  }
-  assert(parOcc1->op == parOcc2->op || setWaitPairInfo.isCVPreloading ||
-         setWaitPairInfo.setWaitInside);
+  auto [setOcc, waitOcc] =
+      std::tie(setWaitPairInfo.setOcc, setWaitPairInfo.waitOcc);
+  auto [parOcc1, parOcc2] = getParOccs(setWaitPairInfo);
 
   // create set/wait conflict-pair
   auto conflictPair = std::make_unique<ConflictPair>(
@@ -2466,7 +2507,8 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
 
   // get event-id-solver
   auto &curEventIdSolver = getEventIdSolverRef(
-      conflictPair->setCorePipeInfo.pipe, conflictPair->waitCorePipeInfo.pipe);
+      conflictPair->idKind, conflictPair->setCorePipeInfo.pipe,
+      conflictPair->waitCorePipeInfo.pipe);
   curEventIdSolver->pushActionNone();
 
   // get event-id-node
@@ -2946,7 +2988,8 @@ std::vector<ConflictPair *> SyncSolverBase::getAllChosenConflictPairs() {
 void SyncSolverBase::collectBackwardSyncEventIds() {
   LLVM_DEBUG(llvm::dbgs() << "collectBackwardSyncEventIds\n";);
   for (auto &conflictPair : chosenConflictedPairs) {
-    if (!conflictPair->isUseless && conflictPair->isInnerBackwardPair &&
+    if (conflictPair->idKind == SyncIdKind::Flag && !conflictPair->isUseless &&
+        conflictPair->isInnerBackwardPair &&
         conflictPair->eventIdNode != nullptr) {
       LLVM_DEBUG(llvm::dbgs() << "  " << conflictPair->str() << "\n";);
       for (auto eventId : conflictPair->eventIdNode->getEventIds()) {
@@ -3190,8 +3233,9 @@ void SyncSolverBase::mergeBackwardSyncEventIds(OperationBase *op) {
     coreTypes = {hivm::TCoreType::CUBE_OR_VECTOR};
   }
   size_t pipeNumMax = static_cast<size_t>(hivm::PIPE::PIPE_NUM);
-  size_t eventIdMax =
-      static_cast<size_t>(getHWAvailableEventIdNum(options.syncMode));
+  size_t eventIdMax = static_cast<size_t>(getHWAvailableEventIdNum(
+      options.syncMode, SyncIdKind::Flag, hivm::PIPE::PIPE_UNASSIGNED,
+      hivm::PIPE::PIPE_UNASSIGNED));
 
   for (size_t eventId = 0; eventId < eventIdMax; eventId++) {
     for (auto coreSrc : coreTypes) {
@@ -3268,11 +3312,12 @@ void SyncSolverBase::mergeBackwardSyncPairs(SyncMap &syncMapBefore,
 }
 
 void SyncSolverBase::calcAllEventIds() {
-  for (auto &[pipes, eventIdSolver] : eventIdSolver) {
+  for (auto &[key, eventIdSolver] : eventIdSolver) {
     assert(eventIdSolver != nullptr);
+    auto [idKind, pipeSrc, pipeDst] = key;
     // Explicit pool IDs may have reserved holes. Keep this bank's full range.
-    if (bufferPoolSync.managesEventIds(std::get<0>(pipes),
-                                       std::get<1>(pipes))) {
+    if (idKind == SyncIdKind::Flag &&
+        bufferPoolSync.managesEventIds(pipeSrc, pipeDst)) {
       eventIdSolver->calcEventIds();
       eventIdSolver->clearActionStack();
       assert(eventIdSolver->isColorable());
@@ -3329,6 +3374,21 @@ SyncBeforeAfterMap SyncSolverBase::getBeforeAfterSyncMaps() {
       setRls->eventIdInfo = conflictPair->eventIdInfo;
       waitGet->eventIdInfo = conflictPair->eventIdInfo;
       waitRls->eventIdInfo = conflictPair->eventIdInfo;
+
+      if (conflictPair->mirrorSetIfOcc != nullptr) {
+        auto *mirror = conflictPair->mirrorSetIfOcc->op;
+        syncMapAfter[mirror].push_back(
+            setGet->clone(nullptr, mirror->parentOp));
+        syncMapAfter[mirror].push_back(
+            setRls->clone(nullptr, mirror->parentOp));
+      }
+      if (conflictPair->mirrorWaitIfOcc != nullptr) {
+        auto *mirror = conflictPair->mirrorWaitIfOcc->op;
+        syncMapBefore[mirror].push_back(
+            waitGet->clone(nullptr, mirror->parentOp));
+        syncMapBefore[mirror].push_back(
+            waitRls->clone(nullptr, mirror->parentOp));
+      }
 
       syncMapAfter[conflictPair->setOp].push_back(std::move(setGet));
       syncMapAfter[conflictPair->setOp].push_back(std::move(setRls));
@@ -3435,7 +3495,7 @@ SyncBeforeAfterMap SyncSolverBase::getBeforeAfterSyncMaps() {
       syncMapBefore, syncMapAfter, funcOp, funcIr.get(), options,
       [&](hivm::PIPE pipeSrc,
           hivm::PIPE pipeDst) -> std::unique_ptr<EventIdSolver> & {
-        return getEventIdSolverRef(pipeSrc, pipeDst);
+        return getEventIdSolverRef(SyncIdKind::Flag, pipeSrc, pipeDst);
       });
   return std::make_pair(std::move(syncMapBefore), std::move(syncMapAfter));
 }
@@ -3648,7 +3708,10 @@ llvm::LogicalResult SyncSolverBase::runSolver(bool enableOpts1,
     }
 
     if (!barrierAllPairs.empty()) {
-      pickAndInsertABarrierAll();
+      // Each new persistent barrier changes the conflicts for the next solve.
+      // Repeated attempts at the same site still count toward the retry limit.
+      if (pickAndInsertABarrierAll())
+        runNum = 0;
       reset(/*resetEventIdRanOutOpts=*/true);
       continue;
     }

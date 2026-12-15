@@ -311,12 +311,12 @@ OperationBase *OperationBase::getUnlikelyParentCondition(OperationBase *op) {
 
 namespace mlir::hivm::syncsolver {
 
-// Return the hardware-available EVENT ids for a given (setPipe, waitPipe) pair.
-// Respects reserved ids for special pipe pairs and returns a vector of usable
-// ids.
-int64_t getHWAvailableEventIdNum(SyncMode syncMode, hivm::PIPE setPipe,
-                                 hivm::PIPE waitPipe) {
+int64_t getHWAvailableEventIdNum(SyncMode syncMode, SyncIdKind idKind,
+                                 hivm::PIPE setPipe, hivm::PIPE waitPipe) {
   if (syncMode == SyncMode::INTRA_CORE_SYNC) {
+    if (idKind == SyncIdKind::Buffer) {
+      return INTRA_CORE_BUF_ID_NUM;
+    }
     const llvm::DenseMap<std::tuple<PIPE, PIPE>, int64_t> reservedEventIdNum = {
         {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_V}, 1},
         {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_MTE2}, 1},
@@ -342,6 +342,9 @@ int64_t getHWAvailableEventIdNum(SyncMode syncMode, hivm::PIPE setPipe,
     eventIdNum -= reservedCrossCoreEventIdNum;
     return eventIdNum;
   } else if (syncMode == SyncMode::TEST_INTRA_CORE_MODE) {
+    if (idKind == SyncIdKind::Buffer) {
+      return TEST_INTRA_CORE_BUF_ID_NUM;
+    }
     int64_t eventIdNum = TEST_INTRA_CORE_EVENT_ID_NUM;
     return eventIdNum;
   } else if (syncMode == SyncMode::TEST_CROSS_CORE_MODE) {
@@ -352,53 +355,15 @@ int64_t getHWAvailableEventIdNum(SyncMode syncMode, hivm::PIPE setPipe,
 }
 
 SmallVector<int64_t> getHWAvailableEventIds(SyncMode syncMode,
+                                            SyncIdKind idKind,
                                             hivm::PIPE setPipe,
                                             hivm::PIPE waitPipe) {
-  if (syncMode == SyncMode::INTRA_CORE_SYNC) {
-    const llvm::DenseMap<std::tuple<PIPE, PIPE>, int64_t> reservedEventIdNum = {
-        {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_V}, 1},
-        {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_MTE2}, 1},
-        {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_MTE3}, 1},
-        {{hivm::PIPE::PIPE_V, hivm::PIPE::PIPE_S}, 1},
-        {{hivm::PIPE::PIPE_V, hivm::PIPE::PIPE_MTE2}, 1},
-        {{hivm::PIPE::PIPE_V, hivm::PIPE::PIPE_MTE3}, 1},
-        {{hivm::PIPE::PIPE_M, hivm::PIPE::PIPE_FIX}, 1},
-        {{hivm::PIPE::PIPE_MTE2, hivm::PIPE::PIPE_S}, 1},
-        {{hivm::PIPE::PIPE_MTE2, hivm::PIPE::PIPE_V}, 1},
-        {{hivm::PIPE::PIPE_MTE3, hivm::PIPE::PIPE_S}, 1},
-        {{hivm::PIPE::PIPE_FIX, hivm::PIPE::PIPE_M}, 1},
-    };
-    int64_t eventIdNum = INTRA_CORE_EVENT_ID_NUM;
-    eventIdNum -= reservedIntraCoreEventIdNum;
-    auto it = reservedEventIdNum.find({setPipe, waitPipe});
-    if (it != reservedEventIdNum.end()) {
-      eventIdNum -= it->second;
-    }
-    SmallVector<int64_t> hwAvailableEventIds(eventIdNum);
-    std::iota(hwAvailableEventIds.begin(), hwAvailableEventIds.end(),
-              static_cast<int64_t>(0));
-    return hwAvailableEventIds;
-  } else if (syncMode == SyncMode::CROSS_CORE_SYNC) {
-    int64_t eventIdNum = CROSS_CORE_EVENT_ID_NUM;
-    eventIdNum -= reservedCrossCoreEventIdNum;
-    SmallVector<int64_t> hwAvailableEventIds(eventIdNum);
-    std::iota(hwAvailableEventIds.begin(), hwAvailableEventIds.end(),
-              static_cast<int64_t>(0));
-    return hwAvailableEventIds;
-  } else if (syncMode == SyncMode::TEST_INTRA_CORE_MODE) {
-    int64_t eventIdNum = TEST_INTRA_CORE_EVENT_ID_NUM;
-    SmallVector<int64_t> availableEventIds(eventIdNum);
-    std::iota(availableEventIds.begin(), availableEventIds.end(),
-              static_cast<int64_t>(0));
-    return availableEventIds;
-  } else if (syncMode == SyncMode::TEST_CROSS_CORE_MODE) {
-    int64_t eventIdNum = TEST_CROSS_CORE_EVENT_ID_NUM;
-    SmallVector<int64_t> availableEventIds(eventIdNum);
-    std::iota(availableEventIds.begin(), availableEventIds.end(),
-              static_cast<int64_t>(0));
-    return availableEventIds;
-  }
-  llvm::report_fatal_error("getHWAvailableEventIds: unhandled SyncMode");
+  int64_t eventIdNum =
+      getHWAvailableEventIdNum(syncMode, idKind, setPipe, waitPipe);
+  SmallVector<int64_t> hwAvailableEventIds(eventIdNum);
+  std::iota(hwAvailableEventIds.begin(), hwAvailableEventIds.end(),
+            static_cast<int64_t>(0));
+  return hwAvailableEventIds;
 }
 
 std::optional<int64_t> getStaticLoopCount(LoopLikeOpInterface forOp) {

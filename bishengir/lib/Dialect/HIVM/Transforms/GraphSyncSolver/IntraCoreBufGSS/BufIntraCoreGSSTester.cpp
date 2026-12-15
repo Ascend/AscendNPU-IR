@@ -57,7 +57,7 @@ void BufIntraCoreGSSTesterPass::runOnOperation() {
   SyncSolverOptions options(SyncMode::TEST_INTRA_CORE_MODE,
                             /*isMemBasedArch=*/false, /*isRegBasedArch=*/false);
   options.bufSolverVersion = parseBufSolverVersion(bufSolverVersion);
-  options.decomposeMmadl1Op = false;
+  options.decomposeMmadl1Op = options.bufSolverVersion == BufSolverVersion::V2;
   options.allowIdSharing = allowIdSharing;
   options.mergeBufferBrackets = mergeBufferBrackets;
   options.enableCVPatterns = true;

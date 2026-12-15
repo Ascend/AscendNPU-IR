@@ -1,6 +1,8 @@
 // RUN: bishengir-opt %s "-hivm-buf-intra-core-gss=buf-solver-version=v1" | FileCheck %s --check-prefixes=CHECK,V1,V1OFF --implicit-check-not=get_buf --implicit-check-not=rls_buf
 // RUN: bishengir-opt %s "-hivm-buf-intra-core-gss=buf-solver-version=v1 merge-buffer-brackets=true" | FileCheck %s --check-prefixes=CHECK,V1 --implicit-check-not=get_buf --implicit-check-not=rls_buf
 // RUN: bishengir-opt %s "-hivm-buf-intra-core-gss=buf-solver-version=v1 allow-id-sharing=false" | FileCheck %s --check-prefix=PRIVATE
+// RUN: bishengir-opt %s "-hivm-buf-intra-core-gss=buf-solver-version=v2" | FileCheck %s --check-prefixes=CHECK,V2 --implicit-check-not=get_buf --implicit-check-not=rls_buf
+// RUN: bishengir-opt %s "-hivm-buf-intra-core-gss=buf-solver-version=v2 merge-buffer-brackets=true" | FileCheck %s --check-prefixes=CHECK,V2 --implicit-check-not=get_buf --implicit-check-not=rls_buf
 
 !gm = memref<16xf16, #hivm.address_space<gm>>
 !ub = memref<16xf16, #hivm.address_space<ub>>
@@ -22,17 +24,32 @@ func.func @two_slots(%src: !gm, %dst: !gm, %n: index, %split: index) {
     // PRIVATE: [[P2:%[^ ]+]] = arith.constant 2 : i64
     // PRIVATE-NEXT: [[P3:%[^ ]+]] = arith.constant 3 : i64
     // PRIVATE-NEXT: [[SECOND:%[^ ]+]] = arith.select {{.*}}, [[P2]], [[P3]]
+    // V2 synchronizes both loads and stores at the branch boundaries.
+    // Each pipe direction has its own pair of rotating IDs.
+    // V2: arith.remui
+    // V2: [[ZERO:%[^ ]+]] = arith.constant 0 : i64
+    // V2-NEXT: [[ONE:%[^ ]+]] = arith.constant 1 : i64
+    // V2-NEXT: [[FWD:%[^ ]+]] = arith.select {{.*}}, [[ZERO]], [[ONE]]
+    // V2: [[TWO:%[^ ]+]] = arith.constant 2 : i64
+    // V2-NEXT: [[THREE:%[^ ]+]] = arith.constant 3 : i64
+    // V2-NEXT: [[BACK:%[^ ]+]] = arith.select {{.*}}, [[TWO]], [[THREE]]
     %a = hivm.hir.pointer_cast(%z, %s) : !ub
     annotation.mark %a {hivm.multi_buffer = 2 : i32} : !ub
     %b = hivm.hir.pointer_cast(%s2, %s3) : !ub
     annotation.mark %b {hivm.multi_buffer = 2 : i32} : !ub
     %pick = arith.cmpi eq, %i, %split : index
+    // V2: hivm.hir.get_buf[<PIPE_MTE2>, [[BACK]], false]
+    // V2-NEXT: hivm.hir.rls_buf[<PIPE_MTE2>, [[BACK]], false]
+    // V2-NEXT: hivm.hir.get_buf[<PIPE_MTE3>, [[FWD]], false]
+    // V2-NEXT: hivm.hir.rls_buf[<PIPE_MTE3>, [[FWD]], false]
+    // V2-NEXT: scf.if
     scf.if %pick {
       // V1 reuses one selector. The intervening mode 1 pair prevents
       // merging the two mode 0 pairs on that same stream.
       // PRIVATE: hivm.hir.get_buf[<PIPE_MTE2>, [[FIRST]], false]
       // V1: hivm.hir.get_buf[<PIPE_MTE2>, [[A:%[^,]+]], false]
       // V1-NEXT: hivm.hir.rls_buf[<PIPE_MTE2>, [[A]], false]
+      // V2-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
       // CHECK-NEXT: hivm.hir.load
       hivm.hir.load ins(%src : !gm) outs(%a : !ub)
       // V1-NEXT: hivm.hir.get_buf[<PIPE_MTE2>, [[A]], true]
@@ -70,6 +87,11 @@ func.func @two_slots(%src: !gm, %dst: !gm, %n: index, %split: index) {
       // V1-NEXT: hivm.hir.get_buf[<PIPE_MTE3>, [[A]], true]
       // V1-NEXT: hivm.hir.rls_buf[<PIPE_MTE3>, [[A]], true]
     }
+    // V2-NEXT: }
+    // V2-NEXT: hivm.hir.get_buf[<PIPE_MTE3>, [[BACK]], true]
+    // V2-NEXT: hivm.hir.rls_buf[<PIPE_MTE3>, [[BACK]], true]
+    // V2-NEXT: hivm.hir.get_buf[<PIPE_MTE2>, [[FWD]], true]
+    // V2-NEXT: hivm.hir.rls_buf[<PIPE_MTE2>, [[FWD]], true]
   }
   // CHECK: return
   return

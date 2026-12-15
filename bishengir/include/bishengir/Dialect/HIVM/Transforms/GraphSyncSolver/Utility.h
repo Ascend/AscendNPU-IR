@@ -37,8 +37,10 @@
 #include <deque>
 
 #define INTRA_CORE_EVENT_ID_NUM (int64_t)8
+#define INTRA_CORE_BUF_ID_NUM (int64_t)32
 #define CROSS_CORE_EVENT_ID_NUM (int64_t)16
 #define TEST_INTRA_CORE_EVENT_ID_NUM (int64_t)8
+#define TEST_INTRA_CORE_BUF_ID_NUM (int64_t)32
 #define TEST_CROSS_CORE_EVENT_ID_NUM (int64_t)999
 
 namespace mlir::hivm::syncsolver {
@@ -72,6 +74,7 @@ enum class SyncSolverVersion {
 
 enum class BufSolverVersion {
   V1,
+  V2,
 };
 
 struct SyncSolverOptions {
@@ -141,7 +144,7 @@ struct SyncSolverOptions {
   SyncSolverVersion solverVersion{SyncSolverVersion::V1};
 
   // Select which buffer solver implementation to use.
-  BufSolverVersion bufSolverVersion{BufSolverVersion::V1};
+  BufSolverVersion bufSolverVersion{BufSolverVersion::V2};
 
   // Allow reuse of buffer synchronization IDs.
   bool allowIdSharing{true};
@@ -656,16 +659,15 @@ struct MmadMxL1SyncArgs {
   Value l1ScaleBWaitL0Event; // Set ScaleB
 };
 
-// Return hardware-available EVENT ids for a given (setPipe, waitPipe) pair.
-int64_t
-getHWAvailableEventIdNum(SyncMode syncMode,
-                         hivm::PIPE setPipe = hivm::PIPE::PIPE_UNASSIGNED,
-                         hivm::PIPE waitPipe = hivm::PIPE::PIPE_UNASSIGNED);
+// Return the available ID count after applying pipe-specific flag reservations.
+int64_t getHWAvailableEventIdNum(SyncMode syncMode, SyncIdKind idKind,
+                                 hivm::PIPE setPipe, hivm::PIPE waitPipe);
 
-llvm::SmallVector<int64_t>
-getHWAvailableEventIds(SyncMode syncMode,
-                       hivm::PIPE setPipe = hivm::PIPE::PIPE_UNASSIGNED,
-                       hivm::PIPE waitPipe = hivm::PIPE::PIPE_UNASSIGNED);
+// Return the available IDs in ascending order.
+llvm::SmallVector<int64_t> getHWAvailableEventIds(SyncMode syncMode,
+                                                  SyncIdKind idKind,
+                                                  hivm::PIPE setPipe,
+                                                  hivm::PIPE waitPipe);
 
 std::optional<int64_t> getStaticLoopCount(LoopLikeOpInterface forOp);
 

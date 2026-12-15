@@ -561,7 +561,7 @@ def CrossCoreGSS : HIVMPass<"hivm-cross-core-gss",
 }
 
 defvar BufSyncSolverOptions = [
-  Option<"bufSolverVersion", "buf-solver-version", "std::string", "\"v1\"",
+  Option<"bufSolverVersion", "buf-solver-version", "std::string", "\"v2\"",
          "Select the buffer solver implementation">,
   Option<"allowIdSharing", "allow-id-sharing", "bool", "true",
          "Allow reuse of buffer synchronization IDs">,

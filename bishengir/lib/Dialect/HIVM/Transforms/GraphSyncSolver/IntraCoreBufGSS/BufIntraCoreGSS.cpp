@@ -72,7 +72,8 @@ void BufIntraCoreGSSPass::runOnOperation() {
   syncsolver::SyncSolverOptions options(syncsolver::SyncMode::INTRA_CORE_SYNC,
                                         isMemBasedArch, isRegBasedArch);
   options.bufSolverVersion = parseBufSolverVersion(bufSolverVersion);
-  options.decomposeMmadl1Op = false;
+  // Decompose MMAD for V2 so its template can receive internal flag operands.
+  options.decomposeMmadl1Op = options.bufSolverVersion == BufSolverVersion::V2;
   options.allowIdSharing = allowIdSharing;
   options.mergeBufferBrackets = mergeBufferBrackets;
 

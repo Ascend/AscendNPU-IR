@@ -258,7 +258,7 @@ def EnableHIVMBufIntraCoreGSS : FeatureControlOptions<
 def HIVMBufSolverVersion
     : FeatureControlOptions<
           "Select the intra-core buffer synchronization solver implementation.",
-          "std::string", "\"v1\""> {
+          "std::string", "\"v2\""> {
   let passGroup = ["HIVM"];
 }
 

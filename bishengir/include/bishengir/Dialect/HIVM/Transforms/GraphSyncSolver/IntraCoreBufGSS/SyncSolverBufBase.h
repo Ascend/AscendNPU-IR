@@ -54,6 +54,9 @@ createBufSyncSolver(std::unique_ptr<IRTranslator> irTranslator);
 std::unique_ptr<SyncSolverBufBase>
 createBufSyncSolverV1(std::unique_ptr<IRTranslator> irTranslator);
 
+std::unique_ptr<SyncSolverBufBase>
+createBufSyncSolverV2(std::unique_ptr<IRTranslator> irTranslator);
+
 } // namespace mlir::hivm::syncsolver
 
 #endif // BISHENG_DIALECT_HIVM_TRANSFORMS_GRAPHSYNCSOLVER_INTRACOREBUFGSS_SYNCSOLVERBUFBASE_H
