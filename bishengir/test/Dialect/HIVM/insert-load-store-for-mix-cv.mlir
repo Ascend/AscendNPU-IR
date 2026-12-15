@@ -431,29 +431,36 @@ func.func @insert_load_between_fixpipe_and_tensor_extract(%arg0: memref<16x16xf3
 // -----
 // CHECK-LABEL: @insert_load_between_store_and_vector
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
-func.func @insert_load_between_store_and_vector(%arg0: memref<16x16xf16>, %arg1: memref<16x16xf16>) -> tensor<16x16xf16> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+func.func @insert_load_between_store_and_vector(%arg0: memref<16x16xf16>, %arg1: memref<16x16xf16>, %output: memref<16x16xf16>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
   %0 = bufferization.to_tensor %arg0 restrict writable : memref<16x16xf16>
   %1 = bufferization.to_tensor %arg1 restrict writable : memref<16x16xf16>
   %2 = hivm.hir.store ins(%0 : tensor<16x16xf16>) outs(%1 : tensor<16x16xf16>) -> tensor<16x16xf16>
+  // CHECK: %[[STORED:.*]] = hivm.hir.store
   // CHECK: %[[EMPTY1:.*]] = tensor.empty() : tensor<16x16xf16>
-  // CHECK: %[[LOAD:.*]] = hivm.hir.load ins(%{{.*}} : tensor<16x16xf16>) outs(%[[EMPTY1:.*]] : tensor<16x16xf16>) {"hivm.inserted-load"} core_type = <VECTOR> -> tensor<16x16xf16>
+  // CHECK: %[[LOAD:.*]] = hivm.hir.load ins(%[[STORED]] : tensor<16x16xf16>) outs(%[[EMPTY1]] : tensor<16x16xf16>) {"hivm.inserted-load"} core_type = <VECTOR> -> tensor<16x16xf16>
+  // CHECK: hivm.hir.vexp ins(%[[LOAD]] :
   %3 = tensor.empty() : tensor<16x16xf16>
   %4 = hivm.hir.vexp ins(%2 : tensor<16x16xf16>) outs(%3 : tensor<16x16xf16>) -> tensor<16x16xf16>
-  return %4 : tensor<16x16xf16>
+  hivm.hir.store ins(%4 : tensor<16x16xf16>) outs(%output : memref<16x16xf16>)
+  return
 }
 
 }
 // -----
-// CHECK-LABEL: @insert_load_between_vector_and_load
+// CHECK-LABEL: @no_store_on_tensor_load_outs
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
-func.func @insert_load_between_vector_and_load(%arg0: memref<16x16xf16>, %arg1: memref<16x16xf16>) -> tensor<16x16xf16> attributes { hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE> } {
+func.func @no_store_on_tensor_load_outs(%arg0: memref<16x16xf16>, %arg1: memref<16x16xf16>, %output: memref<16x16xf16>) attributes { hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE> } {
   %0 = bufferization.to_tensor %arg0 restrict writable : memref<16x16xf16>
   %1 = tensor.empty() : tensor<16x16xf16>
   %2 = hivm.hir.vexp ins(%0 : tensor<16x16xf16>) outs(%1 : tensor<16x16xf16>) -> tensor<16x16xf16>
+  // CHECK: %[[VEC:.*]] = hivm.hir.vexp
   // CHECK-NOT: hivm.hir.store
+  // CHECK: %[[RESULT:.*]] = hivm.hir.load {{.*}}outs(%[[VEC]] : tensor<16x16xf16>)
+  // CHECK: hivm.hir.store ins(%[[RESULT]] :
   %3 = bufferization.to_tensor %arg1 restrict writable : memref<16x16xf16>
   %4 = hivm.hir.load ins(%3 : tensor<16x16xf16>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
-  return %4 : tensor<16x16xf16>
+  hivm.hir.store ins(%4 : tensor<16x16xf16>) outs(%output : memref<16x16xf16>)
+  return
 }
 
 }
