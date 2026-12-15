@@ -476,7 +476,10 @@ def vlds(ptr, offsets=None, *, dist=LOAD_DIST.NORM, elem=None):
 
 
 def _load(ptr, offsets, kind, dist):
-    dist = ave.LoadDist[LOAD_DIST(dist).value]
+    dist = LOAD_DIST(dist)
+    if dist in (LOAD_DIST.DINTLV_B16, LOAD_DIST.DINTLV_B32):
+        raise ValueError("use vld2 for a deinterleaving load")
+    dist = ave.LoadDist[dist.value]
     result_type = vector_type(_lanes(kind), kind).to_ir()
     return Vector(
         ave.VFLoadOp(
@@ -724,10 +727,24 @@ def vld2(src, dist=LOAD_DIST.DINTLV_B16, off=None):
         and not 0 <= base <= type_.shape[0] - 2 * lanes
     ):
         raise ValueError("vld2 range is outside the buffer")
-    return vdintlv(
-        _load(src, (base,), kind, LOAD_DIST.NORM),
-        _load(src, (_add(base, lanes),), kind, LOAD_DIST.NORM),
+    result_type = vector_type(lanes, kind).to_ir()
+    op = ave.VFLoadOp(
+        result_type,
+        result_type,
+        ave.LoadDist[LOAD_DIST(dist).value],
+        src,
+        [_index(base)],
     )
+    _, view_offset = type_.get_strides_and_offset()
+    if (
+        type(base) is not int
+        or type_.is_dynamic_stride_or_offset(view_offset)
+        or (view_offset + base) * (width // 8) % 32
+    ):
+        op.attributes["ave.unaligned_ub_access"] = ir.Attribute.parse(
+            "#ave.unaligned_ub_access"
+        )
+    return tuple(Vector(result, kind) for result in op.results)
 
 
 def vmul(lhs, rhs, mask=None, mode=MODE.ZEROING):

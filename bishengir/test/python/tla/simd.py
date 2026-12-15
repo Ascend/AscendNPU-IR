@@ -105,6 +105,8 @@ with ir.Context(), ir.Location.unknown():
                 s.vsqz(u, mask)
                 s.vgather(f32, u)
                 s.vscatter(f, f32, u)
+                with raises(ValueError, "use vld2"):
+                    s.vlds(f16[0], dist=s.LOAD_DIST.DINTLV_B16)
                 s.vld2(f16)
                 s.vsstb(f, tla.alloc((4, 256), tla.float32), 16)
                 s.membar("VST_VLD")
@@ -112,4 +114,29 @@ with ir.Context(), ir.Location.unknown():
                 with raises(ValueError, "MODE.MERGING"):
                     s.vcpadd(f, mode=s.MODE.MERGING)
 
+    assert module.operation.verify()
+
+with ir.Context(), ir.Location.unknown():
+    module = ir.Module.create()
+    with ir.InsertionPoint(module.body):
+
+        @func.FuncOp.from_py_func(tla.int32.to_ir(), tla.int32.to_ir())
+        def native_vld2(index, offset):
+            buf = tla.alloc((512,), tla.float32)
+            with vector_region():
+                even, odd = s.vld2(
+                    buf[tla.Scalar(index, tla.int32)],
+                    dist=s.LOAD_DIST.DINTLV_B32,
+                    off=tla.Scalar(offset, tla.int32),
+                )
+                s.vsts(buf[0], even)
+                s.vsts(buf[64], odd)
+
+    assert module.operation.verify()
+    text = str(module)
+    assert text.count("ave.hir.vload <DINTLV_B32>") == 1
+    assert "ave.unaligned_ub_access" in text
+    assert "ave.hir.vdintlv" not in text
+    assert "arith.addi" in text
+    lowering.run(module)
     assert module.operation.verify()

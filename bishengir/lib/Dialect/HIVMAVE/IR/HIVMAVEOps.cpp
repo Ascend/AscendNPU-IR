@@ -472,10 +472,31 @@ SmallVector<Value> VFGatherOp::getOpLibraryCallInputs(OpBuilder &b) {
 // AVEOps Method
 //===----------------------------------------------------------------------===//
 
+static bool isFullVectorRegister(VectorType type) {
+  return type.getRank() == 1 && !type.isScalable() &&
+         type.getNumElements() * type.getElementTypeBitWidth() ==
+             hivm::util::VL_BITS;
+}
+
 LogicalResult VFLoadOp::verify() {
-  unsigned rank =  static_cast<unsigned>(getMemRefType().getRank());
+  unsigned rank = static_cast<unsigned>(getMemRefType().getRank());
   if (getIndices().size() != rank) {
     return emitOpError("requires ") << rank << " indices";
+  }
+  if (getPattern() == LoadDist::DINTLV_B16 ||
+      getPattern() == LoadDist::DINTLV_B32) {
+    auto ty = dyn_cast<VectorType>(getRes().getType());
+    unsigned width = getPattern() == LoadDist::DINTLV_B16 ? 16 : 32;
+    if (!ty || !getRes1() || getRes1().getType() != ty ||
+        ty.getElementTypeBitWidth() != width || !isFullVectorRegister(ty))
+      return emitOpError("deinterleaving load requires two matching 2048-bit "
+                         "registers with the distribution's element width");
+    Type srcElem = getMemRefType().getElementType();
+    if (!srcElem.isIntOrFloat() || srcElem.getIntOrFloatBitWidth() != width)
+      return emitOpError("deinterleaving load requires a source element width "
+                         "matching the distribution");
+  } else if (getRes1()) {
+    return emitOpError("a second result requires DINTLV_B16 or DINTLV_B32");
   }
   return success();
 }
@@ -700,12 +721,6 @@ LogicalResult PregDeinterleaveOp::verify() {
   if (!isValidPredicateType(getSrc0().getType()))
     return emitOpError("requires fixed 64/128/256-lane predicates");
   return success();
-}
-
-static bool isFullVectorRegister(VectorType type) {
-  return type.getRank() == 1 && !type.isScalable() &&
-         type.getNumElements() * type.getElementTypeBitWidth() ==
-             hivm::util::VL_BITS;
 }
 
 // Layout analysis annotates vector types. Logical shape verification must not
