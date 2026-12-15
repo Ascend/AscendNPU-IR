@@ -39,6 +39,8 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Verifier.h"
 
+#include <functional>
+
 using namespace mlir;
 using namespace mlir::hivm;
 
@@ -344,6 +346,59 @@ void annotateBufferFunction(func::FuncOp function) {
   });
 }
 
+// Workaround: the V2 vectorizer cannot lower an i8 transpose yet. Its
+// column-wise vectorization produces sub-VL strided stores, and the regbase
+// scatter/gather paths are not byte-granular. Scalarize i8 buffer transposes
+// until the vectorizer can transpose them in registers.
+static bool isI8BufferTranspose(VTransposeOp op) {
+  if (!op.hasPureBufferSemantics())
+    return false;
+  auto srcType = dyn_cast<MemRefType>(op.getSrc().getType());
+  return srcType && srcType.getElementType().isInteger(8);
+}
+
+static LogicalResult scalarizeI8Transpose(VTransposeOp op,
+                                          IRRewriter &rewriter) {
+  auto src = op.getSrc();
+  auto dst = op.getDst();
+  auto dstType = cast<MemRefType>(dst.getType());
+  auto permutation = op.getPermutation();
+  Location loc = op.getLoc();
+
+  rewriter.setInsertionPoint(op);
+  Value c0 = rewriter.create<arith::ConstantIndexOp>(loc, 0);
+  Value c1 = rewriter.create<arith::ConstantIndexOp>(loc, 1);
+  SmallVector<Value> dstDims;
+  for (int64_t dim = 0; dim < dstType.getRank(); ++dim)
+    dstDims.push_back(rewriter.createOrFold<memref::DimOp>(loc, dst, dim));
+
+  SmallVector<Value> outIvs;
+  std::function<LogicalResult(int64_t)> build =
+      [&](int64_t depth) -> LogicalResult {
+    if (depth == dstType.getRank()) {
+      SmallVector<Value> inIvs(dstType.getRank());
+      for (auto [outDim, inDim] : llvm::enumerate(permutation))
+        inIvs[inDim] = outIvs[outDim];
+      Value element = rewriter.create<memref::LoadOp>(loc, src, inIvs);
+      rewriter.create<memref::StoreOp>(loc, element, dst, outIvs);
+      return success();
+    }
+
+    auto loop = rewriter.create<scf::ForOp>(loc, c0, dstDims[depth], c1);
+    rewriter.setInsertionPointToStart(loop.getBody());
+    outIvs.push_back(loop.getInductionVar());
+    LogicalResult result = build(depth + 1);
+    outIvs.pop_back();
+    rewriter.setInsertionPointAfter(loop);
+    return result;
+  };
+
+  if (failed(build(0)))
+    return failure();
+  rewriter.eraseOp(op);
+  return success();
+}
+
 LogicalResult vectorizeBufferFunctions(ModuleOp module) {
   if (hacc::utils::isAscend960(module))
     module.walk(promotePrivateVectorInput);
@@ -367,6 +422,14 @@ LogicalResult vectorizeBufferFunctions(ModuleOp module) {
   IRRewriter rewriter(module.getContext());
   for (auto function : *functions) {
     annotateBufferFunction(function);
+    SmallVector<VTransposeOp> i8Transposes;
+    function.walk([&](VTransposeOp op) {
+      if (isI8BufferTranspose(op))
+        i8Transposes.push_back(op);
+    });
+    for (auto transpose : i8Transposes)
+      if (failed(scalarizeI8Transpose(transpose, rewriter)))
+        return failure();
     SmallVector<Operation *> targets;
     function.walk([&](Operation *operation) {
       if (isBufferMovement(*operation))
