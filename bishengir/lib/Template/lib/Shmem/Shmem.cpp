@@ -157,6 +157,29 @@ _mlir_ciface_aclshmem_signal_wait_until(memref_t<__gm__ int32_t, 1> sigAddr,
                                     cmp_val);
 }
 
+// Wrappers for aclshmem_<type>_test
+// Return whether the signal object currently satisfies the comparison.
+#define ACLSHMEM_TEST_WRAPPER(NAME, TYPE)                                      \
+  __aicore__ __attribute__((always_inline)) int32_t                            \
+      _mlir_ciface_aclshmem_##NAME##_test(memref_t<__gm__ TYPE, 1> sigAddr,    \
+                                          int cmp, TYPE cmp_val) {             \
+    return aclshmem_##NAME##_test(sigAddr.aligned + sigAddr.offset, cmp,       \
+                                  cmp_val);                                    \
+  }
+
+ACLSHMEM_TEST_WRAPPER(float, float)
+ACLSHMEM_TEST_WRAPPER(int8, int8_t)
+ACLSHMEM_TEST_WRAPPER(int16, int16_t)
+ACLSHMEM_TEST_WRAPPER(int32, int32_t)
+ACLSHMEM_TEST_WRAPPER(int64, int64_t)
+ACLSHMEM_TEST_WRAPPER(uint8, uint8_t)
+ACLSHMEM_TEST_WRAPPER(uint16, uint16_t)
+ACLSHMEM_TEST_WRAPPER(uint32, uint32_t)
+ACLSHMEM_TEST_WRAPPER(uint64, uint64_t)
+ACLSHMEM_TEST_WRAPPER(char, char)
+
+#undef ACLSHMEM_TEST_WRAPPER
+
 // TODO: Consider enhance memref_as_ptr attribute and adapt for HIVMToStandard &
 // ConvertMemrefToBarePtr pass, so that template function can directly use
 // pointer, no need to wrap with memref struct. Macro to generate wrappers for
