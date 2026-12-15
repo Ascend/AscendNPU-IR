@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "bishengir/Tools/hivmc/Utility.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Parser/Parser.h"
@@ -219,5 +220,69 @@ TEST(HIVMCUtilityTest, ParallelSerializationWithSharedContext) {
   EXPECT_EQ(countDebugRecords(*aic), 0u);
   EXPECT_EQ(countDebugRecords(*aiv), 0u);
 }
+
+#if defined(BSPUB_DAVINCI_BISHENGIR_A5) ||                                     \
+    (defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR)
+TEST(HIVMCUtilityTest, RenameV2FP8InterleaveIntrinsics) {
+  mlir::MLIRContext mlirContext;
+  mlirContext.loadDialect<mlir::LLVM::LLVMDialect>();
+  mlir::registerBuiltinDialectTranslation(mlirContext);
+  mlir::registerLLVMDialectTranslation(mlirContext);
+
+  auto parseAndTranslate = [&](llvm::StringRef ir, bool enableV2) {
+    auto source = mlir::parseSourceString<mlir::ModuleOp>(ir, &mlirContext);
+    EXPECT_TRUE(source);
+    if (enableV2)
+      (*source)->setAttr(
+          mlir::hivm_regbaseintrins::kDavinciV2IntrinsicsModuleAttrName,
+          mlir::UnitAttr::get(&mlirContext));
+    llvm::LLVMContext llvmContext;
+    auto mod = translateModuleToLegacyLLVMIR(*source, llvmContext);
+    EXPECT_NE(mod, nullptr);
+    return mod ? moduleToIrString(*mod) : std::string();
+  };
+
+#ifdef BSPUB_DAVINCI_BISHENGIR_A5
+  constexpr llvm::StringLiteral fp8Module = R"mlir(
+module {
+  llvm.func @llvm.hivm.vintlvv2.v256float8e4m3(vector<256xf8E4M3FN>, vector<256xf8E4M3FN>, i32) -> vector<256xf8E4M3FN>
+  llvm.func @llvm.hivm.vdintlvv2.v256float8e4m3(vector<256xf8E4M3FN>, vector<256xf8E4M3FN>, i32) -> vector<256xf8E4M3FN>
+  llvm.func @llvm.hivm.vintlvv2.v256float8e5m2(vector<256xf8E5M2>, vector<256xf8E5M2>, i32) -> vector<256xf8E5M2>
+  llvm.func @llvm.hivm.vdintlvv2.v256float8e5m2(vector<256xf8E5M2>, vector<256xf8E5M2>, i32) -> vector<256xf8E5M2>
+}
+)mlir";
+  std::string fp8V2 = parseAndTranslate(fp8Module, /*enableV2=*/true);
+  EXPECT_NE(fp8V2.find("@llvm.hivm.vintlvv2.v256f8e4m3("), std::string::npos);
+  EXPECT_NE(fp8V2.find("@llvm.hivm.vdintlvv2.v256f8e4m3("), std::string::npos);
+  EXPECT_NE(fp8V2.find("@llvm.hivm.vintlvv2.v256f8e5m2("), std::string::npos);
+  EXPECT_NE(fp8V2.find("@llvm.hivm.vdintlvv2.v256f8e5m2("), std::string::npos);
+  EXPECT_EQ(fp8V2.find("v256float8e4m3"), std::string::npos);
+  EXPECT_EQ(fp8V2.find("v256float8e5m2"), std::string::npos);
+
+  std::string fp8NonV2 = parseAndTranslate(fp8Module, /*enableV2=*/false);
+  EXPECT_NE(fp8NonV2.find("@llvm.hivm.vintlvv2.v256float8e4m3("),
+            std::string::npos);
+  EXPECT_EQ(fp8NonV2.find("v256f8e4m3"), std::string::npos);
+#endif
+
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+  constexpr llvm::StringLiteral hif8Module = R"mlir(
+module {
+  llvm.func @llvm.hivm.vintlvv2.v256hifloat8(vector<256xf8HIF>, vector<256xf8HIF>, i32) -> vector<256xf8HIF>
+  llvm.func @llvm.hivm.vdintlvv2.v256hifloat8(vector<256xf8HIF>, vector<256xf8HIF>, i32) -> vector<256xf8HIF>
+}
+)mlir";
+  std::string hif8V2 = parseAndTranslate(hif8Module, /*enableV2=*/true);
+  EXPECT_NE(hif8V2.find("@llvm.hivm.vintlvv2.v256hif8("), std::string::npos);
+  EXPECT_NE(hif8V2.find("@llvm.hivm.vdintlvv2.v256hif8("), std::string::npos);
+  EXPECT_EQ(hif8V2.find("v256hifloat8"), std::string::npos);
+
+  std::string hif8NonV2 = parseAndTranslate(hif8Module, /*enableV2=*/false);
+  EXPECT_NE(hif8NonV2.find("@llvm.hivm.vintlvv2.v256hifloat8("),
+            std::string::npos);
+  EXPECT_EQ(hif8NonV2.find("v256hif8"), std::string::npos);
+#endif
+}
+#endif
 
 } // namespace
