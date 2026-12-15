@@ -307,6 +307,42 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     }
     load_gm_to_ubuf_3d_core_with_contiguous_last_dim<T, DisableDCache>(
         src, dst, left_padding_num, l2_cache_ctl);
+#if BISHENG_TPL_C310
+    if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>) {
+      const int64_t width = src->sizes[2];
+      const int64_t rows = dst->sizes[1];
+      const int64_t planes = dst->sizes[0];
+      constexpr int64_t block = INTR_BYTES_PER_BLOCK / sizeof(T);
+      const int64_t paddedWidth = CEIL_FACTOR(width, block);
+      const auto padBits = static_cast<uint64_t>(pad_value);
+      if (pad_mode == PadMode::Value && left_padding_num == 0 &&
+          static_cast<uint32_t>(padBits) != (padBits >> 32) &&
+          src->sizes[0] == planes && src->sizes[1] == rows &&
+          width == dst->sizes[2] && width % block != 0 &&
+          stride1_ub >= paddedWidth && stride1_ub % block == 0 &&
+          (planes == 1 ||
+           (stride0_ub % block == 0 && stride0_ub >= paddedWidth &&
+            (stride0_ub - paddedWidth) / stride1_ub >= rows - 1))) {
+        INTRINSIC(set_flag, PIPE_MTE2, PIPE_V, LIB_EVENT_ID0);
+        INTRINSIC(wait_flag, PIPE_MTE2, PIPE_V, LIB_EVENT_ID0);
+        for (int64_t plane = 0; plane < planes; ++plane) {
+          memref_t<__ubuf__ T, 2> view{dst->allocated,
+                                       dst->aligned,
+                                       dst->offset + plane * stride0_ub,
+                                       {rows, width},
+                                       {stride1_ub, 1}};
+          for (int64_t first = 0; first < rows; first += INTR_MAX_REPEAT_CNTS) {
+            int64_t count = rows - first;
+            apply_padding_b64<T, 2>(
+                &view, 0, first, static_cast<int64_t>(pad_value),
+                count < INTR_MAX_REPEAT_CNTS ? count : INTR_MAX_REPEAT_CNTS);
+          }
+        }
+        INTRINSIC(set_flag, PIPE_V, PIPE_MTE3, LIB_EVENT_ID0);
+        INTRINSIC(wait_flag, PIPE_V, PIPE_MTE3, LIB_EVENT_ID0);
+      }
+    }
+#endif
     return;
   }
   // last dimension is not contiguous

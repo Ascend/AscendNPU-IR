@@ -234,9 +234,12 @@ func.func @do_not_propagate_scf_for_yield_when_iter_arg_is_used() -> memref<1x7x
   %init_storage = memref.alloc() : memref<1x7x8xf32, #hivm.address_space<ub>>
   %init_subview = memref.subview %init_storage[0, 0, 0] [1, 7, 1] [1, 1, 1] : memref<1x7x8xf32, #hivm.address_space<ub>> to memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>>
   %init = builtin.unrealized_conversion_cast %init_subview : memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>> to memref<1x7xf32, #hivm.address_space<ub>>
-  // CHECK: %[[INIT_CAST:.*]] = builtin.unrealized_conversion_cast %{{.*}} : memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>> to memref<1x7xf32, #hivm.address_space<ub>>
+  // The init cast is materialized: remaining-cast materialization runs on
+  // membase as well, so no layout cast survives to PlanMemory.
+  // CHECK: %[[INIT_COPY:.*]] = memref.alloc() : memref<1x7xf32, #hivm.address_space<ub>>
+  // CHECK: hivm.hir.copy ins(%{{.*}} : memref<1x7xf32, strided<[56, 8]>, #hivm.address_space<ub>>) outs(%[[INIT_COPY]] : memref<1x7xf32, #hivm.address_space<ub>>)
   // CHECK: %[[FOR:.*]] = scf.for
-  // CHECK-SAME: iter_args(%{{.*}} = %[[INIT_CAST]]) -> (memref<1x7xf32, #hivm.address_space<ub>>)
+  // CHECK-SAME: iter_args(%{{.*}} = %[[INIT_COPY]]) -> (memref<1x7xf32, #hivm.address_space<ub>>)
   %0 = scf.for %i = %c0 to %c1 step %c1 iter_args(%iter = %init) -> (memref<1x7xf32, #hivm.address_space<ub>>) {
     %iter_slice = memref.subview %iter[0, 0] [1, 7] [1, 1] : memref<1x7xf32, #hivm.address_space<ub>> to memref<1x7xf32, strided<[7, 1]>, #hivm.address_space<ub>>
     %tmp = memref.alloc() : memref<1x7xf32, #hivm.address_space<ub>>

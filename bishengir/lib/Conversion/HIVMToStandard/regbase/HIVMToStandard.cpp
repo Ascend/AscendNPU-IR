@@ -1,5 +1,6 @@
 //===- HIVMToStandard.cpp - conversion from HIVM to Standard dialect ------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -545,7 +546,7 @@ public:
     if (nBits.isNegative() || nBits.getLimitedValue() == 0 ||
         nBits.getLimitedValue() > 1024)
       return op.emitOpError("A5 l12bt requires n in [1, 1024] elements");
-    int64_t n = nBits.getZExtValue();
+    int64_t n = static_cast<int64_t>(nBits.getZExtValue());
     // CATLASS uses 32-byte source blocks, with an even blockLen for B32.
     // All four supported pairs therefore transfer roundUp(n, 16) elements.
     int64_t paddedN = (n + 15) / 16 * 16;

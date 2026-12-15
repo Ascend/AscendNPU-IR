@@ -1,5 +1,18 @@
 //===------- LegalizeFP8.cpp - Legalize FP8 type Pass -------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -81,22 +94,7 @@ static Value castFP8ToF32(PatternRewriter &rewriter, Value src) {
 static Value castF32ToFP8(PatternRewriter &rewriter, Value src, Type fp8Ty) {
   auto roundMode =
       selectRoundMode<hfusion::RoundMode>(rewriter.getF32Type(), fp8Ty);
-  // Overflow semantics differ between the two FP8 formats and must be
-  // requested explicitly:
-  //  - Float8E4M3FN has no infinity encoding (exponent all-ones is NaN), so
-  //    the only legal result for an overflowing value is the finite saturation
-  //    to +/-448 (OCP FP8 `satfinite` conversion). Without `enable_saturate`
-  //    the cast yields NaN for values at or beyond the RTNE overflow midpoint
-  //    (464), which is not a valid result for such an arithmetic operation.
-  //  - Float8E5M2 does have infinities, and the OCP spec mandates the
-  //    non-saturating (`overflow` -> inf) conversion for it, so saturation must
-  //    stay disabled here.
-  // Note `castTo`'s shorter overloads hard-code `enableSaturate=false`, so the
-  // flag has to be passed through the full overload.
-  bool enableSaturate = isa<Float8E4M3FNType>(fp8Ty);
-  return castTo(rewriter, src, fp8Ty, roundMode,
-                /*dst=*/std::nullopt, /*enableOverflow=*/true, enableSaturate,
-                hfusion::TypeFn::cast_signed, hfusion::UnsignedMode::SI2SI);
+  return castTo(rewriter, src, fp8Ty, roundMode);
 }
 
 template <typename FP8Type, typename = std::enable_if_t<

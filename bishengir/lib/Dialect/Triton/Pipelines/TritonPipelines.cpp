@@ -1,5 +1,18 @@
 //===- TritonPipelines.cpp - BiShengIR Triton pipelines ------------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -102,7 +115,8 @@ void buildTritonLayoutPipeline(OpPassManager &pm,
     pm.addPass(mlir::triton::ascend::createEraseTritonDebugOps());
 
   bishengir::SetBishengirSimtOptAttrOptions optionsSimtOpt;
-  optionsSimtOpt.simtOptimizationMode = options.simtOptimizationMode;
+  optionsSimtOpt.simtOptimizationMode =
+      static_cast<int32_t>(options.simtOptimizationMode);
 
   pm.addPass(bishengir::triton::createConvertZeroDimTensorsPass());
 
@@ -140,7 +154,8 @@ void buildTritonLayoutPipeline(OpPassManager &pm,
   bishengir::TileDotLoadsOptions tileDotLoadsOpts;
   tileDotLoadsOpts.smemBudgetBytes = options.sharedDynamicSize;
   tileDotLoadsOpts.KTileSize = options.KTileSize;
-  tileDotLoadsOpts.superBlockFactor = options.superBlockFactor;
+  tileDotLoadsOpts.superBlockFactor =
+      static_cast<int>(options.superBlockFactor);
   tileDotLoadsOpts.enableGlobalScratchAllocation =
       options.enableGlobalScratchAllocation;
   pm.addNestedPass<mlir::triton::FuncOp>(

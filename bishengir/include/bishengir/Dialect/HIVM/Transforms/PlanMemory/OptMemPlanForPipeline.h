@@ -30,7 +30,7 @@ bool isLocalBufferForMemoryPlanning(std::optional<AddressSpaceAttr> space,
 
 class OptMemPlanForDma {
 public:
-  OptMemPlanForDma(){};
+  OptMemPlanForDma() = default;
 
   /// Main interface for OptMemPlanForDma.
   void build(func::FuncOp func, bool useMmadL0Planning);

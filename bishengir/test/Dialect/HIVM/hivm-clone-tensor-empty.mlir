@@ -141,9 +141,8 @@ func.func @test_sink_empty() -> tensor<16xf32>{
   // CLONE: scf.for
   // CLONE: memref.alloc
   // CLONE-NOT: memref.copy
-  %ret = scf.for %i = %c0 to %c1 step %c2 iter_args(%arg = %init) -> tensor<16xf32> : i32 {
-    %fi = arith.uitofp %i : i32 to f32
-    %res = hivm.hir.vbrc ins(%fi:f32) outs(%empty:tensor<16xf32>) -> tensor<16xf32>
+  %ret = scf.for %i = %c0 to %c2 step %c1 iter_args(%arg0 = %init) -> tensor<16xf32> : i32 {
+    %res = hivm.hir.vabs ins(%arg0 : tensor<16xf32>) outs(%empty : tensor<16xf32>) -> tensor<16xf32>
     scf.yield %res : tensor<16xf32>
   }
 

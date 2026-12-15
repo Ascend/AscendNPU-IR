@@ -17,11 +17,7 @@
 #include "Vector/Cast/CastUtils.h"
 
 // Scalar fallback for 2D cast with unaligned inputs.
-// Processes the 2D memref row-by-row: each row is treated as a 1D memref
-// and delegated to vector_cast_1d_with_mode.
-// pipe_barrier(PIPE_V) ensures the previous row's vector instructions
-// complete before issuing the next row's vconv, preventing pipeline
-// resource conflicts from multiple outstanding vector operations.
+// Apply the 1D scalar fallback to each row with its original inner stride.
 template <typename SRC_T, typename DST_T>
 __aiv__ __attribute__((always_inline)) void
 scalar_cast_2d_with_mode(memref_t<__ubuf__ SRC_T, 2> *src,
@@ -30,11 +26,11 @@ scalar_cast_2d_with_mode(memref_t<__ubuf__ SRC_T, 2> *src,
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
   WARN_SCALAR_IMPL("cast 2d unaligned");
 #endif
-  if constexpr (std::is_same<SRC_T, bfloat16_t>::value ||
-                std::is_same<DST_T, bfloat16_t>::value) {
-    // scalar cast bfloat16_t is not supported yet
+  if constexpr (std::is_same<DST_T, bfloat16_t>::value ||
+                (std::is_same<SRC_T, bfloat16_t>::value &&
+                 !std::is_same<DST_T, float>::value)) {
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
-    WARN_UNSUPPORTED_IMPL("scalar cast bfloat16_t is not supported yet, skipped");
+    WARN_UNSUPPORTED_IMPL("unsupported scalar bfloat16_t cast, skipped");
 #endif
     return;
   }

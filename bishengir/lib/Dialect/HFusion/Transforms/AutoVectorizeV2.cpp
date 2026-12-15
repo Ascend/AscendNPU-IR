@@ -1,6 +1,19 @@
 //===--------- AutoVectorizeV2.cpp - Auto vectorization pass
 //----------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -469,7 +482,7 @@ static Value foldTreeReductionTail(
     llvm::function_ref<void(Value, const std::string &, ArrayRef<int64_t>)>
         annotateForVectorization) {
   SmallVector<int64_t> tailTileSizes(tileSize.size(), 0);
-  tailTileSizes[reductionDim] = mainRedSize;
+  tailTileSizes[reductionDim] = static_cast<int64_t>(mainRedSize);
 
   auto tailTiling =
       builder.create<transform::TileReductionUsingForOp>(handle, tailTileSizes);
@@ -497,15 +510,17 @@ static Value foldTreeReductionTail(
 static uint64_t getMaxRowsPerTree(linalg::LinalgOp reductionOp) {
   // Take into account only the tensor inputs.
   // Scalar inputs do not generate VLoad operations.
-  unsigned numTensorIns =
+  unsigned numTensorIns = static_cast<unsigned>(
       llvm::count_if(reductionOp.getDpsInputs(),
-                     [](Value inp) { return isa<TensorType>(inp.getType()); });
+                     [](Value inp) { return isa<TensorType>(inp.getType()); }));
+  assert(numTensorIns > 0 && "reduction needs at least one tensor input");
 
   // A limit of 16 vector loads per tree was chosen based on performance
   // measurements.
   constexpr unsigned maxVLoadsInsideLoop = 16;
+  unsigned numVLoadRows = std::max(1u, numTensorIns);
   unsigned maxTreeSize =
-      std::max<unsigned>(1u, maxVLoadsInsideLoop / numTensorIns);
+      std::max<unsigned>(1u, maxVLoadsInsideLoop / numVLoadRows);
   return llvm::bit_floor(maxTreeSize);
 }
 

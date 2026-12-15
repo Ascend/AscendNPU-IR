@@ -2159,3 +2159,221 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return
   }
 }
+
+// -----
+
+// CHECK-LABEL: func.func @move_outside_fixpipe_into_fallback_else
+// CHECK: %[[FOR:.*]] = scf.for
+// CHECK-NOT: hivm.hir.fixpipe
+// CHECK: scf.if %{{.*}} {
+// CHECK:   %[[BRC:.*]] = hivm.hir.vbrc
+// CHECK:   tensor.extract_slice %[[BRC]]
+// CHECK:   hivm.hir.store
+// CHECK: } else {
+// CHECK:   %[[SLICE:.*]] = tensor.extract_slice %[[FOR]]
+// CHECK:   hivm.hir.fixpipe {{.*}} ins(%[[SLICE]] : tensor<?x?xf32>)
+// CHECK-SAME: outs(%{{.*}} : memref<?x?xf32
+// CHECK-NOT: hivm.hir.store
+// CHECK: } {fallback_not_exec
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @move_outside_fixpipe_into_fallback_else(
+      %a: tensor<16x16xf16>, %b: tensor<16x16xf16>,
+      %gm: memref<16x16xf32, strided<[16, 1]>>,
+      %rows: index, %cols: index)
+      attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c0_i32 = arith.constant 0 : i32
+    %c1_i32 = arith.constant 1 : i32
+    %c4_i32 = arith.constant 4 : i32
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %cst = arith.constant 0.000000e+00 : f32
+    %init = tensor.empty() : tensor<16x16xf32>
+    %alloca = memref.alloca() : memref<i32>
+    memref.store %c0_i32, %alloca[] : memref<i32>
+    %for_res = scf.for %iv = %c0_i32 to %c4_i32 step %c1_i32
+        iter_args(%acc = %init) -> (tensor<16x16xf32>) : i32 {
+      %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+          ins(%a, %b, %true, %c16, %c16, %c16
+              : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+          outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
+      scf.yield %mmad : tensor<16x16xf32>
+    } {may_not_exec, normalized_in_L0C = [0 : i32]}
+    %ub = tensor.empty() {hivm.address_space = #hivm.address_space<ub>} : tensor<16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%for_res : tensor<16x16xf32>) outs(%ub : tensor<16x16xf32>)
+        -> tensor<16x16xf32>
+    %counter = memref.load %alloca[] : memref<i32>
+    %not_exec = arith.cmpi eq, %counter, %c0_i32 : i32
+    %merged = scf.if %not_exec -> (tensor<16x16xf32>) {
+      %brc_init = tensor.empty() : tensor<16x16xf32>
+      %brc = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+          ins(%cst : f32) outs(%brc_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+      scf.yield %brc : tensor<16x16xf32>
+    } else {
+      scf.yield %fix : tensor<16x16xf32>
+    } {fallback_not_exec}
+    %slice = tensor.extract_slice %merged[0, 0] [%rows, %cols] [1, 1]
+        : tensor<16x16xf32> to tensor<?x?xf32>
+    %gm_subview = memref.subview %gm[0, 0] [%rows, %cols] [1, 1]
+        : memref<16x16xf32, strided<[16, 1]>> to memref<?x?xf32, strided<[16, 1]>>
+    hivm.hir.store ins(%slice : tensor<?x?xf32>)
+        outs(%gm_subview : memref<?x?xf32, strided<[16, 1]>>)
+    return
+  }
+}
+
+// -----
+
+// CHECK-LABEL: func.func @move_fixpipe_into_then
+// CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+// CHECK: scf.if
+// CHECK-NEXT: %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MMAD]] :
+// CHECK-NEXT: scf.yield %[[FIX]]
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @move_fixpipe_into_then(
+      %cond: i1, %a: tensor<16x16xf16>, %b: tensor<16x16xf16>, %dst: tensor<16x16xf32>)
+      -> tensor<16x16xf32> attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+        ins(%a, %b, %true, %c16, %c16, %c16
+            : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+        outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%mmad : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %merged = scf.if %cond -> (tensor<16x16xf32>) {
+      scf.yield %fix : tensor<16x16xf32>
+    } else {
+      scf.yield %dst : tensor<16x16xf32>
+    }
+    return %merged : tensor<16x16xf32>
+  }
+}
+
+// -----
+
+// CHECK-LABEL: func.func @keep_fixpipe_used_after_if
+// CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+// CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MMAD]] :
+// CHECK: %[[IF:.*]] = scf.if
+// CHECK-NEXT: scf.yield %[[FIX]]
+// CHECK: return %[[IF]], %[[FIX]]
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @keep_fixpipe_used_after_if(
+      %cond: i1, %a: tensor<16x16xf16>, %b: tensor<16x16xf16>, %dst: tensor<16x16xf32>)
+      -> (tensor<16x16xf32>, tensor<16x16xf32>) attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+        ins(%a, %b, %true, %c16, %c16, %c16
+            : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+        outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%mmad : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %merged = scf.if %cond -> (tensor<16x16xf32>) {
+      scf.yield %fix : tensor<16x16xf32>
+    } else {
+      scf.yield %dst : tensor<16x16xf32>
+    }
+    return %merged, %fix : tensor<16x16xf32>, tensor<16x16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func private @consume(tensor<16x16xf32>)
+
+  // CHECK-LABEL: func.func @keep_fixpipe_before_while
+  // CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+  // CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MMAD]] :
+  // CHECK: %[[LOOP:.*]] = scf.while
+  // CHECK:   call @consume
+  // CHECK-NEXT: scf.yield %[[FIX]]
+  // CHECK: return %[[LOOP]]
+  func.func @keep_fixpipe_before_while(
+      %cond: i1, %a: tensor<16x16xf16>, %b: tensor<16x16xf16>, %dst: tensor<16x16xf32>)
+      -> tensor<16x16xf32> attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+        ins(%a, %b, %true, %c16, %c16, %c16
+            : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+        outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%mmad : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %result = scf.while (%arg = %dst) : (tensor<16x16xf32>) -> tensor<16x16xf32> {
+      scf.condition(%cond) %arg : tensor<16x16xf32>
+    } do {
+    ^bb0(%acc: tensor<16x16xf32>):
+      func.call @consume(%acc) : (tensor<16x16xf32>) -> ()
+      scf.yield %fix : tensor<16x16xf32>
+    }
+    return %result : tensor<16x16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func private @consume(tensor<16x16xf32>)
+
+  // CHECK-LABEL: func.func @keep_fixpipe_before_non_yield_use
+  // CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+  // CHECK: %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MMAD]] :
+  // CHECK: scf.if
+  // CHECK-NEXT: call @consume(%[[FIX]])
+  func.func @keep_fixpipe_before_non_yield_use(
+      %cond: i1, %a: tensor<16x16xf16>, %b: tensor<16x16xf16>, %dst: tensor<16x16xf32>)
+      attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+        ins(%a, %b, %true, %c16, %c16, %c16
+            : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+        outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%mmad : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    scf.if %cond {
+      func.call @consume(%fix) : (tensor<16x16xf32>) -> ()
+    }
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950DT_9582">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func private @consume(tensor<16x16xf32>)
+
+  // CHECK-LABEL: func.func @keep_fixpipe_in_same_region
+  // CHECK: %[[MMAD:.*]] = hivm.hir.mmadL1
+  // CHECK: scf.if
+  // CHECK-NEXT: %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MMAD]] :
+  // CHECK-NEXT: call @consume
+  // CHECK-NEXT: scf.yield %[[FIX]]
+  func.func @keep_fixpipe_in_same_region(
+      %cond: i1, %a: tensor<16x16xf16>, %b: tensor<16x16xf16>, %dst: tensor<16x16xf32>)
+      -> tensor<16x16xf32> attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %init = tensor.empty() : tensor<16x16xf32>
+    %mmad = hivm.hir.mmadL1 {already_set_real_mkn, hivm.remain_in_l0c, normalized_in_L0C}
+        ins(%a, %b, %true, %c16, %c16, %c16
+            : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+        outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %result = scf.if %cond -> (tensor<16x16xf32>) {
+      %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+          ins(%mmad : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+      func.call @consume(%dst) : (tensor<16x16xf32>) -> ()
+      scf.yield %fix : tensor<16x16xf32>
+    } else {
+      scf.yield %dst : tensor<16x16xf32>
+    }
+    return %result : tensor<16x16xf32>
+  }
+}

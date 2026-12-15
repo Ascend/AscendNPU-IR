@@ -1,5 +1,18 @@
 //===--------------- UnrollAndForward.cpp -----------------------------===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -12,13 +25,13 @@
 //
 // Pseudocode:
 //   before (3 sibling loops, shared bounds, producer→consumer on T):
-//     for iv in 0..N step VL { write exp → insert T[iv] } yield T      // producer
-//     for iv in 0..N step VL { s += read T[iv] } yield s               // consumer (reduction)
-//     for iv in 0..N step VL { o = read T[iv] / s; store o }           // consumer
+//     for iv in 0..N step VL { write exp → insert T[iv] } yield T
+//     for iv in 0..N step VL { s += read T[iv] } yield s
+//     for iv in 0..N step VL { o = read T[iv] / s; store o }
 //   after:
 //     // fully unrolled → straight-line, T collapsed:
 //     %e0 = exp x[0:VL]; %e1 = exp x[VL:2VL]; %e2 = exp x[2VL:tail]
-//     %s  = %e0 + %e1 + %e2                                           // no UB read
+//     %s  = %e0 + %e1 + %e2  // no UB read
 //     store x[0:VL] / %s; store x[VL:2VL] / %s; store x[2VL:tail] / %s
 
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"

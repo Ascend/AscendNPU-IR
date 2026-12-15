@@ -1,5 +1,18 @@
 //===- BishengAsyncRuntime.h - True-async Worker runtime for v2 LLC bridge ===//
 //
+// Copyright 2025 Huawei Technologies Co., Ltd.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // True-async scheduling layer over the synchronous BishengLlcBridge (v2
 // libbisheng-llc.so, 4-symbol C ABI).  Provides two per-lane Worker threads
 // (AIC / AIV), each owning one dlmopen namespace + one BishengLlcContext,
@@ -28,8 +41,10 @@
 //   - Generation-based tickets avoid stale-completion pollution: each
 //     command has a unique generation, and wait* matches by generation.
 //   - Two overlap windows:
-//       Early Start:  Main lowers MLIR  ||  Worker does LoadInit (+ PreloadBase).
-//       Backend:       Main serializes lane N+1 IR  ||  Worker compiles lane N.
+//     - Early Start: Main lowers MLIR while the worker runs LoadInit and
+//       optionally PreloadBase.
+//     - Backend: Main serializes lane N+1 IR while the worker compiles
+//       lane N.
 //   - compile() receives the COMPLETE ordered aux path list (duplicates
 //     preserved); preload() is only a cache hint for distinct paths.
 //   - One compile per context (success or failure); retry requires a new

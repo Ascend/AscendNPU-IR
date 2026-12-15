@@ -84,6 +84,8 @@ static OpResult getResultForYield(scf::YieldOp yield, unsigned index) {
     }
     return result;
   }
+  if (!parent)
+    return {};
   return index < parent->getNumResults() ? parent->getOpResult(index)
                                          : OpResult{};
 }
@@ -289,7 +291,7 @@ Operation *getInsertPointOutOfIf(Operation *op, int &resultIndx) {
   auto forwarded = getResultForYield(yieldOperand, *yieldValueIndx);
   if (!forwarded)
     return op;
-  resultIndx = forwarded.getResultNumber();
+  resultIndx = static_cast<int>(forwarded.getResultNumber());
   return getInsertPointOutOfIf(yieldOperand->getParentOp(), resultIndx);
 }
 
@@ -329,7 +331,7 @@ Operation *getInsertPoint(Operation *op, int &resultIndx) {
   auto forwarded = getResultForYield(yieldOperand, *yieldValueIndx);
   if (!forwarded)
     return op;
-  resultIndx = forwarded.getResultNumber();
+  resultIndx = static_cast<int>(forwarded.getResultNumber());
   return getInsertPoint(yieldParentOp, resultIndx);
 }
 
@@ -789,6 +791,12 @@ public:
   using OpRewritePattern<OpType>::OpRewritePattern;
   LogicalResult matchAndRewrite(OpType op,
                                 PatternRewriter &rewriter) const override {
+    // Buffer operations write to their destination and have no tensor result
+    // whose users need a fixpipe. Check results rather than pure tensor
+    // semantics: tensor matmuls may also have a memref ping-pong signal.
+    if (op.getResultTensors().empty())
+      return rewriter.notifyMatchFailure(op, "no tensor result");
+
     Operation *opInst = op.getOperation();
     auto mmadLikeOpRes = op.getResultTensors()[0];
 

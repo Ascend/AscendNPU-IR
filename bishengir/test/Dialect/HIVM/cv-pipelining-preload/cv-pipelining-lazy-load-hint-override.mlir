@@ -108,12 +108,9 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
-// Test (legality): with kernel-level enable-lazy-loading=true, an explicit
-// `cv_pipeline_lazy_load = false` hint on a cross-core load (consumed by
-// both CUBE and VECTOR) is IGNORED -- lazy loading is required for
-// correctness.  A "hint is ignored" warning is emitted to flag this to
-// the user; the produced IR has no `memref<2x...>` multi-buffer expansion
-// for the load result.
+// The load reaches CUBE directly and VECTOR through a bitcast. With lazy
+// loading enabled, the pass warns that it ignores the opt-out hint and
+// leaves the load result without a `memref<2x...>` multi-buffer expansion.
 
 // CHECK-LABEL: func.func @test_lazy_loading_hint_false_cross_core_ignored
 // CHECK-NOT: memref<2x16x16xf16
@@ -149,10 +146,10 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       %newinc = arith.addi %inc, %offset : index
       %next = memref.reinterpret_cast %input2 to offset: [%newinc], sizes: [16, 16], strides: [16, 1] : memref<?xf16> to memref<16x16xf16>
 
-      // VECTOR consumer of the SAME load result -- this is what makes it
-      // cross-core and therefore not opt-out-able via the hint.
+      // The bitcast forwards the load result to the VECTOR consumer.
+      %bits = hivm.hir.bitcast %tensor2 : tensor<16x16xf16> -> tensor<16x16xf16>
       %vdest = tensor.empty() : tensor<16x16xf16>
-      %exp = hivm.hir.vexp ins(%tensor2 : tensor<16x16xf16>) outs(%vdest : tensor<16x16xf16>) -> tensor<16x16xf16>
+      %exp = hivm.hir.vexp ins(%bits : tensor<16x16xf16>) outs(%vdest : tensor<16x16xf16>) -> tensor<16x16xf16>
       %ws1 = memref.alloc() : memref<16x16xf16, #hivm.address_space<cbuf>>
       %ws1_cast = memref.memory_space_cast %ws1 : memref<16x16xf16, #hivm.address_space<cbuf>> to memref<16x16xf16>
       hivm.hir.copy ins(%exp : tensor<16x16xf16>) outs(%ws1_cast : memref<16x16xf16>)

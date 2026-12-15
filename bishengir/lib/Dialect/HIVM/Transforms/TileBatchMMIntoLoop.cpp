@@ -539,6 +539,11 @@ public:
 
   LogicalResult matchAndRewrite(hivm::BatchMmadL1Op batchmmOp,
                                 PatternRewriter &rewriter) const override {
+    // This decomposition slices and replaces the tensor result. Buffer
+    // matmuls already write directly to their destination.
+    if (batchmmOp.getResultTensors().empty())
+      return rewriter.notifyMatchFailure(batchmmOp, "no tensor result");
+
     // Keep the regbase batch tile intact for the BatchMmad library path.
     // Its L0C output tiling needs a dedicated BatchMmad/Fixpipe rewrite;
     // this tensor-level decomposition cannot preserve resident batched L1.

@@ -1,5 +1,4 @@
 add_bishengir_conversion_library(MLIRVectorToHIVMAVE
-  PartialStridedStore.cpp
   VectorToHIVMAVE.cpp
 
   ADDITIONAL_HEADER_DIRS

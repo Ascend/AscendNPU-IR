@@ -3150,7 +3150,7 @@ static LogicalResult hoistChainAfterProducer(ArrayRef<Operation *> chain) {
   if (Operation *fp =
           findLastFixpipeBefore(producer->getNextNode(), chainHead)) {
     Operation *afterFp = fp->getNextNode();
-    if (afterFp && insertPt->isBeforeInBlock(afterFp))
+    if (afterFp && insertPt && insertPt->isBeforeInBlock(afterFp))
       insertPt = afterFp;
   }
 

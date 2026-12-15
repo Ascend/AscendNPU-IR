@@ -304,6 +304,7 @@ SyncSolverBase::getSetWaitLCAPairOcc(Occurrence *occ1, Occurrence *occ2) {
 }
 
 bool SyncSolverBase::isFirstIterOcc(Occurrence *occ, Occurrence *loopOcc) {
+  assert(loopOcc != nullptr && "expected a parent loop occurrence");
   for (auto *scopeOcc : loopOcc->getLoopFirstIterOccs()) {
     if (scopeOcc->isAncestor(occ)) {
       return true;
@@ -2413,6 +2414,9 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
         eventIdInfo.bufferPoolInfo
             ? occ1->getParentWithOp(eventIdInfo.bufferPoolInfo->loop)
             : parOcc1->getParentOfType<Loop>();
+    if (!parentLCALoopOcc)
+      llvm::report_fatal_error(
+          "GSS: missing parent loop occurrence for set/wait pair.");
     if (moveBackwardSyncPairsToOutmostLoop) {
       while (auto *grandParentLoopOcc =
                  parentLCALoopOcc->getParentOfType<Loop>()) {
@@ -2420,7 +2424,6 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
         parentLCALoopOcc = grandParentLoopOcc;
       }
     }
-    assert(parentLCALoopOcc != nullptr);
 
     parentLCALoopOp = llvm::dyn_cast<Loop>(parentLCALoopOcc->op);
     assert(parentLCALoopOp != nullptr);
@@ -2816,7 +2819,9 @@ ConflictPair *SyncSolverBase::handleBarrierConflict(
     parentLCALoopOcc = parOcc1->getParentOfType<Loop>();
   }
   if (conflictPair->isOccBackwardPair) {
-    assert(parentLCALoopOcc != nullptr);
+    if (!parentLCALoopOcc)
+      llvm::report_fatal_error(
+          "GSS: missing parent loop occurrence for backward barrier.");
     assert(llvm::isa_and_present<Loop>(parentLCALoopOcc->op));
   }
 
