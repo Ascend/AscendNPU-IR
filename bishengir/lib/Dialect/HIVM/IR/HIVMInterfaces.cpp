@@ -147,7 +147,7 @@ AlignKind deduceAlignmentForDPSInitOperand(OpOperand &operand) {
 
 namespace detail {
 
-std::optional<TCoreType> queryCoreTypeHelper(Operation *op) {
+std::optional<TCoreType> getStaticCoreType(Operation *op) {
   bool isCube = op->hasTrait<OpTrait::CoreTypeTrait<TCoreType::CUBE>::Impl>();
   bool isVec = op->hasTrait<OpTrait::CoreTypeTrait<TCoreType::VECTOR>::Impl>();
   bool isCubeVec =
@@ -163,6 +163,12 @@ std::optional<TCoreType> queryCoreTypeHelper(Operation *op) {
     return TCoreType::VECTOR;
   }
 
+  return std::nullopt;
+}
+
+std::optional<TCoreType> queryCoreTypeHelper(Operation *op) {
+  if (auto core = getStaticCoreType(op))
+    return core;
   if (auto infer = dyn_cast<InferCoreTypeInterface>(op)) {
     return infer.inferCoreType();
   }

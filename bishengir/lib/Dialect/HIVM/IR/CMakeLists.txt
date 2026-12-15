@@ -63,6 +63,7 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   ${HIVM_VECTOR_BASE}
   ${HIVM_CANONICALIZATIONS}
   ${HIVM_CUSTOM_OP}
+  HIVMAttrVerifiers.cpp
   HIVMCanonicalizations.cpp
   HIVMDialect.cpp
   HIVMDialectExtension.cpp
@@ -106,12 +107,14 @@ add_bishengir_dialect_library(BiShengIRHIVMDialect
   BiShengIRHIVMVectorOpsIncGen
   BiShengIRHIVMSynchronizationOpsIncGen
   BiShengIRScopeIncGen
+  BiShengIRScheduleIncGen
   BiShengIRCubeLoadCapabilityIncGen
   BiShengIRCubeLoadCapabilityBindingIncGen
 
   LINK_LIBS PUBLIC
   BiShengIRAnnotationDialect
   BiShengIRScopeDialect
+  BiShengIRScheduleDialect
   BiShengIRMathExtDialect
   MLIRAnalysis
   MLIRAffineDialect
