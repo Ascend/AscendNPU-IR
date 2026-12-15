@@ -34,8 +34,9 @@
 //     wide_op w0
 //     wide_op w1
 //
-// The load is merged, but each full-width conversion and computation remains
-// independent. Factor-4 widening uses a vintlv tree to recover four inputs.
+// The load and any selected narrow elementwise operations are merged. Each
+// full-width conversion and computation remains independent. Factor-4
+// widening uses a vintlv tree to recover four inputs.
 //
 // Narrowing example (f32 -> f16, factor 2):
 //
@@ -64,8 +65,8 @@
 //
 // Before unrolling, a shared AVE cost model estimates load, execute and store
 // pressure for the complete loop. The pass applies the candidate load,
-// elementwise and store deltas and skips plans that would raise the largest
-// pipeline cost.
+// elementwise, layout and store deltas, then ranks profitable plans by their
+// pipeline cost per original iteration.
 
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -86,8 +87,11 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <algorithm>
 #include <cassert>
+#include <functional>
 #include <optional>
+#include <tuple>
 
 namespace mlir {
 #define GEN_PASS_DEF_AVELOOPOPTIMIZE
@@ -108,11 +112,6 @@ constexpr llvm::StringLiteral kLegacyFallbackAttr =
 constexpr llvm::StringLiteral kPeeledLoopAttr = "__peeled_loop__";
 constexpr llvm::StringLiteral kContinuousAttr = "hivm.is_continuous";
 
-enum class GroupKind {
-  Load,
-  NarrowStore,
-};
-
 struct ConversionInfo {
   Value src;
   Value result;
@@ -124,13 +123,20 @@ struct ConversionInfo {
 struct SmallWidthGroup {
   int64_t id;
   unsigned factor;
-  GroupKind kind;
+  VectorType narrowType;
+  // Exactly the operations replaced by one packed batch. Values produced
+  // outside this list are region inputs; users outside it are region outputs.
   SmallVector<Operation *, 8> nodes;
 };
 
 struct SmallWidthMergePlan {
-  unsigned unrollFactor;
+  unsigned unrollFactor = 0;
   SmallVector<SmallWidthGroup, 8> groups;
+
+  void addGroup(const SmallWidthGroup &group) {
+    unrollFactor = std::max(unrollFactor, group.factor);
+    groups.push_back(group);
+  }
 };
 
 struct PackedAccess {
@@ -139,6 +145,8 @@ struct PackedAccess {
 };
 
 using GroupInstances = SmallVector<SmallVector<Operation *, 4>, 8>;
+
+static bool canBuildPackedAccess(MemRefType memrefType, ValueRange indices);
 
 static bool isFloat8(Type type) {
   return isa<Float8E4M3FNType, Float8E5M2Type>(type);
@@ -244,6 +252,24 @@ static bool isPgeMask(Value value, int64_t expectedLanes) {
          maskType.getNumElements() == expectedLanes && pgeOp;
 }
 
+static bool canPackMask(Value value, int64_t lanes) {
+  if (!isPgeMask(value, lanes))
+    return false;
+  // Each clone contributes a full slice of lanes. A partial prefix in each
+  // slice cannot be represented as one longer prefix in the packed value.
+  switch (value.getDefiningOp<VFPgeOp>().getPattern()) {
+  case PgePattern::ALL:
+  case PgePattern::ALLF:
+    return true;
+  case PgePattern::VL64:
+    return lanes == 64;
+  case PgePattern::VL128:
+    return lanes == 128;
+  default:
+    return false;
+  }
+}
+
 static bool hasSupportedOperands(Operation &op, VectorType narrowType) {
   for (Value operand : op.getOperands()) {
     auto vectorType = dyn_cast<VectorType>(operand.getType());
@@ -258,6 +284,49 @@ static bool hasSupportedOperands(Operation &op, VectorType narrowType) {
     return false;
   }
   return true;
+}
+
+// Reject only explicit same-base accesses. This intentionally performs no
+// alias analysis: distinct base SSA values are not compared further.
+static bool hasLoadFromSameBase(scf::ForOp forOp, Value base) {
+  bool found = false;
+  forOp.walk([&](Operation *op) {
+    Value loadBase;
+    if (auto load = dyn_cast<VFLoadOp>(op))
+      loadBase = load.getBase();
+    else if (auto load = dyn_cast<memref::LoadOp>(op))
+      loadBase = load.getMemRef();
+    if (loadBase == base) {
+      found = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return found;
+}
+
+static bool hasStoreToSameBase(scf::ForOp forOp, Value base,
+                               Operation *excluded = nullptr) {
+  bool found = false;
+  forOp.walk([&](Operation *op) {
+    if (op == excluded)
+      return WalkResult::advance();
+    Value storeBase;
+    if (auto store = dyn_cast<VFMaskedStoreOp>(op))
+      storeBase = store.getBase();
+    else if (auto store = dyn_cast<VFStoreWithStrideOp>(op))
+      storeBase = store.getBase();
+    else if (auto store = dyn_cast<VFUnalignedMaskedStoreOp>(op))
+      storeBase = store.getBase();
+    else if (auto store = dyn_cast<memref::StoreOp>(op))
+      storeBase = store.getMemRef();
+    if (storeBase == base) {
+      found = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return found;
 }
 
 static std::optional<SmallVector<Operation *, 8>>
@@ -276,10 +345,11 @@ findNarrowStoreChain(const ConversionInfo &conversion) {
   // Reductions, gathers, branches and side users stop the search.
   while (current.hasOneUse()) {
     Operation *user = *current.getUsers().begin();
+    if (user->getBlock() != conversionOp->getBlock())
+      return std::nullopt;
     if (auto store = dyn_cast<VFMaskedStoreOp>(user);
         store && store.getVal() == current) {
-      Value mask = store.getMask();
-      if (!isPgeMask(mask, narrowType.getNumElements()))
+      if (!canPackMask(store.getMask(), narrowType.getNumElements()))
         return std::nullopt;
       nodes.push_back(store);
       return nodes;
@@ -291,6 +361,66 @@ findNarrowStoreChain(const ConversionInfo &conversion) {
     current = user->getResult(0);
   }
   return std::nullopt;
+}
+
+static std::optional<SmallVector<Operation *, 8>>
+findNarrowLoadChain(const ConversionInfo &conversion, scf::ForOp forOp,
+                    AveLoopAnalysis &loopAnalysis) {
+  if (!conversion.widening)
+    return std::nullopt;
+
+  auto narrowType = dyn_cast<VectorType>(conversion.src.getType());
+  if (!narrowType)
+    return std::nullopt;
+
+  SmallVector<Operation *, 8> nodes;
+  Value current = conversion.src;
+  while (true) {
+    // Erasing a region operation is safe only when its result stays in the
+    // single-use chain that ends at the widening conversion.
+    if (!current.hasOneUse())
+      return std::nullopt;
+    Operation *operation = current.getDefiningOp();
+    if (!operation || operation->getBlock() != forOp.getBody())
+      return std::nullopt;
+
+    if (auto load = dyn_cast<VFLoadOp>(operation)) {
+      if (load.getPattern() != LoadDist::NORM || load.getRes1() ||
+          !canBuildPackedAccess(load.getMemRefType(), load.getIndices()) ||
+          loopAnalysis.analyzeAccessContinuity(
+              load.getBase(), load.getIndices(), load.getMemRefType(),
+              load.getVectorType()) != LoopAccessContinuity::Contiguous ||
+          hasStoreToSameBase(forOp, load.getBase()))
+        return std::nullopt;
+      nodes.push_back(load);
+      std::reverse(nodes.begin(), nodes.end());
+      return nodes;
+    }
+
+    if (!isSupportedNarrowElementwise(*operation, narrowType) ||
+        !hasSupportedOperands(*operation, narrowType))
+      return std::nullopt;
+    nodes.push_back(operation);
+
+    // Follow the unique in-loop narrow dataflow predecessor. Other narrow
+    // vector operands remain region inputs and are packed independently.
+    Operation *predecessor = nullptr;
+    for (Value operand : operation->getOperands()) {
+      if (operand.getType() != narrowType)
+        continue;
+      Operation *candidate = operand.getDefiningOp();
+      if (!candidate || candidate->getBlock() != forOp.getBody() ||
+          (!isa<VFLoadOp>(candidate) &&
+           !isSupportedNarrowElementwise(*candidate, narrowType)))
+        continue;
+      if (predecessor && predecessor != candidate)
+        return std::nullopt;
+      predecessor = candidate;
+    }
+    if (!predecessor)
+      return std::nullopt;
+    current = predecessor->getResult(0);
+  }
 }
 
 static bool isInnermostLoop(scf::ForOp forOp) {
@@ -496,28 +626,22 @@ static bool areEquivalentPgeMasks(ArrayRef<Value> values,
   if (values.empty())
     return false;
   auto first = values.front().getDefiningOp<VFPgeOp>();
-  if (!first || !isPgeMask(values.front(), expectedLanes))
+  if (!first || !canPackMask(values.front(), expectedLanes))
     return false;
   return llvm::all_of(values.drop_front(), [&](Value value) {
     auto pge = value.getDefiningOp<VFPgeOp>();
-    return pge && isPgeMask(value, expectedLanes) &&
+    return pge && canPackMask(value, expectedLanes) &&
            pge.getPatternAttr() == first.getPatternAttr();
   });
 }
 
-static Value buildMergedMask(ArrayRef<Value> masks, unsigned factor,
-                             VectorType narrowType, Location loc,
-                             PatternRewriter &rewriter) {
-  auto pge = masks.front().getDefiningOp<VFPgeOp>();
-  // Validation requires equivalent PGE masks, so concatenating F clones simply
-  // multiplies the active-lane count and the mask width by F.
-  uint32_t trueShape = getNumfromPgePattern(pge) * factor;
+static Value buildMergedMask(Value mask, unsigned factor, VectorType narrowType,
+                             Location loc, PatternRewriter &rewriter) {
+  auto pge = mask.getDefiningOp<VFPgeOp>();
+  PgePattern pattern =
+      pge.getPattern() == PgePattern::ALLF ? PgePattern::ALLF : PgePattern::ALL;
   VectorType maskType = VectorType::get({narrowType.getNumElements() * factor},
                                         rewriter.getI1Type());
-  auto pattern =
-      hivmave::getPgePatternAttr(
-          rewriter, trueShape, static_cast<uint32_t>(maskType.getNumElements()))
-          .value();
   return rewriter.create<VFPgeOp>(loc, maskType, pattern);
 }
 
@@ -571,42 +695,44 @@ static bool validateLoadBatch(ArrayRef<Operation *> operations,
   return true;
 }
 
-static bool rewriteLoadBatch(ArrayRef<Operation *> operations, unsigned factor,
-                             PatternRewriter &rewriter) {
-  if (!validateLoadBatch(operations, factor))
-    return false;
+static Value buildMergedOperand(ArrayRef<Value> values, VectorType narrowType,
+                                unsigned factor,
+                                DenseMap<Value, Value> &oldToMerged,
+                                Location loc, PatternRewriter &rewriter) {
+  auto vectorType = dyn_cast<VectorType>(values.front().getType());
+  if (!vectorType)
+    return values.front();
 
-  auto first = cast<VFLoadOp>(operations.front());
-  VectorType narrowType = first.getVectorType();
-  VectorType packedType = VectorType::get(
-      {narrowType.getNumElements() * factor}, narrowType.getElementType());
+  if (vectorType == narrowType) {
+    Value replacement = oldToMerged.lookup(values.front());
+    bool allMapped = static_cast<bool>(replacement);
+    for (Value value : values.drop_front()) {
+      Value other = oldToMerged.lookup(value);
+      if (!other || other != replacement) {
+        allMapped = false;
+        break;
+      }
+    }
+    if (allMapped)
+      return replacement;
+    return packValues(values, narrowType, loc, rewriter);
+  }
 
-  rewriter.setInsertionPoint(first);
-  PackedAccess access = buildPackedAccess(
-      first.getBase(), first.getIndices(), first.getMemRefType(),
-      packedType.getNumElements(), first.getLoc(), rewriter);
-  auto packedLoad = rewriter.create<VFLoadOp>(first.getLoc(), packedType,
-                                              access.base, access.indices);
-  copyNonTemporaryAttrs(*first.getOperation(), *packedLoad.getOperation());
-  SmallVector<Value, 4> leaves =
-      splitPackedValue(packedLoad.getRes(), factor, first.getLoc(), rewriter);
-  if (leaves.size() != operations.size())
-    return false;
-
-  for (auto [operation, leaf] : llvm::zip(operations, leaves))
-    cast<VFLoadOp>(operation).getRes().replaceAllUsesWith(leaf);
-  for (size_t index = operations.size(); index > 0; --index)
-    rewriter.eraseOp(operations[index - 1]);
-  return true;
+  assert(vectorType.getElementType().isInteger(1) &&
+         "only narrow data and PGE masks are valid merged operands");
+  return buildMergedMask(values.front(), factor, narrowType, loc, rewriter);
 }
 
 static bool
-validateNarrowBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
+validateRegionBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
                     unsigned factor, VectorType narrowType) {
   if (nodesByClone.size() != factor || nodesByClone.empty())
     return false;
   size_t nodeCount = nodesByClone.front().size();
-  if (nodeCount < 2)
+  if (!nodeCount)
+    return false;
+  if (!isa<VFMaskedStoreOp>(nodesByClone.front().back()) &&
+      !isa<VFLoadOp>(nodesByClone.front().front()))
     return false;
   for (ArrayRef<Operation *> nodes : nodesByClone) {
     if (nodes.size() != nodeCount)
@@ -628,9 +754,36 @@ validateNarrowBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
     }
   }
 
-  for (size_t node = 1; node + 1 < nodeCount; ++node) {
+  for (size_t node = 0; node < nodeCount; ++node) {
     Operation *first = nodesByClone.front()[node];
-    if (!isSupportedNarrowElementwise(*first, narrowType))
+    if (isa<VFLoadOp>(first)) {
+      if (node != 0 || cast<VFLoadOp>(first).getVectorType() != narrowType)
+        return false;
+      SmallVector<Operation *, 4> loads;
+      for (unsigned clone = 0; clone < factor; ++clone)
+        loads.push_back(nodesByClone[clone][node]);
+      if (!validateLoadBatch(loads, factor))
+        return false;
+      continue;
+    }
+
+    if (auto store = dyn_cast<VFMaskedStoreOp>(first)) {
+      if (node + 1 != nodeCount || store.getVal().getType() != narrowType)
+        return false;
+      SmallVector<Value, 4> storeMasks;
+      for (unsigned clone = 0; clone < factor; ++clone) {
+        auto otherStore = cast<VFMaskedStoreOp>(nodesByClone[clone][node]);
+        if (otherStore.getVal().getType() != narrowType)
+          return false;
+        storeMasks.push_back(otherStore.getMask());
+      }
+      if (!areEquivalentPgeMasks(storeMasks, narrowType.getNumElements()))
+        return false;
+      continue;
+    }
+
+    if (!isSupportedNarrowElementwise(*first, narrowType) ||
+        !hasSupportedOperands(*first, narrowType))
       return false;
     for (unsigned operandIndex = 0; operandIndex < first->getNumOperands();
          ++operandIndex) {
@@ -652,78 +805,61 @@ validateNarrowBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
       return false;
     }
   }
-
-  Operation *firstStore = nodesByClone.front().back();
-  if (!isa<VFMaskedStoreOp>(firstStore))
-    return false;
-  SmallVector<Value, 4> storeMasks;
-  for (unsigned clone = 0; clone < factor; ++clone) {
-    auto store = cast<VFMaskedStoreOp>(nodesByClone[clone].back());
-    storeMasks.push_back(store.getMask());
-  }
-  return areEquivalentPgeMasks(storeMasks, narrowType.getNumElements());
+  return true;
 }
 
 static bool
-rewriteNarrowBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
-                   unsigned factor, PatternRewriter &rewriter) {
-  Operation *firstConversion = nodesByClone.front().front();
-  auto conversionResultType =
-      dyn_cast<VectorType>(firstConversion->getResult(0).getType());
-  if (!conversionResultType ||
-      !validateNarrowBatch(nodesByClone, factor, conversionResultType))
+rewriteRegionBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
+                   unsigned factor, VectorType narrowType,
+                   PatternRewriter &rewriter) {
+  if (!validateRegionBatch(nodesByClone, factor, narrowType))
     return false;
 
-  VectorType narrowType = conversionResultType;
   VectorType packedType = VectorType::get(
       {narrowType.getNumElements() * factor}, narrowType.getElementType());
-  Operation *insertionAnchor = nodesByClone.back().back();
-  rewriter.setInsertionPoint(insertionAnchor);
-
-  SmallVector<Value, 4> conversionResults;
-  for (unsigned clone = 0; clone < factor; ++clone)
-    conversionResults.push_back(nodesByClone[clone].front()->getResult(0));
-  Value mergedValue = packValues(conversionResults, narrowType,
-                                 firstConversion->getLoc(), rewriter);
-
   DenseMap<Value, Value> oldToMerged;
-  for (Value result : conversionResults)
-    oldToMerged[result] = mergedValue;
+  Value mergedValue;
 
+  Operation *firstOperation = nodesByClone.front().front();
+  bool hasPackedLoad = isa<VFLoadOp>(firstOperation);
+  if (hasPackedLoad) {
+    auto firstLoad = cast<VFLoadOp>(firstOperation);
+    rewriter.setInsertionPoint(firstLoad);
+    PackedAccess access = buildPackedAccess(
+        firstLoad.getBase(), firstLoad.getIndices(), firstLoad.getMemRefType(),
+        packedType.getNumElements(), firstLoad.getLoc(), rewriter);
+    auto packedLoad = rewriter.create<VFLoadOp>(firstLoad.getLoc(), packedType,
+                                                access.base, access.indices);
+    copyNonTemporaryAttrs(*firstLoad.getOperation(),
+                          *packedLoad.getOperation());
+    mergedValue = packedLoad.getRes();
+    for (unsigned clone = 0; clone < factor; ++clone) {
+      auto load = cast<VFLoadOp>(nodesByClone[clone].front());
+      oldToMerged[load.getRes()] = mergedValue;
+    }
+  }
+
+  // Store-ending regions wait until every clone operand is available. Other
+  // regions start with a wide load and are emitted before the first clone's
+  // users, so their split results dominate every original use.
+  bool storeEnding = isa<VFMaskedStoreOp>(nodesByClone.front().back());
+  Operation *insertionAnchor =
+      storeEnding ? nodesByClone.back().back() : nodesByClone.front().back();
+  rewriter.setInsertionPoint(insertionAnchor);
   size_t nodeCount = nodesByClone.front().size();
-  for (size_t node = 1; node + 1 < nodeCount; ++node) {
+  for (size_t node = hasPackedLoad ? 1 : 0; node < nodeCount; ++node) {
     Operation *first = nodesByClone.front()[node];
+    if (isa<VFMaskedStoreOp>(first))
+      break;
+
     IRMapping mapping;
     for (unsigned operandIndex = 0; operandIndex < first->getNumOperands();
          ++operandIndex) {
       SmallVector<Value, 4> values;
       for (unsigned clone = 0; clone < factor; ++clone)
         values.push_back(nodesByClone[clone][node]->getOperand(operandIndex));
-
-      Value replacement;
-      auto vectorType = dyn_cast<VectorType>(values.front().getType());
-      if (!vectorType) {
-        replacement = values.front();
-      } else if (vectorType == narrowType) {
-        auto mapped = oldToMerged.find(values.front());
-        bool allMapped = mapped != oldToMerged.end();
-        if (allMapped) {
-          replacement = mapped->second;
-          for (Value value : ArrayRef<Value>(values).drop_front()) {
-            auto other = oldToMerged.find(value);
-            if (other == oldToMerged.end() || other->second != replacement) {
-              allMapped = false;
-              break;
-            }
-          }
-        }
-        if (!allMapped)
-          replacement =
-              packValues(values, narrowType, first->getLoc(), rewriter);
-      } else {
-        replacement = buildMergedMask(values, factor, narrowType,
-                                      first->getLoc(), rewriter);
-      }
+      Value replacement = buildMergedOperand(
+          values, narrowType, factor, oldToMerged, first->getLoc(), rewriter);
       mapping.map(first->getOperand(operandIndex), replacement);
     }
 
@@ -735,31 +871,44 @@ rewriteNarrowBatch(ArrayRef<SmallVector<Operation *, 4>> nodesByClone,
       oldToMerged[nodesByClone[clone][node]->getResult(0)] = mergedValue;
   }
 
-  SmallVector<Value, 4> storeMasks;
-  for (unsigned clone = 0; clone < factor; ++clone) {
-    auto store = cast<VFMaskedStoreOp>(nodesByClone[clone].back());
-    storeMasks.push_back(store.getMask());
+  if (auto firstStore =
+          dyn_cast<VFMaskedStoreOp>(nodesByClone.front().back())) {
+    SmallVector<Value, 4> storeValues;
+    for (unsigned clone = 0; clone < factor; ++clone) {
+      auto store = cast<VFMaskedStoreOp>(nodesByClone[clone].back());
+      storeValues.push_back(store.getVal());
+    }
+    mergedValue =
+        buildMergedOperand(storeValues, narrowType, factor, oldToMerged,
+                           firstStore.getLoc(), rewriter);
+    Value mergedMask = buildMergedMask(firstStore.getMask(), factor, narrowType,
+                                       firstStore.getLoc(), rewriter);
+    PackedAccess access = buildPackedAccess(
+        firstStore.getBase(), firstStore.getIndices(),
+        firstStore.getMemRefType(), packedType.getNumElements(),
+        firstStore.getLoc(), rewriter);
+    Operation *newStore = rewriter.create<VFMaskedStoreOp>(
+        firstStore.getLoc(), access.base, access.indices, mergedMask,
+        mergedValue);
+    copyNonTemporaryAttrs(*firstStore.getOperation(), *newStore);
+  } else {
+    if (!mergedValue)
+      return false;
+    SmallVector<Value, 4> leaves = splitPackedValue(
+        mergedValue, factor, nodesByClone.front().back()->getLoc(), rewriter);
+    if (leaves.size() != factor)
+      return false;
+    for (unsigned clone = 0; clone < factor; ++clone) {
+      Value result = nodesByClone[clone].back()->getResult(0);
+      result.replaceAllUsesWith(leaves[clone]);
+    }
   }
-  Value mergedMask =
-      buildMergedMask(storeMasks, factor, narrowType,
-                      nodesByClone.front().back()->getLoc(), rewriter);
 
-  Operation *firstStore = nodesByClone.front().back();
-  auto maskedStore = cast<VFMaskedStoreOp>(firstStore);
-  PackedAccess access = buildPackedAccess(
-      maskedStore.getBase(), maskedStore.getIndices(),
-      maskedStore.getMemRefType(), packedType.getNumElements(),
-      maskedStore.getLoc(), rewriter);
-  Operation *newStore =
-      rewriter.create<VFMaskedStoreOp>(maskedStore.getLoc(), access.base,
-                                       access.indices, mergedMask, mergedValue);
-  copyNonTemporaryAttrs(*firstStore, *newStore);
-
-  for (unsigned clone = 0; clone < factor; ++clone)
-    rewriter.eraseOp(nodesByClone[clone].back());
-  for (size_t node = nodeCount - 1; node > 1; --node) {
+  // Remove original operations from region outputs back to region inputs so
+  // their remaining intra-region uses disappear before their producers.
+  for (size_t node = nodeCount; node-- > 0;) {
     for (unsigned clone = 0; clone < factor; ++clone)
-      rewriter.eraseOp(nodesByClone[clone][node - 1]);
+      rewriter.eraseOp(nodesByClone[clone][node]);
   }
   return true;
 }
@@ -811,57 +960,75 @@ static SmallVector<SmallWidthGroup, 8>
 buildGroups(scf::ForOp forOp, unsigned maxMergeFactor, int64_t &nextGroupId) {
   SmallVector<SmallWidthGroup, 8> groups;
   AveLoopAnalysis loopAnalysis(forOp);
-  // Widening conversions contribute adjacent narrow loads. Narrowing
-  // conversions contribute a conversion -> narrow elementwise -> store chain.
   for (Operation &operation : forOp.getBody()->without_terminator()) {
     auto conversion = getConversionInfo(operation, maxMergeFactor);
     if (!conversion)
       continue;
 
     if (conversion->widening) {
-      auto load = conversion->src.getDefiningOp<VFLoadOp>();
-      if (!load || load->getBlock() != forOp.getBody() ||
-          load.getPattern() != LoadDist::NORM || load.getRes1() ||
-          !load->hasOneUse() ||
-          !canBuildPackedAccess(load.getMemRefType(), load.getIndices()) ||
-          loopAnalysis.analyzeAccessContinuity(
-              load.getBase(), load.getIndices(), load.getMemRefType(),
-              load.getVectorType()) != LoopAccessContinuity::Contiguous)
+      auto nodes = findNarrowLoadChain(*conversion, forOp, loopAnalysis);
+      if (!nodes)
         continue;
-      groups.push_back(
-          {nextGroupId++, conversion->factor, GroupKind::Load, {load}});
+      groups.push_back({nextGroupId++, conversion->factor,
+                        cast<VectorType>(conversion->src.getType()),
+                        SmallVector<Operation *, 8>(*nodes)});
       continue;
     }
 
-    auto nodes = findNarrowStoreChain(*conversion);
-    if (!nodes)
+    auto chain = findNarrowStoreChain(*conversion);
+    if (!chain)
       continue;
-    auto store = cast<VFMaskedStoreOp>(nodes->back());
-    if (!canBuildPackedAccess(store.getMemRefType(), store.getIndices()) ||
+    auto store = cast<VFMaskedStoreOp>(chain->back());
+    if ((store.getPattern() != StoreDist::NORM_B8 &&
+         store.getPattern() != StoreDist::NORM_B16) ||
+        hasLoadFromSameBase(forOp, store.getBase()) ||
+        hasStoreToSameBase(forOp, store.getBase(), store) ||
+        !canBuildPackedAccess(store.getMemRefType(), store.getIndices()) ||
         loopAnalysis.analyzeAccessContinuity(
             store.getBase(), store.getIndices(), store.getMemRefType(),
             cast<VectorType>(store.getVal().getType())) !=
             LoopAccessContinuity::Contiguous)
       continue;
-    groups.push_back({nextGroupId++, conversion->factor, GroupKind::NarrowStore,
-                      std::move(*nodes)});
+
+    // The narrowing conversion stays full-width work. Every following narrow
+    // operation, including the store, can belong to a packed region.
+    ArrayRef<Operation *> nodes = ArrayRef<Operation *>(*chain).drop_front();
+    groups.push_back({nextGroupId++, conversion->factor, conversion->dstType,
+                      SmallVector<Operation *, 8>(nodes)});
   }
   return groups;
 }
 
-static bool hasCloneEquivalentScalars(const SmallWidthGroup &group,
-                                      scf::ForOp forOp) {
-  if (group.kind != GroupKind::NarrowStore)
-    return true;
+static bool hasSupportedRegionOperands(const SmallWidthGroup &group,
+                                       scf::ForOp forOp) {
+  bool storeEnding = isa<VFMaskedStoreOp>(group.nodes.back());
+  llvm::DenseSet<Value> regionResults;
+  for (Operation *operation : group.nodes)
+    for (Value result : operation->getResults())
+      regionResults.insert(result);
 
-  // One packed op has only one scalar operand. A scalar computed from the IV
-  // would differ between clones, so only loop-invariant values or constants
-  // that can be proven equivalent after unrolling are accepted.
-  for (Operation *operation :
-       ArrayRef<Operation *>(group.nodes).drop_front().drop_back()) {
+  for (Operation *operation : group.nodes) {
+    if (!isa<AVEElementwiseOp>(operation))
+      continue;
     for (Value operand : operation->getOperands()) {
-      if (isa<VectorType>(operand.getType()) ||
-          forOp.isDefinedOutsideOfLoop(operand))
+      if (isa<VectorType>(operand.getType())) {
+        if (operand.getType() != group.narrowType &&
+            !canPackMask(operand, group.narrowType.getNumElements()))
+          return false;
+        // A non-store region is emitted before the first clone's users. Only
+        // loop-invariant external vectors are available at that point in every
+        // clone. Store-ending regions pack at their last clone instead.
+        if (!storeEnding && operand.getType() == group.narrowType &&
+            !regionResults.contains(operand) &&
+            !forOp.isDefinedOutsideOfLoop(operand))
+          return false;
+        continue;
+      }
+
+      // One packed op has only one scalar operand. A scalar computed from the
+      // IV would differ between clones, so only loop-invariant values or
+      // constants that can be proven equivalent after unrolling are accepted.
+      if (forOp.isDefinedOutsideOfLoop(operand))
         continue;
       Attribute constant;
       if (!matchPattern(operand, m_Constant(&constant)))
@@ -879,86 +1046,140 @@ static AVEPipelineCost estimateGroupDelta(const SmallWidthGroup &group,
 
   AVEPipelineCost delta;
   int64_t eliminated = static_cast<int64_t>(group.factor - 1);
-  if (group.kind == GroupKind::Load) {
-    delta +=
-        costModel.estimateOperation(*group.nodes.front()).scaled(-eliminated);
-    delta.addExecution(costModel.getInterleaveCost(
-                           group.nodes.front()->getResult(0).getType()),
-                       eliminated);
-  } else {
-    assert(group.nodes.size() >= 2 && "narrow group must end in a store");
-    unsigned packTreeCount = 1;
-    llvm::DenseSet<Value> packedResults;
-    packedResults.insert(group.nodes.front()->getResult(0));
+  unsigned packTreeCount = 0;
+  llvm::DenseSet<Value> packedResults;
 
-    for (Operation *op :
-         ArrayRef<Operation *>(group.nodes).drop_front().drop_back()) {
-      delta += costModel.estimateOperation(*op).scaled(-eliminated);
-
-      // The conversion results share the first vdintlv tree. Each independent
-      // narrow vector operand needs another tree because rewriteNarrowBatch
-      // packs that operand separately.
-      for (Value operand : op->getOperands()) {
-        if (operand.getType() == op->getResult(0).getType() &&
-            !packedResults.contains(operand))
-          ++packTreeCount;
-      }
-      packedResults.insert(op->getResult(0));
+  for (Operation *op : group.nodes) {
+    delta += costModel.estimateOperation(*op).scaled(-eliminated);
+    if (auto load = dyn_cast<VFLoadOp>(op)) {
+      // A wide load produces the region's first packed value directly.
+      packedResults.insert(load.getRes());
+      continue;
     }
-    delta.addExecution(costModel.getDeInterleaveCost(
-                           group.nodes.front()->getResult(0).getType()),
-                       eliminated * static_cast<int64_t>(packTreeCount));
-    delta +=
-        costModel.estimateOperation(*group.nodes.back()).scaled(-eliminated);
+    if (auto store = dyn_cast<VFMaskedStoreOp>(op)) {
+      if (!packedResults.contains(store.getVal()))
+        ++packTreeCount;
+      continue;
+    }
+
+    // Each narrow vector operand not produced by an earlier operation in this
+    // region needs the same vdintlv tree that the rewrite will emit.
+    for (Value operand : op->getOperands()) {
+      if (operand.getType() == group.narrowType &&
+          !packedResults.contains(operand))
+        ++packTreeCount;
+    }
+    packedResults.insert(op->getResult(0));
+  }
+
+  delta.addExecution(costModel.getDeInterleaveCost(group.narrowType),
+                     eliminated * static_cast<int64_t>(packTreeCount));
+  if (!isa<VFMaskedStoreOp>(group.nodes.back())) {
+    // A non-store region must restore narrow values for its external users.
+    delta.addExecution(costModel.getInterleaveCost(group.narrowType),
+                       eliminated);
   }
 
   unsigned batchCount = unrollFactor / group.factor;
   return delta.scaled(static_cast<int64_t>(batchCount));
 }
 
+using PlanScore = std::tuple<float, float, double>;
+
+static PlanScore getPlanScore(const SmallWidthMergePlan &plan,
+                              const AVEPipelineCost &after) {
+  float factor = static_cast<float>(plan.unrollFactor);
+  return {after.bottleneck() / factor, after.totalThroughput() / factor,
+          static_cast<double>(after.totalInstructionCount()) / factor};
+}
+
 static std::optional<SmallWidthMergePlan>
 buildMergePlan(scf::ForOp forOp, unsigned maxMergeFactor,
                int64_t &nextGroupId) {
-  SmallVector<SmallWidthGroup, 8> candidates =
+  const SmallVector<SmallWidthGroup, 8> candidates =
       buildGroups(forOp, maxMergeFactor, nextGroupId);
-  SmallWidthMergePlan plan{0, {}};
-  llvm::DenseSet<Operation *> plannedOperations;
-  for (SmallWidthGroup &group : candidates) {
-    if (!hasCloneEquivalentScalars(group, forOp))
-      continue;
+  llvm::DenseSet<std::tuple<unsigned, ArrayRef<Operation *>>> seenGroups;
+  SmallVector<const SmallWidthGroup *, 8> eligibleGroups;
 
-    // Tree reduction can produce multiple narrowing roots that share one
-    // elementwise/store tail. Select that tail once: otherwise it is rewritten
-    // and subtracted from the cost model more than once.
-    if (llvm::any_of(group.nodes,
-                     [&plannedOperations](Operation *const &operation) {
-                       return plannedOperations.contains(operation);
-                     }))
+  for (const SmallWidthGroup &group : candidates) {
+    // Multiple narrowing roots can produce the same region. A factor that
+    // cannot unroll the loop remains illegal in every superset as well.
+    if (!seenGroups.insert({group.factor, group.nodes}).second ||
+        !hasSupportedRegionOperands(group, forOp) ||
+        !canUnrollLoop(forOp, group.factor))
       continue;
-    plannedOperations.insert(group.nodes.begin(), group.nodes.end());
-
-    plan.unrollFactor = std::max(plan.unrollFactor, group.factor);
-    plan.groups.push_back(std::move(group));
+    eligibleGroups.push_back(&group);
   }
-
-  if (plan.groups.empty() || !canUnrollLoop(forOp, plan.unrollFactor))
+  if (eligibleGroups.empty())
     return std::nullopt;
 
   AVECostModel costModel(*forOp.getOperation());
-  // Throughput compares the same factor-iteration window before and after.
-  // Issue-queue parallelism keeps the original one-iteration body separate,
-  // because the unrolled body exposes fewer independent loop iterations.
   AVEPipelineCost originalIteration = costModel.estimateLoop(forOp);
-  AVEPipelineCost before =
-      originalIteration.scaled(static_cast<int64_t>(plan.unrollFactor));
-  AVEPipelineCost delta;
-  for (const SmallWidthGroup &group : plan.groups)
-    delta += estimateGroupDelta(group, plan.unrollFactor, costModel);
-  AVEPipelineCost after = before;
-  after += delta;
-  if (!costModel.isProfitable(originalIteration, before, after))
-    return std::nullopt;
-  return plan;
+  std::optional<SmallWidthMergePlan> bestPlan;
+  std::optional<PlanScore> bestScore;
+
+  // Branch exploration and complete-plan evaluation have independent limits.
+  // In particular, empty or overlapping leaves cannot cause unbounded search.
+  constexpr unsigned searchBranchBudget = 1024;
+  constexpr unsigned planEvaluationBudget = 64;
+  unsigned remainingSearchBranches = searchBranchBudget;
+  unsigned remainingPlanEvaluations = planEvaluationBudget;
+
+  auto evaluatePlan = [&](const SmallWidthMergePlan &candidate) {
+    assert(!candidate.groups.empty() && "cannot evaluate an empty plan");
+    --remainingPlanEvaluations;
+    if (!canUnrollLoop(forOp, candidate.unrollFactor))
+      return;
+
+    // Throughput compares the same factor-iteration window before and after.
+    // Issue-queue parallelism keeps the original one-iteration body separate.
+    AVEPipelineCost before =
+        originalIteration.scaled(static_cast<int64_t>(candidate.unrollFactor));
+    AVEPipelineCost delta;
+    for (const SmallWidthGroup &group : candidate.groups)
+      delta += estimateGroupDelta(group, candidate.unrollFactor, costModel);
+    AVEPipelineCost after = before;
+    after += delta;
+    if (!costModel.isProfitable(originalIteration, before, after))
+      return;
+
+    PlanScore score = getPlanScore(candidate, after);
+    // Strict comparison keeps the first plan on an exact tie.
+    if (bestScore && !(score < *bestScore))
+      return;
+    bestScore = score;
+    bestPlan = candidate;
+  };
+
+  SmallWidthMergePlan currentPlan;
+  llvm::DenseSet<Operation *> selectedOperations;
+  std::function<void(size_t)> search = [&](size_t index) {
+    if (!remainingSearchBranches || !remainingPlanEvaluations)
+      return;
+    --remainingSearchBranches;
+    if (index == eligibleGroups.size()) {
+      if (!currentPlan.groups.empty())
+        evaluatePlan(currentPlan);
+      return;
+    }
+
+    const SmallWidthGroup &group = *eligibleGroups[index];
+    if (llvm::none_of(group.nodes, [&](Operation *op) {
+          return selectedOperations.contains(op);
+        })) {
+      unsigned previousUnrollFactor = currentPlan.unrollFactor;
+      selectedOperations.insert(group.nodes.begin(), group.nodes.end());
+      currentPlan.addGroup(group);
+      search(index + 1);
+      currentPlan.groups.pop_back();
+      currentPlan.unrollFactor = previousUnrollFactor;
+      for (Operation *op : group.nodes)
+        selectedOperations.erase(op);
+    }
+    search(index + 1);
+  };
+  search(0);
+  return bestPlan;
 }
 
 static void annotateGroups(ArrayRef<SmallWidthGroup> groups,
@@ -998,45 +1219,27 @@ static LogicalResult optimizeLoop(scf::ForOp forOp, unsigned maxMergeFactor,
   if (unrollResult->mainLoopOp)
     unrolledBody = unrollResult->mainLoopOp->getBody();
 
-  // Load groups are rewritten first so their users retain the original
-  // conversion and wide-compute structure.
   [[maybe_unused]] unsigned successfulMerges = 0;
-  for (GroupKind kind : {GroupKind::Load, GroupKind::NarrowStore}) {
-    for (const SmallWidthGroup &group : plan->groups) {
-      if (group.kind != kind)
-        continue;
-      auto instances =
-          collectGroupInstances(*unrolledBody, group, unrollFactor);
-      if (!instances)
-        continue;
-      // A factor-4 unroll can contain factor-2 groups. Process those as clone
-      // pairs [0, 1] and [2, 3], preserving each group's natural width.
-      for (unsigned batchStart = 0; batchStart < unrollFactor;
-           batchStart += group.factor) {
-        if (group.kind == GroupKind::Load) {
-          SmallVector<Operation *, 4> loads;
-          for (unsigned clone = batchStart; clone < batchStart + group.factor;
-               ++clone)
-            loads.push_back((*instances)[0][clone]);
-          bool rewritten = rewriteLoadBatch(loads, group.factor, rewriter);
-          assert(rewritten && "prevalidated load merge must succeed");
-          successfulMerges += rewritten;
-          continue;
-        }
-
-        SmallVector<SmallVector<Operation *, 4>, 4> nodesByClone;
-        for (unsigned clone = batchStart; clone < batchStart + group.factor;
-             ++clone) {
-          SmallVector<Operation *, 4> nodes;
-          for (ArrayRef<Operation *> nodeInstances : *instances)
-            nodes.push_back(nodeInstances[clone]);
-          nodesByClone.push_back(std::move(nodes));
-        }
-        bool rewritten =
-            rewriteNarrowBatch(nodesByClone, group.factor, rewriter);
-        assert(rewritten && "prevalidated narrow merge must succeed");
-        successfulMerges += rewritten;
+  for (const SmallWidthGroup &group : plan->groups) {
+    auto instances = collectGroupInstances(*unrolledBody, group, unrollFactor);
+    if (!instances)
+      continue;
+    // A factor-4 unroll can contain factor-2 groups. Process those as clone
+    // pairs [0, 1] and [2, 3], preserving each group's natural width.
+    for (unsigned batchStart = 0; batchStart < unrollFactor;
+         batchStart += group.factor) {
+      SmallVector<SmallVector<Operation *, 4>, 4> nodesByClone;
+      for (unsigned clone = batchStart; clone < batchStart + group.factor;
+           ++clone) {
+        SmallVector<Operation *, 4> nodes;
+        for (ArrayRef<Operation *> nodeInstances : *instances)
+          nodes.push_back(nodeInstances[clone]);
+        nodesByClone.push_back(std::move(nodes));
       }
+      bool rewritten = rewriteRegionBatch(nodesByClone, group.factor,
+                                          group.narrowType, rewriter);
+      assert(rewritten && "prevalidated region merge must succeed");
+      successfulMerges += rewritten;
     }
   }
   assert(successfulMerges != 0 && "merge plan must produce at least one merge");
@@ -1048,16 +1251,16 @@ struct aveLoopOptimizePass
   using Base::Base;
 
   void runOnOperation() override {
-    // Supported shapes:
-    //   narrow load -> widening conversion
+    // Supported narrow dataflow chains:
+    //   narrow load -> supported narrow elementwise ops -> widening conversion
     //   narrowing conversion -> supported narrow elementwise ops ->
     //   masked_store
-    // The first path merges loads and keeps wide computation independent; the
-    // second packs the narrow computation and its final store.
-    // The pass only rewrites innermost VF loops with provably adjacent accesses
-    // and complete clone groups. Dynamic/nonlinear addresses, cross-lane
-    // chains, unsupported masks/types and continuous ONEPT stores remain
-    // unchanged.
+    // Only the maximal load-starting and store-ending chains are merge
+    // candidates. Wide loads/stores and pack/split trees implement their
+    // boundaries. The pass only rewrites innermost VF loops with provably
+    // adjacent accesses and complete clone groups. Dynamic/nonlinear addresses,
+    // cross-lane chains, unsupported masks/types and continuous ONEPT stores
+    // remain unchanged.
     if (maxSmallWidthMergeFactor != 2 && maxSmallWidthMergeFactor != 4) {
       getOperation().emitError()
           << "max-small-width-merge-factor must be 2 or 4";
