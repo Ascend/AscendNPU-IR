@@ -97,3 +97,18 @@ func.func @unrelated(%arg: memref<2xi8, #hivm.address_space<gm>>) {
   memref.store %one, %arg[%c0] : memref<2xi8, #hivm.address_space<gm>>
   return
 }
+
+// -----
+
+// CHECK-LABEL: func.func @load_written_ub
+// CHECK-NOT: disableDCache
+// CHECK: return
+func.func @load_written_ub(%arg: memref<1xi32, #hivm.address_space<ub>>, %value: i32) -> (i32, i32) {
+  %c0 = arith.constant 0 : index
+  %local = memref.alloca() : memref<1xi32, #hivm.address_space<ub>>
+  memref.store %value, %arg[%c0] : memref<1xi32, #hivm.address_space<ub>>
+  memref.store %value, %local[%c0] : memref<1xi32, #hivm.address_space<ub>>
+  %a = memref.load %arg[%c0] : memref<1xi32, #hivm.address_space<ub>>
+  %b = memref.load %local[%c0] : memref<1xi32, #hivm.address_space<ub>>
+  return %a, %b : i32, i32
+}

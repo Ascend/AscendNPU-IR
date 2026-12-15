@@ -147,7 +147,9 @@ struct MarkDisableLoad : public impl::MarkDisableLoadBase<MarkDisableLoad> {
 
 void MarkDisableLoad::runOnOperation() {
   ModuleOp moduleOp = cast<ModuleOp>(getOperation());
-  moduleOp.walk([&](memref::LoadOp loadOp) {
+  moduleOp.walk([moduleOp](memref::LoadOp loadOp) {
+    if (getOptionalHIVMAddressSpace(loadOp.getMemRefType()) != AddressSpace::GM)
+      return;
     processLoadOp(loadOp, loadOp.getMemref(), moduleOp);
   });
   // GM-to-UB template calls can fall back to scalar reads.
