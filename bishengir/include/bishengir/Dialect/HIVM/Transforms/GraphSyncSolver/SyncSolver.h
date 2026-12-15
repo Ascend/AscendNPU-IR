@@ -737,8 +737,9 @@ protected:
 
   // For each pipe edge from getMemoryConflicts, run handleConflict if still
   // needed.
-  void processConflict(Occurrence *occ1, Occurrence *occ2, RWOperation *rwOp1,
-                       RWOperation *rwOp2, bool isUseless);
+  virtual void processConflict(Occurrence *occ1, Occurrence *occ2,
+                               RWOperation *rwOp1, RWOperation *rwOp2,
+                               bool isUseless);
 
   // Run skip checks then processConflict for one ProcessingOrderV1 entry.
   void processOrder(ProcessingOrderV1 processingOrder);

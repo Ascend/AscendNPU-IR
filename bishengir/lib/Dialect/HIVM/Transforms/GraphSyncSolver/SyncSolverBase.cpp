@@ -3306,6 +3306,34 @@ SyncBeforeAfterMap SyncSolverBase::getBeforeAfterSyncMaps() {
           conflictPair->waitCorePipeInfo.pipe);
       LLVM_DEBUG(barrierOp->debugId = conflictPair->id);
       syncMapBefore[conflictPair->waitOp].push_back(std::move(barrierOp));
+    } else if (conflictPair->idKind == SyncIdKind::Buffer) {
+      assert(conflictPair->eventIdNode != nullptr);
+      const auto &ids = conflictPair->eventIdNode->getEventIds();
+      auto setGet = std::make_unique<GetBufOpNode>(
+          nullptr, conflictPair->setOp->parentOp, BufSyncMode::MODE1,
+          conflictPair->setCorePipeInfo.coreType,
+          conflictPair->setCorePipeInfo.pipe, ids);
+      auto setRls = std::make_unique<RlsBufOpNode>(
+          nullptr, conflictPair->setOp->parentOp, BufSyncMode::MODE1,
+          conflictPair->setCorePipeInfo.coreType,
+          conflictPair->setCorePipeInfo.pipe, ids);
+      auto waitGet = std::make_unique<GetBufOpNode>(
+          nullptr, conflictPair->waitOp->parentOp, BufSyncMode::MODE0,
+          conflictPair->waitCorePipeInfo.coreType,
+          conflictPair->waitCorePipeInfo.pipe, ids);
+      auto waitRls = std::make_unique<RlsBufOpNode>(
+          nullptr, conflictPair->waitOp->parentOp, BufSyncMode::MODE0,
+          conflictPair->waitCorePipeInfo.coreType,
+          conflictPair->waitCorePipeInfo.pipe, ids);
+      setGet->eventIdInfo = conflictPair->eventIdInfo;
+      setRls->eventIdInfo = conflictPair->eventIdInfo;
+      waitGet->eventIdInfo = conflictPair->eventIdInfo;
+      waitRls->eventIdInfo = conflictPair->eventIdInfo;
+
+      syncMapAfter[conflictPair->setOp].push_back(std::move(setGet));
+      syncMapAfter[conflictPair->setOp].push_back(std::move(setRls));
+      syncMapBefore[conflictPair->waitOp].push_back(std::move(waitGet));
+      syncMapBefore[conflictPair->waitOp].push_back(std::move(waitRls));
     } else {
       assert(conflictPair->eventIdNode != nullptr);
       auto setOp = std::make_unique<SetFlagOp>(

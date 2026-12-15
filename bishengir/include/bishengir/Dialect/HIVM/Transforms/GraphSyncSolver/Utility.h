@@ -70,6 +70,10 @@ enum class SyncSolverVersion {
   V2,
 };
 
+enum class BufSolverVersion {
+  V1,
+};
+
 struct SyncSolverOptions {
   // Synchronization mode.
   const SyncMode syncMode;
@@ -135,6 +139,15 @@ struct SyncSolverOptions {
 
   // Select which SyncSolver implementation to use.
   SyncSolverVersion solverVersion{SyncSolverVersion::V1};
+
+  // Select which buffer solver implementation to use.
+  BufSolverVersion bufSolverVersion{BufSolverVersion::V1};
+
+  // Allow reuse of buffer synchronization IDs.
+  bool allowIdSharing{true};
+
+  // Merge compatible generated buffer brackets when building the sync maps.
+  bool mergeBufferBrackets{false};
 
   SyncSolverOptions(SyncMode syncMode, bool isMemBasedArch, bool isRegBasedArch)
       : syncMode(syncMode), isMemBasedArch(isMemBasedArch),
@@ -368,6 +381,8 @@ struct Occurrence {
   }
 };
 
+enum class SyncIdKind { Flag, Buffer };
+
 struct ConflictPair {
 
   static std::atomic<int> globalIdCounter;
@@ -402,6 +417,9 @@ struct ConflictPair {
   bool setWaitPairInside{false};
   Loop *backwardSyncLoopOp{nullptr};
   Occurrence *backwardSyncLoopOcc{nullptr};
+
+  // GET/RLS pairs use the buffer ID pool. SET/WAIT pairs use flag event IDs.
+  SyncIdKind idKind{SyncIdKind::Flag};
 
   // EventIdInfo / SetWaitPairInfo
   EventIdInfo eventIdInfo;
@@ -473,6 +491,7 @@ struct ConflictPair {
     clonedConflictPair->backwardSyncLoopOp = backwardSyncLoopOp;
     clonedConflictPair->backwardSyncLoopOcc = backwardSyncLoopOcc;
 
+    clonedConflictPair->idKind = idKind;
     clonedConflictPair->eventIdInfo = eventIdInfo;
     clonedConflictPair->eventIdNode = eventIdNode;
     clonedConflictPair->pinnedEventId = pinnedEventId;

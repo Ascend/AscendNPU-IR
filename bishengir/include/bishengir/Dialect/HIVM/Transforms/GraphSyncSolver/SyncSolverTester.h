@@ -75,13 +75,13 @@ constexpr int scope_out_prob_b = 3;
 
 class SyncTester {
 
-public:
-private:
+protected:
   int64_t initSeed{42};
   int numOperations{20};
   int numPointers{10};
   bool enableMultiBuffer{false};
   bool performanceOnly{false};
+  bool enablePreload{true};
   int preloadMode{0};
   SyncMode syncMode{SyncMode::TEST_INTRA_CORE_MODE};
   // Solver switches the pass was given; the tester picks its own sync mode and
@@ -114,10 +114,10 @@ public:
   SyncTester(int numOperations, int numPointers, bool enableMultiBuffer,
              bool enableCrossCoreMode, const SyncSolverOptions &solverOptions,
              std::optional<int64_t> seed = {}, bool performanceOnly = false,
-             int preloadMode = 0)
+             int preloadMode = 0, bool enablePreload = true)
       : numOperations(numOperations), numPointers(numPointers),
         enableMultiBuffer(enableMultiBuffer), performanceOnly(performanceOnly),
-        preloadMode(preloadMode),
+        enablePreload(enablePreload), preloadMode(preloadMode),
         syncMode(enableCrossCoreMode ? SyncMode::TEST_CROSS_CORE_MODE
                                      : SyncMode::TEST_INTRA_CORE_MODE),
         solverOptions(solverOptions) {
@@ -128,6 +128,14 @@ public:
                   std::chrono::steady_clock::now().time_since_epoch().count());
     randGenerator = std::make_unique<std::mt19937>(this->initSeed);
   }
+
+  virtual ~SyncTester() = default;
+
+  // Produce a randomly generated IR (OperationBase tree) used by the tester.
+  std::unique_ptr<OperationBase> getGeneratedRandomTest();
+
+  // Simulate the synchronized IR across the tester schedules.
+  llvm::LogicalResult simulate(OperationBase *funcIr);
 
   // Generate a full solver test, run the solver and simulate the result.
   // When performanceOnly is set, only run the solver (skip dump / verify).
@@ -143,7 +151,7 @@ public:
   static void runTestMode(const SmallVector<int64_t> &options,
                           const SyncSolverOptions &solverOptions);
 
-private:
+protected:
   void reset() {
     idx = 0;
     pipelineQue.clear();
@@ -179,9 +187,6 @@ private:
     return (rnd % b) < a;
   }
 
-  // Produce a randomly generated IR (OperationBase tree) used by the tester.
-  std::unique_ptr<OperationBase> getGeneratedRandomTest();
-
   // Recursively create a random region body (scopes/loops/cond/rw ops).
   void generateRandTest(Scope *scopeOp, const std::vector<int> &pointerOps,
                         const llvm::SmallVector<hivm::PIPE> &pipesVec,
@@ -200,13 +205,12 @@ private:
                               int &remOpNum, Scope *counterScope,
                               hivm::TCoreType coreType);
 
-  // Walk the generated IR and place operations into pipeline queues for
-  // simulation.
-  void fillPipelines(OperationBase *op, Scope *counterScope = nullptr);
+  // Walk the generated IR and populate pipeline queues for simulation.
+  virtual void fillPipelines(OperationBase *op, Scope *counterScope = nullptr);
 
   // Simulate execution of queued pipeline operations, checking for memory/sync
   // conflicts.
-  llvm::LogicalResult runSimulation(int runId, bool debugPrint = false);
+  virtual llvm::LogicalResult runSimulation(int runId, bool debugPrint = false);
 };
 
 } // namespace mlir::hivm::syncsolver
