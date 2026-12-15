@@ -35,7 +35,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm, const HIVMCMainConfig &config);
 /// Build SIMT SIMD pipeline
 void buildSIMTPipeline(OpPassManager &pm, const HIVMCMainConfig &config);
 
-void buildFinalMixVFCompilePipeline(OpPassManager &pm, const HIVMCMainConfig &config);
+void buildHIREpiloguePipeline(OpPassManager &pm, const HIVMCMainConfig &config);
 
 /// Register a pass that compiles module into binary.
 void registerHIVMCCompilePass();

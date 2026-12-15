@@ -78,6 +78,8 @@ int runRegBaseCompile(ModuleOp module, BiShengIRCompileMainConfig config,
     }
   }
 
+  inferSimdSimtMixCompile(module, config);
+
   config.setClArgs(filterRegBaseForwardedHIVMCOptions(originalCLArgs));
 
   if (failed(runRegBasePipeline(module, config, runtime))) {

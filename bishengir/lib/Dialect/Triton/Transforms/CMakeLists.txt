@@ -4,6 +4,7 @@ if(BISHENGIR_ENABLE_TRITON_COMPILE)
     AdaptTritonIRKernel.cpp
     AdaptGPUKernel.cpp
     CatchUnsupportedKernels.cpp
+    VerifyNoImplicitSharedMemory.cpp
     ConvertNonPowerTwoTensors.cpp
     ConvertZeroDimTensors.cpp
     DecomposeReduction.cpp

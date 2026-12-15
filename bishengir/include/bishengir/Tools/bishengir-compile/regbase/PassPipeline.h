@@ -39,7 +39,11 @@ class BishengAsyncRuntime;
 
 namespace regbase {
 
-/// Build the pipeline dedicated to affinity compilation.
+/// Adapt affinity inputs and outline explicitly marked vector functions.
+void buildAffinitySplitPipeline(mlir::OpPassManager &pm,
+                                const BiShengIRCompileMainConfig &config);
+
+/// Lower the affinity main module after SIMT definitions have been split out.
 void buildAffinityPipeline(mlir::OpPassManager &pm,
                            const BiShengIRCompileMainConfig &config);
 

@@ -1912,12 +1912,6 @@ def InlineVFScope : HIVMPass<"hivm-inline-vf-scope", "ModuleOp"> {
   let dependentDialects = ["scope::ScopeDialect", "hivm::HIVMDialect"];
 }
 
-def AutoScope : HIVMPass<"auto-scope"> {
-  let summary = "Create scope for gather_load and scatter_store";
-  let constructor = "mlir::hivm::createAutoScopePass()";
-  let dependentDialects = ["hivm::HIVMDialect", "scope::ScopeDialect"];
-}
-
 def InsertAllocBasePlaceholder
     : HIVMPass<"insert-alloc-base-placeholder", "ModuleOp"> {
   let summary = "Insert placeholder memref.alloc with a dummy size";
