@@ -1601,14 +1601,15 @@ module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
 // CHECK-LABEL: @convert_layout_scope_result_index_mismatch
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
 func.func @convert_layout_scope_result_index_mismatch(
-    %arg0: memref<?xf16>, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+    %arg0: memref<?xf16>, %bmem: memref<16x16xf32>, %input: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c16 = arith.constant 16 : index
   %i0 = arith.constant 0 : i32
   %false = arith.constant 0 : i1
+  %accmem = memref.alloc() : memref<16x16xf32>
   %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
-  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %input restrict writable : memref<16x16xf32>
   %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
   // Only the live tensor result survives; the unused i32 is eliminated.
   // CHECK: scope.scope : () -> tensor<16x16xf32>
@@ -1648,14 +1649,15 @@ func.func @convert_layout_scope_result_index_mismatch(
 // CHECK-LABEL: @convert_layout_if_result_index_mismatch
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
 func.func @convert_layout_if_result_index_mismatch(
-    %arg0: memref<?xf16>, %pred: i1, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+    %arg0: memref<?xf16>, %pred: i1, %bmem: memref<16x16xf32>, %input: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c16 = arith.constant 16 : index
   %i0 = arith.constant 0 : i32
   %false = arith.constant 0 : i1
+  %accmem = memref.alloc() : memref<16x16xf32>
   %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
-  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %input restrict writable : memref<16x16xf32>
   %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
   // CHECK: scf.if
   // CHECK: hivm.hir.vadd
@@ -1693,13 +1695,14 @@ func.func @convert_layout_if_result_index_mismatch(
 // CHECK-LABEL: @convert_layout_loop_iter_arg_is_not_op_result
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
 func.func @convert_layout_loop_iter_arg_is_not_op_result(
-    %out: memref<16x16xf32>, %bmem: memref<16x16xf32>, %accmem: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
+    %out: memref<16x16xf32>, %bmem: memref<16x16xf32>, %input: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, mix_mode = "mix"} {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c16 = arith.constant 16 : index
   %false = arith.constant 0 : i1
+  %accmem = memref.alloc() : memref<16x16xf32>
   %acc = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
-  %init = bufferization.to_tensor %accmem restrict writable : memref<16x16xf32>
+  %init = bufferization.to_tensor %input restrict writable : memref<16x16xf32>
   %rhs = bufferization.to_tensor %bmem restrict writable : memref<16x16xf32>
   // CHECK: hivm.hir.vadd
   // CHECK: {ExtractedLoadOrStore}
