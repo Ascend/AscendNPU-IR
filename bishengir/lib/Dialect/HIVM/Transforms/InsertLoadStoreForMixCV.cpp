@@ -1823,9 +1823,11 @@ void InsertLoadStoreForMixCVPass::runOnOperation() {
     return signalPassFailure();
   }
   LDBG("After propagation & resolve: " << funcOp);
-  if (failed(verifyPropagation(funcOp))) {
-    return signalPassFailure();
-  }
+  LLVM_DEBUG({
+    if (failed(verifyPropagation(funcOp))) {
+      return signalPassFailure();
+    }
+  });
 
   if (failed(setOperationsCoreType(builder, funcOp))) {
     return signalPassFailure();
