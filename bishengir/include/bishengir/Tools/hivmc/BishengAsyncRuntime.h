@@ -41,8 +41,10 @@
 //   - Generation-based tickets avoid stale-completion pollution: each
 //     command has a unique generation, and wait* matches by generation.
 //   - Two overlap windows:
-//       Early Start:  Main lowers MLIR  ||  Worker does LoadInit (+ PreloadBase).
-//       Backend:       Main serializes lane N+1 IR  ||  Worker compiles lane N.
+//     - Early Start: Main lowers MLIR while the worker runs LoadInit and
+//       optionally PreloadBase.
+//     - Backend: Main serializes lane N+1 IR while the worker compiles
+//       lane N.
 //   - compile() receives the COMPLETE ordered aux path list (duplicates
 //     preserved); preload() is only a cache hint for distinct paths.
 //   - One compile per context (success or failure); retry requires a new

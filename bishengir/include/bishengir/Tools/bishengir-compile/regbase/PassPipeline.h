@@ -1,4 +1,5 @@
-//===- PassPipeline.h - BiShengIR regbase pass pipeline -----------*- C++ -*-===//
+//===- PassPipeline.h - BiShengIR regbase pass pipeline -----------*- C++
+//-*-===//
 //
 // Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");

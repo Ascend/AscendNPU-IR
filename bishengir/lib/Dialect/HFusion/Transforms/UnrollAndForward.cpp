@@ -25,13 +25,13 @@
 //
 // Pseudocode:
 //   before (3 sibling loops, shared bounds, producer→consumer on T):
-//     for iv in 0..N step VL { write exp → insert T[iv] } yield T      // producer
-//     for iv in 0..N step VL { s += read T[iv] } yield s               // consumer (reduction)
-//     for iv in 0..N step VL { o = read T[iv] / s; store o }           // consumer
+//     for iv in 0..N step VL { write exp → insert T[iv] } yield T
+//     for iv in 0..N step VL { s += read T[iv] } yield s
+//     for iv in 0..N step VL { o = read T[iv] / s; store o }
 //   after:
 //     // fully unrolled → straight-line, T collapsed:
 //     %e0 = exp x[0:VL]; %e1 = exp x[VL:2VL]; %e2 = exp x[2VL:tail]
-//     %s  = %e0 + %e1 + %e2                                           // no UB read
+//     %s  = %e0 + %e1 + %e2  // no UB read
 //     store x[0:VL] / %s; store x[VL:2VL] / %s; store x[2VL:tail] / %s
 
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"

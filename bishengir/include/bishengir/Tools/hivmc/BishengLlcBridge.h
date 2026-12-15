@@ -1,4 +1,5 @@
-//===- BishengLlcBridge.h - In-process bridge to libbisheng-llc.so -*- C++ -*-===//
+//===- BishengLlcBridge.h - In-process bridge to libbisheng-llc.so -*- C++
+//-*-===//
 //
 // Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");

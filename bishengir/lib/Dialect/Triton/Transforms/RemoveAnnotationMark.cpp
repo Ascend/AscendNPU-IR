@@ -19,7 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This pass removes every `annotation.mark` op in the module.  `annotation.mark`
+// This pass removes every `annotation.mark` op in the module. `annotation.mark`
 // carries only non-semantic metadata about a value and has no results, so each
 // op can simply be erased once its metadata is no longer needed.
 //
