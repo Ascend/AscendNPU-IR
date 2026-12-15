@@ -20,6 +20,7 @@ add_bishengir_library(BiShengIRTensorTransforms
   PropagateReshape/PropagateOp/MulExt.cpp
   PropagateReshape/PropagateOp/PropagatableOp.cpp
   PropagateReshape/PropagateOp/ScfForOp.cpp
+  PropagateReshape/RankGrowthAnalysis.cpp
   PropagateReshape/SwapCollapseExpand.cpp
   PropagateReshape/Utils.cpp
   PropagateReshape/Utils/ConcatUtils.cpp

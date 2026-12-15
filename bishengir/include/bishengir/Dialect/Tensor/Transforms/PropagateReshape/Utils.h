@@ -130,13 +130,24 @@ void clonePadRegion(OpBuilder &rewriter, tensor::PadOp &padOp,
 void clonePadRegion(OpBuilder &rewriter, tensor::PadOp &padOp,
                     tensor::PadOp &newPadOp);
 
-LogicalResult
-computeExpandConcat(PatternRewriter &rewriter, tensor::ConcatOp &concatOp,
+/// A concat expansion decision. Mixed dimensions retain the existing SSA
+/// values; computing a plan creates no operations and does not change insertion
+/// points.
+struct ConcatExpansionPlan {
+  uint64_t axis = 0;
+  SmallVector<OpFoldResult> outputShape;
+  SmallVector<OpFoldResult> operandExtents;
+};
+
+/// Check that the dimensions preceding axis in its reassociation group are
+/// static units, so expanding concat does not interleave operand segments.
+bool hasUnitConcatPrefix(ArrayRef<int64_t> expandedShape,
+                         ArrayRef<int64_t> group, int64_t axis);
+
+FailureOr<ConcatExpansionPlan>
+computeExpandConcat(tensor::ConcatOp concatOp,
                     ArrayRef<ReassociationIndices> reassociation,
-                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr,
-                    uint64_t &newConcatDim,
-                    SmallVector<OpFoldResult> &newExpandOutputShape,
-                    SmallVector<OpFoldResult> &operandsNewDimSize);
+                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr);
 
 tensor::ConcatOp buildNewConcat(OpBuilder &rewriter, tensor::ConcatOp &concatOp,
                                 ArrayRef<ReassociationIndices> reassociation,

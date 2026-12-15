@@ -61,6 +61,33 @@ static bool hasScopeOperation(func::FuncOp function) {
       .wasInterrupted();
 }
 
+// Include signatures and nested block arguments even if no operation produces
+// those types. The caller freezes this bound before running any rewrites.
+static unsigned computeEntryMaxTensorRank(func::FuncOp f) {
+  unsigned entryMaxRank = 0;
+  auto recordType = [&entryMaxRank](Type type) {
+    if (auto tensor = dyn_cast<RankedTensorType>(type))
+      entryMaxRank =
+          std::max(entryMaxRank, static_cast<unsigned>(tensor.getRank()));
+  };
+  for (Type type : f.getFunctionType().getInputs())
+    recordType(type);
+  for (Type type : f.getFunctionType().getResults())
+    recordType(type);
+  f.walk([&](Operation *op) {
+    for (Type type : op->getOperandTypes())
+      recordType(type);
+    for (Type type : op->getResultTypes())
+      recordType(type);
+    for (Region &region : op->getRegions())
+      for (Block &block : region)
+        for (BlockArgument argument : block.getArguments())
+          recordType(argument.getType());
+  });
+
+  return entryMaxRank;
+}
+
 void PropagateReshapePass::runOnOperation() {
   func::FuncOp f = getOperation();
   MLIRContext *context = &getContext();
@@ -83,29 +110,8 @@ void PropagateReshapePass::runOnOperation() {
   if (options.forRegbased && options.skipScope && hasScopeOperation(f))
     return;
 
-  // Freeze the rank bound at pass entry, before any rewrite happens. Function
-  // signatures and nested block arguments count as well, even when no
-  // operation produces those types.
-  unsigned entryMaxRank = 0;
-  auto recordType = [&entryMaxRank](Type type) {
-    if (auto tensor = dyn_cast<RankedTensorType>(type))
-      entryMaxRank =
-          std::max(entryMaxRank, static_cast<unsigned>(tensor.getRank()));
-  };
-  for (Type type : f.getFunctionType().getInputs())
-    recordType(type);
-  for (Type type : f.getFunctionType().getResults())
-    recordType(type);
-  f.walk([&](Operation *op) {
-    for (Type type : op->getOperandTypes())
-      recordType(type);
-    for (Type type : op->getResultTypes())
-      recordType(type);
-    for (Region &region : op->getRegions())
-      for (Block &block : region)
-        for (BlockArgument argument : block.getArguments())
-          recordType(argument.getType());
-  });
+  const unsigned entryMaxRank =
+      options.forRegbased ? computeEntryMaxTensorRank(f) : 0;
 
   RewritePatternSet patterns(context);
   patterns.add<PropagateCollapseDownToI1Cast>(context);

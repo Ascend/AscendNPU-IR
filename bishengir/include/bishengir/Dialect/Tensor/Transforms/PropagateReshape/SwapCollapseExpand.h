@@ -37,7 +37,7 @@ class SwapCollapseExpand
 public:
   explicit SwapCollapseExpand(MLIRContext *context,
                               PropagateReshapeOptions opts,
-                              unsigned entryMaxRank = ~0u)
+                              unsigned entryMaxRank)
       : OpRewritePattern<tensor::ExpandShapeOp>(context, /*benefit=*/1),
         options(opts), entryMaxRank(entryMaxRank) {}
 

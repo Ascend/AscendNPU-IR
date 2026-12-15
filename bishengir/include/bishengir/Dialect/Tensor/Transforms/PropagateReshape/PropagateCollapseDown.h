@@ -39,7 +39,7 @@ class PropagateCollapseDown
 public:
   explicit PropagateCollapseDown(MLIRContext *context,
                                  PropagateReshapeOptions options,
-                                 unsigned entryMaxRank = ~0u)
+                                 unsigned entryMaxRank)
       : OpRewritePattern<tensor::CollapseShapeOp>(context, /*benefit=*/1),
         options(options), entryMaxRank(entryMaxRank) {}
 

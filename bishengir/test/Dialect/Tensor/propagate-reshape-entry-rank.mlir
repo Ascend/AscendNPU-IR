@@ -263,3 +263,19 @@ func.func @reduce_input_above_entry_rejected(%src: tensor<2x3x4xf32>, %init: ten
   return %e, %r : tensor<1x4xf32>, tensor<4xf32>
 }
 func.func private @observe(tensor<1x4xf32>)
+
+// -----
+
+// The entry rank permits rank 2, but an empty reassociation cannot propagate
+// these axes to the slice source. Keep the expand after the scalar slice.
+// CHECK-LABEL: func.func @scalar_slice_keeps_result_expand(
+// CHECK-NEXT: %[[S:.*]] = tensor.extract_slice %arg0[2] [1] [1] : tensor<8xf32> to tensor<f32>
+// CHECK-NEXT: %[[E:.*]] = tensor.expand_shape %[[S]] [] output_shape [1, 1] : tensor<f32> into tensor<1x1xf32>
+// CHECK-NEXT: %[[R:.*]] = math.absf %[[E]] : tensor<1x1xf32>
+// CHECK-NEXT: return %[[R]] : tensor<1x1xf32>
+func.func @scalar_slice_keeps_result_expand(%src: tensor<8xf32>) -> tensor<1x1xf32> {
+  %s = tensor.extract_slice %src[2] [1] [1] : tensor<8xf32> to tensor<f32>
+  %e = tensor.expand_shape %s [] output_shape [1, 1] : tensor<f32> into tensor<1x1xf32>
+  %r = math.absf %e : tensor<1x1xf32>
+  return %r : tensor<1x1xf32>
+}

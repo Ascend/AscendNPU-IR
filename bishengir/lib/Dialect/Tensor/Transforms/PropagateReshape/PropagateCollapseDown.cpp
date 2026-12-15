@@ -948,26 +948,16 @@ LogicalResult handleConcatOp(tensor::CollapseShapeOp collapseOp,
                              PatternRewriter &rewriter, Operation *userOp) {
   auto reassociation = collapseOp.getReassociationIndices();
   auto concatOp = dyn_cast<tensor::ConcatOp>(userOp);
-  uint64_t newConcatDim = 0;
-  auto collapseSrc = collapseOp.getSrc();
-  auto dimensionResult = utils::getShape(collapseSrc.getType());
-
-  auto mixedDimensionResult =
-      getMixedSizes(rewriter, collapseOp.getLoc(), collapseSrc);
-  SmallVector<OpFoldResult> newExpandOutputShape;
-  SmallVector<OpFoldResult> operandsNewDimSize;
-  LogicalResult res = computeExpandConcat(
-      rewriter, concatOp, reassociation, mixedDimensionResult, newConcatDim,
-      newExpandOutputShape, operandsNewDimSize);
-  // Return value used is newExpandOutputShape, and new concat dim
-  if (res.failed())
+  auto mixedShape =
+      getMixedSizes(rewriter, collapseOp.getLoc(), collapseOp.getSrc());
+  rewriter.setInsertionPointAfter(concatOp);
+  auto plan = computeExpandConcat(concatOp, reassociation, mixedShape);
+  if (failed(plan))
     return failure();
 
-  rewriter.setInsertionPointAfter(concatOp);
-  // Need to expand all of the operands
   auto newConcatOp =
-      buildNewConcat(rewriter, concatOp, reassociation, newConcatDim,
-                     newExpandOutputShape, operandsNewDimSize);
+      buildNewConcat(rewriter, concatOp, reassociation, plan->axis,
+                     plan->outputShape, plan->operandExtents);
 
   auto concatOpResultShape = utils::getShape(concatOp.getResult().getType());
   // concatOp is collapsed, newConcatOp is the expanded, so to replace the old
@@ -1212,6 +1202,47 @@ handleMaterializeInDestinationOp(tensor::CollapseShapeOp collapseOp,
   return success();
 }
 
+enum class DimensionModel { RankChanging, RankPreserving };
+enum class ExpansionDirection { Increase, Decrease };
+
+struct DimensionalPropagation {
+  DimensionModel model;
+  ExpansionDirection direction;
+  ArrayRef<int64_t> dimensions;
+};
+
+static std::optional<DimensionalPropagation>
+classifyDimensionalPropagation(Operation *op, bool isInit) {
+  const auto broadcastDirection =
+      isInit ? ExpansionDirection::Decrease : ExpansionDirection::Increase;
+  const auto reductionDirection =
+      isInit ? ExpansionDirection::Increase : ExpansionDirection::Decrease;
+  return llvm::TypeSwitch<Operation *, std::optional<DimensionalPropagation>>(
+             op)
+      .Case<linalg::BroadcastOp>([broadcastDirection](auto broadcast) {
+        return DimensionalPropagation{DimensionModel::RankChanging,
+                                      broadcastDirection,
+                                      broadcast.getDimensions()};
+      })
+      .Case<linalg::ReduceOp, hfusion::ReduceWithIndexOp>(
+          [reductionDirection](auto reduce) {
+            return DimensionalPropagation{DimensionModel::RankChanging,
+                                          reductionDirection,
+                                          reduce.getDimensions()};
+          })
+      .Case<hivm::VBrcOp>([broadcastDirection](auto broadcast) {
+        return DimensionalPropagation{DimensionModel::RankPreserving,
+                                      broadcastDirection,
+                                      broadcast.getBroadcastDims()};
+      })
+      .Case<hivm::VReduceOp>([reductionDirection](auto reduce) {
+        return DimensionalPropagation{DimensionModel::RankPreserving,
+                                      reductionDirection,
+                                      reduce.getReduceDims()};
+      })
+      .Default([](Operation *) { return std::nullopt; });
+}
+
 // Plan each consumer's tensor types without shape computations or IR mutation.
 // Compare output/init/operand types individually: dimensional operations can
 // add rank even when the triggering reshape is within the frozen entry bound.
@@ -1255,6 +1286,8 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
       nonUnits += shape[dim] != 1;
     // Match the leftmost candidate selected by ConcatExpansionComputer.
     for (int64_t candidate : group) {
+      if (!hasUnitConcatPrefix(shape, group, candidate))
+        break;
       if (nonUnits == 1 && shape[candidate] == 1)
         continue;
       int64_t product = 1;
@@ -1314,6 +1347,13 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
       return true;
   }
   if (isa<tensor::ExtractSliceOp, tensor::InsertSliceOp>(userOp)) {
+    // Extracting can only drop expanded dimensions, so the source rank bounds
+    // every candidate. Skip planning when the rank check is already known or
+    // the dynamic source will be rejected by the extract-slice rewrite.
+    if (isa<tensor::ExtractSliceOp>(userOp) &&
+        (shape.size() <= entryMaxRank ||
+         llvm::any_of(shape, ShapedType::isDynamic)))
+      return false;
     bool isInsert = isa<tensor::InsertSliceOp>(userOp);
     auto dropped = isInsert
                        ? cast<tensor::InsertSliceOp>(userOp).getDroppedDims()
@@ -1324,15 +1364,13 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
     auto reference =
         isSubview ? getUndroppedExpandedShape(shape, reassociation, dropped)
                   : llvm::to_vector(shape);
-    auto plan =
-        getSliceRankGrowthPlan(userOp, reassociation, reference, isSubview);
+    auto plan = getSliceRankGrowthPlan(userOp, reassociation, reference,
+                                       isSubview ? SliceReference::Subview
+                                                 : SliceReference::Superview);
     if (!plan)
-      return false; // Unsupported slice mappings cannot reach mutation.
-    SmallVector<int64_t> reduced;
-    for (auto [index, group] : llvm::enumerate(plan->fullReassociation))
-      if (!dropped.test(index))
-        for (int64_t dim : group)
-          reduced.push_back(plan->subviewShape[dim]);
+      return false; // Preserve the rewrite eligibility for unknown plans.
+    auto reduced = getRankReducingShape(plan->subviewShape,
+                                        plan->fullReassociation, dropped);
     if (auto slice = dyn_cast<tensor::ExtractSliceOp>(userOp))
       return exceedsEntryRankWithUnitDims(slice.getResult(), reduced,
                                           entryMaxRank);
@@ -1348,66 +1386,44 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
   SmallVector<int64_t> adaptedShape(shape.begin(), shape.end());
   SmallVector<ReassociationIndices> adaptedReassociation(reassociation.begin(),
                                                          reassociation.end());
-  SmallVector<int64_t> dimensions;
-  bool dimensional = false;
-  bool increasing = false;
-  if (auto op = dyn_cast<linalg::BroadcastOp>(userOp)) {
-    dimensions = llvm::to_vector(op.getDimensions());
-    dimensional = true;
-    increasing = !isInit;
-  } else if (auto op = dyn_cast<linalg::ReduceOp>(userOp)) {
-    dimensions = llvm::to_vector(op.getDimensions());
-    dimensional = true;
-    increasing = isInit;
-  } else if (auto op = dyn_cast<hfusion::ReduceWithIndexOp>(userOp)) {
-    dimensions = llvm::to_vector(op.getDimensions());
-    dimensional = true;
-    increasing = isInit;
-  }
-  bool hivmDimensional = false;
-  if (auto op = dyn_cast<hivm::VBrcOp>(userOp)) {
-    dimensions = llvm::to_vector(op.getBroadcastDims());
-    hivmDimensional = true;
-    increasing = !isInit;
-  } else if (auto op = dyn_cast<hivm::VReduceOp>(userOp)) {
-    dimensions = llvm::to_vector(op.getReduceDims());
-    hivmDimensional = true;
-    increasing = isInit;
-  }
-  if (hivmDimensional) {
-    adaptedShape.clear();
-    SmallVector<int64_t> newDimensions;
-    if (increasing) {
-      auto dps = cast<DestinationStyleOpInterface>(userOp);
-      auto target = isInit ? dps.getDpsInputs().front() : userOp->getResult(0);
-      obtainHIVMDownDimIncReassocs(utils::getShape(target.getType()), shape,
-                                   dimensions, reassociation, adaptedShape,
-                                   newDimensions);
-    } else {
-      obtainHIVMDownDimDecReassocs(shape, dimensions, reassociation,
-                                   adaptedShape, newDimensions);
-    }
-  }
+  auto dimensional = classifyDimensionalPropagation(userOp, isInit);
   if (dimensional) {
     adaptedShape.clear();
-    adaptedReassociation.clear();
     SmallVector<int64_t> newDimensions;
-    if (increasing) {
-      auto dps = cast<DestinationStyleOpInterface>(userOp);
-      auto target = isInit ? dps.getDpsInputs().front() : userOp->getResult(0);
-      obtainDownDimIncReassocs(utils::getShape(target.getType()), shape,
-                               dimensions, reassociation, adaptedReassociation,
-                               adaptedShape, newDimensions);
+    auto dimensions = dimensional->dimensions;
+    bool increasing = dimensional->direction == ExpansionDirection::Increase;
+    if (dimensional->model == DimensionModel::RankPreserving) {
+      if (increasing) {
+        auto dps = cast<DestinationStyleOpInterface>(userOp);
+        auto target =
+            isInit ? dps.getDpsInputs().front() : userOp->getResult(0);
+        obtainHIVMDownDimIncReassocs(utils::getShape(target.getType()), shape,
+                                     dimensions, reassociation, adaptedShape,
+                                     newDimensions);
+      } else {
+        obtainHIVMDownDimDecReassocs(shape, dimensions, reassociation,
+                                     adaptedShape, newDimensions);
+      }
     } else {
-      obtainDownDimDecReassocs(shape, dimensions, reassociation,
-                               adaptedReassociation, adaptedShape,
-                               newDimensions);
+      adaptedReassociation.clear();
+      if (increasing) {
+        auto dps = cast<DestinationStyleOpInterface>(userOp);
+        auto target =
+            isInit ? dps.getDpsInputs().front() : userOp->getResult(0);
+        obtainDownDimIncReassocs(
+            utils::getShape(target.getType()), shape, dimensions, reassociation,
+            adaptedReassociation, adaptedShape, newDimensions);
+      } else {
+        obtainDownDimDecReassocs(shape, dimensions, reassociation,
+                                 adaptedReassociation, adaptedShape,
+                                 newDimensions);
+      }
     }
   }
   // These handlers expand all tensor operands. Expanding the triggering
   // collapse is an inverse pair and folds away; another operand really needs
   // a new type adapter.
-  bool expandsOperands = dimensional || hivmDimensional ||
+  bool expandsOperands = dimensional.has_value() ||
                          isMarkedAsElementwiseOp(userOp) ||
                          mlir::hivm::detail::isElemwiseNaryOpImpl(userOp) ||
                          isa<hivm::CopyOp, hivm::StoreOp, hivm::LoadOp,
@@ -1420,7 +1436,7 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
       auto type = dyn_cast<ShapedType>(value.getType());
       if (!type || !type.hasRank() || value == collapseOp.getResult())
         continue;
-      bool adapted = (dimensional || hivmDimensional) && dps &&
+      bool adapted = dimensional.has_value() && dps &&
                      !(dps.isDpsInput(&operand) ^ isInit);
       auto operandShape = adapted ? ArrayRef<int64_t>(adaptedShape) : shape;
       auto operandReassociation =
@@ -1463,7 +1479,7 @@ static bool exceedsConsumerEntryRank(tensor::CollapseShapeOp collapseOp,
     }
   }
   if (expandsOperands) {
-    auto resultShape = (dimensional || hivmDimensional) && !isInit
+    auto resultShape = dimensional.has_value() && !isInit
                            ? ArrayRef<int64_t>(adaptedShape)
                            : shape;
     SmallVector<int64_t> interleavedShape;

@@ -3,6 +3,9 @@ add_bishengir_unittest(BiShengIRRankGrowthAnalysisTests
 )
 
 target_link_libraries(BiShengIRRankGrowthAnalysisTests PRIVATE
+  BiShengIRTensorTransforms
+  MLIRFuncDialect
+  MLIRParser
   MLIRIR
   MLIRTensorDialect
 )

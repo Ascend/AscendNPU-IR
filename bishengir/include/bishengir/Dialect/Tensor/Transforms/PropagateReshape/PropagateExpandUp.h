@@ -37,7 +37,7 @@ class PropagateExpandUp : public mlir::OpRewritePattern<tensor::ExpandShapeOp> {
 public:
   explicit PropagateExpandUp(MLIRContext *context,
                              PropagateReshapeOptions options,
-                             unsigned entryMaxRank = ~0u)
+                             unsigned entryMaxRank)
       : OpRewritePattern<tensor::ExpandShapeOp>(context, /*benefit=*/1),
         options(options), entryMaxRank(entryMaxRank) {}
   LogicalResult matchAndRewrite(tensor::ExpandShapeOp expandOp,

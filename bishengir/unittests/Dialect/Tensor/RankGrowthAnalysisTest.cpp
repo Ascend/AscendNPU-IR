@@ -25,6 +25,10 @@
 
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/RankGrowthAnalysis.h"
 
+#include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Parser/Parser.h"
+
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -108,4 +112,108 @@ TEST(RankGrowthAnalysisTest, ExpandSuperviewMirrorsAdjustSubviewExpansion) {
         break;
     }
   }
+}
+
+namespace {
+
+// Compare the complete analysis with the mixed shapes consumed by the rewrite,
+// including its failure paths and rank-reduced reassociations.
+void checkSlicePlan(StringRef sourceType, StringRef resultType,
+                    StringRef offsets, StringRef sizes, StringRef strides,
+                    ArrayRef<ReassociationIndices> reassociation,
+                    ArrayRef<int64_t> expandedRef, SliceReference reference,
+                    std::optional<unsigned> exceededBound = std::nullopt) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, tensor::TensorDialect>();
+  std::string ir = "func.func @slice(%src: " + sourceType.str() +
+                   ", %n: index) -> " + sourceType.str() +
+                   " {\n %slice = tensor.extract_slice %src" + offsets.str() +
+                   " " + sizes.str() + " " + strides.str() + " : " +
+                   sourceType.str() + " to " + resultType.str() +
+                   "\n %insert = tensor.insert_slice %slice into %src" +
+                   offsets.str() + " " + sizes.str() + " " + strides.str() +
+                   " : " + resultType.str() + " into " + sourceType.str() +
+                   "\n return %insert : " + sourceType.str() + "\n}";
+  auto module = parseSourceString<ModuleOp>(ir, &context);
+  ASSERT_TRUE(module) << ir;
+  PatternRewriter rewriter(&context);
+  SmallVector<Operation *> slices;
+  module->walk([&](Operation *op) {
+    if (isa<tensor::ExtractSliceOp, tensor::InsertSliceOp>(op))
+      slices.push_back(op);
+  });
+  for (Operation *op : slices) {
+    SCOPED_TRACE(ir);
+    SCOPED_TRACE(op->getName().getStringRef().str());
+    auto plan =
+        getSliceRankGrowthPlan(op, reassociation, expandedRef, reference);
+    SmallVector<OpFoldResult> mixedRef;
+    for (int64_t dim : expandedRef)
+      mixedRef.push_back(
+          ShapedType::isDynamic(dim)
+              ? OpFoldResult{cast<func::FuncOp>(op->getParentOp())
+                                 .getArgument(1)}
+              : OpFoldResult{rewriter.getI64IntegerAttr(dim)});
+    SmallVector<OpFoldResult> newOffsets, newSizes, newStrides, subShape,
+        superShape;
+    SmallVector<ReassociationIndices> newReassociation;
+    bool isSubview = reference == SliceReference::Subview;
+    LogicalResult result = failure();
+    if (auto slice = dyn_cast<tensor::ExtractSliceOp>(op)) {
+      result = getExtractSliceModifyingOp(
+          rewriter, slice, reassociation, mixedRef, isSubview, newOffsets,
+          newSizes, newStrides, superShape, newReassociation);
+      subShape = newSizes;
+    } else {
+      result = getInsertSliceModifyingOp(
+          rewriter, cast<tensor::InsertSliceOp>(op), reassociation, mixedRef,
+          isSubview, newOffsets, newSizes, newStrides, subShape, superShape,
+          newReassociation);
+    }
+    ASSERT_EQ(plan.has_value(), succeeded(result));
+    if (!plan)
+      continue;
+    EXPECT_EQ(plan->subviewShape, convertToConstantValues(subShape));
+    EXPECT_EQ(plan->superviewShape, convertToConstantValues(superShape));
+    if (exceededBound) {
+      Value superview = isa<tensor::ExtractSliceOp>(op)
+                            ? cast<tensor::ExtractSliceOp>(op).getSource()
+                            : cast<tensor::InsertSliceOp>(op).getDest();
+      EXPECT_TRUE(exceedsEntryRankWithUnitDims(superview, plan->superviewShape,
+                                               *exceededBound));
+    }
+  }
+}
+} // namespace
+
+TEST(RankGrowthAnalysisTest, SlicePlanMatchesRewriteShapes) {
+  // Enumerate offsets, sizes and strides across contiguous and non-rectangular
+  // slices. Both extract and insert use the same expanded superview reference.
+  for (int64_t offset = 0; offset < 12; ++offset)
+    for (int64_t stride = 1; stride <= 3; ++stride)
+      for (int64_t size = 1; offset + (size - 1) * stride < 12; ++size)
+        checkSlicePlan("tensor<12xf32>",
+                       "tensor<" + std::to_string(size) + "xf32>",
+                       "[" + std::to_string(offset) + "]",
+                       "[" + std::to_string(size) + "]",
+                       "[" + std::to_string(stride) + "]", {{0, 1, 2}},
+                       {2, 2, 3}, SliceReference::Superview);
+
+  checkSlicePlan("tensor<24xf32>", "tensor<6xf32>", "[1]", "[6]", "[2]",
+                 {{0, 1}}, {2, 3}, SliceReference::Subview);
+  checkSlicePlan("tensor<1x12xf32>", "tensor<6xf32>", "[0, 0]", "[1, 6]",
+                 "[1, 1]", {{0, 1}}, {1, 2, 3}, SliceReference::Subview);
+  checkSlicePlan("tensor<1x12xf32>", "tensor<6xf32>", "[0, 0]", "[1, 6]",
+                 "[1, 1]", {{0}, {1, 2}}, {1, 2, 6}, SliceReference::Superview);
+  checkSlicePlan("tensor<?x12xf32>", "tensor<?x6xf32>", "[0, 0]", "[%n, 6]",
+                 "[1, 1]", {{0, 1}, {2}}, {ShapedType::kDynamic, 1, 6},
+                 SliceReference::Subview);
+  checkSlicePlan("tensor<?x12xf32>", "tensor<?x6xf32>", "[0, 0]", "[%n, 6]",
+                 "[1, 1]", {{0}, {1, 2}}, {ShapedType::kDynamic, 2, 6},
+                 SliceReference::Superview);
+  // The check must reject this candidate when an earlier rewrite has grown
+  // beyond the frozen entry rank: 12x8 becomes 1x12x8 using unit axes only.
+  checkSlicePlan("tensor<12x8xf32>", "tensor<6x8xf32>", "[0, 0]", "[6, 8]",
+                 "[1, 1]", {{0, 1}, {2}}, {1, 6, 8}, SliceReference::Subview,
+                 /*exceededBound=*/2);
 }
