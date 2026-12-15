@@ -197,6 +197,18 @@ constexpr llvm::StringLiteral kMixFuncAivSuffix = "_mix_aiv";
 constexpr llvm::StringLiteral kCubeOnlyAttrName = "hivm.cube_only";
 constexpr llvm::StringLiteral kVecOnlyAttrName = "hivm.vec_only";
 
+/// Set by FoldTransposeIntoMatmul on a matmul whose transpose flag came from
+/// absorbing a real vtranspose through a Fractal->ND convert_layout. Such a
+/// flag means a 2D transpose; without the tag the same flag only encodes the
+/// fractal layout (nZ vs zN). NormalizeMatmul consumes it when computing real
+/// m/k and then drops it, so it must not survive into the emitted IR.
+constexpr llvm::StringLiteral kFractalVtransposeFolded =
+    "fractal_vtranspose_folded";
+
+/// Hint that only the k-dimension of a Dot operand needs padding. Consumed by
+/// NormalizeMatmul, which drops the mark once read.
+constexpr llvm::StringLiteral kDotPadOnlyK = "dot_pad_only_k";
+
 inline bool hasMixFuncSuffix(llvm::StringRef name) {
   return name.ends_with(kMixFuncAicSuffix) || name.ends_with(kMixFuncAivSuffix);
 }

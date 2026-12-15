@@ -62,8 +62,9 @@
 /third-party/llvm-project @NoBBAI @hid90099092 @tanshengshun
 
 # Normalize Matmul.
+/bishengir/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
 /bishengir/**/NormalizeMatmul.* @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
-/bishengir/test/**/normalize-matmul* @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
+/bishengir/test/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
 
 # Cube data layout.
 /bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/ @hocky @jy834507063 @liupengcheng2012 @hid90099092 @tanshengshun

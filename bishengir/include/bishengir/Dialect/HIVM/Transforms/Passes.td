@@ -106,6 +106,19 @@ def EnableHIVMCCompatiblePrint : HIVMPass<"enable-hivmc-compatible-print"> {
   let dependentDialects = ["hivm::HIVMDialect"];
 }
 
+// Runs as a pair with NormalizeMatmul, which only applies to mix and pure AIC
+// kernels: folding vtranspose into the a_transpose/b_transpose flags produces
+// the `fractal_vtranspose_folded` / `dot_pad_only_k` hints that NormalizeMatmul
+// consumes. Keep the kernel kinds in sync so a pure-AIV kernel does not fold
+// transposes that nothing downstream would read.
+def FoldTransposeIntoMatmul
+    : HIVMPass<"hivm-fold-transpose-into-matmul", "func::FuncOp",
+               [MixKernel, PureAicKernel]> {
+  let summary = "Fold vtranspose into matmul transpose flags";
+  let constructor = "mlir::hivm::createFoldTransposeIntoMatmulPass()";
+  let dependentDialects = ["hivm::HIVMDialect"];
+}
+
 def NormalizeMatmul
     : HIVMPass<"hivm-normalize-matmul", AnyOp, [MixKernel, PureAicKernel]> {
   let summary = "Normalize hivm matmul op";

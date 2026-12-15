@@ -164,6 +164,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   NormalizeBitwiseSelect.cpp
   NormalizeConvOps.cpp
   NormalizeMatmul.cpp
+  NormalizeMatmul/FoldTransposeIntoMatmul.cpp
   NormalizeTmpBufferInVf.cpp
   OptimizeTransposePlacement/OptimizeTransposePlacement.cpp
   OptimizeTransposePlacement/RootReachability.cpp

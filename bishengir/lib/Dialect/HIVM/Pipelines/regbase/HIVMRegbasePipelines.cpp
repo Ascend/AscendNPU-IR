@@ -155,6 +155,12 @@ isCVPipeliningDisabled(const HIVMPipelineOptions &hivmPipelineOptions) {
          hivmPipelineOptions.setCVPipelineMode == CVPipelineMode::Off;
 }
 
+static void normalizeMatmulPipeline(OpPassManager &pm) {
+  pm.nest<func::FuncOp>().addPass(
+      mlir::hivm::createFoldTransposeIntoMatmulPass());
+  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+}
+
 static void hivmAutoInsertLdStForMixCVPipeline(
     OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions) {
   InsertLoadStoreForMixCVOptions options;
@@ -481,7 +487,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   }
 
   pm.addPass(mlir::scf::createRemoveRedundantLoopInitPass());
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(mlir::hivm::createNormalizeConvOpsPass());
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
   pm.addPass(mlir::hivm::createInsertFixpipePass());
@@ -511,7 +517,7 @@ static void hivmPreBufferizationOptimizationPipeline(
     pm.nest<func::FuncOp>().addPass(
         createTileBatchMMIntoLoopPass(tileBatchMMOpts));
   }
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
 
   if (hacc::utils::isAscend950(hivmPipelineOptions.target)) {
     pm.addPass(createInsertL12UBForDebugPass());
