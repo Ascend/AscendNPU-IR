@@ -436,11 +436,8 @@ struct SelectCVPipelinePass
     // Listed kernels stay on the legacy CV pipeline and never run PipelineV2
     // preload, even when --use-pipelinev2 is set.
     bool keepLegacy = shouldKeepLegacyCVPipeline(func.getName());
-    StringRef kernelName = func.getName();
-    kernelName.consume_front("_");
-    bool directV2 =
-        usePipelineV2 ||
-        (enablePreload && kernelName == "chunk_kda_bwd_kernel_wy_dqkg_fused");
+    bool directV2 = usePipelineV2 ||
+                    (enablePreload && shouldUseDirectV2Preload(func.getName()));
     bool useLegacy = !directV2 || keepLegacy;
     if (useLegacy && (!enableMixedCV || pipelineMode == CVPipelineMode::Off))
       return;
