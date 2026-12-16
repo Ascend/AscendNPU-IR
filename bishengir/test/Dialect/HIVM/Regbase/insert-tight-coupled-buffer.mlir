@@ -14,8 +14,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   }
 
   // CHECK-LABEL: func.func @test_fixpipe_vf(
-  func.func @test_fixpipe_vf(%src : tensor<16x16xf32>)
-             -> tensor<16x16xf16> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_fixpipe_vf(%src : tensor<16x16xf32>, %output: memref<16x16xf16>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %dst = tensor.empty() : tensor<16x16xf16>
 
 
@@ -26,14 +25,21 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     // CHECK: %[[RES:.*]] = call @vf_mm_func(%[[TOT]])
 
 
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %accInit = tensor.empty() : tensor<16x16xf32>
+    %product = hivm.hir.mmadL1
+        ins(%src, %src, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%accInit : tensor<16x16xf32>) -> tensor<16x16xf32>
     %fix = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
-             ins(%src : tensor<16x16xf32>)
+             ins(%product : tensor<16x16xf32>)
              outs(%dst : tensor<16x16xf16>) -> tensor<16x16xf16>
 
     %res = call @vf_mm_func(%fix) {hivm.vector_function}
            : (tensor<16x16xf16>) -> tensor<16x16xf16>
 
-    return %res : tensor<16x16xf16>
+    hivm.hir.store ins(%res : tensor<16x16xf16>) outs(%output : memref<16x16xf16>)
+    return
   }
 }
 
@@ -51,8 +57,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
   // CHECK-LABEL: func.func @test_vf_mm(
   func.func @test_vf_mm(%a : tensor<16x16xf16>,
-                        %b : tensor<16x16xf16>)
-             -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+                        %b : tensor<16x16xf16>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant 1 : i1
     %c16 = arith.constant 16 : index
     %mm_dst = tensor.empty() : tensor<16x16xf32>
@@ -70,17 +75,17 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
             ins(%vf_res, %b, %true, %c16, %c16, %c16
                 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
             outs(%mm_dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %mm : tensor<16x16xf32>
+    hivm.hir.store ins(%mm : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_insert_slice_mm(
-  // CHECK-SAME: %[[ARG0:.*]]: tensor<16x16xf16>, %[[ARG1:.*]]: tensor<16x16xf16>, %[[ARG2:.*]]: index) -> tensor<16x16xf32>
+  // CHECK-SAME: %[[ARG0:.*]]: tensor<16x16xf16>, %[[ARG1:.*]]: tensor<16x16xf16>, %[[ARG2:.*]]: index, %{{.*}}: memref<16x16xf32>)
   func.func @test_insert_slice_mm(%a : tensor<16x16xf16>,
-                          %b : tensor<16x16xf16>, %x: index)
-               -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>}
+                          %b : tensor<16x16xf16>, %x: index, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>}
   {
     %true = arith.constant 1 : i1
     %mm_dst = tensor.empty() : tensor<16x16xf32>
@@ -94,7 +99,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         ins(%a, %inserted_slice, %true, %c16, %c16, %c16
             : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
         outs(%mm_dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %mm : tensor<16x16xf32>
+    hivm.hir.store ins(%mm : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 
   // CHECK:   %[[TRUE:.*]] = arith.constant true
@@ -112,16 +118,16 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK:   %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR]] : tensor<1x1x16x16xf16>)
   // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[ARG0_LOAD1]], %[[COPY:.*]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
 
-  // CHECK:   return %[[MM]] : tensor<16x16xf32>
+  // CHECK:   %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MM]]
+  // CHECK:   hivm.hir.store ins(%[[FIX]]
 }
 
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_insert_slice_scf_for_mm(
-  // CHECK-SAME: %[[ARG0:.*]]: tensor<16x16xf16>, %[[ARG1:.*]]: tensor<16x16xf16>, %[[ARG2:.*]]: index) -> tensor<16x16xf32>
+  // CHECK-SAME: %[[ARG0:.*]]: tensor<16x16xf16>, %[[ARG1:.*]]: tensor<16x16xf16>, %[[ARG2:.*]]: index, %{{.*}}: memref<16x16xf32>)
   func.func @test_insert_slice_scf_for_mm(%a : tensor<16x16xf16>,
-                          %b : tensor<16x16xf16>, %x: index)
-                -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>}
+                          %b : tensor<16x16xf16>, %x: index, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>}
   {
     %true = arith.constant 1 : i1
     %c0 = arith.constant 0 : index
@@ -141,7 +147,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         ins(%a, %inserted_slice, %true, %c16, %c16, %c16
             : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
         outs(%mm_dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %mm : tensor<16x16xf32>
+    hivm.hir.store ins(%mm : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 
   // CHECK-DAG:   %[[C16:.*]] = arith.constant 16 : index
@@ -164,7 +171,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK:   %[[TENSOR:.*]] = tensor.empty() {hivm.address_space = #hivm.address_space<cbuf>, "hivm.inserted-tensor"} : tensor<1x1x16x16xf16>
   // CHECK:   %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<1x1x16x16xf16>) outs(%[[TENSOR:.*]] : tensor<1x1x16x16xf16>)
   // CHECK:   %[[MM:.*]] = hivm.hir.mmadL1 ins(%[[LOAD1]], %[[COPY]], %[[TRUE]], %[[C16]], %[[C16]], %[[C16]] : tensor<16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index)
-  // CHECK:   return %[[MM]] : tensor<16x16xf32>
+  // CHECK:   %[[FIX:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[MM]]
+  // CHECK:   hivm.hir.store ins(%[[FIX]]
 }
 
 // -----
@@ -208,11 +216,16 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: hivm.hir.fixpipe {{.*}} ins({{.*}} : tensor<16x16xf32>) outs(%[[ALLOC_UB]] : memref<16x16xf16, #hivm.address_space<ub>>)
   // CHECK: %[[VMUL:.*]] = hivm.hir.vmul ins(%[[TT]], {{.*}} : tensor<16x16xf16>, f16) outs({{.*}} : tensor<16x16xf16>) -> tensor<16x16xf16>
 
-  func.func @test_fixpipe_vector(%arg0 : memref<?xf16>, %arg1 : memref<?xi8>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_fixpipe_vector(%arg0 : memref<?xf16>, %arg1 : memref<?xi8>, %matrix: tensor<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %cst_1 = arith.constant 2.000000e+00 : f16
     %1 = tensor.empty() : tensor<16x16xf32>
     %2 = tensor.empty() : tensor<16x16xf16>
-    %3 = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%1 : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %product = hivm.hir.mmadL1
+        ins(%matrix, %matrix, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%1 : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %3 = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%product : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     %4 = hivm.hir.vmul ins(%3, %cst_1 : tensor<16x16xf16>, f16) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     %reinterpret_cast_0 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [512], strides: [ 1] : memref<?xi8> to memref<512xi8, strided<[1], offset: 0>>
     %cst0 = arith.constant 0 : index
@@ -231,11 +244,16 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: hivm.hir.fixpipe {{.*}} ins({{.*}} : tensor<16x16xf32>) outs(%[[ALLOC_UB]] : memref<16x16xf16, #hivm.address_space<ub>>)
   // CHECK: hivm.hir.store ins(%[[TT]]
 
-  func.func @test_fixpipe_store(%arg0 : memref<?xf16>, %arg1 : memref<?xi8>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_fixpipe_store(%arg0 : memref<?xf16>, %arg1 : memref<?xi8>, %matrix: tensor<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %cst_1 = arith.constant 2.000000e+00 : f16
     %1 = tensor.empty() : tensor<16x16xf32>
     %2 = tensor.empty() : tensor<16x16xf16>
-    %3 = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%1 : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %product = hivm.hir.mmadL1
+        ins(%matrix, %matrix, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%1 : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %3 = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%product : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     %reinterpret_cast_0 = memref.reinterpret_cast %arg1 to offset: [0], sizes: [512], strides: [ 1] : memref<?xi8> to memref<512xi8, strided<[1], offset: 0>>
     %cst0 = arith.constant 0 : index
     %view = memref.view %reinterpret_cast_0[%cst0][] : memref<512xi8, strided<[1], offset: 0>> to memref<16x16xf16>
@@ -253,7 +271,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // The buffer_size_in_byte mark on %[[ALLOC]] is added later by
   // hivm-infer-buffer-size (see hivm-infer-buffer-size.mlir).
 
-  func.func @test_mmad_fixpipe_vadd_dynamic(%arg0: tensor<16x32xf32>, %arg1: tensor<32x16xf32>, %arg2: index, %arg3: index, %arg4: tensor<16x16xf32>, %arg5: tensor<16x16xf32>, %arg6: tensor<16x16xf32>) -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_mmad_fixpipe_vadd_dynamic(%arg0: tensor<16x32xf32>, %arg1: tensor<32x16xf32>, %arg2: index, %arg3: index, %arg4: tensor<16x16xf32>, %arg5: tensor<16x16xf32>, %arg6: tensor<16x16xf32>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %c32 = arith.constant 32 : index
@@ -265,7 +283,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %4 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%extracted_slice : tensor<?x?xf32>) outs(%3 : tensor<?x?xf32>) -> tensor<?x?xf32>
     %inserted_slice = tensor.insert_slice %4 into %arg4[0, 0] [%2, %arg3] [1, 1] : tensor<?x?xf32> into tensor<16x16xf32>
     %5 = hivm.hir.vadd ins(%inserted_slice, %arg5 : tensor<16x16xf32>, tensor<16x16xf32>) outs(%arg6 : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %5 : tensor<16x16xf32>
+    hivm.hir.store ins(%5 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -291,7 +310,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %0 : tensor<16x16xf32>
   }
   // CHECK-LABEL: func.func @test_not_affect_affinity(
-  func.func @test_not_affect_affinity() -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_not_affect_affinity(%output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c16 = arith.constant 16 : index
 
     %true = arith.constant true
@@ -324,14 +343,15 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %9 = bufferization.to_tensor %alloc_4 restrict writable : memref<16x16xf32>
     // CHECK: {{.*}} = hivm.hir.mmadL1 {a_transpose} ins({{.*}}, %[[COPYED_TENSOR_L1]]
     %10 = hivm.hir.mmadL1 {a_transpose} ins(%9, %8, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%5 : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %10 : tensor<16x16xf32>
+    hivm.hir.store ins(%10 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_vector_for_next_loop_cube
-  func.func @test_vector_for_next_loop_cube() -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_vector_for_next_loop_cube(%output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c0_i32 = arith.constant 0 : i32
     %c1_i32 = arith.constant 1 : i32
     %c8_i32 = arith.constant 8 : i32
@@ -354,7 +374,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       %5 = hivm.hir.vadd ins(%arg2, %arg2: tensor<16x16xf16>, tensor<16x16xf16>) outs(%empty : tensor<16x16xf16>) -> tensor<16x16xf16>
       scf.yield %5, %4 : tensor<16x16xf16>, tensor<16x16xf32>
     }
-    return %3 : tensor<16x16xf32>
+    hivm.hir.store ins(%3 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -364,7 +385,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[CAST:.*]] = memref.memory_space_cast %[[ALLOC:.*]] : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
 // CHECK: hivm.hir.fixpipe
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @test_cube_for_next_loop_vector() -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_cube_for_next_loop_vector(%output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c0_i32 = arith.constant 0 : i32
     %c1_i32 = arith.constant 1 : i32
     %c8_i32 = arith.constant 8 : i32
@@ -384,15 +405,16 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       %10 = hivm.hir.vcast ins(%8 : tensor<16x16xf32>) outs(%9 : tensor<16x16xf16>) -> tensor<16x16xf16>
       scf.yield %10, %8 : tensor<16x16xf16>, tensor<16x16xf32>
     }
-    return %2#1 : tensor<16x16xf32>
+    hivm.hir.store ins(%2#1 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_fixpipe_to_mmadl1_tight_coupled
-  // CHECK-SAME: (%[[ARG0:.*]]: tensor<16x16xf32>, %[[ARG1:.*]]: tensor<16x16xf32>, %[[ARG2:.*]]: tensor<16x16xf32>, %[[ARG3:.*]]: tensor<16x16xf32>)
-  func.func @test_fixpipe_to_mmadl1_tight_coupled(%arg0: tensor<16x16xf32>, %arg1: tensor<16x16xf32>, %arg2: tensor<16x16xf32>, %arg3: tensor<16x16xf32>) -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  // CHECK-SAME: (%[[ARG0:.*]]: tensor<16x16xf32>, %[[ARG1:.*]]: tensor<16x16xf32>, %[[ARG2:.*]]: tensor<16x16xf32>, %{{.*}}: memref<16x16xf32>)
+  func.func @test_fixpipe_to_mmadl1_tight_coupled(%arg0: tensor<16x16xf32>, %arg1: tensor<16x16xf32>, %arg2: tensor<16x16xf32>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     // CHECK: %[[ARG0_LOAD:.*]] = hivm.hir.load ins(%[[ARG0]] : tensor<16x16xf32>) outs(%{{.*}} : tensor<16x16xf32>) {"hivm.inserted-load"} -> tensor<16x16xf32>
@@ -400,7 +422,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     // CHECK: %[[ARG2_LOAD:.*]] = hivm.hir.load ins(%[[ARG2]] : tensor<16x16xf32>) outs(%{{.*}} : tensor<16x16xf32>) {"hivm.inserted-load"} -> tensor<16x16xf32>
 
     // CHECK: %[[MMAD_OUT:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[ARG1_LOAD]], %[[ARG2_LOAD]]
-    %0 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%arg1, %arg2, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%arg3 : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %acc = tensor.empty() : tensor<16x16xf32>
+    %0 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%arg1, %arg2, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
     // CHECK-NEXT: %[[UB_ALLOC:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
     // CHECK-NEXT: %[[UB_CAST:.*]] = memref.memory_space_cast %[[UB_ALLOC]] : memref<16x16xf32, #hivm.address_space<ub>> to memref<16x16xf32>
     // CHECK-NEXT: %[[UB_TENSOR:.*]] = bufferization.to_tensor %[[UB_CAST]] restrict writable : memref<16x16xf32>
@@ -418,7 +441,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     // CHECK: %[[FINAL_MMAD:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[COPY]], %[[ARG0_LOAD]]
     %empty_mmad = tensor.empty() : tensor<16x16xf32>
     %2 = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true} ins(%1, %arg0, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%empty_mmad : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %2 : tensor<16x16xf32>
+    hivm.hir.store ins(%2 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -432,8 +456,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     // CHECK: %[[TOT:.*]] = bufferization.to_tensor %[[CAST]] restrict writable : memref<16x16xf16>
     // CHECK: hivm.hir.fixpipe {{.*}} ins({{.*}} : tensor<16x16xf32>) outs(%[[ALLOC]] : memref<16x16xf16, #hivm.address_space<ub>>
     // CHECK: %[[RES:.*]] = tensor.extract %[[TOT]]
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %accInit = tensor.empty() : tensor<16x16xf32>
+    %product = hivm.hir.mmadL1
+        ins(%src, %src, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%accInit : tensor<16x16xf32>) -> tensor<16x16xf32>
     %fix_res = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
-               ins(%src : tensor<16x16xf32>)
+               ins(%product : tensor<16x16xf32>)
                outs(%dst_init : tensor<16x16xf16>) -> tensor<16x16xf16>
     %c0 = arith.constant 0 : index
     %val = tensor.extract %fix_res[%c0, %c0] : tensor<16x16xf16>
@@ -444,7 +474,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_connect_point_with_if(
-  func.func @test_connect_point_with_if() -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_connect_point_with_if(%output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c0_i32 = arith.constant 0 : i32
     %c1_i32 = arith.constant 1 : i32
     %c8_i32 = arith.constant 8 : i32
@@ -484,7 +514,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       }
       scf.yield %9, %7 : tensor<16x16xf16>, tensor<16x16xf32>
     }
-    return %2#1 : tensor<16x16xf32>
+    hivm.hir.store ins(%2#1 : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -504,8 +535,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EXPAND0]] : tensor<4x1x16x16xf16>) outs(%[[TENSOR]] : tensor<4x1x16x16xf16>)
   // CHECK: hivm.hir.mmadL1 ins(%[[ARG0_LOAD]], %[[COPY]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : tensor<16x16xf16>, tensor<4x1x16x16xf16>, i1, index, index, index)
   func.func @test_marked_to_tensor_b_operand(%arg0 : tensor<16x16xf16>,
-                                            %arg1 : memref<16x64xf16>)
-      -> tensor<16x64xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+                                            %arg1 : memref<16x64xf16>, %output: memref<16x64xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %c64 = arith.constant 64 : index
@@ -515,7 +545,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %mm = hivm.hir.mmadL1 ins(%arg0, %b, %true, %c16, %c16, %c64 :
                                   tensor<16x16xf16>, tensor<16x64xf16>, i1, index, index, index)
                           outs(%out : tensor<16x64xf32>) -> tensor<16x64xf32>
-    return %mm : tensor<16x64xf32>
+    hivm.hir.store ins(%mm : tensor<16x64xf32>) outs(%output : memref<16x64xf32>)
+    return
   }
 }
 
@@ -523,7 +554,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_collapse_shape_with_annotation(
   func.func @test_collapse_shape_with_annotation(%arg1 : memref<4x4x16xf16>,
-                                                %arg2 : tensor<16x64xf16>) -> tensor<16x64xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+                                                %arg2 : tensor<16x64xf16>, %output: memref<16x64xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %c64 = arith.constant 64 : index
@@ -541,7 +572,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
                                 tensor<16x16xf16>, tensor<16x64xf16>, i1, index, index, index)
                           outs(%out : tensor<16x64xf32>) -> tensor<16x64xf32>
 
-    return %mm : tensor<16x64xf32>
+    hivm.hir.store ins(%mm : tensor<16x64xf32>) outs(%output : memref<16x64xf32>)
+    return
   }
 }
 
@@ -599,8 +631,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @test_vf_mm_with_bias(
   func.func @test_vf_mm_with_bias(%a : tensor<16x16xf16>,
                                  %b : tensor<16x16xf16>,
-                                 %bias : tensor<16x16xf16>)
-               -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+                                 %bias : tensor<16x16xf16>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant 1 : i1
     %c16 = arith.constant 16 : index
     %mm_dst = tensor.empty() : tensor<16x16xf32>
@@ -616,7 +647,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
             ins(%a, %b, %true, %c16, %c16, %c16, %vf_res
                 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index, tensor<16x16xf16>)
             outs(%mm_dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %mm : tensor<16x16xf32>
+    hivm.hir.store ins(%mm : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -633,8 +665,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: hivm.hir.mmadL1 ins(%[[COPY]], %[[B:.*]], %[[TRUE:.*]], %[[C16:.*]], %[[C16]], %[[C16]] : tensor<1x1x16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
   func.func @test_indirect_load_mmad(%base : memref<?xf16>,
                                      %idx : tensor<16x16xi64>,
-                                     %b : tensor<16x16xf16>)
-      -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+                                     %b : tensor<16x16xf16>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %indirect_dst = tensor.empty() : tensor<16x16xf16>
@@ -646,7 +677,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         ins(%indirect, %b, %true, %c16, %c16, %c16
             : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
         outs(%mm_dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %mm : tensor<16x16xf32>
+    hivm.hir.store ins(%mm : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -663,8 +695,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
                                          %base : memref<?xf16>,
                                          %idx : tensor<16x16xi64>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %dst_init = tensor.empty() : tensor<16x16xf16>
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %accInit = tensor.empty() : tensor<16x16xf32>
+    %product = hivm.hir.mmadL1
+        ins(%src, %src, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%accInit : tensor<16x16xf32>) -> tensor<16x16xf32>
     %fix = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
-        ins(%src : tensor<16x16xf32>)
+        ins(%product : tensor<16x16xf32>)
         outs(%dst_init : tensor<16x16xf16>) -> tensor<16x16xf16>
     hivm.hir.indirect_store
         ins(%fix : tensor<16x16xf16>, %idx : tensor<16x16xi64>)
@@ -706,13 +744,14 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %1 = hivm.hir.vmul ins(%arg0, %cst : tensor<16x16xf16>, f16) outs(%0 : tensor<16x16xf16>) -> tensor<16x16xf16>
     return %1 : tensor<16x16xf16>
   }
-  func.func @test_fixpipe_vf(%arg0: tensor<16x16xf32>, %arg1: tensor<16x16xf32>, %arg2: tensor<16x16xf32>, %arg3: i1, %arg4: index, %arg5: index) -> tensor<16x16xf16> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_fixpipe_vf(%arg0: tensor<16x16xf32>, %arg1: tensor<16x16xf32>, %arg2: tensor<16x16xf32>, %arg3: i1, %arg4: index, %arg5: index, %output: memref<16x16xf16>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %0 = tensor.empty() : tensor<16x16xf32>
     %1 = hivm.hir.mmadL1 {already_set_real_mkn} ins(%arg1, %arg2, %arg3, %arg4, %arg5, %arg5 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index) outs(%0 : tensor<16x16xf32>) -> tensor<16x16xf32>
     %2 = tensor.empty() : tensor<16x16xf16>
     %3 = hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>} ins(%1 : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     %4 = call @vf_mm_func(%3) {hivm.vector_function} : (tensor<16x16xf16>) -> tensor<16x16xf16>
-    return %4 : tensor<16x16xf16>
+    hivm.hir.store ins(%4 : tensor<16x16xf16>) outs(%output : memref<16x16xf16>)
+    return
   }
 }
 
@@ -729,7 +768,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[FIXPIPE:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[IF]] : tensor<64x64xf32>) outs(%[[TENSOR]] : tensor<64x64xf32>) -> tensor<64x64xf32>
 // CHECK: hivm.hir.vadd ins(%[[FIXPIPE]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @func_mmad_l0c_ub(%arg0: memref<?xi8>, %arg1: tensor<64x32xbf16>, %arg2: tensor<32x64xbf16>, %arg3: tensor<64x64xbf16>, %arg4: tensor<64x64xbf16>, %arg5: i32, %arg6: tensor<64x64xf32>) -> tensor<64x64xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @func_mmad_l0c_ub(%arg0: memref<?xi8>, %arg1: tensor<64x32xbf16>, %arg2: tensor<32x64xbf16>, %arg3: tensor<64x64xbf16>, %arg4: tensor<64x64xbf16>, %arg5: i32, %arg6: tensor<64x64xf32>, %output: memref<64x64xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c0_i32 = arith.constant 0 : i32
     %true = arith.constant true
     %false = arith.constant false
@@ -746,7 +785,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       scf.yield %3 : tensor<64x64xf32>
     }
     %5 = hivm.hir.vadd ins(%4, %arg6 : tensor<64x64xf32>, tensor<64x64xf32>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
-    return %5 : tensor<64x64xf32>
+    hivm.hir.store ins(%5 : tensor<64x64xf32>) outs(%output : memref<64x64xf32>)
+    return
   }
 }
 
@@ -765,7 +805,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[FIXPIPE_2:.*]] = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, "hivm.inserted-fixpipe"} ins(%[[IF]] : tensor<64x64xf32>) outs(%[[TENSOR_2]] : tensor<64x64xf32>) -> tensor<64x64xf32>
 // CHECK: hivm.hir.vadd ins(%[[FIXPIPE_2]], %[[FIXPIPE_1]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @func_mmad_l0c_ub(%arg0: memref<?xi8>, %arg1: tensor<64x32xbf16>, %arg2: tensor<32x64xbf16>, %arg3: tensor<64x64xbf16>, %arg4: tensor<64x64xbf16>, %arg5: i32, %arg6: tensor<64x64xf32>) -> tensor<64x64xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @func_mmad_l0c_ub(%arg0: memref<?xi8>, %arg1: tensor<64x32xbf16>, %arg2: tensor<32x64xbf16>, %arg3: tensor<64x64xbf16>, %arg4: tensor<64x64xbf16>, %arg5: i32, %arg6: tensor<64x64xf32>, %output: memref<64x64xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c0_i32 = arith.constant 0 : i32
     %true = arith.constant true
     %false = arith.constant false
@@ -782,7 +822,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
       scf.yield %3 : tensor<64x64xf32>
     }
     %5 = hivm.hir.vadd ins(%4, %3 : tensor<64x64xf32>, tensor<64x64xf32>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
-    return %5 : tensor<64x64xf32>
+    hivm.hir.store ins(%5 : tensor<64x64xf32>) outs(%output : memref<64x64xf32>)
+    return
   }
 }
 
@@ -795,8 +836,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-NOT: hivm.hir.copy ins(%[[INS]]
 // CHECK: hivm.hir.mmadL1 {{.*}} ins({{.*}}, %[[INS]]
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @fractal_insert_slice_mmad_rhs(%lhs: tensor<12x1x16x16xbf16>, %tile: tensor<12x1x8x16xbf16>, %dest: tensor<12x2x16x16xbf16>)
-      -> tensor<2x1x16x16xf32>
+  func.func @fractal_insert_slice_mmad_rhs(%lhs: tensor<12x1x16x16xbf16>, %tile: tensor<12x1x8x16xbf16>, %dest: tensor<12x2x16x16xbf16>, %output: memref<2x1x16x16xf32>)
       attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c16 = arith.constant 16 : index
     %c192 = arith.constant 192 : index
@@ -809,7 +849,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         ins(%lhs, %ins, %true, %c16, %c192, %c32
             : tensor<12x1x16x16xbf16>, tensor<12x2x16x16xbf16>, i1, index, index, index)
         outs(%out : tensor<2x1x16x16xf32>) -> tensor<2x1x16x16xf32>
-    return %mmad : tensor<2x1x16x16xf32>
+    hivm.hir.store ins(%mmad : tensor<2x1x16x16xf32>) outs(%output : memref<2x1x16x16xf32>)
+    return
   }
 }
 
@@ -821,8 +862,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {"hivm.inserted-copy"}
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%[[COPY]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @test_scalar_vbrc_mmad_lhs_not_cube(%b : tensor<16x16xf16>, %dst : tensor<16x16xf32>)
-      -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_scalar_vbrc_mmad_lhs_not_cube(%b : tensor<16x16xf16>, %dst : tensor<16x16xf32>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %cst = arith.constant 1.000000e+00 : f16
@@ -836,7 +876,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
              ins(%mm : tensor<16x16xf32>)
              outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %fix : tensor<16x16xf32>
+    hivm.hir.store ins(%fix : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -848,8 +889,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[VBRC]] : tensor<16x16xf16>) outs(%[[TENSOR]] : tensor<16x16xf16>) {"hivm.inserted-copy"}
 // CHECK: hivm.hir.mmadL1 {{.*}} ins(%{{.*}}, %[[COPY]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @test_scalar_vbrc_mmad_rhs_not_cube(%a : tensor<16x16xf16>, %dst : tensor<16x16xf32>)
-      -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_scalar_vbrc_mmad_rhs_not_cube(%a : tensor<16x16xf16>, %dst : tensor<16x16xf32>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %cst = arith.constant 1.000000e+00 : f16
@@ -863,7 +903,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
              ins(%mm : tensor<16x16xf32>)
              outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %fix : tensor<16x16xf32>
+    hivm.hir.store ins(%fix : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -873,8 +914,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK: %[[VBRC:.*]] = hivm.hir.vbrc {hivm.tcore_type = #hivm.tcore_type<CUBE>} ins(%{{.*}} : f32) outs(%{{.*}} : tensor<16x16xf32>) -> tensor<16x16xf32>
 // CHECK: hivm.hir.mmadL1 {{.*}} outs(%[[VBRC]] :
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @test_scalar_vbrc_mmad_outs(%a : tensor<16x16xf32>, %b : tensor<16x16xf32>, %dst : tensor<16x16xf32>)
-      -> tensor<16x16xf32> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_scalar_vbrc_mmad_outs(%a : tensor<16x16xf32>, %b : tensor<16x16xf32>, %dst : tensor<16x16xf32>, %output: memref<16x16xf32>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
     %cst = arith.constant 0.000000e+00 : f32
@@ -887,7 +927,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
              ins(%mm : tensor<16x16xf32>)
              outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %fix : tensor<16x16xf32>
+    hivm.hir.store ins(%fix : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 

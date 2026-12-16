@@ -14,8 +14,7 @@
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
   func.func @sparse_gather_l1_output_stays_cbuf(%base: tensor<1xbf16>,
                                                 %index: tensor<1xi32>,
-                                                %b: tensor<2x1x16x16xbf16>)
-      -> tensor<16x16xf32>
+                                                %b: tensor<2x1x16x16xbf16>, %output: memref<16x16xf32>)
       attributes {hacc.entry,
                   hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
@@ -48,7 +47,8 @@ module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
             : tensor<2x1x16x16xbf16>, tensor<2x1x16x16xbf16>, i1, index, index,
               index)
         outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %res : tensor<16x16xf32>
+    hivm.hir.store ins(%res : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }
 
@@ -66,8 +66,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
   func.func @sparse_gather_without_cbuf_attr_loads_from_gm(%base: tensor<1xbf16>,
                                                            %index: tensor<1xi32>,
-                                                           %b: tensor<2x1x16x16xbf16>)
-      -> tensor<16x16xf32>
+                                                           %b: tensor<2x1x16x16xbf16>, %output: memref<16x16xf32>)
       attributes {hacc.entry,
                   hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
@@ -99,6 +98,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
             : tensor<2x1x16x16xbf16>, tensor<2x1x16x16xbf16>, i1, index, index,
               index)
         outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %res : tensor<16x16xf32>
+    hivm.hir.store ins(%res : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }

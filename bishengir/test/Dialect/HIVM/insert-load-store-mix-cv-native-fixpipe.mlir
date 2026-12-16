@@ -31,12 +31,12 @@ module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
       %next = arith.subi %n, %c1_i32 : i32
       %mm = hivm.hir.mmadL1
           {already_set_real_mkn, fixpipe_for_result_already_inserted = true,
-           hivm.remain_in_l0c, normalized_in_L0C}
+           hivm.remain_in_l0c = [0 : i32], normalized_in_L0C}
           ins(%lhs, %rhs, %true, %c16, %c32, %c32
               : tensor<16x32xf32>, tensor<32x32xf32>, i1, index, index, index)
           outs(%acc : tensor<16x32xf32>) -> tensor<16x32xf32>
       scf.yield %mm, %next : tensor<16x32xf32>, i32
-    } attributes {may_not_exec, normalized_in_L0C = [0 : i32]}
+    } attributes {may_not_exec, hivm.remain_in_l0c = [0 : i32], normalized_in_L0C = [0 : i32]}
     %no_mm = arith.cmpi eq, %count, %c0_i32 : i32
     %merged = scf.if %no_mm -> (tensor<16x32xf32>) {
       %empty = tensor.empty() : tensor<16x32xf32>

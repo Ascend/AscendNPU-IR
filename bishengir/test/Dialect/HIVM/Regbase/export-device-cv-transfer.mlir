@@ -11,7 +11,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: %[[L1:.*]] = tensor.empty() {{.*}}hivm.address_space = #hivm.address_space<cbuf>
   // CHECK: %[[COPY:.*]] = hivm.hir.copy {{.*}}outs(%[[L1]]
   // CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[COPY]],
-  func.func @exported(%lhs: tensor<16x16xf32>, %rhs: tensor<16x16xf16>) -> tensor<16x16xf32>
+  func.func @exported(%lhs: tensor<16x16xf32>, %rhs: tensor<16x16xf16>, %output: memref<16x16xf32>)
       attributes {export_device, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %c16 = arith.constant 16 : index
     %true = arith.constant true
@@ -23,7 +23,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %result = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_already_inserted = true}
         ins(%cast, %rhs, %true, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
         outs(%out : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %result : tensor<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 
   // Helpers must still be left to their enclosing compilation root.
