@@ -245,6 +245,22 @@ def EnableHIVMGraphSyncSolver : FeatureControlOptions<
   let passGroup = ["HIVM"];
 }
 
+def EnableHIVMBufIntraCoreGSS : FeatureControlOptions<
+  "Use hivm buf-intra-core-gss (GET_BUF/RLS_BUF) instead of "
+  "graph-sync-solver for intra-core auto-sync.",
+  "bool",
+  "false"
+> {
+  let passGroup = ["HIVM"];
+}
+
+def HIVMBufSolverVersion
+    : FeatureControlOptions<
+          "Select the intra-core buffer synchronization solver implementation.",
+          "std::string", "\"v2\""> {
+  let passGroup = ["HIVM"];
+}
+
 def HIVMSyncSolverVersion
     : FeatureControlOptions<
           "Specify the version of hivm sync-solver used for auto-sync passes.",

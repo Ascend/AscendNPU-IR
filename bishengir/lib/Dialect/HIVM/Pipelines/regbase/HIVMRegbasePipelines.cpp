@@ -202,8 +202,16 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
 static void
 hivmIntraCoreSyncPipeline(OpPassManager &pm,
                           const HIVMPipelineOptions &hivmPipelineOptions) {
-  if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
+  if (hivmPipelineOptions.disableHIVMAutoInjectSync) {
+    return;
+  }
+  if (hivmPipelineOptions.enableHIVMBufIntraCoreGSS &&
       !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
+    BufIntraCoreGSSOptions bufOptions;
+    bufOptions.bufSolverVersion = hivmPipelineOptions.hivmBufSolverVersion;
+    pm.nest<func::FuncOp>().addPass(createBufIntraCoreGSSPass(bufOptions));
+  } else if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
+             !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
     GraphSyncSolverOptions gssOptions;
     gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;

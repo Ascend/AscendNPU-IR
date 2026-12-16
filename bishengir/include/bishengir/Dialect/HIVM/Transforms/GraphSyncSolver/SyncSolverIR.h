@@ -56,6 +56,10 @@ enum struct OpType {
   SET_FLAG_OP,
   WAIT_FLAG_OP,
   SW_FLAG_OP_END,
+  BUF_SYNC_OP,
+  GET_BUF_OP,
+  RLS_BUF_OP,
+  BUF_SYNC_OP_END,
   SYNC_OP_END,
   RW_OPERATION,
   MMAD_OPERATION,
@@ -672,6 +676,92 @@ public:
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::BARRIER_OP;
+  }
+
+  std::string str(int indent, bool recursive) const override;
+};
+
+// Buffer synchronization mode, encoded as a boolean attribute by codegen.
+// MODE_UNASSIGNED is the unset default and is not a hardware mode.
+enum class BufSyncMode : uint32_t { MODE0 = 0, MODE1 = 1, MODE_UNASSIGNED };
+
+// Endpoint of a bracket on one pipe. Without a rotation loop, only the first
+// allocated ID is used.
+class BufSyncOp : public SyncOp {
+
+public:
+  BufSyncMode mode{BufSyncMode::MODE_UNASSIGNED};
+  hivm::TCoreType coreType{hivm::TCoreType::CUBE_OR_VECTOR};
+  hivm::PIPE pipe{hivm::PIPE::PIPE_UNASSIGNED};
+  llvm::SmallVector<int64_t> bufIds;
+  EventIdInfo eventIdInfo;
+
+  BufSyncOp(const OpType &opType, Operation *op, OperationBase *parentOp,
+            BufSyncMode mode, hivm::TCoreType coreType, hivm::PIPE pipe,
+            const llvm::SmallVector<int64_t> &bufIds)
+      : SyncOp(opType, op, parentOp), mode(mode), coreType(coreType),
+        pipe(pipe), bufIds(bufIds) {}
+
+  bool hasSameBufferStream(const BufSyncOp &other) const {
+    return coreType == other.coreType && pipe == other.pipe &&
+           mode == other.mode && bufIds == other.bufIds &&
+           getMultibufferLoop() == other.getMultibufferLoop();
+  }
+
+  Loop *getMultibufferLoop() const {
+    if (!eventIdInfo.multiBufferInfo)
+      return nullptr;
+    return llvm::dyn_cast_if_present<Loop>(
+        eventIdInfo.multiBufferInfo->multibufferScope);
+  }
+
+  static bool classof(const OperationBase *e) {
+    return e->opType >= OpType::BUF_SYNC_OP &&
+           e->opType < OpType::BUF_SYNC_OP_END;
+  }
+};
+
+class GetBufOpNode : public BufSyncOp {
+public:
+  GetBufOpNode(Operation *op, OperationBase *parentOp, BufSyncMode mode,
+               hivm::TCoreType coreType, hivm::PIPE pipe,
+               const llvm::SmallVector<int64_t> &bufIds)
+      : BufSyncOp(OpType::GET_BUF_OP, op, parentOp, mode, coreType, pipe,
+                  bufIds) {}
+
+  std::unique_ptr<SyncOp> clone(Operation *op,
+                                OperationBase *parentOp) override {
+    auto clonedOp = std::make_unique<GetBufOpNode>(op, parentOp, mode, coreType,
+                                                   pipe, bufIds);
+    clonedOp->eventIdInfo = eventIdInfo;
+    return clonedOp;
+  }
+
+  static bool classof(const OperationBase *e) {
+    return e->opType == OpType::GET_BUF_OP;
+  }
+
+  std::string str(int indent, bool recursive) const override;
+};
+
+class RlsBufOpNode : public BufSyncOp {
+public:
+  RlsBufOpNode(Operation *op, OperationBase *parentOp, BufSyncMode mode,
+               hivm::TCoreType coreType, hivm::PIPE pipe,
+               const llvm::SmallVector<int64_t> &bufIds)
+      : BufSyncOp(OpType::RLS_BUF_OP, op, parentOp, mode, coreType, pipe,
+                  bufIds) {}
+
+  std::unique_ptr<SyncOp> clone(Operation *op,
+                                OperationBase *parentOp) override {
+    auto clonedOp = std::make_unique<RlsBufOpNode>(op, parentOp, mode, coreType,
+                                                   pipe, bufIds);
+    clonedOp->eventIdInfo = eventIdInfo;
+    return clonedOp;
+  }
+
+  static bool classof(const OperationBase *e) {
+    return e->opType == OpType::RLS_BUF_OP;
   }
 
   std::string str(int indent, bool recursive) const override;

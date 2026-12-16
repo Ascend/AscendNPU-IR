@@ -203,7 +203,10 @@ llvm::SmallVector<Value> CodeGenerator::collectedSlotValues() const {
   llvm::SmallVector<Value> slots;
   for (const auto &entry : nestedIndexModularMem)
     slots.push_back(entry.second);
-  for (const auto &entry : bufferSelectedMem)
+  for (const auto &entry : bufferIdSelectorCache)
+    for (const auto &select : entry.second)
+      slots.push_back(select.second);
+  for (const auto &entry : eventIdSelectorCache)
     for (const auto &select : entry.second)
       slots.push_back(select.second);
   for (const auto &entry : explicitBufferSelectedMem)

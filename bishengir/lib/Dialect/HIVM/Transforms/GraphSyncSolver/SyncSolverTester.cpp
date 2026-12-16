@@ -47,12 +47,12 @@ void SyncTester::generateRandTest(
   bool empty = true;
   while (remOpNum > 0) {
     bool genPreloadLoop =
-        !scopeCoreType.has_value() && depth + 1 < max_depth &&
+        enablePreload && preloadMode != 0 && !scopeCoreType.has_value() &&
+        depth + 1 < max_depth &&
         pointerOps.size() >= read_write_vals_max_num * 2 &&
         remOpNum >= loop_preload_max_num &&
         isTrueWithProbability(preload_loop_prob_a, preload_loop_prob_b);
-    if (genPreloadLoop && preloadMode != 0 &&
-        syncMode == SyncMode::TEST_CROSS_CORE_MODE) {
+    if (genPreloadLoop && syncMode == SyncMode::TEST_CROSS_CORE_MODE) {
       generatePreloadLoop(scopeOp, pointerOps, pipesVec, remOpNum, depth);
       empty = false;
     } else if (genPreloadLoop) {
@@ -215,8 +215,10 @@ void SyncTester::generateRandTest(
       int readValsNum = 1;
       int writeValsNum = 1;
       if (counterScope != nullptr && enableMultiBuffer) {
-        readValsNum = getRand(1, read_write_vals_max_num);
-        writeValsNum = getRand(1, read_write_vals_max_num);
+        int maxValsNum = std::min(read_write_vals_max_num,
+                                  static_cast<int>(pointerOps.size()));
+        readValsNum = getRand(1, maxValsNum);
+        writeValsNum = getRand(1, maxValsNum);
       }
       SmallVector<SmallVector<int64_t>> readVals(1);
       SmallVector<SmallVector<int64_t>> writeVals(1);
@@ -999,7 +1001,11 @@ llvm::LogicalResult SyncTester::test() {
   CodeGenerator codeGen(std::move(solver));
   codeGen.generateFuncIrResultOps();
 
-  llvm::outs() << codeGen.funcIr->str(0, true) << '\n';
+  return simulate(codeGen.funcIr.get());
+}
+
+llvm::LogicalResult SyncTester::simulate(OperationBase *funcIr) {
+  llvm::outs() << funcIr->str(0, true) << '\n';
   llvm::outs().flush();
 
   int simulatedRuns = 100;
@@ -1008,12 +1014,12 @@ llvm::LogicalResult SyncTester::test() {
   for (int i = 0; i < simulatedRuns; i++) {
     reset();
     randGenerator = std::make_unique<std::mt19937>(i);
-    fillPipelines(codeGen.funcIr.get());
+    fillPipelines(funcIr);
     if (llvm::failed(runSimulation(i))) {
       LLVM_DEBUG({
         reset();
         randGenerator = std::make_unique<std::mt19937>(i);
-        fillPipelines(codeGen.funcIr.get());
+        fillPipelines(funcIr);
         auto status = runSimulation(i, true);
         assert(llvm::failed(status));
         llvm::dbgs() << "runId: " << i << '\n';

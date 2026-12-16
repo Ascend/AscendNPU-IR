@@ -18,6 +18,7 @@
 #define BISHENG_DIALECT_HIVM_TRANSFORMS_GRAPHSYNCSOLVER_SYNCSOLVERCODEGEN_H
 
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/CustomMacroSync.h"
+#include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/IntraCoreBufGSS/SyncSolverBufBase.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/SyncSolver.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/SyncSolverIR.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/Utility.h"
@@ -62,16 +63,19 @@ public:
 private:
   bool resultFuncIrWasGenerated{false};
 
-  // Per-multibuffer loop cached helper: nested index modular counters created
-  // during codegen and reused to select between multi-buffer event ids.
-  llvm::DenseMap<std::tuple<LoopLikeOpInterface, int64_t, int64_t>, Value>
+  // Cache modular counters by their owning block, modulus, and offset.
+  llvm::DenseMap<std::tuple<Block *, int64_t, int64_t>, Value>
       nestedIndexModularMem;
 
-  // Cache mapping a loop + (eventIdA,eventIdB) pair to the created select Value
-  // that chooses which buffer/event id to use at runtime.
+  // Cache SET/WAIT selectors by loop, preload offset, and ordered event IDs.
   llvm::DenseMap<std::tuple<LoopLikeOpInterface, int64_t>,
                  std::map<llvm::SmallVector<int64_t>, Value>>
-      bufferSelectedMem;
+      eventIdSelectorCache;
+
+  // Cache GET_BUF/RLS_BUF selectors by counter SSA value and ordered buffer
+  // IDs.
+  llvm::DenseMap<Value, std::map<llvm::SmallVector<int64_t>, Value>>
+      bufferIdSelectorCache;
 
   llvm::DenseMap<Value, std::map<llvm::SmallVector<int64_t>, Value>>
       explicitBufferSelectedMem;
@@ -93,16 +97,28 @@ public:
 
   CodeGenerator(std::unique_ptr<SyncSolverBase> solver)
       : options(solver->options) {
-    init(std::move(solver));
-  }
-
-  void init(std::unique_ptr<SyncSolverBase> solver) {
     auto [syncBefore, syncAfter] = solver->getBeforeAfterSyncMaps();
     syncMapBefore = std::move(syncBefore);
     syncMapAfter = std::move(syncAfter);
     bufferPoolSync = std::move(solver->bufferPoolSync);
     bufferPoolSync.clearEventIdNodes();
     funcOp = solver->funcOp;
+    funcIr = std::move(solver->funcIr);
+    syncIr = std::move(solver->syncIr);
+    unitFlagFeaturedOps = std::move(solver->unitFlagFeaturedOps);
+    customMacroCodegen.setResolvedSlotEventIds(
+        std::move(solver->customMacroSync.resolvedSlotEventIds()));
+  }
+
+  CodeGenerator(std::unique_ptr<SyncSolverBufBase> solver)
+      : options(solver->options) {
+    auto syncMaps = solver->getBeforeAfterSyncMaps();
+    if (options.mergeBufferBrackets)
+      solver->mergeBufferBrackets(syncMaps);
+    auto &[syncBefore, syncAfter] = syncMaps;
+    funcOp = solver->funcOp;
+    syncMapBefore = std::move(syncBefore);
+    syncMapAfter = std::move(syncAfter);
     funcIr = std::move(solver->funcIr);
     syncIr = std::move(solver->syncIr);
     unitFlagFeaturedOps = std::move(solver->unitFlagFeaturedOps);
@@ -135,6 +151,9 @@ private:
   void insertWaitFlagOp(IRRewriter &rewriter, OperationBase *opBase,
                         WaitFlagOp *waitFlagOp, bool insertAfterOp);
 
+  void insertBufSyncOp(IRRewriter &rewriter, OperationBase *opBase,
+                       BufSyncOp *bufSyncOp, bool insertAfterOp);
+
   void insertSetBlockFlagOp(IRRewriter &rewriter, OperationBase *opBase,
                             SetFlagOp *setFlagOp, bool insertAfterOp);
 
@@ -152,6 +171,12 @@ private:
   getEventIdsWithOffset(const llvm::SmallVector<int64_t> &eventIds,
                         int64_t offset);
 
+  // Block that defines the modular counter. An scf.while value cannot be used
+  // from the other region, so this is the region containing the insertion
+  // point.
+  Block *getModularCounterBody(IRRewriter &rewriter,
+                               LoopLikeOpInterface multibufferLoop);
+
   Value getNestedIndexModular(IRRewriter &rewriter,
                               LoopLikeOpInterface multibufferLoop, int64_t mod,
                               int64_t offset = 0);
@@ -159,6 +184,9 @@ private:
   Value getPoolSlotEventId(IRRewriter &rewriter, SetWaitOp *syncOp);
 
   Value getMultiBufferSelectOp(IRRewriter &rewriter, SetWaitOp *syncOp);
+
+  // i64 selecting among the bracket's buffer IDs.
+  Value getBufMultiBufferSelectOp(IRRewriter &rewriter, BufSyncOp *bufSyncOp);
 
   Value getMultiBufferSelectOpConsecutive(IRRewriter &rewriter,
                                           SetWaitOp *syncOp);

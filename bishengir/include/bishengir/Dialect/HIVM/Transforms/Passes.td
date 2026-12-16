@@ -560,6 +560,49 @@ def CrossCoreGSS : HIVMPass<"hivm-cross-core-gss",
   ];
 }
 
+defvar BufSyncSolverOptions = [
+  Option<"bufSolverVersion", "buf-solver-version", "std::string", "\"v2\"",
+         "Select the buffer solver implementation">,
+  Option<"allowIdSharing", "allow-id-sharing", "bool", "true",
+         "Allow reuse of buffer synchronization IDs">,
+  Option<"mergeBufferBrackets", "merge-buffer-brackets", "bool", "false",
+         "Merge consecutive compatible generated GET_BUF/RLS_BUF brackets">
+];
+
+def BufIntraCoreGSS : HIVMPass<"hivm-buf-intra-core-gss", "func::FuncOp"> {
+  let summary = "Intra-core buffer graph-sync-solver (GET_BUF/RLS_BUF).";
+  let description = [{
+    Inserts synchronization instructions to order conflicting memory accesses
+    across asynchronous pipelines within an AI core.
+  }];
+  let constructor = "mlir::hivm::createBufIntraCoreGSSPass()";
+  let dependentDialects = ["affine::AffineDialect", "hivm::HIVMDialect"];
+  let options = BufSyncSolverOptions;
+}
+
+def BufIntraCoreGSSTester
+    : HIVMPass<"hivm-buf-intra-core-gss-tester", "ModuleOp"> {
+  let summary = "Test the intra-core buffer graph sync solver";
+  let description = [{
+    Generates synthetic kernels and checks the solver output with the buffer
+    synchronization simulator.
+  }];
+  let constructor = "mlir::hivm::createBufIntraCoreGSSTesterPass()";
+  let options = BufSyncSolverOptions # [
+    Option<"numRuns", "num-runs", "int64_t", "1",
+           "Number of synthetic kernels to generate">,
+    Option<"seed", "seed", "int64_t", "0", "Initial random seed">,
+    Option<"numOperations", "num-ops", "int", "30",
+           "Number of generated memory operations per kernel">,
+    Option<"numPointers", "num-ptrs", "int", "10",
+           "Number of memory addresses available to generated operations">,
+    Option<"enableMultiBuffer", "enable-multibuffer", "bool", "false",
+           "Generate kernels with multibuffering">,
+    Option<"enablePreload", "enable-preload", "bool", "false",
+           "Generate kernels that contain preload loops">
+  ];
+}
+
 def DelayedCrossCoreGSS : HIVMPass<"hivm-delayed-cross-core-gss",
                                    "ModuleOp", [MixKernel, PureAicKernel]> {
   let summary = "Delayed cross-core gss auto-sync pass.";

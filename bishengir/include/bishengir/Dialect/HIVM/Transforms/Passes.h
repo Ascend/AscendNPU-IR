@@ -164,6 +164,13 @@ createInjectSyncPass(const InjectSyncOptions &options = {});
 std::unique_ptr<Pass>
 createGraphSyncSolverPass(const GraphSyncSolverOptions &options = {});
 
+/// Create a pass to auto-inject GET_BUF/RLS_BUF buffer-sync brackets.
+std::unique_ptr<Pass>
+createBufIntraCoreGSSPass(const BufIntraCoreGSSOptions &options = {});
+
+/// Create a pass to test the buffer sync solver on generated kernels.
+std::unique_ptr<Pass> createBufIntraCoreGSSTesterPass();
+
 /// Create a pass to cross-core graph-sync-solver.
 std::unique_ptr<Pass>
 createCrossCoreGSSPass(const CrossCoreGSSOptions &options = {});

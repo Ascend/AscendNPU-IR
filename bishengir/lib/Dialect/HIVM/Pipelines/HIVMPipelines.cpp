@@ -63,16 +63,18 @@ markCoreTypeOpts(const HIVMPipelineOptions &pipelineOpts,
 }
 
 static void
-hivmNormSyncPipeline(OpPassManager &pm,
-                     const HIVMPipelineOptions &hivmPipelineOptions) {
+hivmIntraCoreSyncPipeline(OpPassManager &pm,
+                          const HIVMPipelineOptions &hivmPipelineOptions) {
+  if (hivmPipelineOptions.disableHIVMAutoInjectSync) {
+    return;
+  }
   if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
-      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync &&
-      !hivmPipelineOptions.disableHIVMAutoInjectSync) {
+      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
     GraphSyncSolverOptions gssOptions;
     gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
     pm.nest<func::FuncOp>().addPass(createGraphSyncSolverPass(gssOptions));
-  } else if (!hivmPipelineOptions.disableHIVMAutoInjectSync) {
+  } else {
     InjectSyncOptions syncOptions;
     syncOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     syncOptions.assumeAliveLoops =
@@ -504,7 +506,7 @@ static void hivmPostBufferizationOptimizationPipeline(
     pm.addPass(createCreatePreloadPass(preloadOpts));
   }
   // Normal sync (inject-sync, graph-sync-solver) passes.
-  hivmNormSyncPipeline(pm, hivmPipelineOptions);
+  hivmIntraCoreSyncPipeline(pm, hivmPipelineOptions);
   if (hivmPipelineOptions.enablePreload)
     pm.addPass(createPeelPreloadPass());
   pm.addPass(mlir::createMemrefExtLoweringPass());
