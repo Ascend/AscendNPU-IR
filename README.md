@@ -8,6 +8,7 @@
 [![license](https://img.shields.io/badge/license-Apache%20License%202.0-blue)](https://gitcode.com/Ascend/AscendNPU-IR/blob/master/LICENSE)
 [![contributing](https://img.shields.io/badge/CONTRIBUTING-teal)](https://gitcode.com/Ascend/AscendNPU-IR/blob/master/docs/source/zh_cn/contributing_guide/contribute.md)
 [![SIG](https://img.shields.io/badge/SIG-AscendNPU-IR)](https://etherpad.ascend.osinfra.cn/p/sig-AscendNPU-IR)
+[![AtomGit G-Star](https://gitcode.com/Ascend/AscendNPU-IR/star/badge.svg)](https://gitcode.com/Ascend/AscendNPU-IR)
 </div>
 
 ## 🎯 Introduction
@@ -22,7 +23,7 @@ AscendNPU IR supports flexible integration with ecosystem frameworks and efficie
 
 ## 🔗 Repository & Documentation
 
-- **GitCode:** [AscendNPU-IR](https://gitcode.com/Ascend/AscendNPU-IR)
+- **AtomGit:** [AscendNPU-IR](https://gitcode.com/Ascend/AscendNPU-IR)
 - **GitHub:** [AscendNPU-IR](https://github.com/Ascend/AscendNPU-IR)
 - **Documentation:** [Documentation](https://ascendnpu-ir.gitcode.com)
 
