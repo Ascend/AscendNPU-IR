@@ -8,6 +8,7 @@
 [![license](https://img.shields.io/badge/license-Apache%20License%202.0-blue)](https://gitcode.com/Ascend/AscendNPU-IR/blob/master/LICENSE)
 [![contributing](https://img.shields.io/badge/CONTRIBUTING-teal)](https://gitcode.com/Ascend/AscendNPU-IR/blob/master/docs/source/zh_cn/contributing_guide/contribute.md)
 [![SIG](https://img.shields.io/badge/SIG-AscendNPU-IR)](https://etherpad.ascend.osinfra.cn/p/sig-AscendNPU-IR)
+[![AtomGit G-Star](https://gitcode.com/Ascend/AscendNPU-IR/star/badge.svg)](https://gitcode.com/Ascend/AscendNPU-IR)
 </div>
 
 ## 🎯 项目介绍
@@ -22,7 +23,7 @@ AscendNPU IR通过开源社区开放接口，支持生态框架灵活对接，�
 
 ## 🔗 仓库与文档
 
-- **GitCode:** [AscendNPU-IR](https://gitcode.com/Ascend/AscendNPU-IR)
+- **AtomGit:** [AscendNPU-IR](https://gitcode.com/Ascend/AscendNPU-IR)
 - **GitHub:** [AscendNPU-IR](https://github.com/Ascend/AscendNPU-IR)
 - **文档:** [文档](https://ascendnpu-ir.gitcode.com)
 
