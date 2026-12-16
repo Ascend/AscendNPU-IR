@@ -58,6 +58,7 @@
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -1511,16 +1512,33 @@ void AutoVectorizeV2::runOnOperation() {
   // Inline VFFusionPass _fused_ sub-functions with large return tensors.
   // TODO: remove it after better solution.
   DenseSet<func::FuncOp> allInlined;
+  SmallVector<func::FuncOp> changedCallers;
   for (func::FuncOp func : fusableFuncList) {
     if (hacc::utils::isDevice(func) && isSIMDFunc(func)) {
       auto inlined = inlineFusedCalls(func, op, rewriter);
+      if (!inlined.empty())
+        changedCallers.push_back(func);
       allInlined.insert(inlined.begin(), inlined.end());
     }
   }
-  llvm::erase_if(fusableFuncList,
-                 [&](func::FuncOp f) { return allInlined.contains(f); });
+  // A caller may itself have been inlined into another function.
+  auto wasInlined = [&](func::FuncOp f) { return allInlined.contains(f); };
+  llvm::erase_if(fusableFuncList, wasInlined);
+  llvm::erase_if(changedCallers, wasInlined);
   for (auto callee : allInlined)
     rewriter.eraseOp(callee);
+
+  // Fold exposed constants once per surviving caller before planning.
+  if (!changedCallers.empty()) {
+    OpPassManager postInlinePipeline(func::FuncOp::getOperationName());
+    postInlinePipeline.addPass(createCanonicalizerPass());
+    for (func::FuncOp caller : changedCallers) {
+      if (failed(runPipeline(postInlinePipeline, caller))) {
+        signalPassFailure();
+        return;
+      }
+    }
+  }
 
   for (func::FuncOp func : fusableFuncList) {
     RetriedOptions retryCtx{maxFusedOps, enableMultipleConsumerFusion,
