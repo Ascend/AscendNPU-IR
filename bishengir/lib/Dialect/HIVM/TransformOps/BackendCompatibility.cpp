@@ -136,14 +136,19 @@ struct SingletonBroadcast : public OpRewritePattern<vector::BroadcastOp> {
       return failure();
     auto source = cast.getInputs().front();
     auto type = dyn_cast<VectorType>(source.getType());
-    if (!type || type.getNumElements() != 1)
+    if (!type || type.isScalable() || type.getNumElements() != 1)
       return failure();
-    if (op.getType().getNumElements() == 1)
-      rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(op, op.getType(),
-                                                       source);
-    else
-      rewriter.replaceOpWithNewOp<vector::BroadcastOp>(op, op.getType(),
-                                                       source);
+    auto resultType = op.getResultVectorType();
+    if (resultType.getNumElements() == 1) {
+      rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(op, resultType, source);
+      return success();
+    }
+    if (type.getRank() > resultType.getRank()) {
+      auto flatType = VectorType::get({1}, type.getElementType());
+      source =
+          rewriter.create<vector::ShapeCastOp>(op.getLoc(), flatType, source);
+    }
+    rewriter.replaceOpWithNewOp<vector::BroadcastOp>(op, resultType, source);
     return success();
   }
 };
