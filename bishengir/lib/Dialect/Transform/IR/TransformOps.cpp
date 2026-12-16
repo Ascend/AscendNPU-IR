@@ -1053,8 +1053,10 @@ findAndMergeMultipleExtractUses(transform::TransformRewriter &rewriter,
       }
       rewriter.setInsertionPoint(extractUserOp);
       auto newInnerExtractSliceOp = rewriter.create<tensor::ExtractSliceOp>(
-          extractUserOp.getLoc(), newOuterExtractSliceOp.getResult(),
-          newInnerOffsets, newInnerSizes, userStrides);
+          extractUserOp.getLoc(),
+          cast<RankedTensorType>(extractUserOp.getType()),
+          newOuterExtractSliceOp.getResult(), newInnerOffsets, newInnerSizes,
+          userStrides);
       rewriter.replaceOp(extractUserOp, newInnerExtractSliceOp);
     }
   }
