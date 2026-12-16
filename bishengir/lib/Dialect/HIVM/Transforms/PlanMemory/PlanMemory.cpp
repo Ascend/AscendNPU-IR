@@ -2599,14 +2599,20 @@ void MemPlan::GeneratePreloadReuseableSE() {
 }
 
 PlanStatus MemPlan::PlanLocalMemAddress() {
-  dmaFirstPipelineOpt.build(func_, enableMmadL0Planning);
+  // The DMA-first ordering, the preload grouping and the bank graph all need
+  // the whole buffer set of the function, which a subset plan does not have
+  // (setSubsetMode); it plans the members of one BMU region only.
+  if (!subsetMode)
+    dmaFirstPipelineOpt.build(func_, enableMmadL0Planning);
   // merge from the first storage entry
   MergeInplaceSE();
   // collect local storage entry and preload's first storage entry, so this
   // should be called before ExpandMultiBufferStorageEntry.
-  GeneratePreloadReuseableSE();
+  if (!subsetMode)
+    GeneratePreloadReuseableSE();
   ExpandMultiBufferStorageEntry();
-  buildBankGraph();
+  if (!subsetMode)
+    buildBankGraph();
   MergeSameScopeSE();
   return PlanMemAddressOfWholeLocalBuffer();
 }
@@ -2885,7 +2891,11 @@ PlanStatus MemPlan::PlanMemAddressOfWholeLocalBuffer() {
     // No reuse plan
     auto iter = bufferScope2RequiredSize.find(memScope);
     assert(iter != bufferScope2RequiredSize.end());
-    if (iter->second <= maxBits) {
+    // A single storage entry has nothing to reuse with, so a subset plan (which
+    // forces reuse) still takes the no-reuse path instead of failing below on
+    // the empty mergedChildren.
+    if ((!forceReuse || rootStorageEntry->mergedChildren.empty()) &&
+        iter->second <= maxBits) {
       ReportMemLifeDebugInfo(rootStorageEntry);
       PlanBuffersWithoutReuse(rootStorageEntry, align);
       LDBG("\nApply no reuse plan strategy for " << memScope << " memScope\n");
@@ -4804,4 +4814,218 @@ void PlanMemoryPass::runOnOperation() {
 std::unique_ptr<Pass>
 mlir::hivm::createPlanMemoryPass(const PlanMemoryOptions &planMemoryOption) {
   return std::make_unique<PlanMemoryPass>(planMemoryOption);
+}
+
+namespace {
+
+/// Return the top-level module's device spec if all six UB, L1 and L0C size
+/// and alignment entries are integer attributes. Return std::nullopt for a
+/// missing module or spec, or a missing or non-integer entry. This precheck
+/// keeps subset planning silent because InitMemSpecsFromModule assumes those
+/// entries are present and casts them without checking.
+std::optional<hacc::HACCTargetDeviceSpecInterface>
+getNamespacePlanDeviceSpec(func::FuncOp funcOp) {
+  ModuleOp moduleOp = utils::getTopLevelModuleOp(funcOp);
+  if (!moduleOp)
+    return std::nullopt;
+  std::optional<hacc::HACCTargetDeviceSpecInterface> spec =
+      hacc::utils::getNPUTargetSpec(moduleOp);
+  if (!spec.has_value())
+    return std::nullopt;
+  for (hacc::DeviceSpec identifier :
+       {hacc::DeviceSpec::UB_SIZE, hacc::DeviceSpec::L1_SIZE,
+        hacc::DeviceSpec::L0C_SIZE, hacc::DeviceSpec::UB_ALIGN_SIZE,
+        hacc::DeviceSpec::L1_ALIGN_SIZE, hacc::DeviceSpec::L0C_ALIGN_SIZE}) {
+    DataLayoutEntryInterface entry = spec->getSpecForIdentifierEnum(identifier);
+    if (!entry || !isa<IntegerAttr>(entry.getValue()))
+      return std::nullopt;
+  }
+  return spec;
+}
+
+/// Detect regbase SIMT and MIX using the nearest parent module, as in
+/// DynamicSetUbSpaceSize. The subset entry rejects these functions because UB
+/// sizing requires the pass's simtVFDynamicSize and the device's min/max
+/// D-cache sizes.
+bool requiresSIMTMemoryConfig(func::FuncOp funcOp) {
+  auto parentModule = funcOp->getParentOfType<ModuleOp>();
+  if (!parentModule || !hacc::utils::isRegBasedArch(parentModule))
+    return false;
+  auto vfMode = funcOp->getAttrOfType<VFModeAttr>(VFModeAttr::name);
+  return vfMode && (vfMode.getValue() == VFMode::SIMT ||
+                    vfMode.getValue() == VFMode::MIX);
+}
+
+/// Return the space's hardware alignment in bits. Offsets are in bytes, so
+/// the alignment must be a positive whole number of bytes.
+std::optional<uint64_t>
+getNamespacePlanAlignmentBits(hacc::HACCTargetDeviceSpecInterface spec,
+                              AddressSpace space) {
+  hacc::DeviceSpec alignSpec = hacc::DeviceSpec::UB_ALIGN_SIZE;
+  switch (space) {
+  case AddressSpace::UB:
+    break;
+  case AddressSpace::L1:
+    alignSpec = hacc::DeviceSpec::L1_ALIGN_SIZE;
+    break;
+  case AddressSpace::L0C:
+    alignSpec = hacc::DeviceSpec::L0C_ALIGN_SIZE;
+    break;
+  default:
+    return std::nullopt;
+  }
+  int64_t alignBits =
+      cast<IntegerAttr>(spec.getSpecForIdentifierEnum(alignSpec).getValue())
+          .getInt();
+  if (alignBits <= 0 || alignBits % utils::kBitsToByte != 0)
+    return std::nullopt;
+  return static_cast<uint64_t>(alignBits);
+}
+
+/// Liveness data restricted to the subset, with memberBits retaining each
+/// member's hardware-aligned size for the footprint calculation.
+struct NamespacePlanInputs {
+  llvm::MapVector<Value, BufferInfo> bufferInfos;
+  DenseMap<Value, std::shared_ptr<BufferLife>> buffer2Life;
+  DenseMap<Value, int64_t> memberBits;
+  DenseMap<OpInfo *, GenKillEntry> genKillMap;
+  SmallVector<ValuePair> inplacePairs;
+};
+
+/// Keep the entry for each OpInfo, filtering its gen and kill lists to
+/// memberSet.
+DenseMap<OpInfo *, GenKillEntry>
+filterNamespaceGenKill(const MemLivenessAnalysis &liveness,
+                       const llvm::DenseSet<Value> &memberSet) {
+  DenseMap<OpInfo *, GenKillEntry> genKillMap;
+  for (const auto &entry : liveness.genKillMap) {
+    GenKillEntry filtered;
+    for (Value value : entry.second.gen)
+      if (memberSet.contains(value))
+        filtered.gen.push_back(value);
+    for (Value value : entry.second.kill)
+      if (memberSet.contains(value))
+        filtered.kill.push_back(value);
+    genKillMap.insert({entry.first, filtered});
+  }
+  return genKillMap;
+}
+
+/// Extract the requested members in space from whole-function liveness.
+/// Round each member's size to the hardware alignment and retain inplace pairs
+/// only when both endpoints are members. Return std::nullopt if any member is
+/// missing from the space, lacks liveness data, or occupies multiple slots.
+std::optional<NamespacePlanInputs>
+collectNamespacePlanInputs(const MemLivenessAnalysis &liveness,
+                           const llvm::DenseSet<Value> &memberSet,
+                           AddressSpace space, uint64_t alignBits) {
+  NamespacePlanInputs subset;
+  for (const auto &entry : liveness.bufferInfos) {
+    if (!memberSet.contains(entry.first) || entry.second.bufferScope != space)
+      continue;
+    auto life = liveness.buffer2Life.find(entry.first);
+    if (life == liveness.buffer2Life.end())
+      return std::nullopt;
+    // A multi-buffer member owns several slots, which one offset per member
+    // cannot express; the caller keeps its own placement for those.
+    if (auto multi = liveness.buffer2MultiNum.find(entry.first);
+        multi != liveness.buffer2MultiNum.end() && multi->second > 1)
+      return std::nullopt;
+    BufferInfo info = entry.second;
+    info.constBits = static_cast<int64_t>(
+        llvm::alignTo(static_cast<uint64_t>(info.constBits), alignBits));
+    subset.memberBits[entry.first] = info.constBits;
+    subset.bufferInfos.insert({entry.first, info});
+    subset.buffer2Life.insert(*life);
+  }
+  if (subset.bufferInfos.size() != memberSet.size())
+    return std::nullopt;
+
+  subset.genKillMap = filterNamespaceGenKill(liveness, memberSet);
+  for (const ValuePair &pair : liveness.inplacePairList)
+    if (memberSet.contains(pair.first) && memberSet.contains(pair.second))
+      subset.inplacePairs.push_back(pair);
+  return subset;
+}
+
+/// Collect each member's byte offset and compute footprintBits from the
+/// furthest end using the rounded member sizes. Return std::nullopt if any
+/// offset is missing or misaligned, or if the footprint exceeds budgetBits.
+/// Rounding an offset could make members overlap.
+std::optional<NamespacePlanResult>
+collectNamespacePlanResult(const Buffer2Offsets &offsets,
+                           ArrayRef<Value> members,
+                           const llvm::DenseSet<Value> &memberSet,
+                           const DenseMap<Value, int64_t> &memberBits,
+                           uint64_t alignBits, uint64_t budgetBits) {
+  NamespacePlanResult result;
+  for (const auto &entry : offsets) {
+    if (!memberSet.contains(entry.first) || entry.second.empty())
+      continue;
+    if (entry.second.front() * utils::kBitsToByte % alignBits != 0)
+      return std::nullopt;
+    result.offsetsBytes[entry.first] = entry.second.front();
+  }
+  if (result.offsetsBytes.size() != memberSet.size())
+    return std::nullopt;
+  for (Value member : members) {
+    uint64_t endBits = result.offsetsBytes[member] * utils::kBitsToByte +
+                       static_cast<uint64_t>(memberBits.lookup(member));
+    result.footprintBits = std::max(result.footprintBits, endBits);
+  }
+  if (result.footprintBits > budgetBits)
+    return std::nullopt;
+  return result;
+}
+
+} // namespace
+
+std::optional<mlir::hivm::NamespacePlanResult>
+mlir::hivm::PlanNamespaceOfLocalBuffer(const MemLivenessAnalysis &liveness,
+                                       hivm::AddressSpace space,
+                                       llvm::ArrayRef<Value> members,
+                                       uint64_t budgetBits) {
+  func::FuncOp funcOp = liveness.getFunction();
+  if (!liveness.isLocalMemPlan() || !funcOp || members.empty())
+    return std::nullopt;
+
+  auto spec = getNamespacePlanDeviceSpec(funcOp);
+  if (!spec || requiresSIMTMemoryConfig(funcOp))
+    return std::nullopt;
+  auto alignBits = getNamespacePlanAlignmentBits(*spec, space);
+  if (!alignBits)
+    return std::nullopt;
+
+  llvm::DenseSet<Value> memberSet(members.begin(), members.end());
+
+  auto subset =
+      collectNamespacePlanInputs(liveness, memberSet, space, *alignBits);
+  if (!subset)
+    return std::nullopt;
+
+  MemPlan memPlan(MemPlanMode::LOCAL_MEM_PLAN,
+                  /*enableGlobalReuse=*/false,
+                  /*enableMemoryDisplay=*/false,
+                  /*restrictInplaceAsISA=*/false,
+                  /*simtVFDynamicSize=*/0,
+                  /*disableVFReachableCheck=*/false,
+                  PlanMemoryUBCopyBankMode::OFF, PlanMemoryStrategy::DEFAULT,
+                  /*enableMmadL0Planning=*/false);
+  if (failed(memPlan.InitMemSpecsFromModule(funcOp)))
+    return std::nullopt;
+  memPlan.func_ = funcOp;
+  memPlan.setForceReuse(true);
+  memPlan.setSubsetMode(true);
+  memPlan.SetLinearOperation(liveness.linearOperation);
+  memPlan.SetBufferInfos(std::move(subset->bufferInfos));
+  memPlan.SetBuffer2Life(std::move(subset->buffer2Life));
+  memPlan.SetGenKillMap(std::move(subset->genKillMap));
+  memPlan.SetInplacePairList(std::move(subset->inplacePairs));
+
+  if (failed(memPlan.plan(/*emitErrors=*/false)))
+    return std::nullopt;
+
+  return collectNamespacePlanResult(memPlan.GetBuffer2Offsets(), members,
+                                    memberSet, subset->memberBits, *alignBits,
+                                    budgetBits);
 }
