@@ -95,9 +95,7 @@ public:
 
   bool warpReduce(RewriterBase &rewriter, Location loc, SmallVector<Value> &acc,
                   triton::ReduceOp op, unsigned numLaneToReduce,
-                  unsigned interleave) const override {
-    return false;
-  }
+                  unsigned interleave) const override;
 
   std::string getMulhiFuncName(Type) const override {
     llvm::report_fatal_error("not implemented");

@@ -9,5 +9,7 @@ add_bishengir_conversion_library(ProtonAscendGPUToLLVM
     BiShengIRConversionPassIncGen
 
     LINK_LIBS PUBLIC
+    BiShengIRHACCUtils
+    MLIRArithDialect
     ProtonGPUToLLVM
 )

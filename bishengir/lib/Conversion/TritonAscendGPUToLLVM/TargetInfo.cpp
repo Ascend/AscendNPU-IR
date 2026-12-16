@@ -22,12 +22,16 @@
 #include "bishengir/Conversion/TritonAscendGPUToLLVM/TargetInfo.h"
 
 #include "bishengir/Dialect/AscendDPX/IR/AscendDPX.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "llvm/Support/MathExtras.h"
+
+#include <cstdint>
 
 using namespace mlir;
 using namespace mlir::triton;
@@ -55,6 +59,93 @@ static bool isConstantTruePred(Value pred) {
 } // namespace
 
 namespace mlir::triton::ascend {
+
+static Operation *getSimpleI32Combiner(triton::ReduceOp op) {
+  if (op.getNumOperands() != 1 || op.getNumResults() != 1 ||
+      !op->getResult(0).getType().isSignlessInteger(32))
+    return nullptr;
+  Region &body = op.getCombineOp();
+  if (!body.hasOneBlock() || body.front().getNumArguments() != 2 ||
+      body.front().getOperations().size() != 2)
+    return nullptr;
+  Operation &combine = body.front().front();
+  auto ret = dyn_cast<triton::ReduceReturnOp>(body.front().getTerminator());
+  if (!ret || combine.getNumOperands() != 2 || combine.getNumResults() != 1 ||
+      ret.getNumOperands() != 1 || ret.getOperand(0) != combine.getResult(0))
+    return nullptr;
+  // All supported operations commute, but both arguments must participate.
+  Value lhs = combine.getOperand(0), rhs = combine.getOperand(1);
+  Value a = body.front().getArgument(0), b = body.front().getArgument(1);
+  if (!((lhs == a && rhs == b) || (lhs == b && rhs == a)))
+    return nullptr;
+  return &combine;
+}
+
+static bool isZeroExtendedPredicate(Value input) {
+  while (auto layout = input.getDefiningOp<gpu::ConvertLayoutOp>())
+    input = layout.getSrc();
+  auto ext = input.getDefiningOp<arith::ExtUIOp>();
+  if (!ext)
+    return false;
+  auto srcType = dyn_cast<RankedTensorType>(ext.getIn().getType());
+  return srcType && srcType.getElementType().isInteger(1);
+}
+
+bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
+                            SmallVector<Value> &acc, triton::ReduceOp op,
+                            unsigned numLaneToReduce,
+                            unsigned interleave) const {
+  constexpr int kWarpSize = 32;
+  auto module = op->getParentOfType<ModuleOp>();
+  if (!hacc::utils::isAscend950(module) || acc.size() != 1 ||
+      numLaneToReduce != kWarpSize || interleave != 1 ||
+      gpu::TritonGPUDialect::getThreadsPerWarp(module) != kWarpSize)
+    return false;
+  // Keep the butterfly outside the profitable range in A5 sampler tests.
+  // Packing many CTAs together can regress even a one-warp reduction.
+  auto numWarps = gpu::maybeLookupNumWarps(op);
+  if (!numWarps || *numWarps <= 0 || *numWarps > 4)
+    return false;
+  auto factor = module->getAttrOfType<IntegerAttr>(gpu::AttrSuperBlockFactor);
+  if (factor && factor.getUInt() > 2)
+    return false;
+  constexpr int kMaxElementsPerLane = 16;
+  auto type = dyn_cast<RankedTensorType>(op.getOperand(0).getType());
+  if (!type || !type.hasStaticShape() || type.getRank() != 1 ||
+      !llvm::isPowerOf2_64(type.getNumElements()) || op.getAxis() != 0 ||
+      type.getNumElements() > *numWarps * kWarpSize * kMaxElementsPerLane ||
+      !acc.front().getType().isSignlessInteger(32))
+    return false;
+  Operation *combine = getSimpleI32Combiner(op);
+  if (!combine)
+    return false;
+  Value value = acc.front();
+  Type scalarType = value.getType();
+  if (auto add = dyn_cast<arith::AddIOp>(combine)) {
+    // At most 4 * 32 * 16 zero-extended predicates contribute, so every
+    // partial count and the final result fit in i32.
+    if (add.getOverflowFlags() != arith::IntegerOverflowFlags::none ||
+        !isZeroExtendedPredicate(op.getOperand(0)))
+      return false;
+    acc.front() =
+        rewriter.create<ascend_dpx::ReduceAdd>(loc, scalarType, value);
+  } else if (isa<arith::MaxSIOp>(combine)) {
+    acc.front() =
+        rewriter.create<ascend_dpx::ReduceMax>(loc, scalarType, value);
+  } else if (isa<arith::MinSIOp>(combine)) {
+    acc.front() =
+        rewriter.create<ascend_dpx::ReduceMin>(loc, scalarType, value);
+  } else if (isa<arith::MaxUIOp>(combine)) {
+    acc.front() =
+        rewriter.create<ascend_dpx::ReduceUMax>(loc, scalarType, value);
+  } else if (isa<arith::MinUIOp>(combine)) {
+    acc.front() =
+        rewriter.create<ascend_dpx::ReduceUMin>(loc, scalarType, value);
+  } else {
+    return false;
+  }
+  return true;
+}
 
 template <typename ShflOpType>
 static Value shuffleCommonImpl(Location loc, RewriterBase &rewriter, Value val,
