@@ -157,13 +157,11 @@ int64_t bmu::getSegmentBaseSlices(llvm::ArrayRef<int64_t> tails, int64_t seg) {
   return seg == 0 ? 0 : tails[static_cast<size_t>(seg) - 1];
 }
 
-/// Ring geometry of the BMU hardware unit: the number of slices each buffer's
-/// ring hands out. Only the count is a dialect fact; the byte size of a slice
-/// comes from the target device spec, so a corrected spec moves the arithmetic.
+/// Number of physical slices handed out by each BMU ring.
 uint64_t bmu::getBufferNumSlices(Buffer buffer) {
   switch (buffer) {
   case Buffer::UB:
-    return 48;
+    return kAscend960UbNumSlices;
   case Buffer::L1:
   case Buffer::L0C:
     return 64;
@@ -179,9 +177,8 @@ uint64_t bmu::getBufferNumSlices(Buffer buffer) {
 namespace {
 constexpr uint64_t kBitsPerByte = 8;
 
-/// The A6 spec calls out 8 KiB reserved for the compiler on top of `UbSize`,
-/// and the BMU ring spans the whole buffer.
-constexpr uint64_t kCompilerReservedUbBytes = 8 * 1024;
+/// Ascend960's segment register addresses physical 8 KiB UB slices.
+constexpr uint64_t kAscend960UbSliceBytes = 8 * 1024;
 
 /// Device spec entry that carries the size of `buffer`, if the buffer has one.
 std::optional<hacc::DeviceSpec> getBufferSizeEntry(Buffer buffer) {
@@ -220,9 +217,15 @@ uint64_t bmu::getBufferSliceBytes(ModuleOp module, Buffer buffer) {
   if (!sizeBits || sizeBits.getInt() <= 0)
     return 0;
 
+  if (buffer == Buffer::UB) {
+    // A bare optimizer run does not set a target. A positive UB_SIZE describes
+    // the static budget and does not identify the physical UB geometry.
+    auto target = hacc::utils::getTargetDevice(module);
+    return target && hacc::utils::isAscend960(*target) ? kAscend960UbSliceBytes
+                                                       : 0;
+  }
+
   uint64_t sizeBytes = static_cast<uint64_t>(sizeBits.getInt()) / kBitsPerByte;
-  if (buffer == Buffer::UB)
-    sizeBytes += kCompilerReservedUbBytes;
   return sizeBytes / numSlices;
 }
 
@@ -240,12 +243,12 @@ bool bmu::isBMUTargetSupported(ModuleOp module) {
   if (!module)
     return true;
 
-  // No hacc.target yet: a bare bishengir-opt run has no --target option, so the
-  // only gate left is the A6 LLVM feature macro that compiles BMU in at all.
+  // Allow target-independent BMU IR when no target has been attached yet.
+  // Operations that require physical geometry query getBufferSliceBytes.
   std::optional<hacc::TargetDevice> target =
       hacc::utils::getTargetDevice(module);
   if (!target.has_value())
-    return true;
+    return !module->hasAttr(hacc::TargetAttr::name);
 
   return hacc::utils::isAscend960(target.value());
 }

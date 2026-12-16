@@ -67,6 +67,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   AnnotateVFAlias.cpp
   AutoBlockifyParallelLoop.cpp
   AutoInferBufferSize.cpp
+  BmuLayout.cpp
   BindSyncBlockLockArg.cpp
   BindWorkSpaceArg.cpp
   BufferizableOpInterfaceImpl.cpp
@@ -239,6 +240,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   MLIRBufferizationTransformOps
   MLIRDestinationStyleOpInterface
   MLIRDialectUtils
+  BiShengIRBMUDialect
   BiShengIRHACCUtils
   BiShengIRHACCDialect
   BiShengIRNPUMmadCapability

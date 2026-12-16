@@ -136,6 +136,23 @@ if(TARGET check-bishengir)
   add_dependencies(check-bishengir run-BiShengIRHIVMVectorizeTests)
 endif()
 
+add_bishengir_unittest(BiShengIRHIVMBmuLayoutTests
+  PARTIAL_SOURCES_INTENDED
+  BmuLayoutTest.cpp
+)
+
+target_link_libraries(BiShengIRHIVMBmuLayoutTests PRIVATE
+  BiShengIRHIVMTransforms
+  BiShengIRBMUDialect
+  MLIRIR
+)
+
+target_link_options(BiShengIRHIVMBmuLayoutTests PRIVATE -fuse-ld=lld)
+
+if(TARGET check-bishengir)
+  add_dependencies(check-bishengir run-BiShengIRHIVMBmuLayoutTests)
+endif()
+
 add_bishengir_unittest(BiShengIRHIVMPartitionTests
   PARTIAL_SOURCES_INTENDED
   PartitionTest.cpp
