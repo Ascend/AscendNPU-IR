@@ -101,6 +101,9 @@ TEST(NPUArchitectureFeatureTest, ProfilesAreKeyedByArchitecture) {
     EXPECT_EQ(profile->cubeVectorDataExchange, expected.cubeVectorDataExchange);
     EXPECT_EQ(getCubeVectorDataExchange(expected.architecture),
               expected.cubeVectorDataExchange);
+    EXPECT_EQ(profile->defaultHivmPipeline, DefaultHIVMPipeline::kV1);
+    EXPECT_EQ(getDefaultHIVMPipeline(expected.architecture),
+              DefaultHIVMPipeline::kV1);
   }
 }
 
@@ -178,6 +181,8 @@ TEST(NPUArchitectureFeatureTest, UnknownDoesNotSelectFeatures) {
     EXPECT_EQ(getCubeVectorMode(architecture), CubeVectorMode::kUnknown);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
               CubeVectorDataExchange::kUnknown);
+    EXPECT_EQ(getDefaultHIVMPipeline(architecture),
+              DefaultHIVMPipeline::kUnknown);
   }
   EXPECT_FALSE(hacc::utils::isMemBasedArch(TargetDevice::Unknown));
   EXPECT_FALSE(hacc::utils::isRegBasedArch(TargetDevice::Unknown));

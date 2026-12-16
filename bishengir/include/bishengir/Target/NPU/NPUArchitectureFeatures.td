@@ -102,6 +102,6 @@ def Dav_C310FeatureProfile
 // Cube/Vector data exchange paths (UB <-> L1, Fixpipe -> UB).
 def Dav_920R1FeatureProfile
     : ArchitectureFeatureProfile<Dav_920R1, [RegBased, Separated,
-                                             OnChipSupported, HIVMPipelineV2]>;
+                                             OnChipSupported, HIVMPipelineV1]>;
 
 #endif // BISHENGIR_TARGET_NPU_NPUARCHITECTUREFEATURES_TD

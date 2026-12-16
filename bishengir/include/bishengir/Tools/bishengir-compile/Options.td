@@ -144,8 +144,7 @@ def EnableHIVMCompile : FeatureControlOptions<
 
 def UsePipelineVersion
     : FeatureControlOptions<"Select the HIVM pipeline version: 0 = target "
-                            "default (v2 on Ascend960, "
-                            "v1 otherwise), 1 = v1, 2 = v2.",
+                            "default (v1), 1 = v1, 2 = v2.",
                             "int", "0">;
 
 def EnableHfusionCompile : FeatureControlOptions<
