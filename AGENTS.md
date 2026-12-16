@@ -18,6 +18,48 @@
 - Keep changes focused and consistent with nearby code. Avoid unrelated cleanup
   or refactoring in the same change.
 
+## Copyright and License Headers
+
+- When creating a project-owned source, header, script, or source template,
+  include the complete Apache 2.0 notice from the root `LICENSE` appendix.
+  Use the exact project copyright line:
+  `Copyright 2025 Huawei Technologies Co., Ltd.`
+- For C/C++, retain the LLVM-style filename banner and separator. Replace the
+  example filename below with the actual filename; include a short description
+  when useful. For Python, shell, CMake, and other languages, use their comment
+  syntax and preserve any required shebang or encoding declaration position.
+- Check newly created files for the complete notice before committing. A filename
+  banner or a copyright line alone is not a complete license header.
+- Preserve existing LLVM attribution, LLVM exceptions, and other upstream or
+  third-party notices. Do not copy `Part of the LLVM Project` or
+  `WITH LLVM-exception` into independently developed project files. Do not
+  replace an existing license without explicit authorization.
+- Do not edit generated outputs to add headers; update their source template or
+  generator. The scan exclusions in `.gitcode/opensource-repo-layout.yaml` do not
+  authorize removal of existing notices.
+
+Use this header for new independently developed C++ files:
+
+```cpp
+//===- Example.cpp -------------------------------------------------------===//
+//
+// Copyright 2025 Huawei Technologies Co., Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+//===----------------------------------------------------------------------===//
+```
+
 ## Commit Messages
 
 Use the following commit-message format:
