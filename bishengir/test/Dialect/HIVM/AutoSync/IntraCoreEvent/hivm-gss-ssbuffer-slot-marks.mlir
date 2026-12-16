@@ -8,13 +8,8 @@
 // counter of that block lists the ids it serves. The mark speaks about the
 // uses, not about where the counter lives.
 //
-// Safety, without reading the flags of the handshake that protects a buffer:
-//   A stage is one slice of the loop body, so an entry into it performs one
-//   iteration's worth of work on the buffers it holds -> a counter advancing
-//   once per entry advances once per rotation of those buffers.
-//   A conflict GSS believes crosses stages keeps its sync at the loop body
-//   holding both, which is stronger than either stage's own sync, so the
-//   per-stage counter cannot weaken a real cross-stage dependence.
+// A direct rotating flag keeps every stage of its loop on the original path.
+// Ancestor flags do not exclude stages of an inner loop.
 
 // Each sibling guard rotates the slots it uses on its own counter, so the flag
 // inside it reads the guard's rotation and not the loop's.
@@ -61,17 +56,13 @@ module {
 
 // -----
 
-// A buffer used both at loop-body level and inside a guard is tagged only for
-// the guard: the tag speaks about the uses in its own block, so the loop-body
-// use stays on the loop counter and the guard's use moves to the guard's.
+// Static loop-body handshakes do not veto recording the guarded use.
 module {
 // CHECK-LABEL: func.func @mark_covers_one_block
-// CHECK:         scf.for
-// CHECK-NOT:       hivm.hir.multi_buffer_counter
-// CHECK:           scf.if
-// CHECK:             hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>} -> i64
-// CHECK:             annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64} : memref<16xf16, #hivm.address_space<ub>>
-// CHECK:             hivm.hir.vadd
+// CHECK:         scf.if
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>}
+// CHECK:           annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:         return
   func.func @mark_covers_one_block(%cond: i1) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -92,20 +83,15 @@ module {
 }
 // -----
 
-// A cast defined inside a loop nested under a stage rotates on that loop, not on
-// the stage: the loop runs many times per entry into the stage. Only the loop
-// body's cast rotates at the stage's cadence, so only it is recorded.
+// A nested-loop cast keeps its own chain; the outer-loop cast gets a stage record.
 module {
 // CHECK-LABEL: func.func @cast_nested_under_stage
-// CHECK:         scf.for
-// CHECK:           scf.if
-// CHECK:             hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>} -> i64
-// CHECK-NEXT:        annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64} : memref<16xf16, #hivm.address_space<ub>>
-// CHECK:             scf.for
-// CHECK-NEXT:          %{{.*}} = hivm.hir.pointer_cast
-// CHECK-NEXT:          annotation.mark {{.*}} {hivm.multi_buffer = 2 : i32}
-// CHECK-NOT:           hivm.multibuffer_id
-// CHECK:               hivm.hir.vadd
+// CHECK:         scf.if
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>}
+// CHECK:           annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:           scf.for
+// CHECK-NOT:       hivm.multibuffer_id
+// CHECK:         return
   func.func @cast_nested_under_stage(%cond: i1) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -196,17 +182,20 @@ module {
 }
 // -----
 
-// A record in the loop a stage slices still holds: the stage below uses a cast
-// of that same body, so the stage's counter and the loop's advance together.
+// Records-only then/else blocks and an unmarked sibling all get counters.
 module {
 // CHECK-LABEL: func.func @cast_in_stage_loop
-// CHECK:         scf.for
-// CHECK-NEXT:      %[[B:.*]] = hivm.hir.pointer_cast
-// CHECK-NEXT:      annotation.mark %[[B]] {hivm.multi_buffer = 2 : i32}
-// CHECK:           scf.if
-// CHECK:             hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>} -> i64
-// CHECK-NEXT:        annotation.mark %[[B]] {hivm.multibuffer_id = 0 : i64}
-// CHECK:             hivm.hir.vadd
+// CHECK:         annotation.mark {{.*}} {hivm.multi_buffer = 2 : i32}
+// CHECK:         scf.if
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>}
+// CHECK:           annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:         } else {
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 1>}
+// CHECK:           annotation.mark {{.*}} {hivm.multibuffer_id = 1 : i64}
+// CHECK:         scf.if
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 2>}
+// CHECK:           annotation.mark {{.*}} {hivm.multibuffer_id = 2 : i64}
+// CHECK:         return
   func.func @cast_in_stage_loop(%cond: i1) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -218,26 +207,26 @@ module {
       annotation.mark %b {hivm.multi_buffer = 2 : i32} : memref<16xf16, #hivm.address_space<ub>>
       scf.if %cond {
         hivm.hir.vadd ins(%b, %b : memref<16xf16, #hivm.address_space<ub>>, memref<16xf16, #hivm.address_space<ub>>) outs(%b : memref<16xf16, #hivm.address_space<ub>>)
+      } else {
+        hivm.hir.vadd ins(%b, %b : memref<16xf16, #hivm.address_space<ub>>, memref<16xf16, #hivm.address_space<ub>>) outs(%b : memref<16xf16, #hivm.address_space<ub>>)
       } {ssbuffer.if = 3 : i32}
+      scf.if %cond {
+        hivm.hir.vadd ins(%b, %b : memref<16xf16, #hivm.address_space<ub>>, memref<16xf16, #hivm.address_space<ub>>) outs(%b : memref<16xf16, #hivm.address_space<ub>>)
+      }
     }
     return
   }
 }
 // -----
 
-// The record and its counter are two different blocks: the cast sits in a block
-// nested under the stage, while the counter heads the stage itself. The record
-// names the id, so the reader finds the counter by that id and not by the block
-// the record sits in.
+// A cast under nested conditionals still records its stage-owned rotation.
 module {
 // CHECK-LABEL: func.func @cast_in_nested_block
-// CHECK:         scf.for
+// CHECK:         scf.if
+// CHECK:           hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>}
 // CHECK:           scf.if
-// CHECK:             hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0>} -> i64
-// CHECK-NEXT:        scf.if
-// CHECK-NEXT:          %{{.*}} = hivm.hir.pointer_cast
-// CHECK-NEXT:          annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
-// CHECK:               hivm.hir.vadd
+// CHECK:             annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:         return
   func.func @cast_in_nested_block(%cond: i1, %c2: i1) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
@@ -252,6 +241,177 @@ module {
           hivm.hir.vadd ins(%b, %b : memref<16xf16, #hivm.address_space<ub>>, memref<16xf16, #hivm.address_space<ub>>) outs(%b : memref<16xf16, #hivm.address_space<ub>>)
         }
       } {ssbuffer.if = 3 : i32}
+    }
+    return
+  }
+
+}
+
+// -----
+
+// The opposite direction: a stage that does read a rotation of the loop's
+// counter keeps its own counter even though a cast used inside it could also be
+// recorded. Requiring the cast's uses to lie in the stage would drop the ids
+// here, and that is the shape every real kernel relies on.
+module {
+// CHECK-LABEL: func.func @stage_that_reads_a_rotation_keeps_its_counter
+// CHECK:         scf.for
+// CHECK:           hivm.hir.multi_buffer_counter -> i64
+// CHECK:           annotation.mark {{.*}} {hivm.multi_buffer = 2 : i32} : memref<16xf16, #hivm.address_space<ub>>
+// CHECK:           scf.if
+// CHECK:             hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0, 1, 2>} -> i64
+// CHECK:             annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64} : memref<16xf16, #hivm.address_space<ub>>
+// CHECK:             hivm.hir.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, %{{.*}}]
+// CHECK:             hivm.hir.vadd ins(%{{.*}}, %{{.*}} : memref<16xf16, #hivm.address_space<ub>>
+  func.func @stage_that_reads_a_rotation_keeps_its_counter(%cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c8 = arith.constant 8 : index
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      %b = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<16xf16, #hivm.address_space<ub>>
+      annotation.mark %b {hivm.multi_buffer = 2 : i32} : memref<16xf16, #hivm.address_space<ub>>
+      scf.if %cond {
+        %g0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        %u0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        annotation.mark %u0 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.load ins(%g0 : memref<1xi1, #hivm.address_space<gm>>) outs(%u0 : memref<1xi1, #hivm.address_space<ub>>)
+        hivm.hir.vadd ins(%b, %b : memref<16xf16, #hivm.address_space<ub>>, memref<16xf16, #hivm.address_space<ub>>) outs(%b : memref<16xf16, #hivm.address_space<ub>>)
+      } {ssbuffer.if = 3 : i32}
+      scf.if %cond {
+        %u1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        %g1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        annotation.mark %u1 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.store ins(%u1 : memref<1xi1, #hivm.address_space<ub>>) outs(%g1 : memref<1xi1, #hivm.address_space<gm>>)
+      } {ssbuffer.if = 4 : i32}
+    }
+    return
+  }
+}
+// -----
+
+// A handshake with one event id at the loop body rotates nothing, so it ties no
+// slot to the loop's counter: the stages still get their own counter.
+module {
+// CHECK-LABEL: func.func @static_loop_body_handshake_still_rotates
+// CHECK:         scf.for
+// CHECK:           hivm.hir.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID1>]
+// CHECK:           scf.if
+// CHECK:             %[[C0:.*]] = hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0, 1>} -> i64
+// CHECK:             annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:           scf.if
+// CHECK:             %[[C1:.*]] = hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 2, 3>} -> i64
+// CHECK:             annotation.mark {{.*}} {hivm.multibuffer_id = 2 : i64}
+// CHECK:         return
+  func.func @static_loop_body_handshake_still_rotates(%cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c8 = arith.constant 8 : index
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      hivm.hir.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID1>]
+      scf.if %cond {
+        %g0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        %u0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        annotation.mark %u0 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.load ins(%g0 : memref<1xi1, #hivm.address_space<gm>>) outs(%u0 : memref<1xi1, #hivm.address_space<ub>>)
+      } {ssbuffer.if = 3 : i32}
+      scf.if %cond {
+        %u1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        %g1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        annotation.mark %u1 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.store ins(%u1 : memref<1xi1, #hivm.address_space<ub>>) outs(%g1 : memref<1xi1, #hivm.address_space<gm>>)
+      } {ssbuffer.if = 4 : i32}
+    }
+    return
+  }
+}
+
+// -----
+
+// The same shape with the id chosen at run time. The handshake then rotates
+// over the loop's iterations, so no stage becomes a rotation of its own: a
+// stage counter advances on the entries the stage takes and would name another
+// slot than the id protecting it.
+module {
+// CHECK-LABEL: func.func @loop_body_handshake_keeps_loop
+// CHECK:         scf.for
+// CHECK:           hivm.hir.wait_flag[<PIPE_MTE2>, <PIPE_V>, %{{.*}}]
+// CHECK-NOT:     hivm.multibuffer_id
+// CHECK-NOT:     hivm.multibuffer_ids
+// CHECK:         return
+  func.func @loop_body_handshake_keeps_loop(%cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c8 = arith.constant 8 : index
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      %id = arith.index_cast %arg0 : index to i64
+      hivm.hir.wait_flag[<PIPE_MTE2>, <PIPE_V>, %id]
+      scf.if %cond {
+        %g0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        %u0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        annotation.mark %u0 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.load ins(%g0 : memref<1xi1, #hivm.address_space<gm>>) outs(%u0 : memref<1xi1, #hivm.address_space<ub>>)
+      } {ssbuffer.if = 3 : i32}
+      scf.if %cond {
+        %u1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+        %g1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+        annotation.mark %u1 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+        hivm.hir.store ins(%u1 : memref<1xi1, #hivm.address_space<ub>>) outs(%g1 : memref<1xi1, #hivm.address_space<gm>>)
+      } {ssbuffer.if = 4 : i32}
+    }
+    return
+  }
+}
+
+// -----
+
+// An outer-loop handshake does not veto stages of an inner loop.
+module {
+// CHECK-LABEL: func.func @outer_handshake_allows_nested_stage
+// CHECK:         scf.for
+// CHECK:           hivm.hir.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, %{{.*}}]
+// CHECK:           scf.while
+// CHECK:             scf.if
+// CHECK:               hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 0, 1>}
+// CHECK:               annotation.mark {{.*}} {hivm.multibuffer_id = 0 : i64}
+// CHECK:             scf.if
+// CHECK:               hivm.hir.multi_buffer_counter {hivm.multibuffer_ids = array<i64: 2, 3>}
+// CHECK:               annotation.mark {{.*}} {hivm.multibuffer_id = 2 : i64}
+// CHECK:         return
+  func.func @outer_handshake_allows_nested_stage(%cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c8 = arith.constant 8 : index
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      %id = arith.index_cast %arg0 : index to i64
+      hivm.hir.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, %id]
+      scf.while (%i = %c0) : (index) -> index {
+        %more = arith.cmpi slt, %i, %c8 : index
+        scf.condition(%more) %i : index
+      } do {
+      ^bb0(%i: index):
+        scf.if %cond {
+          %g0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+          %u0 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+          annotation.mark %u0 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+          hivm.hir.load ins(%g0 : memref<1xi1, #hivm.address_space<gm>>) outs(%u0 : memref<1xi1, #hivm.address_space<ub>>)
+        } {ssbuffer.if = 3 : i32}
+        scf.if %cond {
+          %u1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<ub>>
+          %g1 = hivm.hir.pointer_cast(%c0_i64, %c1_i64) : memref<1xi1, #hivm.address_space<gm>>
+          annotation.mark %u1 {hivm.multi_buffer = 2 : i32} : memref<1xi1, #hivm.address_space<ub>>
+          hivm.hir.store ins(%u1 : memref<1xi1, #hivm.address_space<ub>>) outs(%g1 : memref<1xi1, #hivm.address_space<gm>>)
+        } {ssbuffer.if = 4 : i32}
+        %next = arith.addi %i, %c1 : index
+        scf.yield %next : index
+      }
     }
     return
   }

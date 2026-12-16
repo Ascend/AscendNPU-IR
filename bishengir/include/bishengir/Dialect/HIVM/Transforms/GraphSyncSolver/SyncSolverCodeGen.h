@@ -218,10 +218,10 @@ private:
   // Ensure a barrier-all exists before function return.
   void insertBarrierAllBeforeReturn(IRRewriter &rewriter);
 
-  // Give every stage of a software-pipelined loop body its own counter.
+  // Give a stage of a software-pipelined loop body its own counter.
   // Write the records EnableMultiBuffer reads back.
-  // Only the casts and slot chains rotating on that stage's own loop counter
-  // move onto it.
+  // Retarget casts and slot chains belonging to the stage's own loop.
+  // A direct rotating flag in that loop body keeps all its stages unchanged.
   void retargetStageCounters();
 
   // Rebuilds the slot reads made inside \p stage on that stage's own counter.
