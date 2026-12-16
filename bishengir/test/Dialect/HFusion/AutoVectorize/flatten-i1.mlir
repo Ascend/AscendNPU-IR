@@ -121,3 +121,19 @@ func.func private @where_mask_connected_to_subbyte(
   %10 = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%9 : tensor<8x8x2x3xi1>) outs(%out : tensor<8x8x2x3xi8>) -> tensor<8x8x2x3xi8>
   return %10 : tensor<8x8x2x3xi8>
 }
+
+// -----
+
+// A locally produced sub-byte i1 select mask must keep its row boundaries:
+// flattening it also flattens the connected select operands/result.
+// CHECK-LABEL: func.func private @local_subbyte_select_mask(
+// CHECK: %[[MASK:.*]] = hfusion.compare {{.*}} -> tensor<5x5xi1>
+// CHECK: hfusion.select ins(%[[MASK]], {{.*}} : tensor<5x5xi1>, tensor<5x5xi32>, i32) outs({{.*}} : tensor<5x5xi32>) -> tensor<5x5xi32>
+// CHECK-NOT: tensor.collapse_shape
+func.func private @local_subbyte_select_mask(%arg0: tensor<5x5xi8>, %arg1: tensor<5x5xi32>, %arg2: tensor<5x5xi1>, %arg3: tensor<5x5xi32>) -> tensor<5x5xi32> {
+  %c0_i8 = arith.constant 0 : i8
+  %c0_i32 = arith.constant 0 : i32
+  %0 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%arg0, %c0_i8 : tensor<5x5xi8>, i8) outs(%arg2 : tensor<5x5xi1>) -> tensor<5x5xi1>
+  %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<5x5xi1>, tensor<5x5xi32>, i32) outs(%arg3 : tensor<5x5xi32>) -> tensor<5x5xi32>
+  return %1 : tensor<5x5xi32>
+}
