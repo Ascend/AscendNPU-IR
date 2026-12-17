@@ -49,7 +49,13 @@ __aicore__ inline void LoadData2DGM2L1Cal(__cbuf__ T* dst, __gm__ T* src, const 
         int16_t srcStride = static_cast<int16_t>(loadDataParam.srcStride);
         uint16_t dstStride = loadDataParam.dstGap + 1;
         set_mte2_src_para(uint64_t(srcStride));
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+        load_gm_to_cbuf_2dv2(dst, src, mStartPosition, kStartPosition,
+                             dstStride, mStep, kStep, loadDataParam.sid, 0,
+                             /*pre_allocation=*/false, cacheMode);
+#else
         load_gm_to_cbuf_2dv2(dst, src, mStartPosition, kStartPosition, dstStride, mStep, kStep, loadDataParam.sid, 0, cacheMode);
+#endif
     }
 }
 
@@ -378,11 +384,33 @@ __aicore__ inline void LoadData2DGM2L1Cal(__cbuf__ T *dst, __gm__ T *src, const 
     if ASCEND_IS_AIC {
         set_mte2_src_para(uint64_t(loadDataParam.srcStride));
         if constexpr (SupportType<T, fp4x2_e2m1_t, fp4x2_e1m2_t>()) {
-            load_gm_to_cbuf_2dv2_s4(dst, src, loadDataParam.mStartPosition, loadDataParam.kStartPosition,
-                loadDataParam.dstStride, loadDataParam.mStep, loadDataParam.kStep, loadDataParam.sid, 0, cacheMode);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+          load_gm_to_cbuf_2dv2_s4(dst, src, loadDataParam.mStartPosition,
+                                  loadDataParam.kStartPosition,
+                                  loadDataParam.dstStride, loadDataParam.mStep,
+                                  loadDataParam.kStep, loadDataParam.sid, 0,
+                                  /*pre_allocation=*/false, cacheMode);
+#else
+          load_gm_to_cbuf_2dv2_s4(dst, src, loadDataParam.mStartPosition,
+                                  loadDataParam.kStartPosition,
+                                  loadDataParam.dstStride, loadDataParam.mStep,
+                                  loadDataParam.kStep, loadDataParam.sid, 0,
+                                  cacheMode);
+#endif
         } else {
-            load_gm_to_cbuf_2dv2(dst, src, loadDataParam.mStartPosition, loadDataParam.kStartPosition,
-                loadDataParam.dstStride, loadDataParam.mStep, loadDataParam.kStep, loadDataParam.sid, 0, cacheMode);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+          load_gm_to_cbuf_2dv2(dst, src, loadDataParam.mStartPosition,
+                               loadDataParam.kStartPosition,
+                               loadDataParam.dstStride, loadDataParam.mStep,
+                               loadDataParam.kStep, loadDataParam.sid, 0,
+                               /*pre_allocation=*/false, cacheMode);
+#else
+          load_gm_to_cbuf_2dv2(dst, src, loadDataParam.mStartPosition,
+                               loadDataParam.kStartPosition,
+                               loadDataParam.dstStride, loadDataParam.mStep,
+                               loadDataParam.kStep, loadDataParam.sid, 0,
+                               cacheMode);
+#endif
         }
     }
 }

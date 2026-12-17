@@ -275,13 +275,14 @@ void convertToND2NZOp(Value src, Value dst, Operation &originalOp,
   builder.create<hivm::ND2NZOp>(
       src.getLoc(), TypeRange{}, src, dst, builder.getUnitAttr(),
       hasInitOutBuffer, padValue, initCondition,
-      batchMatmul ? l2CacheModeOf(originalOp) : IntegerAttr{});
+      batchMatmul ? l2CacheModeOf(originalOp) : IntegerAttr{},
+      /*pre_alloc=*/nullptr);
 }
 
 void convertToLoadMXScaleOp(Value src, Value dst, Operation &originalOp,
                             OpBuilder &builder, bool isTransposed) {
   builder.create<hivm::LoadMXScaleOp>(originalOp.getLoc(), Type(), src, dst,
-                                      isTransposed);
+                                      isTransposed, /*pre_alloc=*/nullptr);
 }
 
 } // namespace

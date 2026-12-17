@@ -336,7 +336,8 @@ struct CopyOpLiftLowestStridePattern : public OpRewritePattern<hivm::CopyOp> {
         /*collapse_reassociation=*/
         maybeCollapseReassociation.has_value()
             ? getReassociationIndicesAttribute(rewriter, newReassociation)
-            : nullptr);
+            : nullptr,
+        /*pre_alloc=*/nullptr);
     if (marker)
       newCopy->setAttr(kUnalignedScalarCopyAttr, marker);
     return success();

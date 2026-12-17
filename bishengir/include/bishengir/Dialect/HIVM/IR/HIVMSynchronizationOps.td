@@ -121,6 +121,17 @@ def PipeBarrierOp : HIVM_SynchronizationOp<"pipe_barrier"> {
   let assemblyFormat = "`[` $pipe `]` attr-dict";
 }
 
+def NopPipeOp : HIVM_SynchronizationOp<"nop_pipe"> {
+  let summary = "hivm no-op on a pipe.";
+  let description = [{
+    A scheduling barrier that does not change data dependencies. On the MTE2
+    pipe it is used to re-establish ordering after a wait that suppresses
+    pre-allocation, so a following `pre_alloc` MTE2 DMA is not blocked.
+  }];
+  let arguments = (ins HIVM_PipeAttr:$pipe);
+  let assemblyFormat = "`[` $pipe `]` attr-dict";
+}
+
 //===----------------------------------------------------------------------===//
 // HIVM block synchronization operations.
 //===----------------------------------------------------------------------===//

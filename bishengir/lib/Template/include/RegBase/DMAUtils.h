@@ -182,10 +182,12 @@ __aiv__ __attribute__((always_inline)) int64_t calc_ub_gap(int64_t stride,
 // For copy 1d, burst_cnt is 1 and gap is 0.
 // For copy 2d, burst_cnt, burst_len and gap are all needed to compute.
 template <typename T>
-__aicore__ __attribute__((always_inline)) void load_gm_to_cbuf_intrin_core(
-    __gm__ T *gm_ptr, int64_t gm_offset, __cbuf__ T *cbuf_ptr,
-    int64_t cbuf_offset, uint16_t burst_cnt, uint32_t burst_len,
-    uint32_t src_gap, uint32_t dst_gap, pad_t pad_mode) {
+__aicore__ __attribute__((always_inline)) void
+load_gm_to_cbuf_intrin_core(__gm__ T *gm_ptr, int64_t gm_offset,
+                            __cbuf__ T *cbuf_ptr, int64_t cbuf_offset,
+                            uint16_t burst_cnt, uint32_t burst_len,
+                            uint32_t src_gap, uint32_t dst_gap, pad_t pad_mode,
+                            bool preAllocation = false) {
 #if !BISHENG_TPL_REGBASE
   INTRINSIC(copy_gm_to_cbuf,
             cbuf_ptr + cbuf_offset, // dst
@@ -206,7 +208,7 @@ __aicore__ __attribute__((always_inline)) void load_gm_to_cbuf_intrin_core(
             0,                                    // left_padding_count
             0,                                    // right_padding_count
             true,                                 // data_select_bit
-            false,                                // pre_allocation
+            preAllocation,                        // pre_allocation
             0,                                    // l2_cache_ctl
             src_gap + burst_len,                  // burst_src_stride
             dst_gap + burst_len                   // burst_dst_stride
@@ -232,7 +234,8 @@ template <typename T>
 __aicore__ __attribute__((always_inline)) void
 load_gm_to_cbuf_1d_core_with_contiguous_last_dim(memref_t<__gm__ T, 1> *gm,
                                                  memref_t<__cbuf__ T, 1> *cbuf,
-                                                 pad_t pad_mode) {
+                                                 pad_t pad_mode,
+                                                 bool preAllocation = false) {
   auto src_ptr = gm->aligned + gm->offset;
   auto dst_ptr = cbuf->aligned + cbuf->offset;
   const int64_t size0 = gm->sizes[0];
@@ -244,7 +247,7 @@ load_gm_to_cbuf_1d_core_with_contiguous_last_dim(memref_t<__gm__ T, 1> *gm,
   uint32_t burst_len = size0 * bytes;
 #endif
   load_gm_to_cbuf_intrin_core(src_ptr, 0, dst_ptr, 0, 1, burst_len, 0, 0,
-                              pad_mode);
+                              pad_mode, preAllocation);
 }
 
 // Copy 2d, where the last dimension is contiguous i.e. stride1 = 1.
@@ -252,7 +255,8 @@ template <typename T>
 __aicore__ __attribute__((always_inline)) void
 load_gm_to_cbuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
                                                  memref_t<__cbuf__ T, 2> *cbuf,
-                                                 pad_t pad_mode) {
+                                                 pad_t pad_mode,
+                                                 bool preAllocation = false) {
   int64_t size1 = gm->sizes[1];
   int64_t stride0_gm = gm->strides[0];
   int64_t stride0_cbuf = cbuf->strides[0];
@@ -275,8 +279,8 @@ load_gm_to_cbuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
                                          cbuf->offset + stride0_cbuf * i,
                                          {size1},
                                          {1}};
-      load_gm_to_cbuf_1d_core_with_contiguous_last_dim<T>(&gm_1d, &cbuf_1d,
-                                                          pad_mode);
+      load_gm_to_cbuf_1d_core_with_contiguous_last_dim<T>(
+          &gm_1d, &cbuf_1d, pad_mode, preAllocation);
     }
   } else {
     // split burst cnt into main and tail part
@@ -291,7 +295,7 @@ load_gm_to_cbuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
       // considering the max. ub size, burst_cnt_main can only <= 1
       load_gm_to_cbuf_intrin_core<T>(gm_ptr, 0, cbuf_ptr, 0,
                                      INTRIN_MAX_BURST_CNT, burst_len, gm_gap,
-                                     cbuf_gap, pad_mode);
+                                     cbuf_gap, pad_mode, preAllocation);
     }
 
     if (burst_cnt_tail > 0) [[likely]] {
@@ -301,9 +305,9 @@ load_gm_to_cbuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
           burst_cnt_main * INTRIN_MAX_BURST_CNT * stride0_gm;
       const int64_t main_cbuf_offset =
           burst_cnt_main * INTRIN_MAX_BURST_CNT * stride0_cbuf;
-      load_gm_to_cbuf_intrin_core<T>(gm_ptr, main_gm_offset, cbuf_ptr,
-                                     main_cbuf_offset, burst_cnt_tail,
-                                     burst_len, gm_gap, cbuf_gap, pad_mode);
+      load_gm_to_cbuf_intrin_core<T>(
+          gm_ptr, main_gm_offset, cbuf_ptr, main_cbuf_offset, burst_cnt_tail,
+          burst_len, gm_gap, cbuf_gap, pad_mode, preAllocation);
     }
   }
 }
@@ -313,7 +317,8 @@ template <typename T>
 __aicore__ __attribute__((always_inline)) void
 load_gm_to_cbuf_3d_core_with_contiguous_last_dim(memref_t<__gm__ T, 3> *gm,
                                                  memref_t<__cbuf__ T, 3> *cbuf,
-                                                 pad_t pad_mode) {
+                                                 pad_t pad_mode,
+                                                 bool preAllocation = false) {
   int64_t size0 = gm->sizes[0];
   int64_t size1 = gm->sizes[1];
   int64_t size2 = gm->sizes[2];
@@ -342,8 +347,8 @@ load_gm_to_cbuf_3d_core_with_contiguous_last_dim(memref_t<__gm__ T, 3> *gm,
                                        {size1, size2},
                                        {stride1_cbuf, 1}};
 
-    load_gm_to_cbuf_2d_core_with_contiguous_last_dim<T>(&gm_2d, &cbuf_2d,
-                                                        pad_mode);
+    load_gm_to_cbuf_2d_core_with_contiguous_last_dim<T>(
+        &gm_2d, &cbuf_2d, pad_mode, preAllocation);
   }
 }
 
@@ -385,7 +390,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_intrin_core(
               src_stride, dst_stride);
   }
 }
-#elif BISHENG_TPL_920R1
+#elif BISHENG_TPL_HAS_DMA_PRE_ALLOCATION
 // dav-920r1: copy_gm_to_ubuf_align_v2 13-param form (#906) with
 // pre_allocation=false and non_eod_ctrl=false, equivalent to the c310
 // 11-param form.
@@ -2772,6 +2777,19 @@ copy_ubuf_to_cbuf_1d_core(memref_t<__ubuf__ T, 1> *src,
           memref_t<__gm__ type, dim> *src, memref_t<__cbuf__ type, dim> *dst,  \
           pad_t pad_mode)
 
+// clang-format off
+#define DECLARE_DMA_L1_LOAD_PREALLOC(dim, type)                                \
+  __aicore__ __attribute__((always_inline)) void                               \
+  _mlir_ciface_load_gm_to_cbuf_##dim##d_##type##_prealloc(                     \
+      memref_t<__gm__ type, dim> *src, memref_t<__cbuf__ type, dim> *dst,      \
+      pad_t pad_mode)
+
+#define REGISTE_DMA_L1_LOAD_PREALLOC(dim, type)                                \
+  DECLARE_DMA_L1_LOAD_PREALLOC(dim, type) {                                    \
+    load_gm_to_cbuf_##dim##d_core<type>(src, dst, pad_mode, true);             \
+  }
+// clang-format on
+
 extern "C" {
 //===-------------------------------------------------------------------===//
 // load gm to ub, 1 dim
@@ -2844,40 +2862,67 @@ DECLARE_DMA_LOAD_FP8(3, float8_e5m2_t);
 // load gm to cbuf, 1 dim
 //===-------------------------------------------------------------------===//
 DECLARE_DMA_L1_LOAD(1, half);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, half);
 DECLARE_DMA_L1_LOAD(1, float);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, float);
 DECLARE_DMA_L1_LOAD(1, bfloat16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, bfloat16_t);
 DECLARE_DMA_L1_LOAD(1, int32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, int32_t);
 DECLARE_DMA_L1_LOAD(1, uint32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, uint32_t);
 DECLARE_DMA_L1_LOAD(1, int16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, int16_t);
 DECLARE_DMA_L1_LOAD(1, uint16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, uint16_t);
 DECLARE_DMA_L1_LOAD(1, int8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, int8_t);
 DECLARE_DMA_L1_LOAD(1, uint8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(1, uint8_t);
 
 //===-------------------------------------------------------------------===//
 // load gm to cbuf, 1 dim
 //===-------------------------------------------------------------------===//
 DECLARE_DMA_L1_LOAD(2, half);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, half);
 DECLARE_DMA_L1_LOAD(2, float);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, float);
 DECLARE_DMA_L1_LOAD(2, bfloat16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, bfloat16_t);
 DECLARE_DMA_L1_LOAD(2, int32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, int32_t);
 DECLARE_DMA_L1_LOAD(2, uint32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, uint32_t);
 DECLARE_DMA_L1_LOAD(2, int16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, int16_t);
 DECLARE_DMA_L1_LOAD(2, uint16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, uint16_t);
 DECLARE_DMA_L1_LOAD(2, int8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, int8_t);
 DECLARE_DMA_L1_LOAD(2, uint8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(2, uint8_t);
 
 //===-------------------------------------------------------------------===//
 // load gm to cbuf, 1 dim
 //===-------------------------------------------------------------------===//
 DECLARE_DMA_L1_LOAD(3, half);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, half);
 DECLARE_DMA_L1_LOAD(3, float);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, float);
 DECLARE_DMA_L1_LOAD(3, bfloat16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, bfloat16_t);
 DECLARE_DMA_L1_LOAD(3, int32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, int32_t);
 DECLARE_DMA_L1_LOAD(3, uint32_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, uint32_t);
 DECLARE_DMA_L1_LOAD(3, int16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, int16_t);
 DECLARE_DMA_L1_LOAD(3, uint16_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, uint16_t);
 DECLARE_DMA_L1_LOAD(3, int8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, int8_t);
 DECLARE_DMA_L1_LOAD(3, uint8_t);
+DECLARE_DMA_L1_LOAD_PREALLOC(3, uint8_t);
 
 //===-------------------------------------------------------------------===//
 // store ub to gm, 1 dim

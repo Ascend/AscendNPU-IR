@@ -42,7 +42,7 @@ template <typename T> struct nd2nz_intrin_args {
 };
 
 #if BISHENG_TPL_HAS_MTE2_NZ_PARA_MULTI_ND2NZ
-template <typename T>
+template <typename T, bool PreAllocation = false>
 __aicore__ __attribute__((always_inline)) void
 copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
   // c0Size is already elements per C0, so an element count converts to C0
@@ -66,12 +66,12 @@ copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
 #if BISHENG_TPL_HAS_DMA_PRE_ALLOCATION
             ,
             // The 920r1 overload adds a trailing pre_allocation selector.
-            /*bool pre_allocation*/ false
+            /*bool pre_allocation*/ PreAllocation
 #endif
   );
 }
 #else
-template <typename T>
+template <typename T, bool PreAllocation = false>
 __aicore__ __attribute__((always_inline)) void
 copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
   if constexpr (sizeof(T) == 1) {
@@ -129,6 +129,35 @@ copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
     copy_##src_scope##_to_##dst_scope##_multi_nd2nz_core<type, true>(          \
         src, dst, l2_cache_mode);                                              \
   }
+
+// clang-format off
+#define DECLARE_ND2NZ_PREALLOC(src_scope, dst_scope, src_dim, dst_dim, type)   \
+  __aicore__ __attribute__((always_inline)) void                               \
+  _mlir_ciface_nd2nz_##type##_prealloc(                                        \
+      memref_t<__##src_scope##__ type, src_dim> *src,                          \
+      memref_t<__##dst_scope##__ type, dst_dim> *dst, int32_t l2_cache_mode)
+
+#define REGISTE_ND2NZ_PREALLOC(src_scope, dst_scope, src_dim, dst_dim, type)   \
+  DECLARE_ND2NZ_PREALLOC(src_scope, dst_scope, src_dim, dst_dim, type) {       \
+    copy_##src_scope##_to_##dst_scope##_multi_nd2nz_core<type, false, true>(   \
+        src, dst, l2_cache_mode);                                              \
+  }
+
+#define DECLARE_ND2NZ_FORBIAS_PREALLOC(src_scope, dst_scope, src_dim, dst_dim, \
+                                       type)                                   \
+  __aicore__ __attribute__((always_inline)) void                               \
+  _mlir_ciface_nd2nz_forbias_##type##_prealloc(                                \
+      memref_t<__##src_scope##__ type, src_dim> *src,                          \
+      memref_t<__##dst_scope##__ type, dst_dim> *dst, int32_t l2_cache_mode)
+
+#define REGISTE_ND2NZ_FORBIAS_PREALLOC(src_scope, dst_scope, src_dim, dst_dim, \
+                                       type)                                   \
+  DECLARE_ND2NZ_FORBIAS_PREALLOC(src_scope, dst_scope, src_dim, dst_dim,       \
+                                 type) {                                       \
+    copy_##src_scope##_to_##dst_scope##_multi_nd2nz_core<type, true, true>(    \
+        src, dst, l2_cache_mode);                                              \
+  }
+// clang-format on
 
 extern "C" {
 DECLARE_ND2NZ_BATCH(gm, cbuf, 3, 5, half);

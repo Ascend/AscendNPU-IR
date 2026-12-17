@@ -305,6 +305,12 @@ void buildV2PerCoreTail(OpPassManager &pm, const V2PipelineOptions &options) {
   addFuncPass(pm, createLiftLowestStridePass());
   canonicalizationHIVMPipeline(pm);
   pm.addPass(createHIVMVectorizePhasePass("tail"));
+
+  // MTE2 ROB pre-allocation is an A6-only hardware feature. The pass itself
+  // still honors the per-function `hivm.pre_allocation` policy.
+  if (hacc::utils::isAscend960(options.target))
+    addFuncPass(pm, createMarkPreAllocationPass(options.enablePreAllocation));
+
   // Inline core scopes while their loops are still structured. SIMT scopes
   // retain their execution boundary.
   pm.addPass(createMarkSimtScopeNoInlinePass());

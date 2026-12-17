@@ -45,6 +45,15 @@ copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
       ((uint64_t)args.dstNzC0Stride) << 32 |
       ((uint64_t)(args.dstNzMatrixStride * sizeof(T) / args.c0Size)) << 48;
   INTRINSIC(set_mte2_nz_para, config);
+#if BISHENG_TPL_HAS_DMA_PRE_ALLOCATION
+  INTRINSIC(copy_gm_to_cbuf_multi_nd2nz, args.dst_ptr, args.src_ptr,
+            /*uint8_t sid*/ args.sid,
+            /*uint64_t loop1_src_stride*/ args.srcDValue * sizeof(T),
+            /*uint8_t l2_cache_ctrl_mode*/ 0, args.nValue, args.dValue,
+            args.srcNdMatrixStride,
+            /*bool smallc0_en*/ false,
+            /*bool pre_allocation*/ false);
+#else
   INTRINSIC(copy_gm_to_cbuf_multi_nd2nz, args.dst_ptr, args.src_ptr,
             /*uint8_t sid*/ args.sid,
             /*uint64_t loop1_src_stride*/ args.srcDValue * sizeof(T),
@@ -54,6 +63,7 @@ copy_gm_to_cbuf_intrin_core(nd2nz_intrin_args<T> args) {
             /*bool smallc0_en*/ false
             /* args.srcDValue, args.dstNzC0Stride,
               args.dstNzNStride, args.dstNzMatrixStride*/);
+#endif
 }
 #else
 template <typename T>

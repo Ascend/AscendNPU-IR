@@ -33,10 +33,9 @@ check_inputs_of_load_gm_to_cbuf_1d_core(memref_t<__gm__ T, 1> *src,
 
 // core func of load gm <-> l1, 1d
 template <typename T>
-__aicore__ __attribute__((always_inline)) void
-load_gm_to_cbuf_1d_core(memref_t<__gm__ T, 1> *src,
-                        memref_t<__cbuf__ T, 1> *dst,
-                        pad_t pad_mode = pad_t::PAD_NONE) {
+__aicore__ __attribute__((always_inline)) void load_gm_to_cbuf_1d_core(
+    memref_t<__gm__ T, 1> *src, memref_t<__cbuf__ T, 1> *dst,
+    pad_t pad_mode = pad_t::PAD_NONE, bool preAllocation = false) {
   if (is_no_op<1>(src->sizes)) {
     return;
   }
@@ -48,7 +47,8 @@ load_gm_to_cbuf_1d_core(memref_t<__gm__ T, 1> *src,
   const int64_t stride0_cbuf = dst->strides[0];
   if (stride0_gm == 1 && stride0_cbuf == 1) [[likely]] {
     // last dimension is contiguous
-    load_gm_to_cbuf_1d_core_with_contiguous_last_dim<T>(src, dst, pad_mode);
+    load_gm_to_cbuf_1d_core_with_contiguous_last_dim<T>(src, dst, pad_mode,
+                                                        preAllocation);
     return;
   }
 
@@ -62,7 +62,7 @@ load_gm_to_cbuf_1d_core(memref_t<__gm__ T, 1> *src,
       dst->allocated, dst->aligned, dst->offset, {size0, 1}, {stride0_cbuf, 1}};
 
   load_gm_to_cbuf_2d_core_with_contiguous_last_dim<T>(&gm_2d, &cbuf_2d,
-                                                      pad_mode);
+                                                      pad_mode, preAllocation);
 }
 
 extern "C" {
@@ -70,20 +70,33 @@ extern "C" {
 // Load gm to cbuf, 1 dim
 //===-------------------------------------------------------------------===//
 REGISTE_DMA_L1_LOAD(1, int8_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, int8_t);
 REGISTE_DMA_L1_LOAD(1, uint8_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, uint8_t);
 REGISTE_DMA_L1_LOAD(1, int16_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, int16_t);
 REGISTE_DMA_L1_LOAD(1, uint16_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, uint16_t);
 REGISTE_DMA_L1_LOAD(1, int32_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, int32_t);
 REGISTE_DMA_L1_LOAD(1, uint32_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, uint32_t);
 #if !BISHENG_TPL_REGBASE
 REGISTE_DMA_L1_LOAD(1, int64_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, int64_t);
 REGISTE_DMA_L1_LOAD(1, uint64_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, uint64_t);
 #endif
 REGISTE_DMA_L1_LOAD(1, half);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, half);
 REGISTE_DMA_L1_LOAD(1, float);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, float);
 REGISTE_DMA_L1_LOAD(1, bfloat16_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, bfloat16_t);
 #if BISHENG_TPL_REGBASE
 REGISTE_DMA_L1_LOAD(1, float8_e4m3_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, float8_e4m3_t);
 REGISTE_DMA_L1_LOAD(1, float8_e5m2_t);
+REGISTE_DMA_L1_LOAD_PREALLOC(1, float8_e5m2_t);
 #endif
 }

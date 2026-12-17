@@ -135,7 +135,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_out_buffer=*/false, /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -147,7 +147,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -159,7 +159,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -170,7 +170,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_out_buffer=*/false, /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -182,7 +182,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -194,7 +194,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -205,7 +205,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         left_padding_num, /*right_padding_num=*/nullptr, init_out_buffer,
         init_condition, /*may_implicit_transpose_with_last_axis=*/false,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -217,7 +217,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_out_buffer=*/false, /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false, eviction_policy,
         /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -230,7 +230,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*init_out_buffer=*/false, /*init_condition=*/nullptr,
         /*may_implicit_transpose_with_last_axis=*/false, eviction_policy,
         /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -244,7 +244,7 @@ void LoadOp::build(OpBuilder &odsBuilder, OperationState &odsState,
         /*may_implicit_transpose_with_last_axis=*/
         may_implicit_transpose_with_last_axis,
         /*eviction_policy=*/nullptr, /*broadcast_axes=*/nullptr,
-        /*tcoretype=*/nullptr);
+        /*tcoretype=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 /// Pad modes and pad values are paired by contract: PadValue needs a value,
@@ -894,7 +894,8 @@ static LogicalResult checkCopyOpMixTensorAndMemRef(CopyOp &op) {
 void CopyOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                    TypeRange res, Value src, Value dst) {
   build(odsBuilder, odsState, res, src, dst, /*pad_mode=*/nullptr,
-        /*pad_value=*/nullptr, /*collapse_reassociation=*/nullptr);
+        /*pad_value=*/nullptr, /*collapse_reassociation=*/nullptr,
+        /*pre_alloc=*/nullptr);
 }
 
 void CopyOp::getEffects(
@@ -1018,7 +1019,7 @@ void ND2NZOp::build(OpBuilder &odsBuilder, OperationState &odsState,
   build(odsBuilder, odsState, res, src, dst, dst_continuous,
         /*init_out_buffer=*/false,
         /*pad_value=*/nullptr, /*init_condition=*/nullptr,
-        /*l2_cache_mode=*/nullptr);
+        /*l2_cache_mode=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 void ND2NZOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -1027,7 +1028,7 @@ void ND2NZOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                     Value pad_value) {
   build(odsBuilder, odsState, res, src, dst, dst_continuous, init_out_buffer,
         pad_value, /*init_condition=*/nullptr,
-        /*l2_cache_mode=*/nullptr);
+        /*l2_cache_mode=*/nullptr, /*pre_alloc=*/nullptr);
 }
 
 //===----------------------------------------------------------------------===//

@@ -16,9 +16,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-// This translation unit is included only in the A5/c310 AIC library.
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510 && __NPU_ARCH__ != 5102)
-#error "Standalone MmadL0 requires an A5 compiler target"
+// This translation unit is included in the A5/c310 and A6/920r1 AIC library.
+#if !defined(__NPU_ARCH__) ||                                                  \
+    (__NPU_ARCH__ != 3510 && __NPU_ARCH__ != 5102 && __NPU_ARCH__ != 9201)
+#error "Standalone MmadL0 requires an A5/A6 compiler target"
 #endif
 #ifndef CATLASS_ARCH_A5_ENABLED
 #define CATLASS_ARCH_A5_ENABLED

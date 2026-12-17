@@ -211,6 +211,14 @@ std::string getCopyLikeOpLibraryCallName(OpTy op,
         getHIVMAddressSpace(op.getDst().getType()) == AddressSpace::UB)
       baseCallName += "_by_scalar";
   }
+  if constexpr (std::is_same_v<OpTy, LoadOp>) {
+    auto dstMemSpace = cast<MemRefType>(op.getDst().getType()).getMemorySpace();
+    auto dstAddrSpace =
+        dstMemSpace ? dyn_cast<AddressSpaceAttr>(dstMemSpace) : nullptr;
+    if (isPreAllocationEnabled(op) && dstAddrSpace &&
+        dstAddrSpace.getAddressSpace() == AddressSpace::L1)
+      baseCallName += "_prealloc";
+  }
   return baseCallName;
 }
 
@@ -1441,9 +1449,12 @@ std::string NoMaxRankExternalModel<LoadMXScaleOp>::getOpLibraryCallName(
   auto srcMemref = cast<MemRefType>(concreteOp.getSrcOperandType());
   assert(srcMemref.getMemorySpace() &&
          "LoadMXScaleOp source must have a memory space");
-  return getLibraryCallNameForCopyLikeOp(
+  std::string fnName = getLibraryCallNameForCopyLikeOp(
       concreteOp.getOpName().str(), concreteOp.getSrc().getType(),
       concreteOp.getDst().getType(), concreteOp.getLoc(), srcMemref.getRank());
+  if (isPreAllocationEnabled(concreteOp))
+    fnName += "_prealloc";
+  return fnName;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1455,8 +1466,11 @@ std::string NoMaxRankExternalModel<NCHW2NC1HWC0Op>::getOpLibraryCallName(
     Operation *op, std::optional<bool> /*isOpsAligned*/) const {
   auto concreteOp = cast<NCHW2NC1HWC0Op>(op);
   Type elemType = getElementTypeOrSelf(concreteOp.getSrc().getType());
-  return concreteOp.getOpName().str() + "_" +
-         getTypeName(concreteOp.getLoc(), elemType);
+  std::string fnName = concreteOp.getOpName().str() + "_" +
+                       getTypeName(concreteOp.getLoc(), elemType);
+  if (isPreAllocationEnabled(concreteOp))
+    fnName += "_prealloc";
+  return fnName;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1468,8 +1482,11 @@ std::string NoMaxRankExternalModel<NCHW2C1HWNC0Op>::getOpLibraryCallName(
     Operation *op, std::optional<bool> /*isOpsAligned*/) const {
   auto concreteOp = cast<NCHW2C1HWNC0Op>(op);
   Type elemType = getElementTypeOrSelf(concreteOp.getSrc().getType());
-  return concreteOp.getOpName().str() + "_" +
-         getTypeName(concreteOp.getLoc(), elemType);
+  std::string fnName = concreteOp.getOpName().str() + "_" +
+                       getTypeName(concreteOp.getLoc(), elemType);
+  if (isPreAllocationEnabled(concreteOp))
+    fnName += "_prealloc";
+  return fnName;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1504,7 +1521,10 @@ std::string NoMaxRankExternalModel<ND2NZOp>::getOpLibraryCallName(
 
   Type eleType = getElementTypeOrSelf(concreteOp.getDpsInputs()[0].getType());
   auto elemTypeName = getTypeName(concreteOp.getLoc(), eleType);
-  return callName + "_" + elemTypeName;
+  std::string fnName = callName + "_" + elemTypeName;
+  if (isPreAllocationEnabled(concreteOp))
+    fnName += "_prealloc";
+  return fnName;
 }
 
 // //===----------------------------------------------------------------------===//

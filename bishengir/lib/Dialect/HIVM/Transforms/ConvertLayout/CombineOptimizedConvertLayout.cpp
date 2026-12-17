@@ -105,7 +105,8 @@ ND2NZOp createND2NZFromLoad(PatternRewriter &rewriter, Location loc,
   return rewriter.create<ND2NZOp>(
       loc, resultTypes, src, dst, rewriter.getUnitAttr(), hasInitOutBuffer,
       hasInitOutBuffer ? loadOp.getPadValue() : Value{},
-      loadOp.getInitCondition(), /*l2_cache_mode=*/IntegerAttr{});
+      loadOp.getInitCondition(), /*l2_cache_mode=*/IntegerAttr{},
+      /*pre_alloc=*/nullptr);
 }
 
 LogicalResult verifyLoadDominatesConvertLayout(LoadOp loadOp,
@@ -224,7 +225,8 @@ Value createND2NZTensorDma(PatternRewriter &rewriter, Location loc,
 void createLoadMXScaleMemrefDma(PatternRewriter &rewriter, Location loc,
                                 LoadOp /*loadOp*/, Value src, Value dst) {
   rewriter.create<LoadMXScaleOp>(loc, TypeRange(), src, dst,
-                                 /*isTransposed=*/false);
+                                 /*isTransposed=*/false,
+                                 /*pre_alloc=*/nullptr);
 }
 
 Value createLoadMXScaleTensorDma(PatternRewriter &rewriter, Location loc,
@@ -232,7 +234,7 @@ Value createLoadMXScaleTensorDma(PatternRewriter &rewriter, Location loc,
                                  RankedTensorType resultTy) {
   return rewriter
       .create<LoadMXScaleOp>(loc, TypeRange(resultTy), loadOp.getSrc(), empty,
-                             /*isTransposed=*/false)
+                             /*isTransposed=*/false, /*pre_alloc=*/nullptr)
       .getResult(0);
 }
 
@@ -559,7 +561,8 @@ struct FoldDirectLoadToNCHW2NC1HWC0Pattern
     auto createFusedDma = [groups](PatternRewriter &rewriter, Location loc,
                                    LoadOp, Value src, Value dst) {
       rewriter.create<NCHW2NC1HWC0Op>(loc, src, dst,
-                                      rewriter.getI64IntegerAttr(groups));
+                                      rewriter.getI64IntegerAttr(groups),
+                                      /*pre_alloc=*/nullptr);
     };
     return rewriteDirectLoadConvertLayout(op, rewriter, *match, createFusedDma);
   }
@@ -589,7 +592,8 @@ struct FoldDirectLoadToNCHW2C1HWNC0Pattern
     auto createFusedDma = [groups](PatternRewriter &rewriter, Location loc,
                                    LoadOp, Value src, Value dst) {
       rewriter.create<NCHW2C1HWNC0Op>(loc, src, dst,
-                                      rewriter.getI64IntegerAttr(groups));
+                                      rewriter.getI64IntegerAttr(groups),
+                                      /*pre_alloc=*/nullptr);
     };
     return rewriteDirectLoadConvertLayout(op, rewriter, *match, createFusedDma);
   }

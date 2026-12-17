@@ -15,14 +15,16 @@ set(REGBASE_CUBE_COMMON_SOURCES
     SparseGatherLoadToL1Buffer.cpp
 )
 
-# TODO: Extend standalone cube operations to A6 and A2/A3 with target-specific
-# implementations. Keep these A5-only wrappers separate to preserve the
-# existing A6 build.
-set(A5_REGBASE_CUBE_SOURCES
-    ${REGBASE_CUBE_COMMON_SOURCES}
+# 920r1 supports the same standalone cube operations as A5/c310, so the
+# previously A5-only wrappers are built for both targets.
+set(REGBASE_CUBE_L0_SOURCES
     l12l0.cpp
     l12bt.cpp
     MmadL0.cpp
+)
+set(A5_REGBASE_CUBE_SOURCES
+    ${REGBASE_CUBE_COMMON_SOURCES}
+    ${REGBASE_CUBE_L0_SOURCES}
 )
 compile_cpp_to_bc("aic" "Ascend910D" ${A5_REGBASE_CUBE_SOURCES})
 
@@ -32,5 +34,6 @@ compile_cpp_to_bc("aic" "Ascend910D" ${A5_REGBASE_CUBE_SOURCES})
 # 920r1 branches in ND2NZ.h / DMAUtils.h select them.
 set(A6_REGBASE_CUBE_SOURCES
     ${REGBASE_CUBE_COMMON_SOURCES}
+    ${REGBASE_CUBE_L0_SOURCES}
 )
 compile_cpp_to_bc("aic" "Ascend960" ${A6_REGBASE_CUBE_SOURCES})

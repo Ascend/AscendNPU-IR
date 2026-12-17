@@ -1035,6 +1035,10 @@ public:
           "ND2NZOp's library function implementation requires continuous dst!");
       return failure();
     }
+    if (isPreAllocationEnabled(op) &&
+        cast<MemRefType>(op.getSrc().getType()).getRank() == 3)
+      return op.emitOpError(
+          "pre_alloc is not supported for batched ND2NZ lowering yet");
 
     // The template writes this straight into the MTE2 descriptor's cache
     // control field.  It is always passed, so the callee signature does not

@@ -761,6 +761,16 @@ def EnablePreload : BiShengIRCompileOpt<
   let compileOptionCategories = ["hivmOptCategory"];
 }
 
+def EnablePreAllocation
+    : BiShengIRCompileOpt<"Open the MTE2 ROB pre-allocation control bit on "
+                          "every eligible DMA op in "
+                          "every function. Global performance knob layered on "
+                          "top of the per-function "
+                          "hivm.pre_allocation opt-in.",
+                          "bool", "false"> {
+  let compileOptionCategories = ["hivmOptCategory"];
+}
+
 def EnableHIVMAutoStorageAlign : HIVMOptimizationControlOptions<
   "Enable mark/enable storage align.",
   "bool",
