@@ -21,6 +21,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/IR/LinalgExtensions.h"
 #include "mlir/Dialect/Linalg/TransformOps/LinalgTransformOps.h"
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/SCF/TransformOps/SCFTransformOps.h"
@@ -689,6 +690,68 @@ std::string getFunctionName(func::FuncOp function) {
   return function.getSymName().str();
 }
 
+void rebuildGenericWithoutMappedInputs(linalg::GenericOp generic,
+                                       ArrayRef<OpOperand *> inputs,
+                                       IRMapping &mapping,
+                                       RewriterBase &rewriter) {
+  SmallVector<Value> newInputs;
+  SmallVector<AffineMap> maps;
+  for (OpOperand *input : inputs) {
+    if (mapping.contains(generic.getMatchingBlockArgument(input)))
+      continue;
+    newInputs.push_back(input->get());
+    maps.push_back(generic.getMatchingIndexingMap(input));
+  }
+  for (OpOperand &output : generic.getDpsInitsMutable())
+    maps.push_back(generic.getMatchingIndexingMap(&output));
+
+  auto replacement = rewriter.create<linalg::GenericOp>(
+      generic.getLoc(), generic->getResultTypes(), newInputs,
+      generic.getOutputs(), rewriter.getAffineMapArrayAttr(maps),
+      generic.getIteratorTypes(), generic.getDocAttr(),
+      generic.getLibraryCallAttr(), /*bodyBuild=*/nullptr,
+      generic->getDiscardableAttrDictionary().getValue());
+  Region &body = replacement.getRegion();
+  rewriter.cloneRegionBefore(generic.getRegion(), body, body.begin(), mapping);
+  rewriter.replaceOp(generic, replacement.getResults());
+}
+
+// Fold tensor splats before vectorization turns them into transfer reads from
+// constant buffers.
+void foldSplatInputs(func::FuncOp function) {
+  PatternRewriter rewriter(function.getContext());
+  function.walk([&](linalg::GenericOp generic) {
+    if (!generic.hasPureTensorSemantics())
+      return;
+
+    rewriter.setInsertionPoint(generic);
+    SmallVector<OpOperand *> droppedInputs;
+    IRMapping mapping;
+    auto inputs = generic.getDpsInputOperands();
+    for (OpOperand *input : inputs) {
+      Value value = input->get();
+      if (!isa<RankedTensorType>(value.getType()) ||
+          !linalg::isSplatDense(value))
+        continue;
+
+      // Several splats may jointly provide the only bound for a loop.
+      droppedInputs.push_back(input);
+      if (generic.canOpOperandsBeDropped(droppedInputs)) {
+        if (auto scalar =
+                linalg::createConstantFromDenseSplat(value, rewriter)) {
+          mapping.map(generic.getMatchingBlockArgument(input), *scalar);
+          continue;
+        }
+      }
+      droppedInputs.pop_back();
+    }
+    if (droppedInputs.empty())
+      return;
+
+    rebuildGenericWithoutMappedInputs(generic, inputs, mapping, rewriter);
+  });
+}
+
 bool isSingleElementWideGeneric(linalg::GenericOp generic) {
   return generic.hasPureTensorSemantics() &&
          getMaxElemBitWidth(generic) == 64 &&
@@ -781,6 +844,7 @@ LogicalResult vectorizeFusionGroups(func::FuncOp function,
 LogicalResult vectorizeFunction(func::FuncOp function,
                                 const VectorizeOptions &options,
                                 std::string &error) {
+  foldSplatInputs(function);
   scalarizeSingleElementWideGenerics(function);
   auto groups = buildFusionGroups(function);
   if (!groups.empty() &&
