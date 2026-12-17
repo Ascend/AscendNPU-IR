@@ -898,7 +898,7 @@ protected:
   Operation *createNewComputationOp(OpType op, Type dstType,
                                     ArrayRef<Value> operands, Location loc,
                                     PatternRewriter &rewriter) const override {
-    return rewriter.create<arith::SelectOp>(loc, TypeRange{dstType}, operands);
+    return rewriter.create<OpType>(loc, TypeRange{dstType}, operands);
   }
 };
 
