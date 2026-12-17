@@ -81,17 +81,32 @@ _mlir_ciface_aclshmem_team_pe_mapping(aclshmem_team_t team, int pe) {
   return aclshmem_team_pe_mapping(team, pe);
 }
 
-// Wrapper for aclshmem_barrier
+// SHMEM 1.9 defaults to vector-only synchronization. Keep that behavior
+// for AIV and 1:1. The generic MIX SyncAll<false> template expects two
+// vector workers per Cube and cannot safely run at 1:1. Until SHMEM uses
+// CANN 9.3+ ratio detection, 1:1 barriers do not synchronize Cube work.
+// Use the compiler-selected 1:2 entry points only for dual-core barriers.
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmem_barrier(aclshmem_team_t team) {
-  aclshmem_barrier(team);
+  aclshmemi_barrier<true>(team);
 }
 
-// Wrapper for aclshmem_barrier_all
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmem_barrier_all(void) {
-  aclshmem_barrier_all();
+  aclshmemi_barrier<true>(ACLSHMEM_TEAM_WORLD);
 }
+
+#ifdef __CCE_AICORE_ENABLE_MIX__
+__aicore__ __attribute__((always_inline)) void
+_mlir_ciface_aclshmem_barrier_mix_1_2(aclshmem_team_t team) {
+  aclshmemi_barrier<false>(team);
+}
+
+__aicore__ __attribute__((always_inline)) void
+_mlir_ciface_aclshmem_barrier_all_mix_1_2(void) {
+  aclshmemi_barrier<false>(ACLSHMEM_TEAM_WORLD);
+}
+#endif
 
 // Wrapper for aclshmemx_barrier_vec
 __aicore__ __attribute__((always_inline)) void

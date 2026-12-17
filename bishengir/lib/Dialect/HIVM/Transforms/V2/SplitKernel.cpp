@@ -202,7 +202,10 @@ static bool isMixFunction(func::FuncOp func) {
 }
 
 static LogicalResult splitMixKernel(func::FuncOp func) {
-  if (failed(resolveCoreTypes(func)) || failed(hivm::verifyCoreRatio(func)))
+  if (failed(resolveCoreTypes(func)))
+    return failure();
+  hivm::specializeShmemBarriers(func);
+  if (failed(hivm::verifyCoreRatio(func)))
     return failure();
 
   auto ratio = hivm::getCoreRatioAttr(func);

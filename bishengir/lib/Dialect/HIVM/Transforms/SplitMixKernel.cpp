@@ -842,6 +842,7 @@ void SplitMixKernelPass::splitMixKernel(func::FuncOp &func) {
   // Freeze operation-specific choices against the intact MIX body before
   // cloning or filtering can change notify/load/debug inference.
   resolveFlexibleCoreTypes(func, /*specializeBoth=*/true);
+  specializeShmemBarriers(func);
 
   // On Ascend950, MIX ratios 0:1 and 1:0 use a standalone vector/cube entry
   // inside a MIX module.

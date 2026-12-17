@@ -23,6 +23,7 @@
 
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -106,6 +107,32 @@ LogicalResult generateMixKernelDecl(func::FuncOp funcOp) {
 }
 
 } // namespace
+
+static inline bool isShmemBarrierSymbol(StringRef symbol) {
+  return symbol == "aclshmem_barrier" || symbol == "aclshmem_barrier_all";
+}
+
+void mlir::hivm::specializeShmemBarriers(func::FuncOp func) {
+  // The default MIX launch is 1:2. InferFuncCoreType materializes the
+  // Ascend960 1:1 default before splitting.
+  auto ratio = getCoreRatioAttr(func);
+  func.walk([&](CustomOp op) {
+    if (!isDistributedTypeCustomOp(op) ||
+        op.getCoreType() != TCoreType::CUBE_AND_VECTOR ||
+        !isShmemBarrierSymbol(op.getSymbol()))
+      return;
+    if (!ratio || (ratio.getCube() == 1 && ratio.getVector() == 2)) {
+      // Both halves must call the same full-core implementation.
+      op->setAttr(
+          CustomOp::kSymbolAttrName,
+          StringAttr::get(func.getContext(), op.getSymbol() + "_mix_1_2"));
+    } else if (ratio.getVector() == 1) {
+      // Keep the SHMEM vector-only fallback for 0:1 and 1:1. Leave
+      // Cube-only ratios unchanged so verifyCoreRatio diagnoses them.
+      op.setCoreType(TCoreType::VECTOR);
+    }
+  });
+}
 
 LogicalResult mlir::hivm::verifyCoreRatio(func::FuncOp func) {
   auto ratio = hivm::getCoreRatioAttr(func);

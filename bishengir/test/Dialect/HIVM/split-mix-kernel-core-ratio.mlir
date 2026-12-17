@@ -208,7 +208,56 @@ module {
   // expected-error@+1 {{hivm.core_ratio<0, 1> reserves no cube core, but the kernel has cube work}}
   func.func @distributed_cv_ratio_0_1()
     attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.core_ratio = #hivm.core_ratio<0, 1>, hivm.func_core_type = #hivm.func_core_type<MIX>} {
-    hivm.hir.custom {gm_addr_args_indices = array<i32>, hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, hivm.vf_mode = #hivm.vf_mode<SIMD>, libname = "libshmem_device", libpath = "", pure = false, symbol = "aclshmem_barrier_all"} "dist.aclshmem_barrier_all"
+    hivm.hir.custom {gm_addr_args_indices = array<i32>, hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, hivm.vf_mode = #hivm.vf_mode<SIMD>, libname = "libshmem_device", libpath = "", pure = false, symbol = "aclshmem_sync_all"} "dist.aclshmem_sync_all"
+    return
+  }
+}
+
+// -----
+
+// CHECK-LABEL: func.func @barriers_0_1_mix_aic
+// CHECK-NOT: aclshmem_barrier
+// CHECK-LABEL: func.func @barriers_0_1_mix_aiv
+// CHECK: symbol = "aclshmem_barrier"
+// CHECK: symbol = "aclshmem_barrier_all"
+module {
+  func.func @barriers_0_1(%team: i32)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.core_ratio = #hivm.core_ratio<0, 1>, hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier"} "dist.aclshmem_barrier" ins(%team : i32)
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier_all"} "dist.aclshmem_barrier_all"
+    return
+  }
+}
+
+// -----
+
+// CHECK-LABEL: func.func @barriers_1_1_mix_aic
+// CHECK-NOT: aclshmem_barrier
+// CHECK-LABEL: func.func @barriers_1_1_mix_aiv
+// CHECK: symbol = "aclshmem_barrier"
+// CHECK: symbol = "aclshmem_barrier_all"
+module {
+  func.func @barriers_1_1(%team: i32)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.core_ratio = #hivm.core_ratio<1, 1>, hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier"} "dist.aclshmem_barrier" ins(%team : i32)
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier_all"} "dist.aclshmem_barrier_all"
+    return
+  }
+}
+
+// -----
+
+// CHECK-LABEL: func.func @barriers_1_2_mix_aic
+// CHECK: symbol = "aclshmem_barrier_mix_1_2"
+// CHECK: symbol = "aclshmem_barrier_all_mix_1_2"
+// CHECK-LABEL: func.func @barriers_1_2_mix_aiv
+// CHECK: symbol = "aclshmem_barrier_mix_1_2"
+// CHECK: symbol = "aclshmem_barrier_all_mix_1_2"
+module {
+  func.func @barriers_1_2(%team: i32)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.core_ratio = #hivm.core_ratio<1, 2>, hivm.func_core_type = #hivm.func_core_type<MIX>} {
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier"} "dist.aclshmem_barrier" ins(%team : i32)
+    hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier_all"} "dist.aclshmem_barrier_all"
     return
   }
 }
