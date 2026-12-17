@@ -139,9 +139,6 @@ inline void resolveFlexibleCoreTypes(
     setExplicitCoreType(resolution.op, resolution.core);
 }
 
-/// Choose the SHMEM barrier implementation before cloning a MIX function.
-void specializeShmemBarriers(func::FuncOp func);
-
 /// Verify that a mixed function or split core half has no required work when
 /// its core_ratio reserves zero instances of that core.
 LogicalResult verifyCoreRatio(func::FuncOp func);

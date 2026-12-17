@@ -41,9 +41,9 @@ func.func @vector(%a: memref<64x64xf16>, %b: memref<64x64xf16>, %c: memref<64x64
 // INFER-SAME: hivm.func_core_type = #hivm.func_core_type<MIX>
 // INFER: hivm.tcore_type = #hivm.tcore_type<CUBE_AND_VECTOR>, symbol = "aclshmem_barrier_all"
 // SPLIT-LABEL: func.func @mixed_mix_aic(
-// SPLIT: hivm.tcore_type = #hivm.tcore_type<CUBE>, symbol = "aclshmem_barrier_all_mix_1_2"
+// SPLIT: hivm.tcore_type = #hivm.tcore_type<CUBE>, symbol = "aclshmem_barrier_all"
 // SPLIT-LABEL: func.func @mixed_mix_aiv(
-// SPLIT: hivm.tcore_type = #hivm.tcore_type<VECTOR>, symbol = "aclshmem_barrier_all_mix_1_2"
+// SPLIT: hivm.tcore_type = #hivm.tcore_type<VECTOR>, symbol = "aclshmem_barrier_all"
 func.func @mixed(%a: memref<64x64xf16>, %b: memref<64x64xf16>, %c: memref<64x64xf16>) {
   hivm.hir.matmul ins(%a, %b : memref<64x64xf16>, memref<64x64xf16>) outs(%c : memref<64x64xf16>)
   hivm.hir.vadd ins(%a, %b : memref<64x64xf16>, memref<64x64xf16>) outs(%c : memref<64x64xf16>)
@@ -83,9 +83,9 @@ func.func @annotated_vector() attributes {hivm.func_core_type = #hivm.func_core_
 
 // Standalone splitting also resolves flexible ops in annotated functions.
 // DIRECT-LABEL: func.func @annotated_mix_mix_aic(
-// DIRECT: hivm.tcore_type = #hivm.tcore_type<CUBE>, symbol = "aclshmem_barrier_all_mix_1_2"
+// DIRECT: hivm.tcore_type = #hivm.tcore_type<CUBE>, symbol = "aclshmem_barrier_all"
 // DIRECT-LABEL: func.func @annotated_mix_mix_aiv(
-// DIRECT: hivm.tcore_type = #hivm.tcore_type<VECTOR>, symbol = "aclshmem_barrier_all_mix_1_2"
+// DIRECT: hivm.tcore_type = #hivm.tcore_type<VECTOR>, symbol = "aclshmem_barrier_all"
 func.func @annotated_mix() attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
   hivm.hir.custom {hivm.is_distributed, hivm.pipe = #hivm.pipe<PIPE_S>, hivm.tcore_type = #hivm.tcore_type<CUBE_OR_VECTOR>, symbol = "aclshmem_barrier_all"} "dist.aclshmem_barrier_all"
   return

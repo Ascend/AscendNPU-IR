@@ -81,21 +81,21 @@ _mlir_ciface_aclshmem_team_pe_mapping(aclshmem_team_t team, int pe) {
   return aclshmem_team_pe_mapping(team, pe);
 }
 
-// SHMEM 1.9 defaults to vector-only synchronization. Keep that behavior
-// for AIV and 1:1. The generic MIX SyncAll<false> template expects two
-// vector workers per Cube and cannot safely run at 1:1. Until SHMEM uses
-// CANN 9.3+ ratio detection, 1:1 barriers do not synchronize Cube work.
-// Use the compiler-selected 1:2 entry points only for dual-core barriers.
+// Wrapper for aclshmem_barrier
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmem_barrier(aclshmem_team_t team) {
-  aclshmemi_barrier<true>(team);
+  aclshmem_barrier(team);
 }
 
+// Wrapper for aclshmem_barrier_all
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmem_barrier_all(void) {
-  aclshmemi_barrier<true>(ACLSHMEM_TEAM_WORLD);
+  aclshmem_barrier_all();
 }
 
+// TD selects these wrappers only for 1:2 mixed kernels. Both Cube and
+// Vector must participate. The CANN 9.2 mixed SyncAll path expects two
+// Vector workers per Cube and cannot safely run at 1:1.
 #ifdef __CCE_AICORE_ENABLE_MIX__
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmem_barrier_mix_1_2(aclshmem_team_t team) {
