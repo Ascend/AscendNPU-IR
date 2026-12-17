@@ -3206,7 +3206,7 @@ void OutlineCVScopesPass::runOnOperation() {
       if (curr->hasAttr(LegacyCVPipelineAttr::name))
         return;
     }
-    if (!containsShmemBarrier(forOp))
+    if (!containsBlockingShmemOp(forOp))
       loopQueue.push_back(forOp);
   });
 

@@ -3538,7 +3538,7 @@ void CVPipeliningPass::runOnOperation() {
   DenseSet<scf::ForOp> pipelinedNest;
   for (auto loop : pipelineCandidates) {
     // Don't attempt pipeline if nested loop succeeded already
-    if (pipelinedNest.contains(loop) || hivm::containsShmemBarrier(loop))
+    if (pipelinedNest.contains(loop) || hivm::containsBlockingShmemOp(loop))
       continue;
 
     auto parentLoop = loop->getParentOfType<scf::ForOp>();

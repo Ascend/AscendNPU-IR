@@ -41,15 +41,19 @@ inline bool isDistributedTypeCustomOp(Operation *op) {
          (llvm::isa<hivm::CustomOp>(op) || llvm::isa<hivm::CustomMacroOp>(op));
 }
 
-// The preload schedulers cannot model a cross-rank memory dependency.
-// Moving a later load into an earlier stage can read the previous generation
-// before the publishing store and barrier have executed.
-inline bool containsShmemBarrier(Operation *loop) {
+// Preload cannot model dependencies through a remote peer. Hoisting a
+// blocking wait ahead of the notification that lets the peer respond can
+// deadlock. Hoisting a load across a barrier can read stale data.
+inline bool containsBlockingShmemOp(Operation *loop) {
   return loop
       ->walk([](CustomOp op) {
         if (!isDistributedTypeCustomOp(op))
           return WalkResult::advance();
         auto symbol = op.getSymbol();
+        // Covers dl.wait and the typed wait_until wrappers.
+        if (StringRef(symbol).starts_with("aclshmem_wait_") ||
+            symbol == "aclshmem_signal_wait_until")
+          return WalkResult::interrupt();
         return symbol == "aclshmem_barrier" ||
                        symbol == "aclshmem_barrier_all" ||
                        symbol == "aclshmemx_barrier_vec" ||
