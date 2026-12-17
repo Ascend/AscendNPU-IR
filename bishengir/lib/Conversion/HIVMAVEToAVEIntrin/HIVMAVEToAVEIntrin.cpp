@@ -2085,10 +2085,10 @@ struct HIVMScatterOpLowering : public ConvertOpToLLVMPattern<VFScatterOp> {
     auto type = cast<VectorType>(scatter.getVal().getType());
     Type element = type.getElementType();
     auto module = scatter->getParentOfType<ModuleOp>();
-    bool useU16 = element.isInteger(16) && hacc::utils::isAscend950(module);
-    bool useS16 =
-        (element.isInteger(16) || element.isF16() || element.isBF16()) &&
-        hacc::utils::isAscend960(module);
+    bool halfword =
+        element.isInteger(16) || element.isF16() || element.isBF16();
+    bool useU16 = halfword && hacc::utils::isAscend950(module);
+    bool useS16 = halfword && hacc::utils::isAscend960(module);
     if (!useU16 && !useS16 && !element.isInteger(32) && !element.isF32())
       return rewriter.notifyMatchFailure(
           scatter, "unsupported scatter element type for the target");
