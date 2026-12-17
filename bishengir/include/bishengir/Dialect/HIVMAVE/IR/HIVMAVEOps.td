@@ -225,7 +225,12 @@ def AVE_VFScatterOp : AVE_LibFnOp<"vscatter",[DeclareOpInterfaceMethods<AVELibra
 }
 
 def AVE_VFExtFOp : AVE_Op<"vextf", [Pure, AVEElementwiseOpInterface]> {
-  let summary = "Extfloat operation for AVE.";
+  let summary = "Extend floating-point elements or convert FP16 to BF16";
+  let description = [{
+    On Ascend950 the same-width FP16 to BF16 conversion rounds to nearest
+    with ties to even. It preserves all 128 lane positions and requires
+    part_even and a 128-lane predicate.
+  }];
   let arguments = (ins AveVector<[BF16, F16,
 #ifdef BSPUB_DAVINCI_BISHENGIR
       HiF8,

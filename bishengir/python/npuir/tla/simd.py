@@ -1756,6 +1756,7 @@ def vcvt(
     """Elementwise dtype conversion selected by the source/target dtypes:
 
     * fp -> narrower fp: ``ave.hir.vtruncf`` (lane count grows)
+    * fp16 -> bf16: 128 lanes on Ascend950, ROUND.R and PART.EVEN only
     * fp -> wider fp: ``ave.hir.vextf`` (lane count shrinks)
     * int -> fp: ``ave.hir.vcasti``-family (``s2f``/``u2f`` by signedness)
     * fp -> int: ``ave.hir.vcastf``-family (``f2s``/``f2u`` by signedness,
@@ -1786,6 +1787,9 @@ def vcvt(
         raise NotImplementedError("vcvt only supports MODE.ZEROING")
     if src.dtype.is_int() and target.is_int():
         raise ValueError("use vbitcast for integer-to-integer conversion")
+    if src.dtype == "f16" and target == "bf16":
+        if round.lower() != ROUND.R or part.lower() != PART.EVEN:
+            raise ValueError("FP16 to BF16 vcvt requires ROUND.R and PART.EVEN")
     src_bits, out_bits = src.dtype.primitive_bitwidth, target.primitive_bitwidth
     out_ty = vector_type(src.shape[0] * src_bits // out_bits, target).to_ir()
     source_kind = src.dtype
