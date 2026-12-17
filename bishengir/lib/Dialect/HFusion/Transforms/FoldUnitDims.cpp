@@ -14,6 +14,19 @@
 // limitations under the License.
 //
 //===----------------------------------------------------------------------===//
+///
+/// \file
+/// A copy into a 1xN buffer and a to_tensor of that buffer can both use N.
+/// If a return needs N and a call needs 1xN, only the call needs an expansion.
+/// Choosing the copy's rank independently would miss the return's request.
+///
+/// runOnOperation first folds structured ops to expose such requests.
+/// foldGroups collects connected operations that use the same coordinates.
+/// planGroup checks a proposed reassociation against their operands and users,
+/// and applyGroup rebuilds them at the chosen rank. The closing rewrites fold
+/// remaining allocations and views once their consumers' shapes are known.
+///
+//===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HFusion/IR/HFusionImpl.h"
@@ -28,7 +41,9 @@
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/Support/Debug.h"
 
 #define DEBUG_TYPE "hfusion-fold-unit-dims"
@@ -41,14 +56,764 @@ namespace mlir {
 
 using namespace mlir;
 
-namespace {
-struct HFusionFoldUnitDimsPass
-    : public impl::HFusionFoldUnitDimsBase<HFusionFoldUnitDimsPass> {
-public:
-  void runOnOperation() override;
-};
-} // anonymous namespace
+//===----------------------------------------------------------------------===//
+// Helper types
+//===----------------------------------------------------------------------===//
 
+/// Each group lists consecutive source axes that form one folded axis.
+using AxisGroups = SmallVector<ReassociationIndices>;
+
+namespace {
+/// A slice expressed in the coordinates of the source before an expansion.
+struct ProjectedWindow {
+  Value source;
+  SmallVector<OpFoldResult> offsets, sizes, strides;
+
+  /// Rebuild the slice on that source with the requested result type.
+  template <typename SliceOp>
+  Value build(SliceOp op, Type result, RewriterBase &rewriter) const {
+    return rewriter.create<SliceOp>(
+        op.getLoc(), cast<decltype(op.getType())>(result), source, offsets,
+        sizes, strides, llvm::to_vector(op->getDiscardableAttrs()));
+  }
+};
+
+/// Plan for supplying one operand at a folded type. For example, to fold a
+/// 1x8 row to tensor<8xf32>, record its extract_slice in `slice` and the
+/// requested tensor type in `type`. A type alone requests a collapse_shape.
+struct OperandView {
+  /// Type consumed by the folded operation, including the layout for a memref.
+  Type type;
+  /// An existing expansion can supply its input when its grouping matches.
+  Value existing;
+  /// A rank-reducing window retains the original offsets, sizes and steps.
+  Operation *slice = nullptr;
+  /// Window on the unexpanded source, if the slice can bypass an expansion.
+  std::optional<ProjectedWindow> projection = std::nullopt;
+  /// Proven strides for rebuilding a reinterpret cast at the requested rank.
+  SmallVector<OpFoldResult> groupedStrides = {};
+  /// Drop unit axes of a tensor argument through a bufferizable subview.
+  bool useFullTensorSlice = false;
+  /// Set by planGroup when a private allocation can be rebuilt at this rank.
+  bool replaceAlloc = false;
+};
+
+/// One feasible reassociation for a connected group, including the views
+/// needed where values enter and leave it.
+struct FoldPlan {
+  AxisGroups groups;
+  /// Folded type of each tensor result produced inside the group.
+  DenseMap<Value, Type> types;
+  /// One view per distinct operand defined outside the group.
+  DenseMap<Value, OperandView> inputs;
+  /// Consumers that can use the folded result directly.
+  SmallVector<tensor::CollapseShapeOp> absorbed;
+  /// Result and original input supplying its per-axis extents.
+  SmallVector<std::pair<Value, Value>> restore;
+  /// Total axes removed from computations and transfers. to_tensor is a view.
+  int64_t computeGain = 0;
+  /// Estimated net views eliminated, used to break ties in computeGain.
+  int64_t removedViews = 0;
+};
+} // namespace
+
+//===----------------------------------------------------------------------===//
+// Helper functions and group planning
+//===----------------------------------------------------------------------===//
+
+/// Keep rank one for an all-unit shape. Its first axis supplies the descriptor
+/// stride, as in computeRankReductionMask(shape, {1}).
+static AxisGroups getUnitGroups(ArrayRef<int64_t> shape) {
+  SmallVector<int64_t> units;
+  for (auto [axis, extent] : llvm::enumerate(shape))
+    if (extent == 1)
+      units.push_back(axis);
+  if (shape.size() < 2 || units.empty())
+    return {};
+  return reshape_utils::getReAssociation(units, shape.size());
+}
+
+/// A tensor argument may acquire dynamic strides at bufferization. A direct
+/// to_tensor exposes its layout already, so check the actual memref type.
+static bool collapseMayCopy(Value tensor,
+                            ArrayRef<ReassociationIndices> groups) {
+  if (isa<BlockArgument>(tensor))
+    return true;
+  auto toTensor = tensor.getDefiningOp<bufferization::ToTensorOp>();
+  if (!toTensor)
+    return false;
+  auto memrefType = dyn_cast<MemRefType>(toTensor.getMemref().getType());
+  return memrefType &&
+         !memref::CollapseShapeOp::isGuaranteedCollapsible(memrefType, groups);
+}
+
+/// A rank-reducing view can discard unit axes but cannot combine varying axes.
+static bool onlyDropsUnitAxes(ArrayRef<int64_t> shape,
+                              ArrayRef<ReassociationIndices> groups) {
+  return llvm::all_of(groups, [&](const auto &group) {
+    return llvm::count_if(group,
+                          [&](int64_t axis) { return shape[axis] != 1; }) <= 1;
+  });
+}
+
+/// Build the requested collapse, or return a null value if the grouping is
+/// empty or a bounded window needs its runtime extent preserved separately.
+static Value collapseUnitDims(Value value, const AxisGroups &groups,
+                              OpBuilder &builder, Location loc) {
+  if (groups.empty())
+    return {};
+  // A dynamic window bounded by one may select zero elements. Leave its
+  // folding to the slice and transfer rewrites that account for that extent.
+  if (auto window = value.getDefiningOp<OffsetSizeAndStrideOpInterface>())
+    for (Value size : window.getSizes())
+      if (auto min = size.getDefiningOp<arith::MinSIOp>())
+        if (reshape_utils::isConstIntOne(min.getLhs()) ||
+            reshape_utils::isConstIntOne(min.getRhs()))
+          return {};
+  return isa<MemRefType>(value.getType())
+             ? builder.create<memref::CollapseShapeOp>(loc, value, groups)
+                   ->getResult(0)
+             : builder.create<tensor::CollapseShapeOp>(loc, value, groups)
+                   ->getResult(0);
+}
+
+/// Derive a collapse from the static unit extents of a ranked tensor or memref.
+static Value tryCollapseValue(Value value, OpBuilder &builder, Location loc) {
+  auto type = dyn_cast<ShapedType>(value.getType());
+  if (!type || !isa<MemRefType, RankedTensorType>(type))
+    return {};
+  return collapseUnitDims(value, getUnitGroups(type.getShape()), builder, loc);
+}
+
+/// ExpandShapeOp requires an SSA operand for every dynamically typed axis,
+/// including axes whose descriptor supplies a known constant.
+static void materializeDynamicExtents(SmallVectorImpl<OpFoldResult> &sizes,
+                                      ShapedType type, OpBuilder &builder,
+                                      Location loc) {
+  for (auto [axis, size] : llvm::enumerate(sizes))
+    if (type.isDynamicDim(axis) && isa<Attribute>(size))
+      size = getValueOrCreateConstantIndexOp(builder, loc, size);
+}
+
+/// Compute collapsed extents from the original per-axis sizes.
+static SmallVector<OpFoldResult>
+collapseSizes(ArrayRef<OpFoldResult> sizes,
+              ArrayRef<ReassociationIndices> groups, OpBuilder &builder,
+              Location loc) {
+  SmallVector<OpFoldResult> result;
+  for (const auto &group : groups) {
+    OpFoldResult product = sizes[group.front()];
+    for (int64_t axis : llvm::drop_begin(group))
+      product = reshape_utils::mulOFRs(product, sizes[axis], builder, loc);
+    result.push_back(product);
+  }
+  return result;
+}
+
+/// Compute offsets, sizes and strides when each group has at most one
+/// non-unit source axis. A slice keeps that axis's offset and step. A
+/// reinterpret cast keeps its single base offset for the entire descriptor.
+static auto getSqueezedLayout(OffsetSizeAndStrideOpInterface op,
+                              ArrayRef<int64_t> shape, const AxisGroups &groups,
+                              OpBuilder &builder, Location loc) {
+  auto offsets = op.getMixedOffsets();
+  auto strides = op.getMixedStrides();
+  bool hasBaseOffset = isa<memref::ReinterpretCastOp>(op);
+  SmallVector<OpFoldResult> newOffsets, newStrides;
+  if (hasBaseOffset)
+    newOffsets.push_back(offsets.front());
+  for (const auto &group : groups) {
+    auto varying =
+        llvm::find_if(group, [&](int64_t axis) { return shape[axis] != 1; });
+    int64_t keep = varying == group.end() ? group.front() : *varying;
+    if (!hasBaseOffset)
+      newOffsets.push_back(offsets[keep]);
+    newStrides.push_back(strides[keep]);
+  }
+  return std::make_tuple(
+      std::move(newOffsets),
+      collapseSizes(op.getMixedSizes(), groups, builder, loc),
+      std::move(newStrides));
+}
+
+/// An expansion from rank zero has a valid, empty reassociation.
+static std::optional<AxisGroups> getExpansionGroups(Value value) {
+  if (auto expand = value.getDefiningOp<tensor::ExpandShapeOp>())
+    return expand.getReassociationIndices();
+  if (auto expand = value.getDefiningOp<memref::ExpandShapeOp>())
+    return expand.getReassociationIndices();
+  return std::nullopt;
+}
+
+/// Express a slice on the input of an expand_shape. For an expansion from
+/// 16 to 1x16, a window [0, j] [1, n] [1, s] becomes [j] [n] [s].
+/// Callers supply either the original slice type or a consumer's folded type.
+template <typename SliceOp>
+static std::optional<ProjectedWindow>
+planSliceProjection(SliceOp slice, ShapedType requestedResultType) {
+  Value expandedSource = slice.getSource();
+  auto expansionGroups = getExpansionGroups(expandedSource);
+  if (!expansionGroups || expansionGroups->empty())
+    return {};
+  Value expansionInput = expandedSource.getDefiningOp()->getOperand(0);
+  auto sliceSizes = slice.getMixedSizes();
+  auto sliceOffsets = slice.getMixedOffsets();
+  auto sliceStrides = slice.getMixedStrides();
+  SmallVector<OpFoldResult> projectedSizes, projectedOffsets, projectedStrides;
+  SmallVector<int64_t> projectedStaticSizes;
+  for (const auto &axisGroup : *expansionGroups) {
+    // Each group maps back to one input axis. Keep its varying coordinate
+    // (the last coordinate if all are unit). Each omitted axis must select
+    // its sole element, since dropping an empty window would change its size.
+    int64_t retainedAxis = axisGroup.back();
+    for (int64_t expandedAxis : axisGroup)
+      if (slice.getSourceType().getDimSize(expandedAxis) != 1)
+        retainedAxis = expandedAxis;
+    for (int64_t expandedAxis : axisGroup)
+      if (expandedAxis != retainedAxis &&
+          (slice.getSourceType().getDimSize(expandedAxis) != 1 ||
+           getConstantIntValue(sliceOffsets[expandedAxis]) != 0 ||
+           getConstantIntValue(sliceSizes[expandedAxis]) != 1))
+        return {};
+    projectedStaticSizes.push_back(slice.getStaticSizes()[retainedAxis]);
+    projectedOffsets.push_back(sliceOffsets[retainedAxis]);
+    projectedSizes.push_back(sliceSizes[retainedAxis]);
+    projectedStrides.push_back(sliceStrides[retainedAxis]);
+  }
+  // The projected window may still have unit axes that the result drops.
+  auto requestedShape = requestedResultType.getShape();
+  if (!computeRankReductionMask(projectedStaticSizes, requestedShape))
+    return {};
+  if constexpr (std::is_same_v<SliceOp, memref::SubViewOp>) {
+    // Projecting onto a different descriptor must reproduce the result layout,
+    // including its offset and strides.
+    Type projectedType = memref::SubViewOp::inferRankReducedResultType(
+        requestedShape, cast<MemRefType>(expansionInput.getType()),
+        projectedOffsets, projectedSizes, projectedStrides);
+    if (projectedType != requestedResultType)
+      return {};
+  }
+  return ProjectedWindow{expansionInput, std::move(projectedOffsets),
+                         std::move(projectedSizes),
+                         std::move(projectedStrides)};
+}
+
+/// Prove outer pitch == inner size * inner stride from constants or descriptor
+/// SSA operands. A dynamic stride in the memref type alone cannot prove this.
+static bool isStrideProduct(OpFoldResult pitch, OpFoldResult size,
+                            OpFoldResult stride) {
+  if (getConstantIntValue(size) == 1)
+    return isEqualConstantIntOrValue(pitch, stride);
+  if (getConstantIntValue(stride) == 1)
+    return isEqualConstantIntOrValue(pitch, size);
+  auto extent = getConstantIntValue(size);
+  auto step = getConstantIntValue(stride);
+  if (extent && step) {
+    int64_t product;
+    return !llvm::MulOverflow(*extent, *step, product) &&
+           getConstantIntValue(pitch) == product;
+  }
+  // For a runtime pitch, look for the multiplication in either operand order.
+  Value value = dyn_cast<Value>(pitch);
+  auto mul = value ? value.getDefiningOp<arith::MulIOp>() : nullptr;
+  return mul && ((isEqualConstantIntOrValue(mul.getLhs(), size) &&
+                  isEqualConstantIntOrValue(mul.getRhs(), stride)) ||
+                 (isEqualConstantIntOrValue(mul.getRhs(), size) &&
+                  isEqualConstantIntOrValue(mul.getLhs(), stride)));
+}
+
+/// Keep the innermost varying stride of each group. Unit axes do not
+/// contribute to the address.
+/// For a 2x1x4 view with strides [8, 99, 2], merging all axes gives eight
+/// elements with stride 2. An outer stride of 10 would leave a gap between
+/// rows that this one-dimensional descriptor cannot express.
+static std::optional<SmallVector<OpFoldResult>>
+getGroupedStrides(memref::ReinterpretCastOp op, const AxisGroups &groups) {
+  auto sizes = op.getConstifiedMixedSizes();
+  auto strides = op.getConstifiedMixedStrides();
+  SmallVector<OpFoldResult> grouped;
+  for (const auto &group : groups) {
+    std::optional<int64_t> previous;
+    for (int64_t axis : group) {
+      if (op.getType().getDimSize(axis) == 1)
+        continue;
+      if (previous &&
+          !isStrideProduct(strides[*previous], sizes[axis], strides[axis]))
+        return std::nullopt;
+      previous = axis;
+    }
+    // collapse_shape retains the first stride when every axis is unit.
+    grouped.push_back(strides[previous.value_or(group.front())]);
+  }
+  return grouped;
+}
+
+/// Plan how to supply `value` for one candidate reassociation before editing
+/// IR. Return std::nullopt if the memref layout cannot be proven collapsible.
+static std::optional<OperandView>
+planOperandView(Value value, const AxisGroups &groups, Block *block) {
+  // An expansion by exactly these groups already has the folded input.
+  Operation *def = value.getDefiningOp();
+  if (def && def->getBlock() == block && getExpansionGroups(value) == groups) {
+    Value source = def->getOperand(0);
+    return OperandView{source.getType(), source};
+  }
+
+  auto type = cast<ShapedType>(value.getType());
+  SmallVector<int64_t> shape;
+  bool isRankReduction = true;
+  // A rank-reducing slice can keep at most one non-unit extent per group.
+  // For 1x4x8 -> 4x8, shape records [4, 8]. A request for 32 instead needs
+  // a merge of varying axes, handled by the memref or tensor paths below.
+  for (const auto &group : groups) {
+    int64_t size = 1;
+    for (int64_t axis : group) {
+      if (type.getDimSize(axis) == 1)
+        continue;
+      if (size != 1) {
+        isRankReduction = false;
+        break;
+      }
+      size = type.getDimSize(axis);
+    }
+    shape.push_back(size);
+  }
+  // A [1, 8] window of a 4x16 source can produce an 8-element row directly.
+  // The offset selecting one of the four rows still belongs to the window.
+  if (isRankReduction && def && def->getBlock() == block &&
+      isa<memref::SubViewOp, tensor::ExtractSliceOp>(def)) {
+    auto window = cast<OffsetSizeAndStrideOpInterface>(def);
+    if (computeRankReductionMask(window.getStaticSizes(), shape)) {
+      // The slice can already supply this result rank. An optional projection
+      // also lets buildOperandView bypass an expansion of the slice source.
+      if (auto sub = dyn_cast<memref::SubViewOp>(def)) {
+        auto result =
+            cast<MemRefType>(memref::SubViewOp::inferRankReducedResultType(
+                shape, sub.getSourceType(), sub.getStaticOffsets(),
+                sub.getStaticSizes(), sub.getStaticStrides()));
+        return OperandView{result, {}, def, planSliceProjection(sub, result)};
+      }
+      auto result = RankedTensorType::get(shape, type.getElementType());
+      return OperandView{
+          result,
+          {},
+          def,
+          planSliceProjection(cast<tensor::ExtractSliceOp>(def), result)};
+    }
+  }
+  if (auto mem = dyn_cast<MemRefType>(type)) {
+    if (auto castOp = value.getDefiningOp<memref::ReinterpretCastOp>();
+        castOp && castOp->getBlock() == block) {
+      if (auto strides = getGroupedStrides(castOp, groups)) {
+        // The type marks dynamic strides with '?'. Keep their SSA values in
+        // the plan so the new reinterpret_cast can use the actual strides.
+        SmallVector<int64_t> staticStrides;
+        for (auto stride : *strides)
+          staticStrides.push_back(
+              getConstantIntValue(stride).value_or(ShapedType::kDynamic));
+        int64_t offset = getConstantIntValue(castOp.getConstifiedMixedOffset())
+                             .value_or(ShapedType::kDynamic);
+        auto layout =
+            StridedLayoutAttr::get(mem.getContext(), offset, staticStrides);
+        auto flat = tensor::CollapseShapeOp::inferCollapsedType(
+            RankedTensorType::get(mem.getShape(), mem.getElementType()),
+            groups);
+        auto result = MemRefType::get(flat.getShape(), mem.getElementType(),
+                                      layout, mem.getMemorySpace());
+        return OperandView{result, {}, nullptr, {}, std::move(*strides)};
+      }
+    }
+    // Without a producer-specific view, the memref type itself must
+    // guarantee that collapse_shape preserves the addressing.
+    if (!memref::CollapseShapeOp::isGuaranteedCollapsible(mem, groups))
+      return std::nullopt;
+    return OperandView{
+        memref::CollapseShapeOp::computeCollapsedType(mem, groups), {}};
+  }
+  OperandView view{tensor::CollapseShapeOp::inferCollapsedType(
+                       cast<RankedTensorType>(type), groups),
+                   {}};
+  // Block arguments can bufferize with arbitrary strides. Dropping unit axes
+  // with a full-window slice avoids copying them to a contiguous temporary.
+  view.useFullTensorSlice = isRankReduction && isa<BlockArgument>(value);
+  return view;
+}
+
+/// Materialize the view chosen for this operand at planning time.
+static Value buildOperandView(Value value, const OperandView &view,
+                              const AxisGroups &groups,
+                              RewriterBase &rewriter) {
+  if (view.existing)
+    return view.existing;
+  if (view.useFullTensorSlice)
+    return tensor::createCanonicalRankReducingExtractSliceOp(
+        rewriter, value.getLoc(), value, cast<RankedTensorType>(view.type));
+  if (!view.groupedStrides.empty()) {
+    // Rebuild from the base buffer with the strides proven during planning.
+    auto op = value.getDefiningOp<memref::ReinterpretCastOp>();
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(op);
+    auto sizes = collapseSizes(op.getConstifiedMixedSizes(), groups, rewriter,
+                               op.getLoc());
+    return rewriter.create<memref::ReinterpretCastOp>(
+        op.getLoc(), cast<MemRefType>(view.type), op.getSource(),
+        op.getConstifiedMixedOffset(), sizes, view.groupedStrides,
+        llvm::to_vector(op->getDiscardableAttrs()));
+  }
+  if (view.slice) {
+    if (view.projection) {
+      auto subview = dyn_cast<memref::SubViewOp>(view.slice);
+      return subview ? view.projection->build(subview, view.type, rewriter)
+                     : view.projection->build(
+                           cast<tensor::ExtractSliceOp>(view.slice), view.type,
+                           rewriter);
+    }
+    // Keep the original window operands, including the row offset for a
+    // rank-reduced row. Only the result type changes on this path.
+    Operation *op = rewriter.clone(*view.slice);
+    op->getResult(0).setType(view.type);
+    return op->getResult(0);
+  }
+  Location loc = value.getLoc();
+  if (isa<MemRefType>(view.type))
+    return rewriter.create<memref::CollapseShapeOp>(loc, view.type, value,
+                                                    groups);
+  return rewriter.create<tensor::CollapseShapeOp>(loc, view.type, value,
+                                                  groups);
+}
+
+/// A prefix of complete inner planes is one contiguous window. For a 1x2x3
+/// source and window [rows, 2, 3], its flat length is rows * 6. Keeping the
+/// runtime factor preserves the empty transfer when rows is zero.
+static LogicalResult foldBoundedPrefix(memref::SubViewOp op,
+                                       PatternRewriter &rewriter) {
+  auto type = op.getSourceType();
+  auto shape = type.getShape();
+  // The source holds one plane. Require a window from the origin covering
+  // all trailing axes so the runtime leading extent selects zero or one plane.
+  if (shape.size() < 2 || shape.front() != 1 || !op.getType().isDynamicDim(0) ||
+      !type.hasStaticShape() || !type.getLayout().isIdentity() ||
+      op.getStaticSizes() != op.getType().getShape() ||
+      llvm::is_contained(shape.drop_front(), 0) ||
+      !llvm::equal(op.getStaticSizes().drop_front(), shape.drop_front()) ||
+      !llvm::all_of(op.getStaticOffsets(), [](int64_t v) { return v == 0; }) ||
+      !llvm::all_of(op.getStaticStrides(), [](int64_t v) { return v == 1; }))
+    return failure();
+
+  int64_t planeSize = 1;
+  for (int64_t extent : shape.drop_front())
+    if (llvm::MulOverflow(planeSize, extent, planeSize))
+      return failure();
+
+  // Flatten the source, then take a prefix whose length counts elements.
+  AxisGroups groups{llvm::to_vector(llvm::seq<int64_t>(0, type.getRank()))};
+  auto loc = op.getLoc();
+  auto flat =
+      rewriter.create<memref::CollapseShapeOp>(loc, op.getSource(), groups);
+  auto sizes = op.getMixedSizes();
+  auto length = reshape_utils::mulOFRs(
+      sizes.front(), rewriter.getIndexAttr(planeSize), rewriter, loc);
+  auto window = rewriter.create<memref::SubViewOp>(
+      loc, flat, ArrayRef<OpFoldResult>{rewriter.getIndexAttr(0)},
+      ArrayRef<OpFoldResult>{length},
+      ArrayRef<OpFoldResult>{rewriter.getIndexAttr(1)},
+      llvm::to_vector(op->getDiscardableAttrs()));
+  // Restore the window's runtime sizes so an empty prefix stays empty.
+  rewriter.replaceOpWithNewOp<memref::ExpandShapeOp>(
+      op, op.getType().getShape(), window, groups, sizes);
+  return success();
+}
+
+/// Operations whose shaped operands and result use the same coordinates.
+/// An elementwise trait alone can admit broadcasting. Folding all operands
+/// together also requires that coordinate (i, j) selects an element of each.
+static bool hasCommonCoordinates(Operation *op) {
+  if (op->getNumResults() != 1 || op->getNumOperands() == 0)
+    return false;
+  auto result = dyn_cast<RankedTensorType>(op->getResult(0).getType());
+  if (!result || result.getEncoding() || result.getRank() < 2)
+    return false;
+  if (auto conversion = dyn_cast<bufferization::ToTensorOp>(op))
+    return isa<MemRefType>(conversion.getMemref().getType());
+  if (!isa<hfusion::CastOp>(op) &&
+      (op->getNumRegions() || !op->hasTrait<OpTrait::Elementwise>() ||
+       !(op->hasTrait<OpTrait::SameOperandsAndResultShape>() ||
+         op->hasTrait<OpTrait::SameOperandsAndResultType>())))
+    return false;
+  return llvm::all_of(op->getOperands(), [&](Value operand) {
+    auto type = dyn_cast<RankedTensorType>(operand.getType());
+    return type && !type.getEncoding() && type.getShape() == result.getShape();
+  });
+}
+
+/// Recognize writes that map each source index to the same destination index.
+/// The two buffers may have different strides. The planner checks each layout
+/// when it evaluates a specific reassociation.
+static bool isTransfer(Operation *op) {
+  if (op->getNumResults() || op->getNumOperands() != 2 ||
+      !isa<memref::CopyOp, bufferization::MaterializeInDestinationOp,
+           hivm::StoreOp>(op))
+    return false;
+  if (auto store = dyn_cast<hivm::StoreOp>(op))
+    if (store.getMayImplicitTransposeWithLastAxis())
+      return false;
+  auto source = dyn_cast<ShapedType>(op->getOperand(0).getType());
+  auto dest = dyn_cast<MemRefType>(op->getOperand(1).getType());
+  if (!source || !source.hasRank() || !dest || source.getRank() < 2 ||
+      source.getShape() != dest.getShape())
+    return false;
+  auto tensor = dyn_cast<RankedTensorType>(source);
+  return !tensor || !tensor.getEncoding();
+}
+
+/// Get the common iteration shape from a tensor result or a transfer source.
+static ShapedType getCoordinateType(Operation *op) {
+  Value value = op->getNumResults() ? op->getResult(0) : op->getOperand(0);
+  return cast<ShapedType>(value.getType());
+}
+
+/// Check every boundary of one proposed grouping before changing any operands.
+/// A failed candidate leaves other groupings available for the same operations.
+static std::optional<FoldPlan> planGroup(ArrayRef<Operation *> ops,
+                                         const AxisGroups &groups) {
+  FoldPlan plan;
+  plan.groups = groups;
+  DenseSet<Operation *> members(ops.begin(), ops.end());
+  auto rank = getCoordinateType(ops.front()).getRank();
+  if (groups.empty() || groups.size() >= static_cast<size_t>(rank))
+    return std::nullopt;
+  for (Operation *op : ops) {
+    if (!isa<bufferization::ToTensorOp>(op))
+      plan.computeGain += rank - groups.size();
+    // Plan each external input once. A shared copy destination and to_tensor
+    // input must still refer to the same buffer after folding.
+    for (Value operand : op->getOperands()) {
+      if (members.contains(operand.getDefiningOp()) ||
+          plan.inputs.count(operand))
+        continue;
+      auto view = planOperandView(operand, groups, op->getBlock());
+      if (!view)
+        return std::nullopt;
+      // Replacing a shared allocation would change the descriptor seen by
+      // outside users. A view lets the group keep using the same storage.
+      if (auto alloc = operand.getDefiningOp<memref::AllocOp>())
+        view->replaceAlloc =
+            alloc.getType().getLayout().isIdentity() &&
+            llvm::all_of(operand.getUsers(), [&](Operation *user) {
+              return members.contains(user);
+            });
+      if (!view->existing && !view->slice && !view->replaceAlloc)
+        --plan.removedViews;
+      plan.inputs.try_emplace(operand, *view);
+    }
+    // Transfers have only inputs to plan. For a tensor result, also record
+    // the folded type and how each outside consumer can receive it.
+    if (!op->getNumResults())
+      continue;
+    Value result = op->getResult(0);
+    auto type = cast<RankedTensorType>(result.getType());
+    plan.types[result] =
+        tensor::CollapseShapeOp::inferCollapsedType(type, groups);
+    bool restore = false;
+    // Each matching collapse disappears. All remaining external uses of this
+    // result share one expansion, even if several users need the old rank.
+    for (Operation *user : result.getUsers()) {
+      if (members.contains(user))
+        continue;
+      auto collapse = dyn_cast<tensor::CollapseShapeOp>(user);
+      if (collapse && collapse->getBlock() == op->getBlock() &&
+          collapse.getReassociationIndices() == groups &&
+          collapse.getType() == plan.types.lookup(result)) {
+        plan.absorbed.push_back(collapse);
+        ++plan.removedViews;
+      } else {
+        restore = true;
+      }
+    }
+    if (restore) {
+      // All members use the same coordinates. An input outside the group
+      // still carries the individual extents needed to expand this result.
+      Value input = op->getOperand(0);
+      while (members.contains(input.getDefiningOp()))
+        input = input.getDefiningOp()->getOperand(0);
+      plan.restore.emplace_back(result, input);
+      --plan.removedViews;
+    }
+  }
+  // A conversion alone saves no computation. At equal view cost, fold it
+  // only when it directly satisfies a collapse and needs no rank restoration.
+  if (!plan.computeGain && (plan.removedViews < 0 ||
+                            (plan.removedViews == 0 &&
+                             (!plan.restore.empty() || plan.absorbed.empty()))))
+    return std::nullopt;
+  return plan;
+}
+
+/// Rebuild in block order to preserve SSA dominance and the order of writes.
+/// Internal uses share folded values. Other users can share a restored result.
+static void applyGroup(ArrayRef<Operation *> ops, const FoldPlan &plan,
+                       IRRewriter &rewriter) {
+  IRMapping folded;
+  SmallVector<memref::AllocOp> replacedAllocs;
+  // Create private buffers at their chosen rank before rebuilding any user.
+  for (auto &[input, view] : plan.inputs) {
+    if (!view.replaceAlloc)
+      continue;
+    auto alloc = input.getDefiningOp<memref::AllocOp>();
+    rewriter.setInsertionPoint(alloc);
+    auto type = cast<MemRefType>(view.type);
+    auto sizes = collapseSizes(alloc.getMixedSizes(), plan.groups, rewriter,
+                               alloc.getLoc());
+    SmallVector<Value> dynamic;
+    for (auto [axis, size] : llvm::enumerate(sizes))
+      if (type.isDynamicDim(axis))
+        dynamic.push_back(
+            getValueOrCreateConstantIndexOp(rewriter, alloc.getLoc(), size));
+    auto flat = rewriter.create<memref::AllocOp>(alloc.getLoc(), type, dynamic,
+                                                 alloc.getAlignmentAttr());
+    flat->setDiscardableAttrs(llvm::to_vector(alloc->getDiscardableAttrs()));
+    folded.map(input, flat);
+    replacedAllocs.push_back(alloc);
+  }
+  // Rebuild members in block order. Create each external view at its first
+  // use so the same value dominates later members that need it.
+  for (Operation *op : ops) {
+    rewriter.setInsertionPoint(op);
+    for (Value operand : op->getOperands()) {
+      if (folded.contains(operand))
+        continue;
+      folded.map(operand, buildOperandView(operand, plan.inputs.lookup(operand),
+                                           plan.groups, rewriter));
+    }
+    // clone records the new results in folded. Later members can consume
+    // them directly, just as they reuse the views of shared external inputs.
+    Operation *replacement = rewriter.clone(*op, folded);
+    if (op->getNumResults())
+      replacement->getResult(0).setType(plan.types.lookup(op->getResult(0)));
+  }
+  // Redirect matching collapses first. The remaining uses of the old result
+  // can then all be redirected to one expansion of the folded result.
+  for (auto collapse : plan.absorbed)
+    rewriter.replaceOp(collapse, folded.lookup(collapse.getSrc()));
+  for (auto [result, input] : plan.restore) {
+    Value replacement = folded.lookup(result);
+    rewriter.setInsertionPointAfter(replacement.getDefiningOp());
+    // The original factors remain available even when the flat size is zero.
+    SmallVector<OpFoldResult> sizes;
+    if (auto alloc = input.getDefiningOp<memref::AllocOp>())
+      sizes = alloc.getMixedSizes();
+    else
+      sizes = isa<MemRefType>(input.getType())
+                  ? memref::getMixedSizes(rewriter, result.getLoc(), input)
+                  : tensor::getMixedSizes(rewriter, result.getLoc(), input);
+    Value restored = rewriter.create<tensor::ExpandShapeOp>(
+        result.getLoc(), result.getType(), replacement, plan.groups, sizes);
+    rewriter.replaceAllUsesWith(result, restored);
+  }
+  // External uses have been redirected. Erase old users before their producers.
+  for (Operation *op : llvm::reverse(ops))
+    rewriter.eraseOp(op);
+  for (auto alloc : replacedAllocs)
+    rewriter.eraseOp(alloc);
+}
+
+/// Choose a legal reassociation for each same-block group from the static
+/// unit axes and the groupings requested by surrounding reshape operations.
+static void foldGroups(Operation *func,
+                       function_ref<bool(Operation *)> shouldSkip) {
+  // Record eligible operations in walk order. Membership in pending means
+  // an operation is eligible and has yet to be assigned to a group.
+  SmallVector<Operation *> seeds;
+  DenseSet<Operation *> pending;
+  func->walk([&](Operation *op) {
+    if ((hasCommonCoordinates(op) || isTransfer(op)) && !shouldSkip(op)) {
+      seeds.push_back(op);
+      pending.insert(op);
+    }
+  });
+  IRRewriter rewriter(func->getContext());
+  for (Operation *seed : seeds) {
+    if (!pending.erase(seed))
+      continue;
+    // Grow this group from the seed. Erasing a neighbor from pending admits
+    // it exactly once. Allocations and reshapes stay outside the group.
+    SmallVector<Operation *> ops{seed};
+    auto addNeighbor = [&](Operation *op) {
+      if (op && op->getBlock() == seed->getBlock() && pending.erase(op))
+        ops.push_back(op);
+    };
+    DenseSet<Value> visitedBuffers;
+    for (size_t i = 0; i < ops.size(); ++i) {
+      Operation *op = ops[i];
+      for (Value operand : op->getOperands()) {
+        addNeighbor(operand.getDefiningOp());
+        // A copy and a to_tensor of its destination share a memref operand.
+        // The copy has no SSA result connecting the two operations.
+        if (isa<MemRefType>(operand.getType()) &&
+            visitedBuffers.insert(operand).second)
+          for (Operation *user : operand.getUsers())
+            addNeighbor(user);
+      }
+      for (Operation *user : op->getUsers())
+        addNeighbor(user);
+    }
+    // Discovery can visit a consumer before its producer. Restore block
+    // order for cloning and for writes to shared buffers.
+    llvm::sort(
+        ops, [](Operation *a, Operation *b) { return a->isBeforeInBlock(b); });
+
+    auto shape = getCoordinateType(seed).getShape();
+    SmallVector<AxisGroups> requests;
+    // Dropping unit axes supplies a candidate even without a reshape user.
+    // A consumer may request a further merge, e.g. 1x4x8 to 32. Keep both
+    // candidates so a gapped layout can still fold to 4x8.
+    if (auto units = getUnitGroups(shape); !units.empty())
+      requests.push_back(std::move(units));
+    // An input expansion offers its source rank. A collapse on a shared
+    // buffer or tensor result requests the rank its user already consumes.
+    DenseSet<Value> visitedOperands;
+    for (Operation *op : ops) {
+      for (Value operand : op->getOperands()) {
+        if (!visitedOperands.insert(operand).second)
+          continue;
+        if (isa<MemRefType>(operand.getType()))
+          for (Operation *user : operand.getUsers())
+            if (auto collapse = dyn_cast<memref::CollapseShapeOp>(user))
+              if (collapse->getBlock() == op->getBlock())
+                requests.emplace_back(collapse.getReassociationIndices());
+        if (auto groups = getExpansionGroups(operand);
+            groups && !groups->empty())
+          requests.push_back(std::move(*groups));
+      }
+      for (Operation *user : op->getUsers())
+        if (auto collapse = dyn_cast<tensor::CollapseShapeOp>(user))
+          if (collapse->getBlock() == op->getBlock())
+            requests.push_back(collapse.getReassociationIndices());
+    }
+    llvm::sort(requests);
+    requests.erase(std::unique(requests.begin(), requests.end()),
+                   requests.end());
+    // Try each distinct grouping against the entire group before rewriting.
+    // Prefer more axes removed from work, then more views eliminated.
+    std::optional<FoldPlan> best;
+    for (const auto &groups : requests) {
+      auto plan = planGroup(ops, groups);
+      if (plan &&
+          (!best || std::tie(plan->computeGain, plan->removedViews) >
+                        std::tie(best->computeGain, best->removedViews)))
+        best = std::move(plan);
+    }
+    if (best)
+      applyGroup(ops, *best, rewriter);
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Rewrite patterns
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// Apply the pass's scope filter to a rewrite that can also run on its own.
 template <typename PatternT, typename OpTy>
 class FilteredPattern : public OpRewritePattern<OpTy> {
 public:
@@ -71,569 +836,89 @@ private:
   std::function<bool(Operation *)> shouldSkip;
 };
 
-/**
- * @brief Recursively check if value is defined by a chain of arith::MulIOp
- * using only input values
- * @details Verify if `out` is either in `ins` (base case) or defined by
- * arith::MulIOp whose operands are all in/derived from `ins`; removes matched
- * input values from `ins` (modifies in-place)
- *
- * Matching Logic Examples:
- * - Case 1 (Direct Input Match):
- *   ins = [%a, %b], out = %a → returns true; ins becomes [%b] (erase %a)
- *
- * - Case 2 (Mul Chain Match):
- *   %mul1 = arith.muli %a, %b : index
- *   %mul2 = arith.muli %mul1, %c : index
- *   ins = [%a, %b, %c], out = %mul2 → returns true; ins becomes [] (all erased)
- *
- * - Case 3 (Non-Mul Chain):
- *   %add = arith.addi %a, %b : index
- *   ins = [%a, %b], out = %add → returns false; ins remains [%a, %b]
- *
- * - Case 4 (Partial Mul Chain):
- *   %mul = arith.muli %a, %d : index
- *   ins = [%a, %b], out = %mul → returns false (%d not in ins); ins remains
- * [%a, %b]
- *
- * @param[in] out Target value to check (must be index type for arith::MulIOp)
- * @param[in,out] ins List of input values to match against (modified in-place:
- * matched values are erased)
- * @return bool True if `out` is input value or mul chain of input values; false
- * otherwise
- * @note 1. Recursive check for nested arith::MulIOp (AND logic for lhs/rhs
- * operands)
- *       2. Modifies input `ins` vector (erases values used in the mul chain)
- *       3. Returns false for non-arith::MulIOp defining ops (e.g., add/sub)
- */
-bool isDefinedByMulChainUsingInputs(Value out, SmallVector<Value> &ins) {
-  auto it = std::find(ins.begin(), ins.end(), out);
-  if (it != ins.end()) {
-    ins.erase(it);
-    return true;
-  }
+// Allocations and memref descriptors
 
-  if (auto mulIOp = out.getDefiningOp<arith::MulIOp>()) {
-    return isDefinedByMulChainUsingInputs(mulIOp.getLhs(), ins) &&
-           isDefinedByMulChainUsingInputs(mulIOp.getRhs(), ins);
-  }
-
-  return false;
-}
-
-/**
- * @brief Check if output OFRs have product relation with input OFRs via
- * reassociation indices
- * @details Verify if any output Value (from OFR) is defined by a mul chain of
- * input Values (mapped via reassoc indices); returns true if a full match (mul
- * chain uses all mapped inputs) is found
- *
- * Matching Logic Flow:
- * 1. Iterate over reassociation index groups (reassocIdxVec)
- * 2. Map output OFR (outs[i]) to Value (skip non-Value OFRs like constants)
- * 3. Map input OFRs (ins[j] for j in reassoc[i]) to Values (skip constants)
- * 4. Check if output Value is mul chain of mapped input Values (via
- * isDefinedByMulChainUsingInputs)
- * 5. Return true if ANY group has full match (mul chain uses all mapped inputs
- * → insVal empty)
- *
- * Example (Full Match):
- * - reassocIdxVec = [[0,1], [2]]
- * - outs = [%mul_ab, 42] (outs[0] = %mul_ab (Value), outs[1] = 42 (constant))
- * - ins = [%a, %b, %c] (all Values)
- * - Step 2: outVal = %mul_ab (outs[0] is Value)
- * - Step 3: insVal = [%a, %b] (reassoc[0] = [0,1] → ins[0], ins[1])
- * - Step 4: isDefinedByMulChainUsingInputs(%mul_ab, [%a,%b]) → true (insVal
- * empty)
- * - Step 5: Return true
- *
- * Example (No Match):
- * - Same setup as above, but %mul_ab = arith.muli %a, %d : index (%d not in
- * ins)
- * - Step 4: returns false (insVal = [%a,%b] not empty) → final return false
- *
- * @param[in] outs List of output OpFoldResults (constants skipped, only Values
- * checked)
- * @param[in] ins List of input OpFoldResults (constants skipped, only Values
- * mapped)
- * @param[in] reassocIdxVec Nested reassociation indices mapping ins → outs
- * @return bool True if any output Value is full mul chain of mapped input
- * Values; false otherwise
- * @note 1. Skips non-Value OpFoldResults (constants/attrs) for both outs/ins
- *       2. Relies on isDefinedByMulChainUsingInputs (recursive mul chain check
- * + in-place insVal modification)
- *       3. Returns true on FIRST full match (no further iteration)
- *       4. Returns false if no full matches (or all outs/ins are constants)
- */
-bool checkProductRelation(
-    SmallVectorImpl<OpFoldResult> &outs, SmallVectorImpl<OpFoldResult> &ins,
-    SmallVectorImpl<ReassociationIndices> &reassocIdxVec) {
-  for (auto [i, reassoc] : llvm::enumerate(reassocIdxVec)) {
-    auto out = outs[i];
-    auto outVal = llvm::dyn_cast_if_present<Value>(out);
-    if (!outVal) {
-      // static size does not matter
-      continue;
-    }
-
-    SmallVector<Value> insVal;
-    for (auto j : reassoc) {
-      auto inVal = llvm::dyn_cast_if_present<Value>(ins[j]);
-      if (!inVal) {
-        continue;
-      }
-      insVal.push_back(inVal);
-    }
-
-    bool isMatched = isDefinedByMulChainUsingInputs(outVal, insVal);
-    if (isMatched && insVal.empty()) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * @brief Check if value matches ExpandType→ExtractType pattern with product
- * size relation
- * @details Verify if value is defined by ExpandType op whose source is
- * ExtractType op, and source sizes have product relation with expand sizes (via
- * reassociation indices); returns source of ExtractType op if full match, else
- * nullopt
- *
- * Template Specialization Support:
- * - ExpandType: memref::ExpandShapeOp / tensor::ExpandShapeOp
- * - ExtractType: memref::SubViewOp / tensor::ExtractSliceOp
- *
- * Matching Logic Flow:
- * 1. Check if val is defined by ExpandType op (return nullopt if not)
- * 2. Get expand op sizes (valSizes: mixed static/dynamic via getMixedValues)
- * 3. Get expand op source (srcOfVal) and check if it's defined by ExtractType
- * op (return nullopt if not)
- * 4. Get extract op sizes (srcOfValSizes: mixed static/dynamic)
- * 5. Get expand op reassociation indices (reassocIdxVec)
- * 6. Check product relation (srcOfValSizes → valSizes via reassoc) via
- * checkProductRelation
- * 7. Return srcOfVal if matched, else nullopt
- *
- * Example (MemRef Match):
- * - val = %expand (memref::ExpandShapeOp, output shape [2x4],
- * reassocIdxVec=[[0], [1]])
- * - srcOfVal = %subview (memref::SubViewOp, sizes [%a, %b])
- * - valSizes = [%mul_ab, 4] (outs), srcOfValSizes = [%a, %b] (ins)
- * - checkProductRelation → true (%mul_ab = arith.muli %a, %b)
- * - Return: %subview (srcOfVal)
- *
- * Example (No Match):
- * - Same setup but %mul_ab = arith.muli %a, %c (%c not in srcOfValSizes)
- * - checkProductRelation → false → Return: std::nullopt
- *
- * @tparam ExpandType Target expand op type (memref::ExpandShapeOp /
- * tensor::ExpandShapeOp)
- * @tparam ExtractType Target extract op type (memref::SubViewOp /
- * tensor::ExtractSliceOp)
- * @param[in] val Value to check against Expand→Extract pattern
- * @param[in,out] rewriter PatternRewriter for mixed size value generation
- * (getMixedValues)
- * @return std::optional<Value> Source of ExtractType op if pattern matches;
- * nullopt otherwise
- * @note 1. Relies on getMixedValues for static/dynamic size resolution
- *       2. Relies on checkProductRelation for size product relation validation
- *       3. Returns nullopt if any step fails (non-Expand/Extract op, no product
- * relation)
- *       4. Supports both MemRef and Tensor dialect ops via template
- * specialization
- */
-template <typename ExpandType, typename ExtractType>
-std::optional<Value> checkValueMatchPattern(Value val,
-                                            mlir::PatternRewriter &rewriter) {
-  auto valDefOp = val.getDefiningOp<ExpandType>();
-  if (!valDefOp)
-    return std::nullopt;
-  auto valSizes = getMixedValues(valDefOp.getStaticOutputShape(),
-                                 valDefOp.getOutputShape(), rewriter);
-  auto srcOfVal = valDefOp.getSrc();
-  auto srcOfValDefOp = srcOfVal.template getDefiningOp<ExtractType>();
-  if (!srcOfValDefOp)
-    return std::nullopt;
-  auto srcOfValSizes = srcOfValDefOp.getMixedSizes();
-  auto reassocIdxVec = valDefOp.getReassociationIndices();
-  bool isMatched = checkProductRelation(srcOfValSizes, valSizes, reassocIdxVec);
-  if (isMatched) {
-    return srcOfVal;
-  } else {
-    return std::nullopt;
-  }
-}
-
-// clang-format off
-/**
- * @brief Collapse unit dimensions from MemRef/Tensor value via CollapseShapeOp
- * @details Removes unit-sized dimensions from shaped value
- * (MemRef/RankedTensor) by creating CollapseShapeOp; returns failure if no unit
- * dims exist
- *
- * IR Transformation (MemRef Example):
- * - Before: %0 : memref<2x1x3xf32> (unit dim at index 1)
- * - After:  %1 = memref.collapse_shape %0 [[0], [1, 2]] : memref<2x1x3xf32>
- * to memref<2x3xf32>
- *
- * IR Transformation (Tensor Example):
- * - Before: %0 : tensor<4x1x5xf32>
- * - After:  %1 = tensor.collapse_shape %0 [[0], [1, 2]] : tensor<4x1x5xf32>
- * to tensor<4x5xf32>
- *
- * @note Only applies to:
- *       1. ShapedType with rank > 1
- *       2. MemRefType or RankedTensorType (aborts for other types via
- * llvm::report_fatal_error)
- *       3. Shape containing at least one unit dimension
- *
- * @param[in] oldVal Input MemRef/Tensor value to collapse
- * @param[in,out] builder OpBuilder for creating CollapseShapeOp
- * @param[in] loc Location for the new operation
- * @return FailureOr<Value> Collapsed value on success, failure otherwise
- * @retval success(Value) Collapsed MemRef/Tensor value
- * @retval failure() No unit dimensions to collapse (or rank <= 1)
- * @warning Aborts if input type is not MemRefType/RankedTensorType
- */
-// clang-format on
-FailureOr<Value> tryCollapseValue(Value oldVal, OpBuilder &builder,
-                                  Location loc) {
-  auto oldTy = dyn_cast<ShapedType>(oldVal.getType());
-  if (!oldTy) {
-    return failure();
-  }
-  if (oldTy.getRank() <= 1) {
-    return failure();
-  }
-  Value newVal;
-  bool isModified = false;
-  auto oldShape = utils::getShape(oldTy);
-  auto squeezedShape = reshape_utils::getSqueezedShape(oldShape);
-  if (squeezedShape != oldShape) {
-    auto maybeRankReducedUnusedDims = computeRankReductionMask(
-        oldShape, squeezedShape, /*matchDynamic=*/true);
-    if (!maybeRankReducedUnusedDims) {
-      LDBG("oldVal = " << oldVal << " fails to compute rank-reduced mask");
-      return failure();
-    }
-    // It is possible that both dynamic shape and static shape have unit dim.
-    // (dynamic shape can be implicitly unit dim if it is defined by
-    // arith.minsi against 1.)
-    // Currently we let tryCollapseValue work for the situation when all unit
-    // dims are static. Let the pattern matcher in the CopyOp rewriter work
-    // for the situation where dynamic unit dims and static unit dims co-exist.
-    // Thus here we check if dynamic unit dim exist. Since reaching here means
-    // static unit dim exists, we would return failure if dynamic unit dim is
-    // found.
-    bool dynShapeHasOne = false;
-    auto sizeInterface = oldVal.getDefiningOp<OffsetSizeAndStrideOpInterface>();
-    if (sizeInterface) {
-      for (size_t i = 0; i < oldShape.size(); ++i) {
-        if (!sizeInterface.isDynamicSize(i)) {
-          continue;
-        }
-        auto dynShape = sizeInterface.getDynamicSize(i);
-        bool isMinAgainstOne = false;
-        if (auto defOp = dynShape.getDefiningOp<arith::MinSIOp>()) {
-          isMinAgainstOne = reshape_utils::isConstIntOne(defOp.getLhs()) ||
-                            reshape_utils::isConstIntOne(defOp.getRhs());
-        }
-        if (isMinAgainstOne) {
-          dynShapeHasOne = true;
-          break;
-        }
-      }
-    }
-    if (dynShapeHasOne) {
-      LDBG("[tryCollapseValue] both dynamic shape and static shape "
-           "have unit dims. This must be rewriting CopyOp. "
-           "Do not collapse the source. Let the pattern matcher work.");
-      // reaching here means it has already found static shape 1.
-      return failure();
-    }
-    auto unusedDims = maybeRankReducedUnusedDims.value();
-    SmallVector<int64_t> expandDims;
-    expandDims.reserve(unusedDims.size());
-    for (unsigned v : unusedDims) {
-      expandDims.push_back(static_cast<int64_t>(v));
-    }
-    // clang-format off
-    LLVM_DEBUG(
-      llvm::dbgs() << "[tryCollapseValue] RankReducedUnusedDims are [";
-      for (size_t i = 0; i < expandDims.size() - 1; ++i) {
-        llvm::dbgs() << expandDims[i] << ", ";
-      }
-      llvm::dbgs() << expandDims[expandDims.size() - 1] << "]\n";
-    );
-    // clang-format on
-    auto reassocIdxVec =
-        reshape_utils::getReAssociation(expandDims, oldShape.size());
-    LLVM_DEBUG(llvm::dbgs() << "[tryCollapseValue] reassocIdxVec is\n";
-               utils::dumpReassociationIndicesVector(reassocIdxVec););
-    if (auto oldMemrefTy = dyn_cast<MemRefType>(oldTy)) {
-      // Why not using memref::CollapseShapeOp::isGuaranteedCollapsible?
-      // Because it is strict when dealing with the dynamic shape.
-      // We do not use such strict rule to collapse.
-      // In fact, memref<1x?xf32, strided<[5, 1], offset: ?>> could be collapsed
-      // to memref<?xf32, strided<[1], offset: ?>>.
-      newVal =
-          builder.create<memref::CollapseShapeOp>(loc, oldVal, reassocIdxVec);
-    } else if (auto oldTensorTy = dyn_cast<RankedTensorType>(oldTy)) {
-      auto newTy = tensor::CollapseShapeOp::inferCollapsedType(oldTensorTy,
-                                                               reassocIdxVec);
-      newVal = builder.create<tensor::CollapseShapeOp>(loc, newTy, oldVal,
-                                                       reassocIdxVec);
-    } else {
-      llvm::report_fatal_error("[tryCollapseValue] "
-                       "type must be MemRefType or RankedTensorType");
-    }
-    isModified = true;
-  }
-  if (!isModified) {
-    LDBG("Give up collapsing with IR not modified");
-    return failure();
-  }
-  return newVal;
-}
-
-// clang-format off
-/**
- * @brief Expand shaped value with unit dimensions via ExpandShapeOp
- * @details Reintroduces unit dimensions to MemRef/Tensor value by creating
- * ExpandShapeOp to match the target ShapedType (with unit dims)
- *
- * IR Transformation (MemRef Example):
- * - Before: %0 : memref<2x3xf32>
- * - After:  %1 = memref.expand_shape %0 [[0], [1, 2]] : memref<2x3xf32> to
- * memref<2x1x3xf32>
- *
- * IR Transformation (Tensor Example):
- * - Before: %0 : tensor<4x5xf32>
- * - After:  %1 = tensor.expand_shape %0 [[0], [1, 2]] : tensor<4x5xf32> to
- * tensor<4x1x5xf32>
- *
- * @note Only supports MemRefType/RankedTensorType (aborts for other types via
- * llvm::report_fatal_error)
- * @param[in] oldVal Input MemRef/Tensor value to expand
- * @param[in] newTy Target ShapedType (with unit dimensions to expand to)
- * @param[in,out] builder OpBuilder for creating ExpandShapeOp
- * @param[in] loc Location for the new operation
- * @return FailureOr<Value> Expanded value on success (never returns failure)
- * @retval success(Value) Expanded MemRef/Tensor value matching newTy
- * @warning Aborts if newTy is not MemRefType/RankedTensorType
- */
-// clang-format on
-std::optional<Value>
-tryExpandValueWithUnitDim(Value oldVal, Value refVal,
-                          SmallVector<ReassociationIndices> &reassocIdxVec,
-                          OpBuilder &builder, Location loc) {
-  auto refTy = dyn_cast<ShapedType>(refVal.getType());
-  if (!refTy) {
-    return std::nullopt;
-  }
-  bool reassocIdxVecIsGenerated = false;
-  auto newShape = refTy.getShape();
-  if (reassocIdxVec.empty()) {
-    reassocIdxVecIsGenerated = true;
-    auto oldTy = cast<ShapedType>(oldVal.getType());
-    auto oldShape = oldTy.getShape();
-    auto maybeRankReducedUnusedDims =
-        computeRankReductionMask(newShape, oldShape, /*matchDynamic=*/true);
-    if (!maybeRankReducedUnusedDims) {
-      return std::nullopt;
-    }
-    auto unusedDims = maybeRankReducedUnusedDims.value();
-    SmallVector<int64_t> expandDims;
-    expandDims.reserve(unusedDims.size());
-    for (unsigned v : unusedDims) {
-      expandDims.push_back(static_cast<int64_t>(v));
-    }
-    // clang-format off
-    LLVM_DEBUG(
-      llvm::dbgs() << "[tryExpandValueWithUnitDim] RankReducedUnusedDims are [";
-      for (size_t i = 0; i < expandDims.size() - 1; ++i) {
-        llvm::dbgs() << expandDims[i] << ", ";
-      }
-      llvm::dbgs() << expandDims[expandDims.size() - 1] << "]\n";
-    );
-    // clang-format on
-    reassocIdxVec =
-        reshape_utils::getReAssociation(expandDims, newShape.size());
-    LLVM_DEBUG(llvm::dbgs() << "[tryExpandValueWithUnitDim] reassocIdxVec is\n";
-               utils::dumpReassociationIndicesVector(reassocIdxVec););
-  }
-
-  Operation *expandOp;
-  if (auto newMemrefTy = dyn_cast<MemRefType>(refTy)) {
-    if (reassocIdxVecIsGenerated) {
-      expandOp = builder.create<memref::ExpandShapeOp>(loc, newShape, oldVal,
-                                                       reassocIdxVec);
-    } else {
-      auto outputShape = memref::getMixedSizes(builder, loc, refVal);
-      expandOp = builder.create<memref::ExpandShapeOp>(
-          loc, newShape, oldVal, reassocIdxVec, outputShape);
-    }
-  } else if (auto newTensorTy = dyn_cast<RankedTensorType>(refTy)) {
-    if (reassocIdxVecIsGenerated) {
-      expandOp = builder.create<tensor::ExpandShapeOp>(loc, refTy, oldVal,
-                                                       reassocIdxVec);
-    } else {
-      auto outputShape = tensor::getMixedSizes(builder, loc, refVal);
-      expandOp = builder.create<tensor::ExpandShapeOp>(
-          loc, refTy, oldVal, reassocIdxVec, outputShape);
-    }
-  } else {
-    llvm::report_fatal_error("[tryExpandValueWithUnitDim] "
-                     "type must be MemRefType or RankedTensorType");
-  }
-  Value newVal = expandOp->getResult(0);
-  return newVal;
-}
-
-/**
- * @brief Get squeezed layout (offset/size/stride) and reassociation indices for
- * shaped ops
- * @details Extract non-unit-dim layout info (offsets/sizes/strides) from
- * OffsetSizeAndStrideOpInterface ops, and generate reassociation indices for
- * shape expansion/collapse
- *
- * Layout + Reassociation Transformation Example:
- * - Input (origShape): [2, 1, 3] (unit dim at index 1)
- * - SqueezedShape: [2, 3] (unit dim removed)
- * - UnusedDims: {1} (index of unit dim)
- * - Layout Transformation:
- *   OldOffsets:  [o0, o1, o2] → NewOffsets: [o0, o2] (drop index 1)
- *   OldSizes:    [s0, s1, s2] → NewSizes:   [s0, s2] (drop index 1)
- *   OldStrides:  [st0, st1, st2] → NewStrides: [st0, st2] (drop index 1)
- * - Reassociation Indices: getReAssociation([1], 3) → [[0], [1,2]]
- *
- * @param[in] op Target operation (must implement
- * OffsetSizeAndStrideOpInterface)
- * @return std::optional<tuple<newOffsets, newSizes, newStrides, reassocIdxVec>>
- *         - Non-nullopt: Valid squeezed layout + reassociation indices (if op
- * matches requirements)
- *         - nullopt: Op does not implement interface / rank reduction mask
- * computation fails
- *
- * @note 1. UnusedDims = indices of unit dimensions in original shape (from
- * computeRankReductionMask)
- *       2. New layout vectors exclude entries at unusedDims indices
- *       3. Reassociation indices follow getReAssociation() rules (expandDims =
- * unusedDims)
- *       4. Supports dynamic shapes (matchDynamic=true in
- * computeRankReductionMask)
- */
-std::optional<
-    std::tuple<SmallVector<OpFoldResult>, SmallVector<OpFoldResult>,
-               SmallVector<OpFoldResult>, SmallVector<ReassociationIndices>>>
-getSqueezedLayoutReassoc(Operation *op, SmallVectorImpl<int64_t> &fullShape,
-                         OpBuilder &builder, Location loc) {
-  auto sizeInterface = dyn_cast_or_null<OffsetSizeAndStrideOpInterface>(op);
-  if (!sizeInterface) {
-    return std::nullopt;
-  }
-
-  auto squeezedShape = reshape_utils::getSqueezedShape(fullShape);
-  auto maybeRankReducedUnusedDims =
-      computeRankReductionMask(fullShape, squeezedShape, /*matchDynamic=*/true);
-  if (!maybeRankReducedUnusedDims) {
-    return std::nullopt;
-  }
-  auto unusedDims = maybeRankReducedUnusedDims.value();
-
-  SmallVector<int64_t> expandDims;
-  expandDims.reserve(unusedDims.size());
-  for (unsigned v : unusedDims) {
-    expandDims.push_back(static_cast<int64_t>(v));
-  }
-  auto reassocIdxVec =
-      reshape_utils::getReAssociation(expandDims, fullShape.size());
-
-  auto oldOffsets = sizeInterface.getMixedOffsets();
-  auto oldSizes = sizeInterface.getMixedSizes();
-  auto oldStrides = sizeInterface.getMixedStrides();
-  SmallVector<OpFoldResult> newOffsets;
-  SmallVector<OpFoldResult> newSizes;
-  SmallVector<OpFoldResult> newStrides;
-
-  for (auto &reassoc : reassocIdxVec) {
-    OpFoldResult prod = oldSizes[reassoc[0]];
-    for (size_t j = 1; j < reassoc.size(); ++j) {
-      prod = reshape_utils::mulOFRs(prod, oldSizes[reassoc[j]], builder, loc);
-    }
-    newSizes.push_back(prod);
-  }
-  // In triton, no dynamic stride would exist. Thus do not need to take that
-  // into account.
-  if (isa<memref::ReinterpretCastOp>(op)) {
-    // memref::ReinterpretCastOp has single offset
-    newOffsets.push_back(oldOffsets[0]);
-    for (auto [idx, stride] : llvm::enumerate(oldStrides)) {
-      if (!unusedDims.contains(idx)) {
-        newStrides.push_back(stride);
-      }
-    }
-  } else {
-    for (auto [idx, stride] : llvm::enumerate(oldStrides)) {
-      if (!unusedDims.contains(idx)) {
-        newOffsets.push_back(oldOffsets[idx]);
-        newStrides.push_back(stride);
-      }
-    }
-  }
-  // clang-format off
-  LLVM_DEBUG(
-    llvm::dbgs() << "[getSqueezedLayoutReassoc] RankReducedUnusedDims are [";
-    for (size_t i = 0; i < expandDims.size() - 1; ++i) {
-      llvm::dbgs() << expandDims[i] << ", ";
-    }
-    llvm::dbgs() << expandDims[expandDims.size() - 1] << "]\n";
-    llvm::dbgs() << "[getSqueezedLayoutReassoc] reassocIdxVec is\n";
-    utils::dumpReassociationIndicesVector(reassocIdxVec);
-    auto dumpLayout =
-      [&](SmallVectorImpl<OpFoldResult> &vec, const std::string vecName) {
-        llvm::dbgs() << "[getSqueezedLayoutReassoc] " << vecName << " is\n";
-        for (size_t i = 0; i < vec.size() - 1; ++i) {
-          llvm::dbgs() << "[" << i << "]: " << vec[i] << "\n";
-        }
-        llvm::dbgs() << "[" << vec.size() - 1 << "]: " << vec.back() << "\n";
-      };
-    dumpLayout(newOffsets, "newOffsets");
-    dumpLayout(newSizes, "newSizes");
-    dumpLayout(newStrides, "newStrides");
-  );
-  // clang-format on
-  return std::make_tuple(newOffsets, newSizes, newStrides, reassocIdxVec);
-}
-
-/**
- * @brief Rewrite pattern to drop unit dimensions from memref::AllocOp's shape
- * @details Removes unit-sized dimensions from the alloc'ed memref shape and
- * re-expand to original type
- *
- * IR Transformation:
- * - Before: alloc() : memref<2x1x3xf32> (shape with unit dim at index 1)
- * - After:  alloc() : memref<2x3xf32> → expand to memref<2x1x3xf32> (via unit
- * dim expansion)
- *
- * @note Only applies to:
- *       1. AllocOp with memref rank > 1
- *       2. MemRefType with identity layout
- *       3. Shape containing at least one unit dimension
- *
- * @warning Aborts if tryExpandValueWithUnitDim fails (llvm::report_fatal_error)
- */
+/// Let allocation users share a folded descriptor when their views permit it.
 struct DropUnitDimsAllocPattern : public OpRewritePattern<memref::AllocOp> {
 public:
   using OpRewritePattern<memref::AllocOp>::OpRewritePattern;
+  /// Allocate at the highest rank requested by a collapse user, provided all
+  /// other users can recover their views by collapsing or taking a window.
+  static LogicalResult foldRequestedViews(memref::AllocOp allocOp,
+                                          PatternRewriter &rewriter) {
+    auto dstTy = allocOp.getType();
+    SmallVector<memref::CollapseShapeOp> users;
+    SmallVector<memref::SubViewOp> windows;
+    if (!dstTy.hasStaticShape())
+      return failure();
+    // Collect the shapes requested by collapses and the descriptors needed
+    // by subviews. Every use must be expressible on the replacement alloc.
+    for (Operation *user : allocOp->getUsers()) {
+      if (auto collapse = dyn_cast<memref::CollapseShapeOp>(user)) {
+        if (collapse.getType().getRank() >= dstTy.getRank())
+          return failure();
+        users.push_back(collapse);
+        continue;
+      }
+      auto window = dyn_cast<memref::SubViewOp>(user);
+      if (!window || !window.getOffsets().empty() ||
+          !window.getSizes().empty() || !window.getStrides().empty() ||
+          !window.getType().hasStaticShape())
+        return failure();
+      auto layout = dyn_cast<StridedLayoutAttr>(window.getType().getLayout());
+      if (!layout || ShapedType::isDynamic(layout.getOffset()) ||
+          llvm::is_contained(layout.getStrides(), ShapedType::kDynamic) ||
+          !window->getDiscardableAttrs().empty())
+        return failure();
+      windows.push_back(window);
+    }
+    if (users.empty())
+      return failure();
+    // For users requesting 4x8 and 32, allocate 4x8 once and collapse it
+    // for the second user. Verify that every requested type is reachable.
+    auto finest = llvm::max_element(users, [](auto a, auto b) {
+                    return a.getType().getRank() < b.getType().getRank();
+                  })->getType();
+    SmallVector<SmallVector<ReassociationIndices>> remaps;
+    for (auto user : users) {
+      if (finest == user.getType()) {
+        remaps.emplace_back();
+        continue;
+      }
+      if (user.getType().getRank() >= finest.getRank())
+        return failure();
+      auto groups = getReassociationIndicesForReshape(finest, user.getType());
+      if (!groups)
+        return failure();
+      remaps.push_back(*groups);
+    }
+    auto flat = cast<memref::AllocOp>(rewriter.clone(*allocOp));
+    flat.getResult().setType(finest);
+    // A static window on an identity-layout allocation has absolute
+    // element offsets and strides relative to that same allocation.
+    for (auto window : windows) {
+      auto layout = cast<StridedLayoutAttr>(window.getType().getLayout());
+      rewriter.setInsertionPoint(window);
+      rewriter.replaceOpWithNewOp<memref::ReinterpretCastOp>(
+          window, window.getType(), flat, layout.getOffset(),
+          window.getType().getShape(), layout.getStrides());
+    }
+    for (auto [user, groups] : llvm::zip(users, remaps)) {
+      rewriter.setInsertionPoint(user);
+      if (user.getType() == finest)
+        rewriter.replaceOp(user, flat.getResult());
+      else
+        rewriter.replaceOpWithNewOp<memref::CollapseShapeOp>(
+            user, user.getType(), flat, groups);
+    }
+    rewriter.eraseOp(allocOp);
+    return success();
+  }
+
   LogicalResult
   matchAndRewrite(memref::AllocOp allocOp,
                   mlir::PatternRewriter &rewriter) const override {
 
-    auto loc = allocOp.getLoc();
     auto dst = allocOp.getMemref();
     auto dstTy = cast<MemRefType>(dst.getType());
     if (dstTy.getRank() <= 1) {
@@ -645,394 +930,63 @@ public:
           allocOp, "[DropUnitDimsAllocPattern] supports only identity layout");
     }
 
-    auto dstShape = utils::getShape(dstTy);
-    auto squeezedDstShape = reshape_utils::getSqueezedShape(dstShape);
-    if (squeezedDstShape == dstShape) {
+    // Keep the allocation's descriptor at calls and when every use needs an
+    // original-rank subview for a structured buffer operation.
+    if (llvm::any_of(dst.getUsers(),
+                     [](Operation *user) {
+                       return isa<CallOpInterface>(user) ||
+                              user->hasTrait<OpTrait::ReturnLike>();
+                     }) ||
+        llvm::all_of(dst.getUsers(), [](Operation *user) {
+          return isa<memref::CastOp>(user) ||
+                 (isa<memref::SubViewOp>(user) &&
+                  llvm::all_of(user->getUsers(), [](Operation *consumer) {
+                    return isa<linalg::LinalgOp>(consumer);
+                  }));
+        }))
+      return failure();
+    // Prefer the rank users already request. Otherwise drop static unit axes
+    // and expose the old rank through an expansion.
+    if (succeeded(foldRequestedViews(allocOp, rewriter)))
+      return success();
+    auto groups = getUnitGroups(dstTy.getShape());
+    if (groups.empty()) {
       return rewriter.notifyMatchFailure(
           allocOp,
           "[DropUnitDimsAllocPattern] shape does not contain unit dim");
     }
 
-    auto squeezedDstTy =
-        MemRefType::get(squeezedDstShape, dstTy.getElementType());
-    auto newAllocOp = rewriter.create<memref::AllocOp>(loc, squeezedDstTy);
-    // pass empty reassocIdxVec to create reassociations inside the func
-    SmallVector<ReassociationIndices> reassocIdxVec;
-    auto maybeNewDst = tryExpandValueWithUnitDim(newAllocOp.getMemref(), dst,
-                                                 reassocIdxVec, rewriter, loc);
-    if (maybeNewDst.has_value()) {
-      rewriter.replaceAllUsesWith(dst, maybeNewDst.value());
-    } else {
-      llvm::report_fatal_error("[DropUnitDimsAllocPattern] fails in tryExpandValueWithUnitDim");
-    }
-
+    // Preserve dynamic size operands, alignment, memory space and attributes.
+    // Removing only static unit dimensions keeps the dynamic operands in order.
+    auto newAlloc = cast<memref::AllocOp>(rewriter.clone(*allocOp));
+    newAlloc.getResult().setType(
+        memref::CollapseShapeOp::computeCollapsedType(dstTy, groups));
+    rewriter.replaceOpWithNewOp<memref::ExpandShapeOp>(
+        allocOp, dstTy, newAlloc.getResult(), groups);
     return success();
   }
 };
 
-struct CanonicalizeBufMIDPattern
-    : public OpRewritePattern<bufferization::MaterializeInDestinationOp> {
-public:
-  using OpRewritePattern<
-      bufferization::MaterializeInDestinationOp>::OpRewritePattern;
-  LogicalResult
-  matchAndRewrite(bufferization::MaterializeInDestinationOp copyOp,
-                  mlir::PatternRewriter &rewriter) const override {
-
-    auto loc = copyOp.getLoc();
-    auto dst = copyOp.getDest();
-    auto dstTy = cast<ShapedType>(dst.getType());
-    if (dstTy.getRank() <= 1) {
-      return rewriter.notifyMatchFailure(
-          copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
-                  "dst rank <= 1");
-    }
-
-    auto *dstDefOp = dst.getDefiningOp();
-    if (!dstDefOp || !isa<memref::CastOp>(dstDefOp)) {
-      return rewriter.notifyMatchFailure(
-          copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
-                  "dst is not defined by memref.cast");
-    }
-    auto castOp = cast<memref::CastOp>(dstDefOp);
-    auto castSrc = castOp.getSource();
-    auto castSrcTy = cast<ShapedType>(castSrc.getType());
-    if (!castSrcTy.hasStaticShape()){
-      return rewriter.notifyMatchFailure(
-          copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
-                  "dst is not defined by memref.cast with static shape");
-    }
-    auto numElem = castSrcTy.getNumElements();
-    if (numElem != 1) {
-      return rewriter.notifyMatchFailure(
-          copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
-                  "dst has more than one elements");
-    }
-
-    auto src = copyOp.getSource();
-    auto srcTy = cast<TensorType>(src.getType());
-    auto srcShape = utils::getShape(srcTy);
-    auto castSrcShape = utils::getShape(castSrcTy);
-    if (castSrcShape != srcShape) {
-      return rewriter.notifyMatchFailure(
-          copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
-                  "src is not the same shape as that of memref.cast's src");
-    }
-
-    auto newCopyOp = rewriter.create<bufferization::MaterializeInDestinationOp>(
-        loc, src, castSrc);
-    newCopyOp.setRestrictAttr(copyOp.getRestrictAttr());
-    newCopyOp.setWritableAttr(copyOp.getWritableAttr());
-    rewriter.replaceOp(copyOp, newCopyOp);
-
-    return success();
-  }
-};
-
-// clang-format off
-/**
- * @brief Rewrite pattern to drop unit dimensions from bufferization::ToTensorOp
- * @details Collapse unit dims of input memref → create new ToTensorOp → expand
- * unit dims to original tensor shape
- *
- * IR Transformation Flow:
- * - Before:
- *   %memref = memref.alloc() : memref<2x1x3xf32>
- *   %tensor = bufferization.to_tensor %memref : memref<2x1x3xf32> to
- * tensor<2x1x3xf32>
- *
- * - Step 1 (Collapse):
- *   %collapsed_memref = memref.collapse_shape %memref [[0], [1, 2]] :
- * memref<2x1x3xf32> to memref<2x3xf32>
- *
- * - Step 2 (New ToTensorOp):
- *   %collapsed_tensor = bufferization.to_tensor %collapsed_memref :
- * memref<2x3xf32> to tensor<2x3xf32>
- *
- * - Step 3 (Expand):
- *   %expanded_tensor = tensor.expand_shape %collapsed_tensor [[0], [1, 2]] :
- * tensor<2x3xf32> to tensor<2x1x3xf32>
- *
- * - After:
- *   Replace all uses of %tensor with %expanded_tensor
- *
- * @note Match/Rewrite Rules:
- *       1. Fails if tryCollapseValue on input memref returns failure (no unit
- * dims)
- *       2. Aborts if tryExpandValueWithUnitDim fails (llvm::report_fatal_error)
- *       3. Only applies to RankedTensorType output of ToTensorOp
- *       4. Preserves ToTensorOp attrs (restrict/writable) in new op
- */
-// clang-format on
-struct DropUnitDimsToTensorPattern
-    : public OpRewritePattern<bufferization::ToTensorOp> {
-public:
-  using OpRewritePattern<bufferization::ToTensorOp>::OpRewritePattern;
-  LogicalResult
-  matchAndRewrite(bufferization::ToTensorOp toTensorOp,
-                  mlir::PatternRewriter &rewriter) const override {
-
-    auto loc = toTensorOp.getLoc();
-    auto src = toTensorOp.getMemref();
-    auto dst = toTensorOp.getResult();
-
-    auto maybeCollapsedSrc = tryCollapseValue(src, rewriter, loc);
-
-    if (succeeded(maybeCollapsedSrc)) {
-      auto newToTensorOp = rewriter.create<bufferization::ToTensorOp>(
-          loc, maybeCollapsedSrc.value(), toTensorOp.getRestrictAttr(),
-          toTensorOp.getWritableAttr());
-      // pass empty reassocIdxVec to create reassociations inside the func
-      SmallVector<ReassociationIndices> reassocIdxVec;
-      auto maybeNewDst = tryExpandValueWithUnitDim(
-          newToTensorOp.getResult(), dst, reassocIdxVec, rewriter, loc);
-      if (maybeNewDst.has_value()) {
-        rewriter.replaceAllUsesWith(dst, maybeNewDst.value());
-      } else {
-        llvm::report_fatal_error("[DropUnitDimsToTensorPattern] fails in tryExpandValueWithUnitDim");
-      }
-    } else {
-      return failure();
-    }
-
-    return success();
-  }
-};
-
-// clang-format off
-/**
- * @brief Generic rewrite pattern to drop unit dimensions from CopyOp variants
- * @details Collapse unit dims of CopyOp src/dst (MemRef/Tensor) via pattern
- * matching -> create new CopyOp with collapsed operands
- *
- * Template Specialization Support:
- * - CopyOp = memref::CopyOp (MemRef copy)
- * - CopyOp = bufferization::MaterializeInDestinationOp (bufferization copy)
- *
- * IR Transformation Flow (memref::CopyOp Example):
- * - Before:
- * memref.copy %reinterpret_cast, %alloc
- * : memref<5x50x2x1xi16, strided<[100, 2, 1, 1]>> to memref<5x50x2x1xi16>
- * - After:
- * %collapse_shape = memref.collapse_shape %reinterpret_cast [[0], [1], [2, 3]]
- * : memref<5x50x2x1xi16, strided<[100, 2, 1, 1]>> into memref<5x50x2xi16, strided<[100, 2, 1]>>
- * %collapse_shape_0 = memref.collapse_shape %alloc [[0], [1], [2, 3]]
- * : memref<5x50x2x1xi16> into memref<5x50x2xi16>
- * memref.copy %collapse_shape, %collapse_shape_0
- * : memref<5x50x2xi16, strided<[100, 2, 1]>> to memref<5x50x2xi16>
- *
- * @tparam CopyOp Target copy operation type (memref::CopyOp /
- * bufferization::MaterializeInDestinationOp)
- * @note Match/Rewrite Rules:
- *       1. Supports MemRefType/RankedTensorType src/dst operands
- *       2. Priority: pattern matching (ExpandShape->ExtractSlice/SubView) >
- * direct collapse (tryCollapseValue)
- *       3. Only proceeds if both src AND dst are collapsible (needUpdate=true)
- *       4. Preserves restrict/writable attrs for MaterializeInDestinationOp
- *       5. Fails if src/dst cannot be collapsed (no unit dims / pattern
- * mismatch)
- */
-// clang-format on
-template <typename OpTy>
-struct DropUnitDimsLoadStorePattern : public OpRewritePattern<OpTy> {
-public:
-  using OpRewritePattern<OpTy>::OpRewritePattern;
-  LogicalResult
-  matchAndRewrite(OpTy op, mlir::PatternRewriter &rewriter) const override {
-
-    auto loc = op.getLoc();
-    Value src, dst;
-    // We statically check the type of OpTy and throw error when OpTy type
-    // is not memref::CopyOp or bufferization::MaterializeInDestinationOp in
-    // the end of this func.
-    src = op.getOperand(0);
-    dst = op.getOperand(1);
-
-    // Check if a subview/slice op can be reduced by its own pattern pass
-    auto willSlicingBeReduced = [](Value val) -> bool {
-      if (!val || !val.getDefiningOp())
-        return false;
-
-      auto *defOp = val.getDefiningOp();
-      SmallVector<int64_t> srcShape;
-      SmallVector<int64_t> resShape;
-
-      if (auto subview = dyn_cast<memref::SubViewOp>(defOp)) {
-        srcShape = utils::getShape(subview.getSourceType());
-        resShape = utils::getShape(subview.getType());
-      } else if (auto slice = dyn_cast<tensor::ExtractSliceOp>(defOp)) {
-        srcShape = utils::getShape(slice.getSourceType());
-        resShape = utils::getShape(slice.getType());
-      } else {
-        return false;
-      }
-
-      // Check if the result consists entirely of static 1 dimensions.
-      // If true, bypass the guard to let DropUnitDimsLoadStorePattern
-      // fold it cleanly to 1D.
-      if (!resShape.empty() &&
-          llvm::all_of(resShape, [](int64_t dim) { return dim == 1; })) {
-        return false;
-      }
-
-      auto squeezedShape = reshape_utils::getSqueezedShape(srcShape);
-      return squeezedShape != srcShape;
-    };
-
-    // If either the source or destination subview is about to be folded later,
-    // wait for it. The driver will return to this copy op once they are
-    // flattened.
-    if (willSlicingBeReduced(src) || willSlicingBeReduced(dst)) {
-      return rewriter.notifyMatchFailure(
-          op, "Deferring until upstream subviews eliminate unit dimensions.");
-    }
-
-    Value collapsedSrc, collapsedDst;
-    bool needUpdate = false;
-    std::optional<Value> maybeCollapsedSrc, maybeCollapsedDst;
-    if (isa<RankedTensorType>(src.getType())) {
-      maybeCollapsedSrc =
-          checkValueMatchPattern<tensor::ExpandShapeOp, tensor::ExtractSliceOp>(
-              src, rewriter);
-    } else if (isa<MemRefType>(src.getType())) {
-      maybeCollapsedSrc =
-          checkValueMatchPattern<memref::ExpandShapeOp, memref::SubViewOp>(
-              src, rewriter);
-    }
-    if (isa<RankedTensorType>(dst.getType())) {
-      maybeCollapsedDst =
-          checkValueMatchPattern<tensor::ExpandShapeOp, tensor::ExtractSliceOp>(
-              dst, rewriter);
-    } else if (isa<MemRefType>(dst.getType())) {
-      maybeCollapsedDst =
-          checkValueMatchPattern<memref::ExpandShapeOp, memref::SubViewOp>(
-              dst, rewriter);
-    }
-
-    // Check if source and destination have same shapes
-    auto haveSameShape = [](Value lhs, Value rhs) {
-      return cast<ShapedType>(lhs.getType()).getShape() ==
-             cast<ShapedType>(rhs.getType()).getShape();
-    };
-
-    if (maybeCollapsedSrc.has_value() && maybeCollapsedDst.has_value() &&
-        haveSameShape(maybeCollapsedSrc.value(), maybeCollapsedDst.value())) {
-      collapsedSrc = maybeCollapsedSrc.value();
-      collapsedDst = maybeCollapsedDst.value();
-      needUpdate = true;
-    } else {
-      auto maybeCollapsedSrc = tryCollapseValue(src, rewriter, loc);
-      auto maybeCollapsedDst = tryCollapseValue(dst, rewriter, loc);
-      if (succeeded(maybeCollapsedSrc) && succeeded(maybeCollapsedDst)) {
-        collapsedSrc = maybeCollapsedSrc.value();
-        collapsedDst = maybeCollapsedDst.value();
-        needUpdate = true;
-      } else {
-        // clang-format off
-        LLVM_DEBUG(
-          llvm::dbgs() << "[DropUnitDimsLoadStorePattern]"
-                          " src|dst is non-collapsible\n"
-                       << "src: " << src << "\n"
-                       << "dst: " << dst << "\n";
-        );
-        // clang-format on
-        if (succeeded(maybeCollapsedSrc)) {
-          collapsedSrc = maybeCollapsedSrc.value();
-          auto *defOp = collapsedSrc.getDefiningOp();
-          rewriter.eraseOp(defOp);
-        }
-        if (succeeded(maybeCollapsedDst)) {
-          collapsedDst = maybeCollapsedDst.value();
-          auto *defOp = collapsedDst.getDefiningOp();
-          rewriter.eraseOp(defOp);
-        }
-      }
-    }
-
-    Operation *newOp;
-    if (needUpdate) {
-      if constexpr (std::is_same_v<OpTy, memref::CopyOp>) {
-        newOp =
-            rewriter.create<memref::CopyOp>(loc, collapsedSrc, collapsedDst);
-      } else if constexpr (std::is_same_v<
-                               OpTy,
-                               bufferization::MaterializeInDestinationOp>) {
-        newOp = rewriter.create<bufferization::MaterializeInDestinationOp>(
-            loc, collapsedSrc, collapsedDst);
-        auto bufMIDOp = cast<bufferization::MaterializeInDestinationOp>(newOp);
-        bufMIDOp.setRestrictAttr(op.getRestrictAttr());
-        bufMIDOp.setWritableAttr(op.getWritableAttr());
-      } else if constexpr (std::is_same_v<OpTy, hivm::StoreOp>) {
-        // Only handle side-effecting hivm::StoreOp with no SSA results.
-        if (!op->getResults().empty()) {
-          return rewriter.notifyMatchFailure(
-              op, "[DropUnitDimsLoadStorePattern] hivm::StoreOp with results "
-                  "is not supported");
-        }
-        TypeRange resTypes;
-        newOp = rewriter.create<hivm::StoreOp>(loc, resTypes, collapsedSrc,
-                                               collapsedDst);
-        auto oldStore = cast<hivm::StoreOp>(op);
-        if (oldStore.getAtomicKindAttr())
-          cast<hivm::StoreOp>(newOp).setAtomicKindAttr(
-              oldStore.getAtomicKindAttr());
-      } else {
-        static_assert(std::is_same_v<OpTy, memref::AllocOp>,
-                      "Unsupported OpTy type");
-      }
-      rewriter.replaceOp(op, newOp);
-    } else {
-      return failure();
-    }
-
-    return success();
-  }
-};
-
-// clang-format off
-/**
- * @brief Rewrite pattern to drop unit dimensions from memref::ReinterpretCastOp
- * @details Collapse unit dims of ReinterpretCastOp result shape → create
- * squeezed ReinterpretCastOp → expand back to original shape
- *
- * IR Transformation Flow:
- * - Before:
- *   %src = memref<2x1x3xf32, strided<[3,3,1], offset:0>>
- *   %cast = memref.reinterpret_cast %src to memref<2x1x3xf32, strided<[3,3,1],
- * offset:0>> : memref<2x1x3xf32> to memref<2x1x3xf32>
- *
- * - Step 1 (Squeeze Layout/Reassoc):
- *   newOffsets = [0], newSizes = [2,3], newStrides = [3,1] (unit dim 1 removed)
- *   reassocIdxVec = [[0], [1,2]]
- *   squeezedResType = memref<2x3xf32, strided<[3,1], offset:0>>
- *
- * - Step 2 (New ReinterpretCastOp):
- *   %squeezed_cast = memref.reinterpret_cast %src to %squeezedResType :
- * memref<2x1x3xf32> to memref<2x3xf32>
- *
- * - Step 3 (Expand Shape):
- *   %expanded = memref.expand_shape %squeezed_cast [[0], [1,2]] :
- * memref<2x3xf32> to memref<2x1x3xf32>
- *
- * - After:
- *   Replace original %cast with %expanded; ExpandShapeOp+CollapseShapeOp will
- * be folded later
- *
- * @note Match/Rewrite Rules:
- *       1. Fails if ReinterpretCastOp result rank ≤ 1 or shape has no unit dims
- *       2. Triton-specific: assumes ReinterpretCastOp has static shape (no
- * dynamic dims)
- *       3. Relies on getSqueezedLayoutReassoc for squeezed
- * offsets/sizes/strides + reassociation indices
- *       4. Ignore debug-mode type mismatch warnings
- * (ExpandShapeOp/CollapseShapeOp will be folded)
- *       5. Uses CollapseShapeOp::computeCollapsedType to derive squeezed memref
- * type
- */
-// clang-format on
+/// Squeeze a descriptor when its users can accept the reconstructed layout.
 struct DropUnitDimsReinterpretCastPattern
     : public OpRewritePattern<memref::ReinterpretCastOp> {
   using OpRewritePattern<memref::ReinterpretCastOp>::OpRewritePattern;
+
+  /// Expansion reconstructs each outer stride as inner size * inner stride.
+  /// Check the descriptor operands because equal dynamic layout types can
+  /// carry different strides on a singleton axis.
+  static bool preservesStrides(memref::ReinterpretCastOp op,
+                               const AxisGroups &groups) {
+    if (op.getType().getLayout().isIdentity())
+      return true;
+    auto sizes = op.getConstifiedMixedSizes();
+    auto strides = op.getConstifiedMixedStrides();
+    for (const auto &group : groups)
+      for (int64_t axis : llvm::drop_begin(group))
+        if (!isStrideProduct(strides[axis - 1], sizes[axis], strides[axis]))
+          return false;
+    return true;
+  }
 
   LogicalResult
   matchAndRewrite(memref::ReinterpretCastOp op,
@@ -1045,92 +999,553 @@ struct DropUnitDimsReinterpretCastPattern
           "[DropUnitDimsReinterpretCastPattern] ReinterpretCastOp's rank <= 1");
     }
     auto resShape = utils::getShape(resTy);
-    auto squeezedResShape = reshape_utils::getSqueezedShape(resShape);
-    if (squeezedResShape == resShape) {
+    auto reassocIdxVec = getUnitGroups(resShape);
+    if (reassocIdxVec.empty()) {
       return rewriter.notifyMatchFailure(
           op, "[DropUnitDimsReinterpretCastPattern] ReinterpretCastOp's shape "
               "has none of unit dim");
     }
-    // In triton, memref.reinterpret_cast will not be dynamic shaped.
-    auto maybeSqueezedLayoutReassoc =
-        getSqueezedLayoutReassoc(op, resShape, rewriter, loc);
-    if (!maybeSqueezedLayoutReassoc) {
-      // clang-format off
-      LLVM_DEBUG(llvm::dbgs()
-        << "[DropUnitDimsReinterpretCastPattern] ReinterpretCastOp fails "
-           "to getSqueezedLayoutReassoc\n";
-      );
-      // clang-format off
+    // A destination already matches the transfer's tensor coordinates.
+    // Squeezing it alone would have to restore those same axes for the write.
+    if (!op->use_empty() && llvm::all_of(op->getUses(), [](OpOperand &use) {
+          return use.getOperandNumber() == 1 &&
+                 isa<bufferization::MaterializeInDestinationOp, hivm::StoreOp>(
+                     use.getOwner());
+        }))
       return failure();
-    }
-    auto [newOffsets, newSizes, newStrides, reassocIdxVec] =
-        maybeSqueezedLayoutReassoc.value();
+    // Predict the descriptor users would see after collapsing and expanding.
     auto squeezedResType =
         memref::CollapseShapeOp::computeCollapsedType(resTy, reassocIdxVec);
+    auto expanded = memref::ExpandShapeOp::computeExpandedType(
+        squeezedResType, resShape, reassocIdxVec);
+    if (failed(expanded))
+      return failure();
+    // Re-expansion can change a unit axis's stride without moving an element.
+    // Only the uses below can tolerate that change in the descriptor.
+    if ((*expanded != resTy || !preservesStrides(op, reassocIdxVec)) &&
+        !llvm::all_of(op->getUsers(), [&](Operation *user) {
+          if (auto collapse = dyn_cast<memref::CollapseShapeOp>(user))
+            return collapse.getReassociationIndices() == reassocIdxVec &&
+                   collapse.getType() == squeezedResType;
+          return isa<memref::SubViewOp>(user)
+                     ? llvm::all_of(user->getUsers(), isTransfer)
+                     : isTransfer(user);
+        }))
+      return failure();
+    auto [newOffsets, newSizes, newStrides] =
+        getSqueezedLayout(op, resShape, reassocIdxVec, rewriter, loc);
     auto newOp = rewriter.create<memref::ReinterpretCastOp>(
         loc, squeezedResType, op.getSource(), newOffsets, newSizes, newStrides);
+    // Use the original descriptor sizes. A static size operand can supply
+    // a dynamically typed dimension without querying the replaced result.
+    auto outputShape = op.getMixedSizes();
+    materializeDynamicExtents(outputShape, resTy, rewriter, loc);
     auto expandOp = rewriter.create<memref::ExpandShapeOp>(
-        loc, resShape, newOp.getResult(), reassocIdxVec);
-    // memref::ExpandShapeOp's build func calls
-    // ExpandShapeOp::computeExpandedType which gives memref<5xf32> instead of
-    // memref<5xf32, strided<[1]>>. Then CollapseShapeOp::verify reports type
-    // mismatch between the above two. Meanwhile, if you use the build func with
-    // resTy, ExpandShapeOp::verify reports type mismatch between resTy you pass
-    // in and the type given by ExpandShapeOp::computeExpandedType. However,
-    // only -debug mode reports such "error" messages. The pair of ExpandShapeOp
-    // & CollapseShapeOp would be folded. So ignore the above messages when
-    // running with -debug.
+        loc, *expanded, newOp.getResult(), reassocIdxVec, outputShape);
     rewriter.replaceOp(op, expandOp);
 
     return success();
   }
 };
 
-// clang-format off
-/**
- * @brief Generic rewrite pattern to drop unit dimensions from SubView/ExtractSliceOp variants
- * @details Collapse unit dims of source (MemRef/Tensor) → generate squeezed layout → create new SubView/ExtractSliceOp → expand to original shape;
- *          supports both memref::SubViewOp and tensor::ExtractSliceOp via template specialization
- *
- * Template Specialization Support:
- * - SubViewOp = memref::SubViewOp (MemRef dialect rank-reduced subview)
- * - SubViewOp = tensor::ExtractSliceOp (Tensor dialect rank-reduced extract_slice)
- *
- * IR Transformation Flow (memref::SubViewOp Example):
- * - Before:
- *   %src = memref<2x1x3xf32, strided<[3,3,1], offset:0>>
- *   %subview = memref.subview %src[0,0,0] [2,1,3] [1,1,1] : memref<2x1x3xf32> to memref<2x1x3xf32>
- *
- * - Step 1 (Collapse Source):
- *   %collapsed_src = memref.collapse_shape %src [[0], [1], [2]] : memref<2x1x3xf32> to memref<2x3xf32>
- *
- * - Step 2 (Squeezed Layout):
- *   newOffsets = [0,0], newSizes = [2,3], newStrides = [1,1] (unit dim 1 removed)
- *   reassocIdxVec = [[0], [1,2]]
- *
- * - Step 3 (New SubViewOp):
- *   %new_subview = memref.subview %collapsed_src[0,0] [2,3] [1,1] : memref<2x3xf32> to memref<2x3xf32>
- *
- * - Step 4 (Rank Reduction (if droppedDims)):
- *   If droppedDims=[1]:
- *   %rank_reduced = memref.collapse_shape %new_subview [[0], [1]] : memref<2x3xf32> to memref<2xf32>
- *   reassocIdxVec shrunk to [[0], [1]] (via shrinkReassocIdxByDroppedDims)
- *
- * - Step 5 (Expand to Original Shape):
- *   %expanded = memref.expand_shape %rank_reduced/%new_subview reassocIdxVec : memref<2xf32>/memref<2x3xf32> to memref<2x1x3xf32>
- *
- * - After:
- *   Replace all uses of %subview with %expanded
- *
- * @tparam SubViewOp Target op type (memref::SubViewOp / tensor::ExtractSliceOp)
- * @note Match/Rewrite Rules:
- *       1. Fails if tryCollapseValue on source / new op result returns failure
- *       2. Fails if getSqueezedLayoutReassoc cannot generate squeezed layout/reassociation
- *       3. Handles rank-reduced ops (droppedDims) via shrinkReassocIdxByDroppedDims (most efficient path)
- *       4. Aborts (llvm::report_fatal_error) if tryExpandValueWithUnitDim fails (invalid unit dim expansion)
- *       5. Preserves core semantics (offsets/sizes/strides) for non-unit dims across MemRef/Tensor dialects
- */
-// clang-format on
+/// Materialize a requested descriptor directly while its SSA sizes and
+/// strides are available to prove contiguity.
+struct CollapseReinterpretCast : OpRewritePattern<memref::CollapseShapeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(memref::CollapseShapeOp collapse,
+                                PatternRewriter &rewriter) const override {
+    auto cast = collapse.getSrc().getDefiningOp<memref::ReinterpretCastOp>();
+    if (!cast || !cast->getDiscardableAttrs().empty() ||
+        (!cast->hasOneUse() && !cast.getType().hasStaticShape()) ||
+        cast->getBlock() != collapse->getBlock())
+      return failure();
+    AxisGroups groups(collapse.getReassociationIndices());
+    auto view = planOperandView(cast, groups, collapse->getBlock());
+    if (!view || view->groupedStrides.empty() ||
+        !memref::CastOp::areCastCompatible(view->type, collapse.getType()))
+      return failure();
+    // The rebuilt descriptor can have more static layout information than
+    // the collapse result. Keep the type its existing users expect.
+    Value result = buildOperandView(cast, *view, groups, rewriter);
+    if (result.getType() != collapse.getType())
+      result = rewriter.create<memref::CastOp>(collapse.getLoc(),
+                                               collapse.getType(), result);
+    rewriter.replaceOp(collapse, result);
+    return success();
+  }
+};
+
+/// Recover a compatible cast result after folding its source. Retain the
+/// result offset when it is compatible with the new source strides and shape.
+struct RepairMemRefCastPattern : public OpRewritePattern<memref::CastOp> {
+  using OpRewritePattern<memref::CastOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(memref::CastOp op,
+                                PatternRewriter &rewriter) const override {
+    auto srcType = cast<MemRefType>(op.getSource().getType());
+    auto resType = cast<MemRefType>(op.getResult().getType());
+
+    if (memref::CastOp::areCastCompatible(srcType, resType))
+      return failure();
+
+    SmallVector<int64_t> srcStrides, resStrides;
+    int64_t srcOffset, resOffset;
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+    if (failed(getStridesAndOffset(srcType, srcStrides, srcOffset)) ||
+#else
+    if (failed(srcType.getStridesAndOffset(srcStrides, srcOffset)) ||
+#endif
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+        failed(getStridesAndOffset(resType, resStrides, resOffset)))
+#else
+        failed(resType.getStridesAndOffset(resStrides, resOffset)))
+#endif
+      return failure();
+
+    // Take the folded shape and strides from the source. The result can still
+    // carry its original offset if the resulting cast is compatible.
+    auto newLayout =
+        StridedLayoutAttr::get(op->getContext(), resOffset, srcStrides);
+    auto newResType =
+        MemRefType::get(srcType.getShape(), srcType.getElementType(), newLayout,
+                        srcType.getMemorySpace());
+
+    if (!memref::CastOp::areCastCompatible(srcType, newResType))
+      return failure();
+
+    rewriter.modifyOpInPlace(op, [&]() { op.getResult().setType(newResType); });
+    return success();
+  }
+};
+
+/// Carry the folded source shape and layout into the destination memory space.
+struct RepairMemorySpaceCastPattern
+    : public OpRewritePattern<memref::MemorySpaceCastOp> {
+  using OpRewritePattern<memref::MemorySpaceCastOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(memref::MemorySpaceCastOp op,
+                                PatternRewriter &rewriter) const override {
+    auto srcType = cast<MemRefType>(op.getSource().getType());
+    auto resType = cast<MemRefType>(op.getResult().getType());
+
+    if (srcType.getShape() == resType.getShape()) {
+      SmallVector<int64_t> srcStrides, resStrides;
+      int64_t srcOffset, resOffset;
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+      if (succeeded(getStridesAndOffset(srcType, srcStrides, srcOffset)) &&
+#else
+      if (succeeded(srcType.getStridesAndOffset(srcStrides, srcOffset)) &&
+#endif
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+          succeeded(getStridesAndOffset(resType, resStrides, resOffset)) &&
+#else
+          succeeded(resType.getStridesAndOffset(resStrides, resOffset)) &&
+#endif
+          srcStrides == resStrides && srcOffset == resOffset)
+        return failure();
+    }
+
+    auto newResType =
+        MemRefType::get(srcType.getShape(), srcType.getElementType(),
+                        srcType.getLayout(), resType.getMemorySpace());
+
+    rewriter.modifyOpInPlace(op, [&]() { op.getResult().setType(newResType); });
+    return success();
+  }
+};
+
+// Bufferization boundaries and transfers
+
+/// Expose matching shapes on a single-element materialize_in_destination.
+/// For example, a tensor<1x1xf32> may be written through a memref.cast from
+/// memref<1x1xf32> to memref<?x?xf32>. Writing to the cast's source lets
+/// isTransfer see the two unit axes on both operands.
+struct CanonicalizeBufMIDPattern
+    : public OpRewritePattern<bufferization::MaterializeInDestinationOp> {
+public:
+  using OpRewritePattern<
+      bufferization::MaterializeInDestinationOp>::OpRewritePattern;
+  LogicalResult
+  matchAndRewrite(bufferization::MaterializeInDestinationOp materializeOp,
+                  mlir::PatternRewriter &rewriter) const override {
+
+    auto loc = materializeOp.getLoc();
+    auto destination = materializeOp.getDest();
+    auto destinationType = cast<ShapedType>(destination.getType());
+    if (destinationType.getRank() <= 1) {
+      return rewriter.notifyMatchFailure(
+          materializeOp,
+          "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
+          "dst rank <= 1");
+    }
+
+    // Look through the cast for the static extents hidden at the write.
+    auto *destinationDef = destination.getDefiningOp();
+    if (!destinationDef || !isa<memref::CastOp>(destinationDef)) {
+      return rewriter.notifyMatchFailure(
+          materializeOp,
+          "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
+          "dst is not defined by memref.cast");
+    }
+    auto destinationCast = cast<memref::CastOp>(destinationDef);
+    auto destinationBeforeCast = destinationCast.getSource();
+    auto destinationTypeBeforeCast =
+        cast<ShapedType>(destinationBeforeCast.getType());
+    if (!destinationTypeBeforeCast.hasStaticShape()) {
+      return rewriter.notifyMatchFailure(
+          materializeOp,
+          "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
+          "dst is not defined by memref.cast with static shape");
+    }
+    auto elementCount = destinationTypeBeforeCast.getNumElements();
+    if (elementCount != 1) {
+      return rewriter.notifyMatchFailure(
+          materializeOp,
+          "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
+          "dst has more than one elements");
+    }
+
+    // Bypass the cast only if the tensor already has those exact extents.
+    auto sourceTensor = materializeOp.getSource();
+    auto sourceTensorType = cast<TensorType>(sourceTensor.getType());
+    auto tensorShape = utils::getShape(sourceTensorType);
+    auto destinationShapeBeforeCast =
+        utils::getShape(destinationTypeBeforeCast);
+    if (destinationShapeBeforeCast != tensorShape) {
+      return rewriter.notifyMatchFailure(
+          materializeOp,
+          "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
+          "src is not the same shape as that of memref.cast's src");
+    }
+
+    auto replacement =
+        rewriter.create<bufferization::MaterializeInDestinationOp>(
+            loc, sourceTensor, destinationBeforeCast);
+    replacement.setRestrictAttr(materializeOp.getRestrictAttr());
+    replacement.setWritableAttr(materializeOp.getWritableAttr());
+    rewriter.replaceOp(materializeOp, replacement);
+
+    return success();
+  }
+};
+
+/// Move a tensor collapse to the descriptor when the conversion can take a
+/// folded view directly. Keep one conversion even when other users still
+/// need the expansion.
+struct FoldCollapseOfToTensor : OpRewritePattern<tensor::CollapseShapeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(tensor::CollapseShapeOp collapse,
+                                PatternRewriter &rewriter) const override {
+    auto op = collapse.getSrc().getDefiningOp<bufferization::ToTensorOp>();
+    if (!op || collapse->getBlock() != op->getBlock() ||
+        !isa<RankedTensorType>(op.getType()) ||
+        cast<RankedTensorType>(op.getType()).getEncoding() ||
+        collapse.getResultType().getEncoding())
+      return failure();
+    auto input = op.getMemref();
+    AxisGroups groups(collapse.getReassociationIndices());
+    auto view = planOperandView(input, groups, op->getBlock());
+    // With other tensor users, reuse an expansion's input: its output sizes
+    // are available below to restore the tensor shape for those users.
+    if (!view || (!view->existing && view->groupedStrides.empty()) ||
+        (!op->hasOneUse() && !view->existing) ||
+        cast<ShapedType>(view->type).getShape() !=
+            collapse.getType().getShape())
+      return failure();
+
+    // Convert the folded memref once. The collapse takes that tensor directly.
+    rewriter.setInsertionPoint(op);
+    Value flat = buildOperandView(input, *view, groups, rewriter);
+    IRMapping mapping;
+    mapping.map(input, flat);
+    auto *replacement = rewriter.clone(*op, mapping);
+    replacement->getResult(0).setType(collapse.getType());
+    rewriter.replaceOp(collapse, replacement->getResult(0));
+    if (!op->use_empty()) {
+      auto expand = input.getDefiningOp<memref::ExpandShapeOp>();
+      rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
+          op, cast<RankedTensorType>(op.getType()), replacement->getResult(0),
+          groups,
+          getMixedValues(expand.getStaticOutputShape(), expand.getOutputShape(),
+                         rewriter.getContext()));
+    } else {
+      rewriter.eraseOp(op);
+    }
+    return success();
+  }
+};
+
+/// Drop static unit axes with a view when a collapse may require a contiguous
+/// temporary, including at tensor argument boundaries.
+struct SliceInsteadOfCollapse : OpRewritePattern<tensor::CollapseShapeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(tensor::CollapseShapeOp collapse,
+                                PatternRewriter &rewriter) const override {
+    Value source = collapse.getSrc();
+    auto sourceType = collapse.getSrcType();
+    auto resultType = collapse.getResultType();
+    if (sourceType.getEncoding() || resultType.getEncoding() ||
+        resultType.getRank() == 0)
+      return failure();
+
+    auto groups = collapse.getReassociationIndices();
+    if (!onlyDropsUnitAxes(sourceType.getShape(), groups) ||
+        !collapseMayCopy(source, groups))
+      return failure();
+
+    auto rank = sourceType.getRank();
+    auto loc = collapse.getLoc();
+    SmallVector<OpFoldResult> offsets(rank, rewriter.getIndexAttr(0));
+    auto sizes = tensor::getMixedSizes(rewriter, loc, source);
+    SmallVector<OpFoldResult> strides(rank, rewriter.getIndexAttr(1));
+    rewriter.replaceOpWithNewOp<tensor::ExtractSliceOp>(
+        collapse, resultType, source, offsets, sizes, strides,
+        llvm::to_vector(collapse->getDiscardableAttrs()));
+    return success();
+  }
+};
+
+/// Bypass an expanded transfer source when the destination producer can
+/// supply the same folded shape. Requiring a reusable or rebuildable view
+/// avoids trading the source expansion for a destination collapse.
+template <typename TransferOp>
+struct AbsorbTransferExpansion : OpRewritePattern<TransferOp> {
+  using OpRewritePattern<TransferOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(TransferOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!isTransfer(op))
+      return failure();
+    Value src = op->getOperand(0), dst = op->getOperand(1);
+    auto groups = getExpansionGroups(src);
+    if (!groups || groups->empty() ||
+        groups->size() >= static_cast<size_t>(getCoordinateType(op).getRank()))
+      return failure();
+    // The source expansion supplies the grouping. Check whether the
+    // destination can supply the same shape before changing either operand.
+    auto view = planOperandView(dst, *groups, op->getBlock());
+    if (!view ||
+        (!view->existing && view->groupedStrides.empty() && !view->slice))
+      return failure();
+    Value flatSrc = src.getDefiningOp()->getOperand(0);
+    if (cast<ShapedType>(flatSrc.getType()).getShape() !=
+        cast<ShapedType>(view->type).getShape())
+      return failure();
+    auto dest = buildOperandView(dst, *view, *groups, rewriter);
+    rewriter.modifyOpInPlace(op, [&] {
+      op->setOperand(0, flatSrc);
+      op->setOperand(1, dest);
+    });
+    return success();
+  }
+};
+
+// Reshapes and slices
+
+/// Replace expand followed by a partial collapse with one expansion. For
+/// example, [m*n] -> [1, m, n] -> [m, n] needs the original SSA values for
+/// m and n because their product alone does not determine either extent.
+template <typename CollapseOp, typename ExpandOp>
+struct ComposeDynamicExpansion : OpRewritePattern<CollapseOp> {
+  explicit ComposeDynamicExpansion(MLIRContext *context)
+      : OpRewritePattern<CollapseOp>(context, PatternBenefit(2)) {}
+
+  LogicalResult matchAndRewrite(CollapseOp collapse,
+                                PatternRewriter &rewriter) const override {
+    auto expand = collapse.getSrc().template getDefiningOp<ExpandOp>();
+    if (!expand || expand.getOutputShape().empty() ||
+        collapse.getType().getRank() <= expand.getSrcType().getRank())
+      return failure();
+    if constexpr (std::is_same_v<ExpandOp, memref::ExpandShapeOp>) {
+      if (!expand.getSrcType().getLayout().isIdentity() ||
+          !expand.getType().getLayout().isIdentity() ||
+          !collapse.getType().getLayout().isIdentity())
+        return failure();
+    }
+
+    // Each collapse group produces one final axis. Collect its index in the
+    // group for the original source axis that supplied all its dimensions.
+    // The endpoints must coincide before advancing to the next source axis.
+    auto collapsed = collapse.getReassociationIndices();
+    AxisGroups composed;
+    size_t next = 0;
+    for (const auto &expanded : expand.getReassociationIndices()) {
+      auto &group = composed.emplace_back();
+      while (next < collapsed.size() &&
+             collapsed[next].back() <= expanded.back())
+        group.push_back(next++);
+      if (group.empty() || collapsed[group.back()].back() != expanded.back())
+        return failure();
+    }
+    if (next != collapsed.size())
+      return failure();
+
+    // Recover each final extent by multiplying the expansion sizes covered
+    // by its collapse group. This also works when several factors are dynamic.
+    auto sizes = getMixedValues(expand.getStaticOutputShape(),
+                                expand.getOutputShape(), rewriter.getContext());
+    auto shape = collapseSizes(sizes, collapsed, rewriter, collapse.getLoc());
+    materializeDynamicExtents(shape, collapse.getType(), rewriter,
+                              collapse.getLoc());
+    rewriter.template replaceOpWithNewOp<ExpandOp>(
+        collapse, collapse.getType(), expand.getSrc(), composed, shape);
+    return success();
+  }
+};
+
+/// Bypass a full, unit-step subview when its source already has the required
+/// type. Equal dynamic types alone do not prove the window spans the source.
+struct FoldFullSubview : OpRewritePattern<memref::SubViewOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(memref::SubViewOp slice,
+                                PatternRewriter &rewriter) const override {
+    auto src = slice.getSource().getDefiningOp<memref::ReinterpretCastOp>();
+    if (!src || src.getType() != slice.getType() ||
+        !isEqualConstantIntOrValueArray(src.getMixedSizes(),
+                                        slice.getMixedSizes()) ||
+        !llvm::all_of(slice.getStaticOffsets(),
+                      [](int64_t v) { return v == 0; }) ||
+        !llvm::all_of(slice.getStaticStrides(),
+                      [](int64_t v) { return v == 1; }) ||
+        !slice->getDiscardableAttrs().empty())
+      return failure();
+    rewriter.replaceOp(slice, src.getResult());
+    return success();
+  }
+};
+
+/// Take the same tensor window directly from the input of a unit expansion.
+struct ProjectExtractThroughExpansion
+    : OpRewritePattern<tensor::ExtractSliceOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(tensor::ExtractSliceOp slice,
+                                PatternRewriter &rewriter) const override {
+    auto projection = planSliceProjection(slice, slice.getType());
+    if (!projection)
+      return failure();
+    rewriter.replaceOp(slice,
+                       projection->build(slice, slice.getType(), rewriter));
+    return success();
+  }
+};
+
+/// Project a scalar update through a unit expansion and its inverse collapse.
+/// Loop folding can create this pair around a write to the loop argument.
+struct ProjectInsertThroughExpansion
+    : OpRewritePattern<tensor::CollapseShapeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(tensor::CollapseShapeOp collapse,
+                                PatternRewriter &rewriter) const override {
+    auto insert = collapse.getSrc().getDefiningOp<tensor::InsertOp>();
+    if (!insert || !insert->hasOneUse() ||
+        !collapse->getDiscardableAttrs().empty())
+      return failure();
+    auto expand = insert.getDest().getDefiningOp<tensor::ExpandShapeOp>();
+    auto groups = collapse.getReassociationIndices();
+    auto expandedType = collapse.getSrcType();
+    if (!expand || collapse.getResultType() != expand.getSrcType() ||
+        expandedType.getEncoding() || expand.getSrcType().getEncoding() ||
+        groups != expand.getReassociationIndices() ||
+        !onlyDropsUnitAxes(expandedType.getShape(), groups))
+      return failure();
+
+    // Keep the index of the varying axis in each group. In an all-unit group
+    // every valid index is zero, so any of the original indices is equivalent.
+    SmallVector<Value> indices;
+    for (const auto &group : groups) {
+      auto varying = llvm::find_if(group, [&](int64_t axis) {
+        return expandedType.getDimSize(axis) != 1;
+      });
+      int64_t axis = varying == group.end() ? group.front() : *varying;
+      indices.push_back(insert.getIndices()[axis]);
+    }
+    auto projected = rewriter.create<tensor::InsertOp>(
+        insert.getLoc(), insert.getScalar(), expand.getSrc(), indices);
+    projected->setDiscardableAttrs(
+        llvm::to_vector(insert->getDiscardableAttrs()));
+    rewriter.replaceOp(collapse, projected.getResult());
+    return success();
+  }
+};
+
+/// Push a requested collapse through a rank-preserving subview when every
+/// merged group spans the full source axes. Singleton groups keep their
+/// original window, including dynamic sizes and nonzero offsets.
+/// For example, a [rows, 4, 8] window spanning the inner 4x8 plane becomes
+/// [rows, 32]. Selecting four columns of each eight-column row would leave
+/// gaps, so the same projection would select different elements.
+struct FoldCollapseOfSubview : OpRewritePattern<memref::CollapseShapeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(memref::CollapseShapeOp collapse,
+                                PatternRewriter &rewriter) const override {
+    auto slice = collapse.getSrc().getDefiningOp<memref::SubViewOp>();
+    if (!slice || !slice->hasOneUse() ||
+        slice.getType().getRank() != slice.getSourceType().getRank())
+      return failure();
+    auto source = slice.getSource().getDefiningOp<memref::ReinterpretCastOp>();
+    if (!source || !source->hasOneUse() ||
+        source->getBlock() != collapse->getBlock())
+      return failure();
+
+    AxisGroups groups(collapse.getReassociationIndices());
+    auto view = planOperandView(source, groups, collapse->getBlock());
+    // First prove the source descriptor can represent the requested groups.
+    // The window on that descriptor must still select the original elements.
+    if (!view || view->groupedStrides.empty())
+      return failure();
+    auto sourceType = cast<MemRefType>(view->type);
+    auto sourceSizes = source.getConstifiedMixedSizes();
+    auto windowSizes = slice.getMixedSizes();
+    auto windowOffsets = slice.getMixedOffsets();
+    auto windowStrides = slice.getMixedStrides();
+    SmallVector<OpFoldResult> offsets, strides;
+    SmallVector<int64_t> staticOffsets, staticSizes, staticStrides;
+    for (auto [idx, group] : llvm::enumerate(groups)) {
+      int64_t first = group.front();
+      if (group.size() > 1)
+        for (int64_t axis : group)
+          if (getConstantIntValue(windowOffsets[axis]) != 0 ||
+              getConstantIntValue(windowStrides[axis]) != 1 ||
+              !isEqualConstantIntOrValue(windowSizes[axis], sourceSizes[axis]))
+            return failure();
+      staticOffsets.push_back(slice.getStaticOffsets()[first]);
+      staticStrides.push_back(slice.getStaticStrides()[first]);
+      offsets.push_back(windowOffsets[first]);
+      strides.push_back(windowStrides[first]);
+      staticSizes.push_back(group.size() == 1 ? slice.getStaticSizes()[first]
+                                              : sourceType.getDimSize(idx));
+    }
+    // Subview steps are relative to the source strides. A step of 2 on an
+    // axis with stride 100 must give the collapsed result a stride of 200.
+    if (memref::SubViewOp::inferResultType(sourceType, staticOffsets,
+                                           staticSizes,
+                                           staticStrides) != collapse.getType())
+      return failure();
+
+    Value folded = buildOperandView(source, *view, groups, rewriter);
+    // Merged axes span the full descriptor extent. A single-axis group can
+    // still select a shorter window, such as a runtime number of planes.
+    auto sizes =
+        folded.getDefiningOp<memref::ReinterpretCastOp>().getMixedSizes();
+    for (auto [idx, group] : llvm::enumerate(groups))
+      if (group.size() == 1)
+        sizes[idx] = windowSizes[group.front()];
+    rewriter.replaceOpWithNewOp<memref::SubViewOp>(
+        collapse, collapse.getType(), folded, offsets, sizes, strides,
+        llvm::to_vector(slice->getDiscardableAttrs()));
+    return success();
+  }
+};
+
+/// Slice a lower-rank source by bypassing an expansion or folding unit axes.
+/// In the latter case, expand the sliced window to the shape its users expect.
 template <typename SubViewOp>
 struct DropUnitDimsSubViewPattern : public OpRewritePattern<SubViewOp> {
   using OpRewritePattern<SubViewOp>::OpRewritePattern;
@@ -1138,64 +1553,80 @@ struct DropUnitDimsSubViewPattern : public OpRewritePattern<SubViewOp> {
   LogicalResult
   matchAndRewrite(SubViewOp op,
                   mlir::PatternRewriter &rewriter) const override {
-    auto loc = op.getLoc();
+    // Try the unexpanded source first. Even a rank-reducing slice can move
+    // across expand_shape if its result type and selected elements agree.
+    if (auto projection = planSliceProjection(op, op.getType())) {
+      rewriter.replaceOp(op, projection->build(op, op.getType(), rewriter));
+      return success();
+    }
+    // The fallback uses the source's axis groups to restore the result rank.
+    // A slice that already dropped axes needs its own result-axis mapping.
+    if (op.getSourceType().getRank() != op.getType().getRank())
+      return failure();
+    if constexpr (std::is_same_v<SubViewOp, memref::SubViewOp>) {
+      // Other users may depend on the original subview descriptor.
+      if (llvm::any_of(op->getUsers(), [](Operation *user) {
+            return !isTransfer(user) && !isa<bufferization::ToTensorOp>(user);
+          }))
+        return failure();
+      // A tensor collapse requests a grouping and a return fixes a boundary
+      // type. Let the planner see these uses together with the descriptor.
+      if (llvm::any_of(op->getUsers(), [](Operation *user) {
+            return isa<bufferization::ToTensorOp>(user) &&
+                   llvm::any_of(user->getUsers(), [](Operation *consumer) {
+                     return isa<tensor::CollapseShapeOp>(consumer) ||
+                            consumer->hasTrait<OpTrait::ReturnLike>();
+                   });
+          }))
+        return failure();
+      if (succeeded(foldBoundedPrefix(op, rewriter)))
+        return success();
+    }
+    auto srcShape = op.getSourceType().getShape();
+    auto reassocIdxVec = getUnitGroups(srcShape);
+    if (reassocIdxVec.empty())
+      return failure();
     auto src = op.getSource();
-
-    auto maybeCollapsedSrc = tryCollapseValue(src, rewriter, loc);
-    if (!succeeded(maybeCollapsedSrc)) {
-      LLVM_DEBUG(llvm::dbgs() << "[DropUnitDimsSubViewPattern] "
-                                 "SubViewOp fails to tryCollapseValue\n";);
-      return failure();
+    if constexpr (std::is_same_v<SubViewOp, tensor::ExtractSliceOp>) {
+      // A slice can drop static size-one window axes at its result. Collapsing
+      // its entire source first may force bufferization to copy the input.
+      if (collapseMayCopy(src, reassocIdxVec) &&
+          llvm::all_of(
+              llvm::zip(op.getSourceType().getShape(), op.getStaticSizes()),
+              [](auto axis) {
+                return std::get<0>(axis) != 1 || std::get<1>(axis) == 1;
+              }))
+        return failure();
     }
+    auto loc = op.getLoc();
 
-    auto srcShape = utils::getShape(op.getSourceType());
-    auto maybeSqueezedLayoutReassoc =
-        getSqueezedLayoutReassoc(op, srcShape, rewriter, loc);
-    if (!maybeSqueezedLayoutReassoc) {
-      rewriter.eraseOp(maybeCollapsedSrc.value().getDefiningOp());
-      LLVM_DEBUG(llvm::dbgs() << "[DropUnitDimsSubViewPattern] SubViewOp fails "
-                                 "to getSqueezedLayoutReassoc\n";);
+    // A [1, 4] window of a 1x16 source becomes a [4] window of a 16-element
+    // source. The surviving coordinate keeps its original offset and step.
+    Value collapsedSrc = collapseUnitDims(src, reassocIdxVec, rewriter, loc);
+    if (!collapsedSrc)
       return failure();
-    }
-    auto [newOffsets, newSizes, newStrides, reassocIdxVec] =
-        maybeSqueezedLayoutReassoc.value();
-
-    auto collapsedSrc = maybeCollapsedSrc.value();
+    auto [newOffsets, newSizes, newStrides] =
+        getSqueezedLayout(op, srcShape, reassocIdxVec, rewriter, loc);
     auto newOp = rewriter.create<SubViewOp>(loc, collapsedSrc, newOffsets,
                                             newSizes, newStrides);
 
-    Value expandSrc = newOp.getResult();
-    // memref::SubViewOp/tensor::ExtractSliceOp can be rank-reduced
-    auto droppedDims = op.getDroppedDims();
-    if (droppedDims.any()) {
-      auto maybeRankReducedSrc =
-          tryCollapseValue(newOp.getResult(), rewriter, loc);
-      if (!succeeded(maybeRankReducedSrc)) {
-        rewriter.eraseOp(newOp);
-        rewriter.eraseOp(maybeCollapsedSrc.value().getDefiningOp());
-        LLVM_DEBUG(llvm::dbgs()
-                       << "[DropUnitDimsSubViewPattern] "
-                          "New SubViewOp fails to tryCollapseValue\n";);
-        return failure();
-      }
-      expandSrc = maybeRankReducedSrc.value();
-      // To modify reassociation indices is the most effecient.
-      reshape_utils::shrinkReassocIdxByDroppedDims(reassocIdxVec, droppedDims);
-    }
-
-    auto res = op.getResult();
-    auto maybeNewDst =
-        tryExpandValueWithUnitDim(expandSrc, res, reassocIdxVec, rewriter, loc);
-    if (maybeNewDst.has_value()) {
-      rewriter.replaceAllUsesWith(op.getResult(), maybeNewDst.value());
-    } else {
-      llvm::report_fatal_error("[DropUnitDimsSubViewPattern] fails in tryExpandValueWithUnitDim");
-    }
+    // Restore the window extents (1x4 above), including runtime slice sizes.
+    auto outputShape = op.getMixedSizes();
+    materializeDynamicExtents(outputShape, op.getType(), rewriter, loc);
+    if constexpr (std::is_same_v<SubViewOp, memref::SubViewOp>)
+      rewriter.replaceOpWithNewOp<memref::ExpandShapeOp>(
+          op, op.getType().getShape(), newOp.getResult(), reassocIdxVec,
+          outputShape);
+    else
+      rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
+          op, op.getType(), newOp.getResult(), reassocIdxVec, outputShape);
 
     return success();
   }
 };
 
+/// Fold an insert in destination coordinates. Inserting a 1x4 row into a
+/// 1x16 destination at [0, j] becomes a four-element insert at [j].
 struct DropUnitDimsInsertSlicePattern
     : public OpRewritePattern<tensor::InsertSliceOp> {
   using OpRewritePattern<tensor::InsertSliceOp>::OpRewritePattern;
@@ -1207,80 +1638,181 @@ struct DropUnitDimsInsertSlicePattern
     auto src = op.getSource();
     auto dst = op.getDest();
 
-    bool srcCollapsed = false;
-    bool srcExpanded = false;
-    Value collapsedSrc = src;
-    if (auto expandOp = src.getDefiningOp<tensor::ExpandShapeOp>()) {
-      auto expandedShape = expandOp.getMixedOutputShape();
-      auto oldSizes = op.getMixedSizes();
-      LLVM_DEBUG(llvm::dbgs() << "expandOp: " << *expandOp << "\n";
-                 llvm::dbgs() << "InsertSliceOp: " << *op << "\n";);
-      if (isEqualConstantIntOrValueArray(expandedShape, oldSizes)) {
-        srcExpanded = true;
-        collapsedSrc = expandOp.getSrc();
-      }
-    }
-
-    if(!srcExpanded && !src.getType().hasStaticShape()){
-      LLVM_DEBUG(llvm::dbgs()
-                     << "[DropUnitDimsInsertSlicePattern] "
-                        "Can't deal with dynamic src shape\n";);
-      return failure();
-    }
-
-    auto maybeCollapsedDst = tryCollapseValue(dst, rewriter, loc);
-    if (!succeeded(maybeCollapsedDst)) {
-      LLVM_DEBUG(llvm::dbgs()
-                     << "[DropUnitDimsInsertSlicePattern] "
-                        "InsertSliceOp fails to tryCollapseValue on dst\n";);
-      return failure();
-    }
-
-    if (!srcExpanded) {
-      auto maybeCollapsedSrc = tryCollapseValue(src, rewriter, loc);
-      if (succeeded(maybeCollapsedSrc)) {
-        collapsedSrc = maybeCollapsedSrc.value();
-        srcCollapsed = true;
-      }
-    }
-
     auto dstShape = utils::getShape(op.getDestType());
-    auto maybeSqueezedLayoutReassoc =
-        getSqueezedLayoutReassoc(op, dstShape, rewriter, loc);
-    if (!maybeSqueezedLayoutReassoc) {
-      if (srcCollapsed && collapsedSrc.getDefiningOp()) {
-        rewriter.eraseOp(collapsedSrc.getDefiningOp());
-      }
-
-      rewriter.eraseOp(maybeCollapsedDst.value().getDefiningOp());
-      LLVM_DEBUG(llvm::dbgs()
-                     << "[DropUnitDimsInsertSlicePattern] InsertSliceOp fails "
-                        "to getSqueezedLayoutReassoc\n";);
+    auto groups = getUnitGroups(dstShape);
+    if (groups.empty())
       return failure();
+    auto srcExpand = src.getDefiningOp<tensor::ExpandShapeOp>();
+    // Compare the expansion extents with the insertion sizes, including SSA
+    // values for dynamic extents.
+    auto expandedSource =
+        srcExpand && isEqualConstantIntOrValueArray(
+                         srcExpand.getMixedOutputShape(), op.getMixedSizes());
+    if (!expandedSource && !src.getType().hasStaticShape())
+      return failure();
+    bool foldedResultUsed = llvm::any_of(op->getUsers(), [&](Operation *user) {
+      auto collapse = dyn_cast<tensor::CollapseShapeOp>(user);
+      return collapse && collapse.getResultType() ==
+                             tensor::CollapseShapeOp::inferCollapsedType(
+                                 op.getDestType(), groups);
+    });
+    // A neighboring expansion, collapse, or empty destination can absorb a
+    // reshape introduced by folding this insert.
+    if (!expandedSource && !foldedResultUsed &&
+        !dst.getDefiningOp<tensor::EmptyOp>() &&
+        !dst.getDefiningOp<tensor::ExpandShapeOp>())
+      return failure();
+
+    // Reuse the unexpanded source only if it groups the axes the same way.
+    // With different groups, a static source can still be collapsed below.
+    if (expandedSource) {
+      expandedSource = srcExpand.getReassociationIndices() == groups;
+      if (!expandedSource && !src.getType().hasStaticShape())
+        return failure();
     }
-    auto [newOffsets, newSizes, newStrides, reassocIdxVec] =
-        maybeSqueezedLayoutReassoc.value();
-
-    auto collapsedDst = maybeCollapsedDst.value();
-    auto newOp = rewriter.create<tensor::InsertSliceOp>(
-        loc, collapsedSrc, collapsedDst, newOffsets, newSizes, newStrides);
-
-    // TODO: check insert_slice is valid
-    Value expandSrc = newOp.getResult();
-
-    auto res = op.getResult();
-    auto maybeNewDst =
-        tryExpandValueWithUnitDim(expandSrc, res, reassocIdxVec, rewriter, loc);
-    if (maybeNewDst.has_value()) {
-      rewriter.replaceAllUsesWith(op.getResult(), maybeNewDst.value());
+    // Express the destination window in folded coordinates. The source may
+    // already have lower rank because insert_slice permits rank reduction.
+    auto [offsets, sizes, strides] =
+        getSqueezedLayout(op, dstShape, groups, rewriter, loc);
+    auto buildStridedView = [&](Value operand,
+                                const AxisGroups &operandGroups) -> Value {
+      if (operandGroups.empty() || !collapseMayCopy(operand, operandGroups))
+        return {};
+      auto type = cast<RankedTensorType>(operand.getType());
+      if (type.getEncoding())
+        return {};
+      // A unit-only view can retain arbitrary strides. A collapse of the
+      // insertion destination can otherwise force a full copy before writing
+      // the insertion window.
+      auto foldedType =
+          tensor::CollapseShapeOp::inferCollapsedType(type, operandGroups);
+      return tensor::createCanonicalRankReducingExtractSliceOp(
+          rewriter, loc, operand, foldedType);
+    };
+    Value flatDst;
+    {
+      // A DPS producer can write directly into the insertion window only
+      // when the folded destination is available before the producer.
+      OpBuilder::InsertionGuard guard(rewriter);
+      Value tile = expandedSource ? Value(srcExpand.getSrc()) : Value(src);
+      Operation *producer = tile.getDefiningOp();
+      if (producer && producer->getBlock() == op->getBlock() &&
+          isa<DestinationStyleOpInterface>(producer) &&
+          DominanceInfo().properlyDominates(dst, producer))
+        rewriter.setInsertionPoint(producer);
+      flatDst = buildStridedView(dst, groups);
+    }
+    if (!flatDst)
+      flatDst = rewriter.create<tensor::CollapseShapeOp>(loc, dst, groups);
+    Value flatSrc = src;
+    if (expandedSource) {
+      flatSrc = srcExpand.getSrc();
     } else {
-      llvm::report_fatal_error("[DropUnitDimsInsertSlicePattern] fails in "
-                       "tryExpandValueWithUnitDim");
+      auto sourceGroups = getUnitGroups(op.getSourceType().getShape());
+      if (auto view = buildStridedView(src, sourceGroups))
+        flatSrc = view;
+      else if (auto collapsed =
+                   collapseUnitDims(src, sourceGroups, rewriter, loc))
+        flatSrc = collapsed;
     }
-
+    auto inserted = rewriter.create<tensor::InsertSliceOp>(
+        loc, flatSrc, flatDst, offsets, sizes, strides,
+        llvm::to_vector(op->getDiscardableAttrs()));
+    // The result includes elements outside the window, so restore the full
+    // destination shape (1x16 in the example above).
+    auto shape = tensor::getMixedSizes(rewriter, loc, dst);
+    rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(op, op.getType(),
+                                                       inserted, groups, shape);
     return success();
   }
 };
+
+/// Supply compatible collapse consumers with a shared rank-reduced extract.
+/// Preserve the original window for consumers that need its original rank.
+struct FoldCollapsesIntoExtractSlice
+    : public OpRewritePattern<tensor::ExtractSliceOp> {
+  using OpRewritePattern<tensor::ExtractSliceOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(tensor::ExtractSliceOp slice,
+                                PatternRewriter &rewriter) const override {
+    if (slice.getType().getEncoding() || slice.getSourceType().getEncoding())
+      return failure();
+    // Group all compatible requests so each result type needs only one slice.
+    // Both reductions retain the varying window axes in their original order.
+    llvm::MapVector<RankedTensorType, SmallVector<tensor::CollapseShapeOp>>
+        collapsesByType;
+    for (Operation *user : slice->getUsers()) {
+      auto collapse = dyn_cast<tensor::CollapseShapeOp>(user);
+      if (!collapse || collapse.getResultType().getEncoding() ||
+          !collapse->getDiscardableAttrs().empty() ||
+          !computeRankReductionMask(slice.getStaticSizes(),
+                                    collapse.getResultType().getShape()) ||
+          !onlyDropsUnitAxes(slice.getType().getShape(),
+                             collapse.getReassociationIndices()))
+        continue;
+      collapsesByType[collapse.getResultType()].push_back(collapse);
+    }
+    if (collapsesByType.empty())
+      return failure();
+
+    for (auto &[type, collapses] : collapsesByType) {
+      auto reduced = rewriter.create<tensor::ExtractSliceOp>(
+          slice.getLoc(), type, slice.getSource(), slice.getMixedOffsets(),
+          slice.getMixedSizes(), slice.getMixedStrides(),
+          llvm::to_vector(slice->getDiscardableAttrs()));
+      for (auto collapse : collapses)
+        rewriter.replaceOp(collapse, reduced.getResult());
+    }
+    if (slice->use_empty())
+      rewriter.eraseOp(slice);
+    return success();
+  }
+};
+
+/// Fold just the source of an ordinary or parallel insert when its producer
+/// can supply the lower rank. The destination window keeps its coordinates.
+template <typename InsertOpTy>
+struct RankReducedInsertSliceOp : public OpRewritePattern<InsertOpTy> {
+  using OpRewritePattern<InsertOpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(InsertOpTy insertSliceOp,
+                                PatternRewriter &rewriter) const override {
+    RankedTensorType sourceType = insertSliceOp.getSourceType();
+    SmallVector<OpFoldResult> targetShape;
+    for (auto size : sourceType.getShape())
+      targetShape.push_back(rewriter.getIndexAttr(size));
+    auto reassociation =
+        linalg::getReassociationMapForFoldingUnitDims(targetShape);
+    if (!reassociation ||
+        reassociation->size() == static_cast<size_t>(sourceType.getRank()))
+      return failure();
+
+    // Only request a rank the source producer can supply directly.
+    Value source = insertSliceOp.getSource();
+    if (!source.getDefiningOp<tensor::ExtractSliceOp>() &&
+        !source.getDefiningOp<tensor::EmptyOp>() &&
+        getExpansionGroups(source) != *reassociation)
+      return failure();
+
+    Location loc = insertSliceOp.getLoc();
+    tensor::CollapseShapeOp reshapedSource;
+    {
+      OpBuilder::InsertionGuard g(rewriter);
+      // A parallel combining region holds the insert. Compute its source
+      // reshape before the parent so the folded value dominates the region.
+      if (std::is_same<InsertOpTy, tensor::ParallelInsertSliceOp>::value)
+        rewriter.setInsertionPoint(insertSliceOp->getParentOp());
+      reshapedSource = rewriter.create<tensor::CollapseShapeOp>(
+          loc, insertSliceOp.getSource(), *reassociation);
+    }
+    rewriter.modifyOpInPlace(insertSliceOp, [&] {
+      insertSliceOp.getSourceMutable().assign(reshapedSource);
+    });
+    return success();
+  }
+};
+
+// HFusion, SCF and Linalg operations
 
 /// Fold the unit trailing dimension produced by deinterleaving a two-element
 /// channel. For example:
@@ -1297,9 +1829,8 @@ struct DropUnitDimsDeinterleavePattern
     : public OpRewritePattern<hfusion::DeinterleaveOp> {
   using OpRewritePattern<hfusion::DeinterleaveOp>::OpRewritePattern;
 
-  LogicalResult
-  matchAndRewrite(hfusion::DeinterleaveOp op,
-                  PatternRewriter &rewriter) const override {
+  LogicalResult matchAndRewrite(hfusion::DeinterleaveOp op,
+                                PatternRewriter &rewriter) const override {
     if (op.getOutput().size() != 1)
       return failure();
 
@@ -1307,13 +1838,15 @@ struct DropUnitDimsDeinterleavePattern
     auto outputType = dyn_cast<RankedTensorType>(op.getOutput()[0].getType());
 
     if (!inputType || !outputType || inputType.getRank() <= 1 ||
-        inputType.getRank() != outputType.getRank() ||
-        outputType.getDimSize(inputType.getRank() - 1) != 1)
+        inputType.getRank() != outputType.getRank())
       return failure();
+    // Each row must contain exactly one element of each channel so flattening
+    // the last two axes preserves the channel selected in every row.
     int64_t lastDim = inputType.getRank() - 1;
-    assert(hfusion::DeinterleaveOp::getDeInterLeaveChannelNum() *
-               outputType.getDimSize(lastDim) ==
-           inputType.getDimSize(lastDim));
+    if (outputType.getDimSize(lastDim) != 1 ||
+        inputType.getDimSize(lastDim) !=
+            hfusion::DeinterleaveOp::getDeInterLeaveChannelNum())
+      return failure();
 
     SmallVector<ReassociationIndices> reassociation;
     reassociation.reserve(lastDim);
@@ -1323,8 +1856,8 @@ struct DropUnitDimsDeinterleavePattern
     Location loc = op.getLoc();
     Value collapsedInput = rewriter.create<tensor::CollapseShapeOp>(
         loc, op.getInput(), reassociation);
-    auto squeezedOutputType = tensor::CollapseShapeOp::inferCollapsedType(
-        outputType, reassociation);
+    auto squeezedOutputType =
+        tensor::CollapseShapeOp::inferCollapsedType(outputType, reassociation);
     auto newDeinterleave = rewriter.create<hfusion::DeinterleaveOp>(
         loc, TypeRange{squeezedOutputType}, collapsedInput,
         op.getChannelIndexAttr());
@@ -1335,8 +1868,8 @@ struct DropUnitDimsDeinterleavePattern
   }
 };
 
-struct DropUnitDimsPrintOpPattern
-    : public OpRewritePattern<hfusion::PrintOp> {
+/// Print the folded operand with the original formatting and signedness.
+struct DropUnitDimsPrintOpPattern : public OpRewritePattern<hfusion::PrintOp> {
   using OpRewritePattern<hfusion::PrintOp>::OpRewritePattern;
 
   LogicalResult
@@ -1345,12 +1878,11 @@ struct DropUnitDimsPrintOpPattern
     auto loc = op.getLoc();
     auto arg = op.getArg();
 
-    auto maybeCollapsedArg = tryCollapseValue(arg, rewriter, loc);
-    if (!succeeded(maybeCollapsedArg)) {
+    auto collapsedArg = tryCollapseValue(arg, rewriter, loc);
+    if (!collapsedArg) {
       return failure();
     }
 
-    auto collapsedArg = maybeCollapsedArg.value();
     // Read `is_signed` before replacing the op: replaceOpWithNewOp destroys it.
     // The attribute records the signedness of the printed value and must
     // survive the rebuild.
@@ -1364,6 +1896,9 @@ struct DropUnitDimsPrintOpPattern
   }
 };
 
+/// Carry a tensor at lower rank across loop iterations. The init, iter_arg,
+/// yield and result must agree even when body or result users need the old
+/// rank.
 struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
   using OpRewritePattern<scf::ForOp>::OpRewritePattern;
 
@@ -1375,42 +1910,38 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
     auto results = op.getResults();
     auto yieldOp = dyn_cast<scf::YieldOp>(op.getBody()->getTerminator());
     if (!yieldOp) {
-      // In fact, even if scf.for has no ret val, there will be an implicitly
-      // inserted scf.yield.
       return rewriter.notifyMatchFailure(op, "scf.for has no yield|inits");
     }
+    // Each init has a corresponding iter_arg, yield operand and result.
+    // Choose the grouping separately for each loop-carried tensor.
     bool isModified = false;
     for (auto [idx, init] : llvm::enumerate(mutableInits)) {
       auto initVal = init.get();
       rewriter.setInsertionPoint(op);
-      auto maybeCollapsedInit = tryCollapseValue(initVal, rewriter, loc);
-      if (succeeded(maybeCollapsedInit)) {
-        LDBG("Before altering: " << (op->getParentOp() ? *(op->getParentOp()) : *op));
-        // inits
-        auto collapsedInit = maybeCollapsedInit.value();
+      auto type = dyn_cast<RankedTensorType>(initVal.getType());
+      if (!type)
+        continue;
+      auto reassocIdxVec = getUnitGroups(type.getShape());
+      if (Value collapsedInit =
+              collapseUnitDims(initVal, reassocIdxVec, rewriter, loc)) {
         auto collapsedInitTy = collapsedInit.getType();
         mutableInits[idx].assign(collapsedInit);
-        // iter args
         auto iterArg = op.getRegionIterArg(idx);
         iterArg.setType(collapsedInitTy);
-        SmallVector<ReassociationIndices> reassocIdxVec;
         rewriter.setInsertionPointToStart(op.getBody());
-        auto maybeExpandedIterArg = tryExpandValueWithUnitDim(
-            iterArg, initVal, reassocIdxVec, rewriter, loc);
-        if (maybeExpandedIterArg.has_value()) {
-          auto expandedIterArg = maybeExpandedIterArg.value();
-          rewriter.replaceAllUsesExcept(iterArg, expandedIterArg,
-                                        expandedIterArg.getDefiningOp());
-        } else {
-          llvm::report_fatal_error("[DropUnitDimsSCFForPattern] fails in tryExpandValueWithUnitDim");
-        }
-        // yield values
+        // The loop carries the folded type. Existing body operations still
+        // consume the original shape through this expansion of the iter_arg.
+        auto expandedIterArg = rewriter.create<tensor::ExpandShapeOp>(
+            loc, type, iterArg, reassocIdxVec);
+        rewriter.replaceAllUsesExcept(iterArg, expandedIterArg,
+                                      expandedIterArg);
+        // Pass the folded type back to the next iteration.
         auto origYield = mutableYields[idx].get();
         rewriter.setInsertionPoint(yieldOp);
         auto collapsedYieldVal = rewriter.create<tensor::CollapseShapeOp>(
             loc, collapsedInitTy, origYield, reassocIdxVec);
         mutableYields[idx].assign(collapsedYieldVal);
-        // results
+        // Supply the original result type to users outside the loop.
         auto res = results[idx];
         auto resOrigTy = res.getType();
         res.setType(collapsedInitTy);
@@ -1419,7 +1950,8 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
             loc, resOrigTy, res, reassocIdxVec);
         auto expandedRes = expandResOp.getResult();
         rewriter.replaceAllUsesExcept(res, expandedRes, expandResOp);
-        LDBG("After altering: " << (op->getParentOp() ? *(op->getParentOp()) : *op));
+        LDBG("After altering: " << (op->getParentOp() ? *(op->getParentOp())
+                                                      : *op));
         isModified = true;
       }
     }
@@ -1430,6 +1962,8 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
   }
 };
 
+/// Fold unit iteration axes of supported structured ops. Reductions also
+/// require preserving the contribution of the initializer.
 struct DropUnitDimsLinalgOp
     : public OpInterfaceRewritePattern<linalg::LinalgOp> {
   using OpInterfaceRewritePattern<linalg::LinalgOp>::OpInterfaceRewritePattern;
@@ -1440,234 +1974,74 @@ struct DropUnitDimsLinalgOp
       : OpInterfaceRewritePattern<linalg::LinalgOp>(context, benefit),
         options(std::move(options)), shouldSkip(shouldSkip) {}
 
-  static bool rewriteNoOpReduce(PatternRewriter& rewriter, linalg::LinalgOp op) {
-    auto reduce = dyn_cast<linalg::ReduceOp>(op.getOperation());
-    if (!reduce || !reduce.hasPureTensorSemantics())
+  /// Replace a one-iteration reduction when the combiner and its actual seed
+  /// allow the result to be expressed directly from the collapsed input.
+  static bool rewriteUnitReduction(PatternRewriter &rewriter,
+                                   linalg::ReduceOp op) {
+    if (op.getNumDpsInputs() != 1 || op.getNumDpsInits() != 1 ||
+        op.getDimensions().size() != 1)
+      return false;
+    Value input = op.getInputs().front();
+    auto type = cast<RankedTensorType>(input.getType());
+    int64_t axis = op.getDimensions().front();
+    if (type.getRank() < 2 || type.getDimSize(axis) != 1 || type.getEncoding())
+      return false;
+    // Check that the body yields combine(input, accumulator) in either
+    // operand order. The seed checks rely on this being the whole body.
+    Block &body = op.getRegion().front();
+    if (!llvm::hasSingleElement(body.without_terminator()))
+      return false;
+    Operation &combine = body.front();
+    if (combine.getNumOperands() != 2 || combine.getNumResults() != 1 ||
+        body.getTerminator()->getOperand(0) != combine.getResult(0) ||
+        !((combine.getOperand(0) == body.getArgument(0) &&
+           combine.getOperand(1) == body.getArgument(1)) ||
+          (combine.getOperand(0) == body.getArgument(1) &&
+           combine.getOperand(1) == body.getArgument(0))))
       return false;
 
-    if (reduce.getDimensions().size() != 1)
+    auto init = op.getInits().front();
+    // Each lane executes combine(input, seed) once. For integer addition,
+    // forwarding the input is valid only when the initializer supplies zero.
+    Attribute seed;
+    if (auto fill = init.getDefiningOp<linalg::FillOp>())
+      matchPattern(fill.getInputs().front(), m_Constant(&seed));
+    else if (SplatElementsAttr splat; matchPattern(init, m_Constant(&splat)))
+      seed = splat.getSplatValue<Attribute>();
+    if (!seed)
       return false;
-
-    Value input0 = reduce.getDpsInputOperand(0)->get();
-    auto input0Ty = dyn_cast<RankedTensorType>(input0.getType());
-    if (!input0Ty || !input0Ty.hasStaticShape())
-      return false;
-
-    auto rank = input0Ty.getRank();
-    if (rank < 2)
-      return false;
-
-    auto redDim = reduce.getDimensions()[0];
-    if (redDim < 0 || redDim >= rank)
-      return false;
-
-    if (input0Ty.getShape()[redDim] != 1)
-      return false;
-
-    auto loc = reduce.getLoc();
-
-    auto dropUnitDim = [&](Value tensor, auto resultTy, auto dimToDrop) -> Value {
-      auto tensorTy = dyn_cast<RankedTensorType>(tensor.getType());
-      if (!tensorTy || tensorTy.getRank() < 2)
-        return {};
-
-      SmallVector<ReassociationIndices> reassociation;
-      reassociation.reserve(tensorTy.getRank() - 1);
-
-      if (dimToDrop == 0) {
-        reassociation.push_back({0, 1});
-        for (auto i = 2; i < tensorTy.getRank(); ++i)
-          reassociation.push_back({i});
-      } else if (dimToDrop == tensorTy.getRank() - 1) {
-        for (auto i = 0; i < tensorTy.getRank() - 2; ++i)
-          reassociation.push_back({i});
-        reassociation.push_back({tensorTy.getRank() - 2, tensorTy.getRank() - 1});
-      } else {
-        for (auto i = 0; i < dimToDrop - 1; ++i)
-          reassociation.push_back({i});
-        reassociation.push_back({dimToDrop - 1, dimToDrop});
-        for (auto i = dimToDrop + 1; i < tensorTy.getRank(); ++i)
-          reassociation.push_back({i});
-      }
-
-      return rewriter.create<tensor::CollapseShapeOp>(loc, resultTy, tensor,
-                                                      reassociation);
-    };
-
-    auto makeZeroTensorLike = [&](auto resultTy) -> Value {
-      SmallVector<Value> dynSizes;
-      dynSizes.reserve(resultTy.getRank());
-
-      for (auto i = 0; i < resultTy.getRank(); ++i) {
-        if (!resultTy.isDynamicDim(i))
-          continue;
-        auto srcDim = i < redDim ? i : i + 1;
-        dynSizes.push_back(rewriter.create<tensor::DimOp>(loc, input0, srcDim));
-      }
-
-      Value empty = rewriter.create<tensor::EmptyOp>(
-          loc, resultTy.getShape(), resultTy.getElementType(), dynSizes);
-
-      Value zero = rewriter.create<arith::ConstantOp>(
-          loc, rewriter.getZeroAttr(resultTy.getElementType()));
-
-      return rewriter.create<linalg::FillOp>(loc, zero, empty).getResult(0);
-    };
-
-    auto squeezeValueIfPossible = [&](Value tensor) -> Value {
-      auto maybeCollapsed = tryCollapseValue(tensor, rewriter, loc);
-      if (succeeded(maybeCollapsed))
-        return maybeCollapsed.value();
-      return tensor;
-    };
-
-    auto restoreResultShape = [&](Value tensor, Value refVal) -> Value {
-      if (tensor.getType() == refVal.getType())
-        return tensor;
-
-      SmallVector<ReassociationIndices> reassocIdxVec;
-      auto maybeExpanded = tryExpandValueWithUnitDim(
-          tensor, refVal, reassocIdxVec, rewriter, loc);
-      if (!maybeExpanded.has_value())
-        return {};
-      return maybeExpanded.value();
-    };
-
-    auto buildNanNormalizedTensor = [&](Value tensor, auto isMaxLike) -> Value {
-      auto tensorTy = dyn_cast<RankedTensorType>(tensor.getType());
-      if (!tensorTy)
-        return {};
-
-      auto elemTy = dyn_cast<FloatType>(tensorTy.getElementType());
-      if (!elemTy)
-        return tensor;
-
-      auto maskTy = RankedTensorType::get(tensorTy.getShape(), rewriter.getI1Type());
-      Value nanMask = rewriter.create<hfusion::IsNanOp>(loc, maskTy, tensor);
-
-      auto inf = APFloat::getInf(elemTy.getFloatSemantics(),
-                                 /*negative=*/isMaxLike);
-      Value infCst = rewriter.create<arith::ConstantOp>(
-          loc, DenseElementsAttr::get(tensorTy, inf));
-
-      SmallVector<Value> dynSizes;
-      for (auto i = 0; i < tensorTy.getRank(); ++i) {
-        if (tensorTy.isDynamicDim(i))
-          dynSizes.push_back(rewriter.create<tensor::DimOp>(loc, tensor, i));
-      }
-
-      Value out = rewriter.create<tensor::EmptyOp>(
-          loc, tensorTy.getShape(), tensorTy.getElementType(), dynSizes);
-
-      return rewriter
-          .create<hfusion::SelectOp>(loc, TypeRange{tensorTy},
-                                     ValueRange{nanMask, infCst, tensor},
-                                     ValueRange{out})
-          .getResultTensors()[0];
-    };
-
-    enum class ReduceKind {
-      Unknown,
-      MaxNumF,
-      MinNumF,
-      ArgMax,
-      ArgMin,
-    };
-
-    auto detectReduceKind = [&]() {
-      auto &block = reduce.getRegion().front();
-
-      // tt.reduce
-      if (reduce->getNumResults() == 1) {
-        for (auto &nested : block.without_terminator()) {
-          if (isa<arith::MaxNumFOp>(nested))
-            return ReduceKind::MaxNumF;
-          if (isa<arith::MinNumFOp>(nested))
-            return ReduceKind::MinNumF;
-        }
-        return ReduceKind::Unknown;
-      }
-
-      // tt.argmin/argmax
-      if (reduce->getNumResults() == 2) {
-        for (auto &nested : block.without_terminator()) {
-          auto cmp = dyn_cast<arith::CmpFOp>(nested);
-          if (!cmp)
-            continue;
-
-          switch (cmp.getPredicate()) {
-          case arith::CmpFPredicate::OGT:
-          case arith::CmpFPredicate::UGE:
-          case arith::CmpFPredicate::UGT:
-            return ReduceKind::ArgMax;
-          case arith::CmpFPredicate::OLT:
-          case arith::CmpFPredicate::ULE:
-          case arith::CmpFPredicate::ULT:
-            return ReduceKind::ArgMin;
-          default:
-            break;
-          }
-        }
-      }
-
-      return ReduceKind::Unknown;
-    };
-
-    auto kind = detectReduceKind();
-
-    // tt.reduce
-    if (reduce->getNumResults() == 1) {
-      auto resultTy = dyn_cast<RankedTensorType>(reduce->getResult(0).getType());
-      if (!resultTy)
+    bool maxNum = isa<arith::MaxNumFOp>(combine);
+    bool normalizeNaN = maxNum || isa<arith::MinNumFOp>(combine);
+    if (normalizeNaN) {
+      auto fp = cast<FloatAttr>(seed).getValue();
+      if (!fp.isInfinity() || fp.isNegative() != maxNum ||
+          !type.hasStaticShape())
         return false;
-
-      Value replacement = dropUnitDim(input0, resultTy, redDim);
-      if (!replacement)
-        return false;
-
-      replacement = squeezeValueIfPossible(replacement);
-
-      // Keep the no-op reduce in the collapsed rank so downstream reshape
-      // propagation does not have to shuttle unit-dim expand/collapse pairs
-      // through the NaN normalization path.
-      if (kind == ReduceKind::MaxNumF)
-        replacement = buildNanNormalizedTensor(replacement, /*isMaxLike=*/true);
-      else if (kind == ReduceKind::MinNumF)
-        replacement = buildNanNormalizedTensor(replacement, /*isMaxLike=*/false);
-
-      if (!replacement)
-        return false;
-
-      replacement = restoreResultShape(replacement, reduce->getResult(0));
-      if (!replacement)
-        return false;
-
-      rewriter.replaceOp(reduce, replacement);
-      return true;
+    } else if (!isa<IntegerType>(type.getElementType()) ||
+               arith::getNeutralElement(&combine).value_or(TypedAttr{}) !=
+                   seed) {
+      return false;
     }
-
-    // tt.argmax/argmin
-    if (reduce->getNumResults() == 2) {
-      auto valueResultTy =
-          dyn_cast<RankedTensorType>(reduce->getResult(0).getType());
-      auto indexResultTy =
-          dyn_cast<RankedTensorType>(reduce->getResult(1).getType());
-      if (!valueResultTy || !indexResultTy)
-        return false;
-
-      Value values = reduce.getDpsInputOperand(0)->get();
-
-      Value collapsedValues = dropUnitDim(values, valueResultTy, redDim);
-      if (!collapsedValues)
-        return false;
-
-      Value zeroIndices = makeZeroTensorLike(indexResultTy);
-
-      rewriter.replaceOp(reduce, ValueRange{collapsedValues, zeroIndices});
-      return true;
+    auto resultType = cast<RankedTensorType>(init.getType());
+    if (resultType.getEncoding())
+      return false;
+    Location loc = op.getLoc();
+    auto groups = reshape_utils::getReAssociation({axis}, type.getRank());
+    Value result = rewriter.create<tensor::CollapseShapeOp>(loc, resultType,
+                                                            input, groups);
+    if (normalizeNaN) {
+      // maxnum/minnum choose the numeric seed when the sole input is NaN.
+      auto mask = rewriter.create<hfusion::IsNanOp>(
+          loc, resultType.clone(rewriter.getI1Type()), result);
+      result = rewriter
+                   .create<hfusion::SelectOp>(loc, TypeRange{resultType},
+                                              ValueRange{mask, init, result},
+                                              ValueRange{init})
+                   .getResultTensors()
+                   .front();
     }
-
-    return false;
+    rewriter.replaceOp(op, result);
+    return true;
   }
 
   LogicalResult matchAndRewrite(linalg::LinalgOp linalgOp,
@@ -1701,12 +2075,15 @@ struct DropUnitDimsLinalgOp
           "Ops like matmul cannot drop unit-dim (e.g. matmul 5x1 X 1x6)");
     }
 
-    if (rewriteNoOpReduce(rewriter, linalgOp)) {
-      return success();
+    if (shouldSkip(linalgOp.getOperation())) {
+      return rewriter.notifyMatchFailure(linalgOp,
+                                         "Do not process ops inside scope");
     }
-    // Skip reduce with 1x dtype output to avoid scalar
+    // Preserve rank one when generic folding would produce a scalar tensor.
     auto reduce = dyn_cast<linalg::ReduceOp>(linalgOp.getOperation());
     if (reduce && reduce.hasPureTensorSemantics()) {
+      if (rewriteUnitReduction(rewriter, reduce))
+        return success();
       for (auto result : reduce->getResults()) {
         auto resultTy = dyn_cast<RankedTensorType>(result.getType());
         if (resultTy && resultTy.getRank() == 1 &&
@@ -1716,11 +2093,9 @@ struct DropUnitDimsLinalgOp
         }
       }
     }
-    if (shouldSkip(linalgOp.getOperation())) {
-      return rewriter.notifyMatchFailure(linalgOp,
-                                         "Do not process ops inside scope");
-    }
 
+    // For the remaining structured ops, let Linalg update the indexing maps
+    // and reshape operands and results together as it drops unit loops.
     FailureOr<linalg::DropUnitDimsResult> result =
         linalg::dropUnitDims(rewriter, linalgOp, options);
     if (failed(result)) {
@@ -1734,164 +2109,32 @@ private:
   linalg::ControlDropUnitDims options;
   std::function<bool(Operation *)> shouldSkip;
 };
-
-namespace {
-/// Convert `extract_slice` operations to rank-reduced versions.
-struct RankReducedExtractSliceOp
-    : public OpRewritePattern<tensor::ExtractSliceOp> {
-  using OpRewritePattern<tensor::ExtractSliceOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(tensor::ExtractSliceOp sliceOp,
-                                PatternRewriter &rewriter) const override {
-    RankedTensorType resultType = sliceOp.getType();
-    SmallVector<OpFoldResult> targetShape;
-    for (auto size : resultType.getShape())
-      targetShape.push_back(rewriter.getIndexAttr(size));
-    auto reassociation =
-        linalg::getReassociationMapForFoldingUnitDims(targetShape);
-    if (!reassociation ||
-        reassociation->size() == static_cast<size_t>(resultType.getRank()))
-      return failure();
-
-    SmallVector<OpFoldResult> offsets = sliceOp.getMixedOffsets();
-    SmallVector<OpFoldResult> strides = sliceOp.getMixedStrides();
-    SmallVector<OpFoldResult> sizes = sliceOp.getMixedSizes();
-    auto rankReducedType = cast<RankedTensorType>(
-        tensor::ExtractSliceOp::inferCanonicalRankReducedResultType(
-            reassociation->size(), sliceOp.getSourceType(), offsets, sizes,
-            strides));
-
-    Location loc = sliceOp.getLoc();
-    Value newSlice = rewriter.create<tensor::ExtractSliceOp>(
-        loc, rankReducedType, sliceOp.getSource(), offsets, sizes, strides);
-    rewriter.replaceOpWithNewOp<tensor::ExpandShapeOp>(
-        sliceOp, resultType, newSlice, *reassociation);
-    return success();
-  }
-};
-
-/// Convert `insert_slice` operations to rank-reduced versions.
-/// This patterns works with both InsertSliceOp and ParallelInsertSliceOp.
-template <typename InsertOpTy>
-struct RankReducedInsertSliceOp : public OpRewritePattern<InsertOpTy> {
-  using OpRewritePattern<InsertOpTy>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(InsertOpTy insertSliceOp,
-                                PatternRewriter &rewriter) const override {
-    RankedTensorType sourceType = insertSliceOp.getSourceType();
-    SmallVector<OpFoldResult> targetShape;
-    for (auto size : sourceType.getShape())
-      targetShape.push_back(rewriter.getIndexAttr(size));
-    auto reassociation =
-        linalg::getReassociationMapForFoldingUnitDims(targetShape);
-    if (!reassociation ||
-        reassociation->size() == static_cast<size_t>(sourceType.getRank()))
-      return failure();
-
-    Location loc = insertSliceOp.getLoc();
-    tensor::CollapseShapeOp reshapedSource;
-    {
-      OpBuilder::InsertionGuard g(rewriter);
-      // The only difference between InsertSliceOp and ParallelInsertSliceOp
-      // is the insertion point is just before the ParallelCombiningOp in the
-      // parallel case.
-      if (std::is_same<InsertOpTy, tensor::ParallelInsertSliceOp>::value)
-        rewriter.setInsertionPoint(insertSliceOp->getParentOp());
-      reshapedSource = rewriter.create<tensor::CollapseShapeOp>(
-          loc, insertSliceOp.getSource(), *reassociation);
-    }
-    rewriter.replaceOpWithNewOp<InsertOpTy>(
-        insertSliceOp, reshapedSource, insertSliceOp.getDest(),
-        insertSliceOp.getMixedOffsets(), insertSliceOp.getMixedSizes(),
-        insertSliceOp.getMixedStrides());
-    return success();
-  }
-};
-
-struct RepairMemRefCastPattern : public OpRewritePattern<memref::CastOp> {
-  using OpRewritePattern<memref::CastOp>::OpRewritePattern;
-
-  LogicalResult
-  matchAndRewrite(memref::CastOp op,
-                  PatternRewriter &rewriter) const override {
-    auto srcType = cast<MemRefType>(op.getSource().getType());
-    auto resType = cast<MemRefType>(op.getResult().getType());
-
-    if (memref::CastOp::areCastCompatible(srcType, resType))
-      return failure();
-
-    SmallVector<int64_t> srcStrides, resStrides;
-    int64_t srcOffset, resOffset;
-#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
-    if (failed(getStridesAndOffset(srcType, srcStrides, srcOffset)) ||
-#else
-    if (failed(srcType.getStridesAndOffset(srcStrides, srcOffset)) ||
-#endif
-        #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
-        failed(getStridesAndOffset(resType, resStrides, resOffset)))
-        #else
-        failed(resType.getStridesAndOffset(resStrides, resOffset)))
-        #endif
-      return failure();
-
-    auto newLayout =
-        StridedLayoutAttr::get(op->getContext(), resOffset, srcStrides);
-    auto newResType =
-        MemRefType::get(srcType.getShape(), srcType.getElementType(),
-                        newLayout, srcType.getMemorySpace());
-
-    if (!memref::CastOp::areCastCompatible(srcType, newResType))
-      return failure();
-
-    rewriter.modifyOpInPlace(op, [&]() { op.getResult().setType(newResType); });
-    return success();
-  }
-};
-
-struct RepairMemorySpaceCastPattern
-    : public OpRewritePattern<memref::MemorySpaceCastOp> {
-  using OpRewritePattern<memref::MemorySpaceCastOp>::OpRewritePattern;
-
-  LogicalResult
-  matchAndRewrite(memref::MemorySpaceCastOp op,
-                  PatternRewriter &rewriter) const override {
-    auto srcType = cast<MemRefType>(op.getSource().getType());
-    auto resType = cast<MemRefType>(op.getResult().getType());
-
-    if (srcType.getShape() == resType.getShape()) {
-      SmallVector<int64_t> srcStrides, resStrides;
-      int64_t srcOffset, resOffset;
-      #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
-      if (succeeded(getStridesAndOffset(srcType, srcStrides, srcOffset)) &&
-      #else
-      if (succeeded(srcType.getStridesAndOffset(srcStrides, srcOffset)) &&
-      #endif
-          #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
-          succeeded(getStridesAndOffset(resType, resStrides, resOffset)) &&
-          #else
-          succeeded(resType.getStridesAndOffset(resStrides, resOffset)) &&
-          #endif
-          srcStrides == resStrides && srcOffset == resOffset)
-        return failure();
-    }
-
-    auto newResType =
-        MemRefType::get(srcType.getShape(), srcType.getElementType(),
-                        srcType.getLayout(), resType.getMemorySpace());
-
-    rewriter.modifyOpInPlace(op,
-                             [&]() { op.getResult().setType(newResType); });
-    return success();
-  }
-};
-
 } // namespace
 
+//===----------------------------------------------------------------------===//
+// Pass entry points
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// Fold unit axes in computation and transfers. Local rewrites expose the
+/// ranks consumers need, then connected operations choose a common grouping.
+struct HFusionFoldUnitDimsPass
+    : public impl::HFusionFoldUnitDimsBase<HFusionFoldUnitDimsPass> {
+public:
+  void runOnOperation() override;
+};
+} // namespace
+
+/// Expose consumer reshapes first, plan common ranks while descriptor sizes
+/// and strides are available, then simplify the remaining producers and views.
 void HFusionFoldUnitDimsPass::runOnOperation() {
   Operation *funcOp = getOperation();
+  // The matmul exclusion applies to the whole function, including operations
+  // that feed the matmul or consume its result.
   bool foundMatmul = false;
   funcOp->walk([&](Operation *op) {
-    if (llvm::isa<linalg::MatmulOp, linalg::BatchMatmulOp, hfusion::MatMulMxOp>(op)) {
+    if (llvm::isa<linalg::MatmulOp, linalg::BatchMatmulOp, hfusion::MatMulMxOp>(
+            op)) {
       foundMatmul = true;
       return WalkResult::interrupt();
     }
@@ -1905,39 +2148,45 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
 
   auto shouldSkip = [](Operation *op) -> bool {
     auto scopeOp = op->getParentOfType<scope::ScopeOp>();
-    if (!scopeOp) {
-      return false;
-    }
-
-    if (scopeOp->hasAttr("vector_mode") &&
-        scopeOp->hasAttr(scope::OutlineAttr::getMnemonic())) {
-      return true;
-    }
-
-    return false;
+    return scopeOp && scopeOp->hasAttr("vector_mode") &&
+           scopeOp->hasAttr(scope::OutlineAttr::getMnemonic());
   };
 
-  // First drop unit dims on memref related ops
+  // Stage 1. Expose consumer groupings while the original buffer descriptors
+  // are available for layout checks.
   {
     RewritePatternSet patterns(context);
-    patterns.insert<FilteredPattern<DropUnitDimsLoadStorePattern<memref::CopyOp>,
-                                    memref::CopyOp>>(context, shouldSkip);
-    patterns.insert<FilteredPattern<
-        DropUnitDimsLoadStorePattern<bufferization::MaterializeInDestinationOp>,
-        bufferization::MaterializeInDestinationOp>>(context, shouldSkip);
-    patterns.insert<FilteredPattern<DropUnitDimsLoadStorePattern<hivm::StoreOp>,
-        hivm::StoreOp>>(context, shouldSkip);
-    patterns.insert<FilteredPattern<DropUnitDimsToTensorPattern,
-                                    bufferization::ToTensorOp>>(context,
-                                                                shouldSkip);
-    patterns.insert<FilteredPattern<DropUnitDimsAllocPattern, memref::AllocOp>>(
-        context, shouldSkip);
+    linalg::ControlDropUnitDims options;
+    options.foldRankReducingSlices = true;
+    options.enableExperimentalDropping = true;
+    options.avoidZeroRanks = true;
+    options.controlFn = [](Operation *op) {
+      auto axes = llvm::to_vector(
+          llvm::seq<unsigned>(0, cast<linalg::LinalgOp>(op).getNumLoops()));
+      auto reduce = dyn_cast<linalg::ReduceOp>(op);
+      auto mode = op->getAttrOfType<StringAttr>("reduce_mode");
+      if (reduce && mode &&
+          (mode.getValue() == "max_with_index" ||
+           mode.getValue() == "min_with_index") &&
+          !reduce.getDimensions().empty()) {
+        // The empty-dim indexed-reduction canonicalization substitutes zero
+        // indices. Retain one reduction axis if all reduced extents are one.
+        auto shape =
+            cast<ShapedType>(reduce.getInputs().front().getType()).getShape();
+        if (llvm::all_of(reduce.getDimensions(),
+                         [&](int64_t axis) { return shape[axis] == 1; }))
+          axes.erase(axes.begin() + reduce.getDimensions().back());
+      }
+      return axes;
+    };
+    patterns.add<DropUnitDimsLinalgOp>(context, shouldSkip, options);
+    // Compose 1x4x8 -> 4x8 -> 32 so the planner sees a direct request for 32.
+    patterns.add<ComposeReassociativeReshapeOps<tensor::CollapseShapeOp,
+                                                ReshapeOpKind::kCollapse>>(
+        context);
     patterns.insert<FilteredPattern<CanonicalizeBufMIDPattern,
                                     bufferization::MaterializeInDestinationOp>>(
         context, shouldSkip);
-    patterns.insert<FilteredPattern<DropUnitDimsReinterpretCastPattern,
-                                    memref::ReinterpretCastOp>>(context,
-                                                                shouldSkip);
     patterns.insert<FilteredPattern<
         DropUnitDimsSubViewPattern<memref::SubViewOp>, memref::SubViewOp>>(
         context, shouldSkip);
@@ -1947,34 +2196,80 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
     patterns.insert<
         FilteredPattern<DropUnitDimsInsertSlicePattern, tensor::InsertSliceOp>>(
         context, shouldSkip);
+    patterns.insert<
+        FilteredPattern<FoldCollapseOfSubview, memref::CollapseShapeOp>>(
+        context, shouldSkip);
+    patterns
+        .add<FilteredPattern<CollapseReinterpretCast, memref::CollapseShapeOp>,
+             FilteredPattern<FoldFullSubview, memref::SubViewOp>>(context,
+                                                                  shouldSkip);
+    patterns
+        .add<FilteredPattern<FoldCollapseOfToTensor, tensor::CollapseShapeOp>>(
+            context, shouldSkip);
     patterns.insert<RepairMemRefCastPattern>(context);
     patterns.insert<RepairMemorySpaceCastPattern>(context);
+    patterns.add<ComposeDynamicExpansion<memref::CollapseShapeOp,
+                                         memref::ExpandShapeOp>>(context);
     memref::CollapseShapeOp::getCanonicalizationPatterns(patterns,
                                                          patterns.getContext());
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
       return signalPassFailure();
   }
 
-  // Then drop unit dims on linalg related ops
+  // Stage 2. Choose a common grouping for each connected set of operations,
+  // taking the operand collapses exposed by stage 1 into account.
+  foldGroups(funcOp, shouldSkip);
+
+  // Stage 3. Fold remaining buffer producers and simplify the reshapes left
+  // where a group's chosen rank meets an outside user.
   {
     RewritePatternSet patterns(context);
-    linalg::ControlDropUnitDims options;
-    options.foldRankReducingSlices = true;
-    options.enableExperimentalDropping = true;
-    options.avoidZeroRanks = true;
-    patterns.add<DropUnitDimsLinalgOp>(context, shouldSkip, options);
+    patterns.insert<FilteredPattern<DropUnitDimsAllocPattern, memref::AllocOp>>(
+        context, shouldSkip);
+    patterns.insert<FilteredPattern<DropUnitDimsReinterpretCastPattern,
+                                    memref::ReinterpretCastOp>>(context,
+                                                                shouldSkip);
+    patterns.insert<FilteredPattern<
+        DropUnitDimsSubViewPattern<memref::SubViewOp>, memref::SubViewOp>>(
+        context, shouldSkip);
     patterns.add<FilteredPattern<DropUnitDimsDeinterleavePattern,
-                                 hfusion::DeinterleaveOp>>(context,
-                                                          shouldSkip);
-    patterns.add<FilteredPattern<DropUnitDimsPrintOpPattern,
-                                 hfusion::PrintOp>>(context, shouldSkip);
+                                 hfusion::DeinterleaveOp>>(context, shouldSkip);
+    patterns.add<FilteredPattern<DropUnitDimsPrintOpPattern, hfusion::PrintOp>>(
+        context, shouldSkip);
     patterns.add<FilteredPattern<DropUnitDimsSCFForPattern, scf::ForOp>>(
         context, shouldSkip);
-    patterns.add<RankReducedExtractSliceOp,
+    patterns.add<FilteredPattern<ProjectExtractThroughExpansion,
+                                 tensor::ExtractSliceOp>>(context, shouldSkip);
+    patterns.add<FilteredPattern<ProjectInsertThroughExpansion,
+                                 tensor::CollapseShapeOp>>(context, shouldSkip);
+    patterns
+        .add<FilteredPattern<FoldCollapseOfToTensor, tensor::CollapseShapeOp>>(
+            context, shouldSkip);
+    patterns
+        .add<FilteredPattern<SliceInsteadOfCollapse, tensor::CollapseShapeOp>>(
+            context, shouldSkip);
+    patterns
+        .add<FilteredPattern<FoldCollapseOfSubview, memref::CollapseShapeOp>>(
+            context, shouldSkip);
+    // Let an extract produce the folded result or an insert take the folded
+    // source. Both rewrites preserve the offsets, sizes and steps of the
+    // window.
+    patterns.add<FoldCollapsesIntoExtractSlice,
                  RankReducedInsertSliceOp<tensor::InsertSliceOp>,
                  RankReducedInsertSliceOp<tensor::ParallelInsertSliceOp>>(
         context);
+    patterns.add<
+        FilteredPattern<
+            AbsorbTransferExpansion<bufferization::MaterializeInDestinationOp>,
+            bufferization::MaterializeInDestinationOp>,
+        FilteredPattern<AbsorbTransferExpansion<hivm::StoreOp>, hivm::StoreOp>,
+        FilteredPattern<AbsorbTransferExpansion<memref::CopyOp>,
+                        memref::CopyOp>>(context, shouldSkip);
+    // Simplify the reshapes and dimension queries left by the group and
+    // boundary rewrites.
     linalg::FillOp::getCanonicalizationPatterns(patterns, context);
+    patterns.add<ComposeDynamicExpansion<tensor::CollapseShapeOp,
+                                         tensor::ExpandShapeOp>>(context);
     tensor::CollapseShapeOp::getCanonicalizationPatterns(patterns, context);
     tensor::EmptyOp::getCanonicalizationPatterns(patterns, context);
     tensor::ExpandShapeOp::getCanonicalizationPatterns(patterns, context);
@@ -1983,6 +2278,8 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
     memref::populateResolveShapedTypeResultDimsPatterns(patterns);
     linalg::populateMoveInitOperandsToInputPattern(patterns);
     SmallVector<std::string> disabledPatterns;
+    // Folding expand_shape(fill) into a fill at the expanded rank can
+    // reintroduce the unit axes removed from the fill in stage 1.
     disabledPatterns.push_back("FoldFillWithTensorReshape");
     FrozenRewritePatternSet frozenPatterns(std::move(patterns),
                                            disabledPatterns);
