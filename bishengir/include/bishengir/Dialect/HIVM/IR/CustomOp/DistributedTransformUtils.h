@@ -41,6 +41,25 @@ inline bool isDistributedTypeCustomOp(Operation *op) {
          (llvm::isa<hivm::CustomOp>(op) || llvm::isa<hivm::CustomMacroOp>(op));
 }
 
+// The preload schedulers cannot model a cross-rank memory dependency.
+// Moving a later load into an earlier stage can read the previous generation
+// before the publishing store and barrier have executed.
+inline bool containsShmemBarrier(Operation *loop) {
+  return loop
+      ->walk([](CustomOp op) {
+        if (!isDistributedTypeCustomOp(op))
+          return WalkResult::advance();
+        auto symbol = op.getSymbol();
+        return symbol == "aclshmem_barrier" ||
+                       symbol == "aclshmem_barrier_all" ||
+                       symbol == "aclshmemx_barrier_vec" ||
+                       symbol == "aclshmemx_barrier_all_vec"
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 /// Returns true when `op` is a shmem notify custom op.
 inline bool isShmemNotifyCustomOp(CustomOp op) {
   return shmemCoreTypeInferFromPreOp.contains(op.getSymbol());
