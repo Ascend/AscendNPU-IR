@@ -12,9 +12,8 @@
 // The Native path never echoes the ccec argv, so this test asserts on the
 // BISHENG_NATIVE_DUMP line, which prints the extraOpts list after it is
 // fully built (HIVMCMainA5.cpp, "Debug: dump native compile inputs").
-// The compile's exit status is dropped via `;` sequencing: the dump is
-// printed before submitCompile, so the FileCheck status alone decides and
-// the test stays valid even if the vendor SO fails or crashes afterwards.
+// Require successful compilation and a nonempty object as well as the
+// option dump.
 //
 // Requires the build to have BISHENGIR_HAVE_BISHENG_LLC=1, the vendor SO
 // libbisheng-llc.so present, AND host glibc >= 2.35 (or
@@ -30,17 +29,23 @@
 // REQUIRES: enable-lir-compile, bisheng-native
 //
 // Triton frontend: the dumped extraOpts carry both translated entries, in
-// the order compileDeviceKernel pushes them (reserved-ub first).
-// RUN: BISHENG_BACKEND=native BISHENG_NATIVE_DUMP=1 bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode --enable-triton-kernel-compile=true -o %t.triton.o 2> %t.triton.log ; FileCheck --check-prefix=TRITON-NATIVE --input-file=%t.triton.log %s
+// the order compileDeviceKernel pushes them (reserved-ub first). TLA
+// constraints must follow conflicting caller options.
+// RUN: BISHENG_BACKEND=native BISHENG_NATIVE_DUMP=1 bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode --enable-triton-kernel-compile=true --append-bisheng-options="-mllvm --cce-vf-auto-sync=global -mllvm -cce-vf-enable-vf-fusion=true -mllvm -cce-remove-auto-sync=true" -o %t.triton.o 2> %t.triton.log
+// RUN: test -s %t.triton.o
+// RUN: FileCheck --check-prefixes=TRITON-NATIVE,TLA-NATIVE --input-file=%t.triton.log %s
 //
 // Catlass DSL shape (no triton marker): neither entry may appear anywhere
 // in the log; --implicit-check-not scans the whole file.
-// RUN: BISHENG_BACKEND=native BISHENG_NATIVE_DUMP=1 bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode -o %t.catlass.o 2> %t.catlass.log ; FileCheck --check-prefix=CATLASS-NATIVE --input-file=%t.catlass.log %s --implicit-check-not=-user-reserved-ub-size=0 --implicit-check-not=-cce-vf-stack-size=0x2000
+// RUN: BISHENG_BACKEND=native BISHENG_NATIVE_DUMP=1 bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode -o %t.catlass.o 2> %t.catlass.log
+// RUN: test -s %t.catlass.o
+// RUN: FileCheck --check-prefixes=CATLASS-NATIVE,TLA-NATIVE --input-file=%t.catlass.log %s --implicit-check-not=-user-reserved-ub-size=0 --implicit-check-not=-cce-vf-stack-size=0x2000
 //
 // Both runs must reach the native device compile, otherwise the checks
 // below are vacuous: the matched line is the per-kernel dump.
-// TRITON-NATIVE: {{\[}}BishengLlcBridge dump] cpu={{.*}}extraOpts={{.*}}-user-reserved-ub-size=0{{.*}}-cce-vf-stack-size=0x2000
+// TRITON-NATIVE: {{\[}}BishengLlcBridge dump] cpu={{.*}}extraOpts={{.*}}-user-reserved-ub-size=0{{.*}}-cce-vf-stack-size=0x2000{{.*}}-cce-remove-auto-sync=true;
 // CATLASS-NATIVE: {{\[}}BishengLlcBridge dump] cpu={{.*}}extraOpts=
+// TLA-NATIVE-SAME: {{.*}}--cce-vf-auto-sync=off;-cce-vf-enable-vf-fusion=false;-cce-vf-enable-loop-fusion=false;-cce-vf-enable-vf-ldst-elimination=false;-cce-vf-enable-ub-dead-st-elimination=false;-cce-vf-enable-vf-inside-licm=false;-cce-vf-remove-membar=false;-cce-vf-prefetch=false;-cce-sync-inst=off;-cce-remove-auto-sync=false;-cce-aicore-enable-sync=false;-cce-vf-mem-bar-all=false;
 
 #b32 = #ave.vector_layout<{mem = #ave.vec_mem_type<b32>}>
 
