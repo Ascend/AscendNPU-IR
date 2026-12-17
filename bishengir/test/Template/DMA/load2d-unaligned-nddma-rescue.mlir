@@ -54,11 +54,14 @@
 // CHECK-NOT: @llvm.hivm.SET.PAD.VAL.NDDMA(i64 1056964608)
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@strided_inner_scalar(
-// CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB.{{.*}}
-// CHECK-NOT: load i16
+// CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
+// CHECK: load i16
+// CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@b64_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@wide_dst_stride_scalar(
 // CHECK-NOT: @llvm.hivm.ND.DMA
@@ -67,8 +70,10 @@
 // CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@overlapping_dst_rows_scalar(
-// CHECK: @llvm.hivm.ND.DMA.OUT.TO.UB.{{.*}}
-// CHECK-NOT: load i16
+// CHECK-NOT: @llvm.hivm.ND.DMA
+// CHECK-NOT: @llvm.hivm.BARRIER
+// CHECK: load i16
+// CHECK-NOT: @llvm.hivm.ND.DMA
 // CHECK: ret void
 // CHECK-LABEL: define {{.*}}@aligned_value_mov_unchanged(
 // CHECK: @llvm.hivm.MOV.OUT.TO.UB.ALIGN.V2

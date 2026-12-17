@@ -31,9 +31,8 @@ check_inputs_of_load_gm_to_ubuf_2d_core(memref_t<__gm__ T, 2> *src,
   // form besides unit and block-aligned. Mirrors the gate in
   // load_gm_to_ubuf_2d_core.
   bool compact_row = left_padding_num == 0 && stride0_ub == dst->sizes[1];
-  // Only the block-DMA burst needs an aligned start; the NDDMA descriptor
-  // writes element granular at any offset, so this is not checked here.
-  (void)dst_ptr;
+  assert(isAddress32ByteAligned(dst_ptr) &&
+         "The starting address of dst must be 32byte aligned.");
   assert(((isSizeAlignedToBlock<T>(stride0_ub) || stride0_ub == 1 ||
            compact_row) &&
           (isSizeAlignedToBlock<T>(stride1_ub) || stride1_ub == 1)) &&
@@ -71,6 +70,28 @@ align_pad_for_load_b64_2d(memref_t<__ubuf__ T, 2> *dst, int64_t pad_value,
 #if BISHENG_TPL_REGBASE
 #if BISHENG_TPL_920R1
 template <typename T>
+__aiv__ __attribute__((always_inline)) bool canUseNddmaForOrdinaryLoad2d(
+    const memref_t<__gm__ T, 2> *src, const memref_t<__ubuf__ T, 2> *dst,
+    PadMode pad_mode, int64_t left_padding_num, AtomicKind atomic_kind) {
+  const int64_t rows = src->sizes[0];
+  const int64_t width = src->sizes[1];
+  const int64_t stride0_gm = src->strides[0];
+  const int64_t stride0_ub = dst->strides[0];
+  const int64_t stride1_gm = src->strides[1];
+  const int64_t stride1_ub = dst->strides[1];
+  return pad_mode == PadMode::Null && left_padding_num == 0 &&
+         atomic_kind == AtomicKind::None && rows > 0 && rows <= 0xfffff &&
+         width > 0 && width <= 0xfffff && width % (128 / sizeof(T)) == 0 &&
+         rows == dst->sizes[0] && width == dst->sizes[1] && stride1_gm == 1 &&
+         stride1_ub == 1 && stride0_gm >= width && stride0_gm <= 0xffffffffLL &&
+         stride0_ub >= width && stride0_ub <= 0xfffff && src->offset >= 0 &&
+         dst->offset >= 0 &&
+         src->offset <=
+             INT64_MAX / sizeof(T) - (rows - 1) * stride0_gm - width &&
+         dst->offset <= INT64_MAX / sizeof(T) - (rows - 1) * stride0_ub - width;
+}
+
+template <typename T>
 __aiv__ __attribute__((always_inline)) bool
 isBroadcastLoad2dValid(const memref_t<__gm__ T, 2> *src,
                        const memref_t<__ubuf__ T, 2> *dst,
@@ -96,12 +117,69 @@ isBroadcastLoad2dValid(const memref_t<__gm__ T, 2> *src,
 }
 #endif
 
-/// Core func of loading GM -> UB, 2D
+/// Admission for moving a 2D load whose UB destination is not 32B aligned by
+/// NDDMA instead of a per-element scalar copy.
 ///
-/// See comments before `load_gm_to_ubuf_1d_core` for some explanations.
+/// copy_gm_to_ubuf_align_v2 can only start a burst on a 32B boundary, while
+/// nddma_out_to_ub addresses UB at element granularity: counts, steps and
+/// padding are all element-granular, so the window is expressible as a
+/// two-level descriptor whatever the destination alignment. The 128B
+/// row-width condition of the neighbouring gates does not apply here; it
+/// picks between two DMA engines, and the alternative here is the scalar
+/// copy.
 ///
-/// UB starting address must be 32B aligned; otherwise, it degrades to NDDMA or
-/// looped scalar transfer.
+/// The descriptor is emitted without padding (lp = rp = 0): it moves exactly
+/// the valid window and never writes in front of dst->offset, which is what
+/// the scalar copy it replaces does, so the UB contents are the same.
+///
+/// Admission is therefore only about what the descriptor can encode:
+/// unsigned 20-bit counts and destination steps, an unsigned source step, a
+/// contiguous innermost axis on both sides, and matching extents (broadcast
+/// shapes have their own paths above).
+template <typename T>
+__aiv__ __attribute__((always_inline)) bool
+canUseNddmaForUnalignedLoad2d(const memref_t<__gm__ T, 2> *src,
+                              const memref_t<__ubuf__ T, 2> *dst,
+                              AtomicKind atomic_kind) {
+  const int64_t rows = src->sizes[0];
+  const int64_t width = src->sizes[1];
+  // A repeated or overlapping source row is fine - the descriptor reads it
+  // again, as the scalar loop does - but the destination rows must not
+  // overlap, hence stride0_ub >= width.
+  return atomic_kind == AtomicKind::None && rows > 0 && width > 0 &&
+         rows <= 0xfffff && width <= 0xfffff && rows == dst->sizes[0] &&
+         width == dst->sizes[1] && src->strides[1] == 1 &&
+         dst->strides[1] == 1 && src->strides[0] >= 0 &&
+         src->strides[0] <= 0xffffffffLL && dst->strides[0] >= width &&
+         dst->strides[0] <= 0xfffff && src->offset >= 0 && dst->offset >= 0;
+}
+
+/// Core func of loading gm -> ub, 2D
+/// UB starting address must be 32B aligned; otherwise, it degrades to looped
+/// scalar transfer:
+/// + `UB&GM stride[1] == 1`
+///   - `load_gm_to_ubuf_2d_core_with_contiguous_last_dim`
+/// + `UB|GM stride[1] != 1`
+///   + `UB&GM stride[0] < stride[1]`: on-the-fly transpose (load supports
+///   NDDMA)
+///     - `load_gm_to_ubuf_2d_by_nddma`
+///   + `UB&GM stride[0] == stride[1] * size[1]`: dimension 0 is contiguous
+///     - `newOffset2D = offset2D, newSize2D = [size2D[0] * size2D[1], 1],
+///     newStride2D = [stride2D[1], 1]`
+///     - `load_gm_to_ubuf_2d_core_with_contiguous_last_dim`
+///   + `UB|GM stride[0] != stride[1] * size[1]`: dimension 0 is non-contiguous
+///     - `strideUB[0] * dtypeBytes % 32 == 0`
+///         ```
+///         for i = [0, size0) {
+///           newOffset2D = offset2D + i * stride2D[0], newSize2D = [size2D[1],
+///           1], newStride2D = [stride2D[1], 1]
+///           load_gm_to_ubuf_2d_core_with_contiguous_last_dim
+///         }
+///         ```
+///     - `strideUB[0] * dtypeBytes % 32 != 0`
+///       looped scalar transfer, unless the UB rows are packed
+///       (`strideUB[0] == size[1]`) and there is no left padding, in which
+///       case the descriptor is emitted in Compact mode
 template <typename T, bool DisableDCache = false>
 __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     memref_t<__gm__ T, 2> *src, memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
@@ -140,9 +218,9 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
       if (dst->sizes[1] % (128 / sizeof(T)) == 0 && dst->sizes[0] <= 0xfffff &&
           dst->sizes[1] <= 0xfffff && dst->strides[0] <= 0xfffff &&
           src->strides[0] <= 0xffffffffLL) {
-        load_gm_to_ubuf_by_nddma<T, 2>(
-            src, dst, 0, 0, 0, static_cast<uint8_t>(eviction_policy), axes,
-            false, pad_mode == PadMode::FirstElem);
+        load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value, 0,
+                                       static_cast<uint8_t>(eviction_policy),
+                                       axes);
         return;
       }
     }
@@ -162,20 +240,30 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     INTRINSIC(set_mov_pad_val, 0);
   }
 
-  const uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
-  auto dst_ptr = dst->aligned + dst->offset - left_padding_num;
+  auto dst_ptr = dst->aligned + dst->offset;
   if (!isAddress32ByteAligned(dst_ptr)) {
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
-    return;
-  }
-
-  // TODO: to be deleted after fixing issue #1014
-  auto dst_ptr2 = dst->aligned + dst->offset;
-  if (!isAddress32ByteAligned(dst_ptr2)) {
-    INTRINSIC(pipe_barrier, PIPE_MTE2);
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    // An unaligned UB destination cannot start an ALIGN_V2 burst, but NDDMA
+    // addresses UB at element granularity, so the window moves as one
+    // descriptor instead of element by element. The descriptor carries no
+    // padding counts, which keeps the UB contents identical to the scalar
+    // copy; see canUseNddmaForUnalignedLoad2d.
+    if constexpr (sizeof(T) <= 4) {
+      if (canUseNddmaForUnalignedLoad2d<T>(src, dst, atomic_kind)) {
+        // copy_gm_to_ubuf_align_v2 writes whole 32B blocks: a row whose byte
+        // length is not a multiple of 32B ends with a full trailing block,
+        // which in a fused destination belongs to the neighbouring tile. Both
+        // engines report PIPE_MTE2, so the compiler assumes they are ordered
+        // and inserts no sync between them, and that trailing block then races
+        // this descriptor's write of the same addresses. Drain MTE2 first so
+        // the descriptor always lands last and the valid window wins.
+        pipe_barrier(PIPE_MTE2);
+        load_gm_to_ubuf_2d_by_nddma<T>(src, dst, PadMode::Null, pad_value,
+                                       /*left_padding_num=*/0,
+                                       static_cast<uint8_t>(eviction_policy));
+        return;
+      }
+    }
+    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
 
@@ -194,33 +282,118 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
       row_size <= INTRIN_MAX_BURST_LEN / sizeof(T) && left_padding_num == 0 &&
       pad_mode == PadMode::Null) {
     load_gm_to_ubuf_2d_core_with_contiguous_last_dim<T, DisableDCache>(
-        src, dst, left_padding_num, l2_cache_ctl);
+        src, dst, left_padding_num, static_cast<uint8_t>(eviction_policy));
     return;
   }
 
   if (stride1_gm < 0 || stride0_gm < 0 || stride1_ub < 0 || stride0_ub < 0)
       [[unlikely]] {
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
     return;
+  }
+
+#if BISHENG_TPL_920R1
+  // Admission is an instruction-selection policy, not a load restriction.
+  // Keep all other shapes on the existing MOV/scalar paths below. In
+  // particular, do not truncate SDK count/dst-step (20 bits) or the src-step
+  // constructor's uint32_t argument. No single-buffer capacity is assumed.
+  if constexpr (sizeof(T) <= 4) {
+    if (canUseNddmaForOrdinaryLoad2d<T>(src, dst, pad_mode, left_padding_num,
+                                        atomic_kind)) {
+      load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value, 0,
+                                     static_cast<uint8_t>(eviction_policy));
+      return;
+    }
+  }
+#endif
+
+  // The pulled-back, padded vector DMA below is only sound for a unit-stride
+  // innermost axis: MTE's leftPaddingNum addresses whole contiguous rows, so
+  // the contiguous-last-dim path pads the row head/tail of multi-element
+  // bursts. With a non-unit innermost stride the copy is decomposed into
+  // per-element bursts (transpose/collapse/per-row paths), where a non-zero
+  // left padding corrupts the descriptor (padding count exceeds the burst
+  // length and the pulled-back dst start leaves the row's span). Exception:
+  // an implicit-transpose layout can instead carry the padding on the NDDMA
+  // descriptor (per-loop lp/rp counts + CONSTANT_PADDING fill), so those
+  // loads fall through to the NDDMA transpose path below.
+  //
+  // The NDDMA fill rides on loop0 and is laid out as one contiguous span per
+  // row around the row's data, starting at the row's pulled-back DMA start.
+  // That placement is provably safe only when the row's data itself is
+  // contiguous (stride1_ub == 1): only then does the row span
+  // [offset + i*stride0, offset + i*stride0 + sizes[1]) delimit the addresses
+  // the fill may touch, and CEIL(lp + sizes[1], npb) <= stride0_ub keeps every
+  // row's padded span inside the row itself. With a strided row
+  // (stride1_ub != 1) the valid elements fan out across stride1_ub-sized
+  // gaps and (lp + sizes[1]) counts elements, not addresses, so the fill can
+  // land on another row's valid element. A 32B-aligned row stride keeps every
+  // row's pulled-back start aligned as well. A transposed UB layout
+  // (stride0_ub == 1, the common implicit-transpose shape) fails the
+  // alignment check and stays on the scalar path.
+  // NDDMA has no 64-bit instantiation, and NEAREST_PADDING (boundary
+  // replication) is not the confirmed FirstElem semantics, so padded b64
+  // and FirstElem loads stay on the scalar path, which ignores the padding
+  // and copies the valid window element by element. FP8 is excluded too:
+  // its pad value arrives as an fp32 pattern (PadValueType), while the
+  // descriptor fills at u8 granularity, so the pattern is not directly
+  // reusable.
+  const bool nddma_transpose_allows_padding =
+      left_padding_num == 0 ||
+      (stride1_ub == 1 && pad_mode != PadMode::FirstElem &&
+       !std::is_same_v<T, int64_t> && !std::is_same_v<T, uint64_t> &&
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+       !std::is_same_v<T, hifloat8_t> &&
+#endif
+       !std::is_same_v<T, float8_e4m3_t> && !std::is_same_v<T, float8_e5m2_t> &&
+       isStrideAligned<T>(stride0_ub) &&
+       CEIL_FACTOR(left_padding_num + src->sizes[1],
+                   INTR_BYTES_PER_BLOCK / sizeof(T)) <= stride0_ub);
+
+  if (left_padding_num != 0 && (stride1_gm != 1 || stride1_ub != 1)) {
+    const bool implicit_transpose =
+        (stride0_gm < stride1_gm || stride0_ub < stride1_ub);
+    if (!implicit_transpose || !nddma_transpose_allows_padding) {
+      load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
+      return;
+    }
+    // fall through: padded implicit transpose with a contiguous, 32B-aligned,
+    // span-contained UB row -> NDDMA
   }
 
   if ((stride0_gm < stride1_gm || stride0_ub < stride1_ub)) {
-    // Implicit transposition: NDDMA walks both tiles stride by stride and
-    // pads whole loop0 iterations, so it also serves the padded form.
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    // Implicit transposition scenarios need to be moved through scalar
+    if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>) {
+      load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
+    } else if (!nddma_transpose_allows_padding) {
+      // Padded loads with a unit-stride innermost axis only reach the
+      // transpose branch as broadcast shapes (stride0 == 0), which slip past
+      // the gate above; their fill placement is just as unprovable, so they
+      // stay on the scalar path too.
+      load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
+    } else {
+      load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value,
+                                     left_padding_num,
+                                     static_cast<uint8_t>(eviction_policy));
+    }
     return;
   }
 
+  uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
   if (stride1_gm == 1 && stride1_ub == 1) [[likely]] {
-    // last dimension is contiguous.
-    // Alignment of effective (including left_padding_num) UB start address
-    // is already cheched. So the last prerequisite for
-    // `load_gm_to_ubuf_2d_core_with_contiguous_last_dim` is either condition
-    // for compact mode or requirement for aligment of row stride.
-    // Also condition that padded data will not intersect the tensor data
-    // added just in case.
+    // last dimension is contiguous. The row stride must stay 32B aligned for
+    // every burst of the vector DMA, and each padded burst spans
+    // CEIL(lp+size1, npb) elements starting at the row's pulled-back DMA
+    // start, which must not overrun into the next row's span. Both hold for
+    // well-formed subviews of an aligned tile (off+size1 <= stride0_ub and
+    // lp <= off); these checks are the explicit, last-resort defense against
+    // IR that bypasses the subview verifier.
+    // Compact mode is the second legal UB-stride encoding of
+    // copy_gm_to_ubuf_align_v2: dst_stride == burst_len byte-exactly, with
+    // left and right padding forced to zero (see CANN CopyGmToUbufAlignV2,
+    // PaddingMode::Compact). load_gm_to_ubuf_intrin_core already emits exactly
+    // that for a packed row without left padding - it zeroes rightPaddingNum
+    // and does not pull dst back - so such a row needs no 32B row stride.
     // Mirrors is_compact_mode in store_ubuf_to_gm_2d_core.
     const bool is_compact_mode =
         left_padding_num == 0 && stride0_ub == src->sizes[1];
@@ -236,16 +409,15 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
         rows <= 0xfffff && width <= 16 / sizeof(T) && stride0_gm > width &&
         stride0_gm <= 32 / sizeof(T) && rows == dst->sizes[0] &&
         width == dst->sizes[1]) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
+      load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value, 0,
+                                     l2_cache_ctl);
       return;
     }
     if (!is_compact_mode &&
-        !(isStrideAligned<T>(stride0_ub) &&
-          CEIL_FACTOR(left_padding_num + src->sizes[1],
-                      INTR_BYTES_PER_BLOCK / sizeof(T)) <= stride0_ub)) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
+        (!isStrideAligned<T>(stride0_ub) ||
+         CEIL_FACTOR(left_padding_num + src->sizes[1],
+                     INTR_BYTES_PER_BLOCK / sizeof(T)) > stride0_ub)) {
+      load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
       return;
     }
     load_gm_to_ubuf_2d_core_with_contiguous_last_dim<T, DisableDCache>(
@@ -264,12 +436,10 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
   }
 
   // last dimension is not non-contiguous
-  if (!(stride1_ub == 1 && left_padding_num == 0) &&
-      !isStrideAligned<T>(stride1_ub)) {
-    // condition for UB axis 1 not met thus compact mode is unavailable.
+  if (stride1_ub != 1 && !isStrideAligned<T>(stride1_ub)) {
+    // UB stride1 is not 1 thus compact mode is unavailable.
     // UB stride1 is not 32B aligned thus normal mode is unavailable.
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
 
@@ -294,8 +464,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
 
   // axis 0 is non-contiguous.
   if (!isStrideAligned<T>(stride0_ub)) {
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 2, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
   // UB stride0 is 32B aligned thus we can DMA to move each row.

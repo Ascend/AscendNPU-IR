@@ -36,7 +36,7 @@ enum class PadMode : uint32_t {
   Value = 2
 };
 
-// The following PadValueType is used to convert the FP8 PadValue to the float
+// The following padValueType is used to convert the FP8 PadValue to the float
 // type. The reason for doing so is that if the PadValue is of FP8 type, an FP8
 // constant will be automatically generated, which is not allowed in the LLVM IR
 // received by bisheng. Thus, the conversion here is only to avoid generating
@@ -45,6 +45,7 @@ template <typename T> struct PadValueType {
   using type = T;
 };
 
+#if BISHENG_TPL_REGBASE
 #if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
 template <> struct PadValueType<hifloat8_t> {
   using type = float;
@@ -58,6 +59,7 @@ template <> struct PadValueType<float8_e4m3_t> {
 template <> struct PadValueType<float8_e5m2_t> {
   using type = float;
 };
+#endif
 
 template <typename T> using PadValueT = typename PadValueType<T>::type;
 
@@ -151,12 +153,6 @@ store_gm_atomic(__gm__ T *gm_ptr, T value, AtomicKind atomic_kind) {
   }
 #endif
 }
-
-template <typename T>
-using SameSizeUIntT = std::conditional_t<
-    sizeof(T) == 1, uint8_t,
-    std::conditional_t<sizeof(T) == 2, uint16_t,
-                       std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>;
 
 template <typename T>
 __aiv__ __attribute__((always_inline)) bool isStrideAligned(int64_t s) {
@@ -366,7 +362,9 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_intrin_core(
   auto sizeWithPad = burst_len + (left_padding_num * bytes);
   auto rightPaddingNum =
       (CEIL_FACTOR(sizeWithPad, UB_ALIGN_BYTES) - sizeWithPad) / bytes;
-  bool data_select_bit = true; // getting pad value from SPR.PAD_VAL_OUTTOUB
+  uint32_t dst_align_gap = dst_gap / UB_ALIGN_BYTES;
+  // TODO: figure out what are these fields for
+  bool data_select_bit = true;
   const uint64_t src_stride = src_gap + burst_len;
   const uint32_t dst_stride = dst_gap + burst_len;
   if (left_padding_num == 0)
@@ -551,20 +549,42 @@ store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
 }
 #endif
 
+template <typename T>
+__aiv__ __attribute__((always_inline)) void
+copy_ubuf_to_ubuf_1d_core(memref_t<__ubuf__ T, 1> *src,
+                          memref_t<__ubuf__ T, 1> *dst);
+#if BISHENG_TPL_REGBASE
+template <typename T>
+__aiv__ __attribute__((always_inline)) void
+copy_ubuf_to_cbuf_1d_core(memref_t<__ubuf__ T, 1> *src,
+                          memref_t<__cbuf__ T, 1> *dst);
+#endif
+
 // A regular scalar load if DisableDCache is false,
 // otherwise uses ld.dev to bypass DCache.
 template <typename T, bool DisableDCache>
 __aiv__ __attribute__((always_inline)) T load_gm_scalar(__gm__ T *ptr) {
+#if BISHENG_TPL_REGBASE
   if constexpr (DisableDCache) {
     static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
                   sizeof(T) == 8);
-    using Bits = SameSizeUIntT<T>;
+    using Bits = std::conditional_t<
+        sizeof(T) == 1, uint8_t,
+        std::conditional_t<
+            sizeof(T) == 2, uint16_t,
+            std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>;
     Bits bits = static_cast<Bits>(
         INTRINSIC(ld_dev, reinterpret_cast<__gm__ Bits *>(ptr), 0));
     return __builtin_bit_cast(T, bits);
   }
+#endif
   return *ptr;
 }
+
+#define REGISTE_COPY_UB_TO_UB_1D_FUNC(type)                                    \
+  template __aiv__ __attribute__((always_inline)) void                         \
+  copy_ubuf_to_ubuf_1d_core<type>(memref_t<__ubuf__ type, 1> * src,            \
+                                  memref_t<__ubuf__ type, 1> * dst)
 
 template <typename T, bool DisableDCache = false>
 __aiv__ __attribute__((always_inline)) void
@@ -599,38 +619,6 @@ load_gm_to_ubuf_2d_by_scalar(memref_t<__gm__ T, 2> *src,
   }
   INTRINSIC(set_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
   INTRINSIC(wait_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
-}
-
-/// Scalar GM->UB copy of an N-axis window. Peels the outermost
-/// axis and recurses, bottoming out on the 2D loop.
-template <typename T, size_t N, bool DisableDCache = false>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_nd_by_scalar(memref_t<__gm__ T, N> *src,
-                             memref_t<__ubuf__ T, N> *dst) {
-  static_assert(N >= 1, "positive dim number allowed only");
-  if constexpr (N == 1) {
-    load_gm_to_ubuf_1d_by_scalar<T, DisableDCache>(src, dst);
-  } else if constexpr (N == 2) {
-    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
-  } else {
-    for (int64_t i = 0; i < src->sizes[0]; ++i) {
-      memref_t<__gm__ T, N - 1> src_sub;
-      memref_t<__ubuf__ T, N - 1> dst_sub;
-      src_sub.allocated = src->allocated;
-      src_sub.aligned = src->aligned;
-      src_sub.offset = src->offset + i * src->strides[0];
-      dst_sub.allocated = dst->allocated;
-      dst_sub.aligned = dst->aligned;
-      dst_sub.offset = dst->offset + i * dst->strides[0];
-      for (size_t d = 0; d + 1 < N; ++d) {
-        src_sub.sizes[d] = src->sizes[d + 1];
-        src_sub.strides[d] = src->strides[d + 1];
-        dst_sub.sizes[d] = dst->sizes[d + 1];
-        dst_sub.strides[d] = dst->strides[d + 1];
-      }
-      load_gm_to_ubuf_nd_by_scalar<T, N - 1, DisableDCache>(&src_sub, &dst_sub);
-    }
-  }
 }
 
 /// Scalar fallback for the A6 broadcast and in-row padded forms:
@@ -676,6 +664,28 @@ load_gm_to_ubuf_2d_by_scalar_brc_pad(memref_t<__gm__ T, 2> *src,
   }
   INTRINSIC(set_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
   INTRINSIC(wait_flag, PIPE_S, PIPE_MTE2, LIB_EVENT_ID0);
+}
+
+template <typename T, bool DisableDCache = false>
+__aiv__ __attribute__((always_inline)) void
+load_gm_to_ubuf_3d_by_scalar(memref_t<__gm__ T, 3> *src,
+                             memref_t<__ubuf__ T, 3> *dst) {
+  auto src_ptr = src->aligned + src->offset;
+  auto dst_ptr = dst->aligned + dst->offset;
+
+  for (int i = 0; i < src->sizes[0]; ++i) {
+    memref_t<__gm__ T, 2> src_2d{src->allocated,
+                                 src->aligned,
+                                 src->offset + i * src->strides[0],
+                                 {src->sizes[1], src->sizes[2]},
+                                 {src->strides[1], src->strides[2]}};
+    memref_t<__ubuf__ T, 2> dst_2d{dst->allocated,
+                                   dst->aligned,
+                                   dst->offset + i * dst->strides[0],
+                                   {dst->sizes[1], dst->sizes[2]},
+                                   {dst->strides[1], dst->strides[2]}};
+    load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(&src_2d, &dst_2d);
+  }
 }
 
 /// Scalar fallback for the A6 broadcast and in-row padded forms:
@@ -830,11 +840,8 @@ store_ubuf_to_gm_3d_by_scalar(memref_t<__ubuf__ T, 3> *src,
   }
 }
 
-/// 1D GM -> UB load with `numBurst = 1, burst_len = size[0] * dtypeBytes`
-/// Prerequisites:
-///     - `strideUB[0] == strideGM[0] == 1`
-///     - startUBAddr (addrUB - left_padding_num) is 32B aligned
-///
+/// `load_gm_to_ubuf_intrin_core` with `numBurst = 1, burst_len = size[0] *
+/// dtypeBytes` Prerequisites: `strideUB[0] == strideGM[0] == 1`
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 load_gm_to_ubuf_1d_core_with_contiguous_last_dim(memref_t<__gm__ T, 1> *gm,
@@ -850,17 +857,13 @@ load_gm_to_ubuf_1d_core_with_contiguous_last_dim(memref_t<__gm__ T, 1> *gm,
                               left_padding_num, 0, 0, l2_cache_ctl);
 }
 
-/// DMA compact mode 1D GM -> UB load with `burst_len = dtypeBytes`.
-/// Prerequisites:
-///     - strideUB[0] == 1
-///     - startUBAddr is 32B aligned
-///
-/// This form can't accept neither left nor right padding count.
+/// Compact GM -> UB load with `burst_len = dtypeBytes`.
+/// Prerequisites: `strideUB[0] == 1, strideGM[0] != 1`.
 template <typename T, bool DisableDCache = false>
 __aiv__ __attribute__((always_inline)) void
 load_gm_to_ubuf_1d_core_with_ubuf_contiguous_last_dim(
     memref_t<__gm__ T, 1> *gm, memref_t<__ubuf__ T, 1> *ub,
-    uint8_t l2_cache_ctl) {
+    int64_t left_padding_num, uint8_t l2_cache_ctl) {
   auto src_ptr = gm->aligned + gm->offset;
   auto dst_ptr = ub->aligned + ub->offset;
   const int64_t size0 = gm->sizes[0];
@@ -892,13 +895,10 @@ load_gm_to_ubuf_1d_core_with_ubuf_contiguous_last_dim(
     // extra scalar instructions on every call for the small sizes that
     // dominate 1D strided copies.
     load_gm_to_ubuf_intrin_core(src_ptr, 0, dst_ptr, 0,
-                                static_cast<uint16_t>(size0), bytes, 0, src_gap,
-                                0, l2_cache_ctl);
+                                static_cast<uint16_t>(size0), bytes,
+                                left_padding_num, src_gap, 0, l2_cache_ctl);
     return;
   }
-
-  const int64_t left_padding_num = 0; // TODO: remove
-
   const int64_t main_count = size0 / aligned_max_burst_cnt;
   const uint16_t tail_burst_cnt = size0 % aligned_max_burst_cnt;
 
@@ -942,12 +942,43 @@ store_ubuf_to_gm_1d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 1> *ub,
 
 #if BISHENG_TPL_REGBASE
 /// 2D GM -> UB core func mainly using DMA
-/// Prerequisites:
-///     - `strideUB[1] == strideGM[1] == 1`
-///     - startUBAddr (addrUB - left_padding_num) is 32B aligned
-///     - strideUB[0] is 32B/sizeof(T) aligned __OR__
-///       compact mode (lp == rp == 0, strideUB[0] == size[1])
-///
+/// Prerequisites: `strideUB[1] == strideGM[1] == 1` and startUBAddr is 32B
+/// aligned
+/// + `UB|GM stride[0] < size[1] | GM stride[0] > hardware maximum limit`
+///   Decompose into for-loop, converting to 1D each time
+///   - UB `stride2D[0] * dtypeBytes % 32 == 0`
+///      ```
+///      for i = [0, size2D[0]) {
+///        offset1D = offset2D + i * stride2D[0], size1D = [size2D[1]], stride1D
+///        = [stride2D[1]] load_gm_to_ubuf_1d_core_with_contiguous_last_dim
+///      }
+///      ```
+///   - UB `stride2D[0] * dtypeBytes % 32 != 0`
+///     `load_gm_to_ubuf_2d_by_scalar`
+///     Fall back to looped scalar transfer (~~consider directly delegating to
+///     1D scenario, relying on non-aligned starting address handling in 1D
+///     scenario function to fall back to looped scalar transfer; no judgment
+///     made here, uniformly decompose into for-loop~~, not considered, because
+///     looped scalar transfer implementation requires inserting synchronization
+///     before and after the for-loop; emitting multi-dimensional loops together
+///     is more efficient)
+/// + Default (`UB&GM stride[0] >= size[1] & GM stride[0] <= hardware maximum
+/// limit`)
+///   `numBurst = size[0], burst_len = size[1] * dtypeBytes`
+///   - consider `size[0] > hardware-allowed max burst cnt for a single
+///   instruction emission`
+///     Split `size[0]` into multiple groups of max burst cnt, handle the tail
+///     block separately. max burst cnt = 4096, which guarantees UB `stride[0] *
+///     max burst cnt * dtypeBytes % 32B == 0`.
+///     ```
+///     for i = [0, size[0] / max burst cnt) {
+///       numBurst = max burst cnt, burst_len = size[1] * dtypeBytes
+///       load_gm_to_ubuf_intrin_core
+///     }
+///     Tail block: numBurst = size[0] % max burst cnt, burst_len = size[1] *
+///     dtypeBytes
+///                 load_gm_to_ubuf_intrin_core
+///     ```
 template <typename T, bool DisableDCache = false>
 __aiv__ __attribute__((always_inline)) void
 load_gm_to_ubuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
@@ -1274,19 +1305,8 @@ store_ubuf_to_gm_2d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 2> *ub,
 }
 #endif
 
-template <typename T, size_t N, bool DisableDCache /*= false*/>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_nd_by_nddma_or_scalar(memref_t<__gm__ T, N> *src,
-                                      memref_t<__ubuf__ T, N> *dst,
-                                      uint8_t l2_cache_ctl);
-
 #if BISHENG_TPL_REGBASE
 /// 3D GM -> UB core func mainly using DMA
-/// Prerequisites:
-///     - `strideUB[2] == strideGM[2] == 1`
-///     - startUBAddr (addrUB - left_padding_num) is 32B aligned
-///     - `hasUnalignedUbufStrideFor3dDma(...) == false`
-///
 /// + `UB&GM stride[1] == stride[2] * size[2]`: dimension 1 is contiguous
 ///   - Convert to 2D: `offset2D = offset3D, size2D = [size3D[0], size3D[1] *
 ///   size3D[2]], stride2D = [stride3D[0], stride[2]]`
@@ -1386,14 +1406,14 @@ load_gm_to_ubuf_3d_core_with_contiguous_last_dim(memref_t<__gm__ T, 3> *gm,
   }
   // axis 0 is non-contiguous
   constexpr int num_per_block = INTR_BYTES_PER_BLOCK / sizeof(T);
-  if (stride0_ub % num_per_block != 0 || stride1_ub % num_per_block != 0) {
-    // stride0_ub or stride1_ub is not 32B aligned
-    // load_gm_to_ubuf_nd_by_scalar<T, 3, DisableDCache>(gm, ub);
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(gm, ub,
-                                                               l2_cache_ctl);
+  if (stride0_ub % num_per_block != 0) {
+    // stride1_ub is not 32B aligned either
+    load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(gm, ub);
     return;
-  } else {
-    // stride0_ub and stride1_ub are 32B aligned
+  }
+
+  if (stride1_ub % num_per_block == 0) {
+    // stride0_ub is also 32B aligned
     // then we select min(size0, size1) as the loop axis
     if (size0 <= size1) {
       for (int64_t i = 0; i < size0; ++i) {
@@ -1429,6 +1449,25 @@ load_gm_to_ubuf_3d_core_with_contiguous_last_dim(memref_t<__gm__ T, 3> *gm,
     }
     return;
   }
+
+  // here the remaining case is stride1_ub % num_per_block != 0 &&
+  // stride0_ub % num_per_block == 0.
+  // thus we can only loop axis 0
+  for (int64_t i = 0; i < size0; ++i) {
+    memref_t<__gm__ T, 2> gm_2d{gm->allocated,
+                                gm->aligned,
+                                gm->offset + i * stride0_gm,
+                                {size1, size2},
+                                {stride1_gm, 1}};
+    memref_t<__ubuf__ T, 2> ub_2d{ub->allocated,
+                                  ub->aligned,
+                                  ub->offset + i * stride0_ub,
+                                  {size1, size2},
+                                  {stride1_ub, 1}};
+    load_gm_to_ubuf_2d_core_with_contiguous_last_dim<T, DisableDCache>(
+        &gm_2d, &ub_2d, left_padding_num, l2_cache_ctl);
+  }
+  return;
 }
 #else
 ///========================================
@@ -2047,6 +2086,7 @@ copy_ubuf_to_ubuf_3d_core_with_contiguous_last_dim(
   }
 }
 
+#if BISHENG_TPL_REGBASE
 /// func of copy ub -> cbuf intrin for 1d and 2d, all dtypes are supported.
 /// eg.
 ///  if copy 1d, burst_cnt is 1 and gap is 0.
@@ -2225,8 +2265,12 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
   static_assert(sizeof(T) <= 4,
                 "NDDMA descriptors are 32-bit granular; widen 64-bit types at "
                 "the call site");
-  using DmaType = SameSizeUIntT<T>;
-
+  using DmaType = std::conditional_t<
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+      std::is_same_v<T, hifloat8_t> ||
+#endif
+          std::is_same_v<T, float8_e4m3_t> || std::is_same_v<T, float8_e5m2_t>,
+      uint8_t, T>;
   auto *sp = reinterpret_cast<__gm__ DmaType *>(src->aligned + src->offset);
   auto *dp = reinterpret_cast<__ubuf__ DmaType *>(dst->aligned + dst->offset -
                                                   (span ? 0 : lp));
@@ -2260,6 +2304,194 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
   }
 }
 #endif  // BISHENG_TPL_920R1
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_by_nddma(
+    memref_t<__gm__ T, 2> *src, memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
+    typename PadValueType<T>::type pad_value, int64_t left_padding_num,
+    uint8_t l2_cache_ctl, unsigned broadcast_axes = 0) {
+  static_assert(
+      sizeof(T) <= 8,
+      "DMA only supports types up to 64-bit. "
+      "Larger types (e.g., long double, __int128) are not supported.");
+  // nddma_out_to_ub does not support FP8, and this is only data movement which
+  // has no impact on precision. Conversion to U8 is feasible as long as the bit
+  // width is the same.
+  using DmaType = std::conditional_t<
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+      std::is_same_v<T, hifloat8_t> ||
+#endif
+          std::is_same_v<T, float8_e4m3_t> || std::is_same_v<T, float8_e5m2_t>,
+      uint8_t, T>;
+
+  // NDDMA expresses padding natively in the descriptor: every loop_desc
+  // level carries 8-bit element-granular lp/rp counts, and the pad_val
+  // operand (written to the PAD_VAL_NDDMA SPR, a register separate from the
+  // MTE set_mov_pad_val SPR) supplies the CONSTANT_PADDING fill. Alignment
+  // padding lives on the innermost (loop0) axis: lp is the tile's left
+  // padding and rp rounds (lp + size) up to a whole 32B block, mirroring the
+  // MTE rightPaddingNum. FirstElem keeps zero counts and NEAREST_PADDING:
+  // the exact replication element of the hardware mode is not yet confirmed
+  // against the hardware spec, so padded FirstElem loads stay on the scalar
+  // path at the call site and this branch preserves the old descriptor.
+  //
+  // The per-loop placement of the fill (whole-transfer vs per-iteration) is
+  // also unconfirmed, so a padded call is sound only when each row's padded
+  // span stays inside the row itself. loop0 counts src->sizes[1], so the
+  // span is CEIL_FACTOR(lp + src->sizes[1], 32B/sizeof(T)), and the caller
+  // must guarantee:
+  //   1) dst->strides[0] * sizeof(T) is 32B aligned, and
+  //   2) CEIL_FACTOR(lp + src->sizes[1], 32B/sizeof(T)) <= dst->strides[0].
+  // Under both, either fill placement yields identical UB contents (the
+  // per-row overlap regions are gaps written with the same pad constant);
+  // load_gm_to_ubuf_2d_core enforces exactly these gates.
+  //
+  // Both the gate and the span are therefore measured with the extent of the
+  // source. A destination extent below that one is a violation of the
+  // contract of the copy, which hivm.hir.load rejects only when the two
+  // extents are static (HIVMDMAOps.cpp, "dst last dimension cannot be less
+  // than src's"). This path reads no further than the gate admits, so a
+  // dynamic extent pair in breach of the contract is bounded by the gate
+  // rather than by the relation between the two extents.
+  constexpr int64_t npb = UB_ALIGN_BYTES / sizeof(T);
+  int64_t lp = 0;
+  int64_t rp = 0;
+  if (left_padding_num != 0 &&
+      (pad_mode == PadMode::Null || pad_mode == PadMode::Value)) {
+    lp = left_padding_num;
+    // src->sizes[1] elements are transferred on loop0, so the block
+    // rounding applies to a padded span measured with that same extent.
+    int64_t span = lp + src->sizes[1];
+    rp = CEIL_FACTOR(span, npb) - span;
+  }
+  uint32_t nddma_pad_val = 0;
+  if (pad_mode == PadMode::Value) {
+    using PadValueT = typename PadValueType<T>::type;
+    if constexpr (sizeof(PadValueT) == 1) {
+      nddma_pad_val = *((uint8_t *)(&pad_value));
+    } else if constexpr (sizeof(PadValueT) == 2) {
+      nddma_pad_val = *((uint16_t *)(&pad_value));
+    } else {
+      // 32-bit element types, and the low half of a 64-bit pattern: the
+      // padded b64 transpose path is diverted to scalar at the call site,
+      // so the high half never matters here.
+      nddma_pad_val = *((uint32_t *)(&pad_value));
+    }
+  }
+  // The fill precedes the data at the DMA start, so the DMA start is the
+  // pulled-back address dst->offset - lp, the same address whose 32B
+  // alignment the caller verified (mirroring the MTE pull-back).
+  __gm__ DmaType *src_ptr =
+      reinterpret_cast<__gm__ DmaType *>(src->aligned + src->offset);
+  __ubuf__ DmaType *dst_ptr =
+      reinterpret_cast<__ubuf__ DmaType *>(dst->aligned + dst->offset - lp);
+
+  if constexpr (sizeof(T) <= 4) {
+#if BISHENG_TPL_920R1
+    load_gm_to_ubuf_by_nddma<T, 2>(src, dst, lp, rp, nddma_pad_val,
+                                   l2_cache_ctl, broadcast_axes, false,
+                                   pad_mode == PadMode::FirstElem);
+#else
+    // A3/A5 keep the descriptor built in place, exactly as before the A6
+    // shared emitter existed.
+    // One count per loop level applies to both sides, so every count is the
+    // extent of the source. See the note on the A6 emitter above.
+    nddma_desc::loop_desc loop0(src->sizes[1], dst->strides[1], src->strides[1],
+                                lp, rp);
+    nddma_desc::loop_desc loop1(src->sizes[0], dst->strides[0],
+                                src->strides[0]);
+    nddma_desc desc(loop1, loop0);
+
+    if (pad_mode == PadMode::FirstElem) {
+      INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, 0, NEAREST_PADDING,
+                l2_cache_ctl);
+    } else {
+      INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, nddma_pad_val,
+                CONSTANT_PADDING, l2_cache_ctl);
+    }
+#endif
+  } else if constexpr (sizeof(T) == 8) {
+    // 64-bit version
+    using T32 = typename std::conditional<std::is_same_v<T, int64_t>, int32_t,
+                                          uint32_t>::type;
+
+    __gm__ T32 *src_32 = reinterpret_cast<__gm__ T32 *>(src_ptr);
+    __ubuf__ T32 *dst_32 = reinterpret_cast<__ubuf__ T32 *>(dst_ptr);
+
+    nddma_desc::loop_desc loop0(src->sizes[1] * 2, dst->strides[1] * 2,
+                                src->strides[1] * 2, lp * 2, rp * 2);
+    nddma_desc::loop_desc loop1(src->sizes[0] * 2, dst->strides[0] * 2,
+                                src->strides[0] * 2);
+    nddma_desc desc(loop1, loop0);
+
+    if (pad_mode == PadMode::FirstElem) {
+      INTRINSIC(nddma_out_to_ub, dst_32, src_32, 0, desc, 0, NEAREST_PADDING,
+                l2_cache_ctl);
+    } else {
+      INTRINSIC(nddma_out_to_ub, dst_32, src_32, 0, desc, nddma_pad_val,
+                CONSTANT_PADDING, l2_cache_ctl);
+    }
+  }
+}
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_by_nddma(
+    memref_t<__gm__ T, 3> *src, memref_t<__ubuf__ T, 3> *dst,
+    uint8_t l2_cache_ctl = 0, unsigned broadcast_axes = 0) {
+  static_assert(
+      sizeof(T) <= 8,
+      "DMA only supports types up to 64-bit. "
+      "Larger types (e.g., long double, __int128) are not supported.");
+
+  using DmaType = std::conditional_t<
+#if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
+      std::is_same_v<T, hifloat8_t> ||
+#endif
+          std::is_same_v<T, float8_e4m3_t> || std::is_same_v<T, float8_e5m2_t>,
+      uint8_t, T>;
+
+  __gm__ DmaType *src_ptr =
+      reinterpret_cast<__gm__ DmaType *>(src->aligned + src->offset);
+  __ubuf__ DmaType *dst_ptr =
+      reinterpret_cast<__ubuf__ DmaType *>(dst->aligned + dst->offset);
+
+  if constexpr (sizeof(T) <= 4) {
+#if BISHENG_TPL_920R1
+    load_gm_to_ubuf_by_nddma<T, 3>(src, dst, 0, 0, 0, l2_cache_ctl,
+                                   broadcast_axes, false, true);
+#else
+    // A3/A5 keep the descriptor built in place, exactly as before the A6
+    // shared emitter existed.
+    nddma_desc::loop_desc loop0(src->sizes[2], dst->strides[2],
+                                src->strides[2]);
+    nddma_desc::loop_desc loop1(src->sizes[1], dst->strides[1],
+                                src->strides[1]);
+    nddma_desc::loop_desc loop2(src->sizes[0], dst->strides[0],
+                                src->strides[0]);
+    nddma_desc desc(loop2, loop1, loop0);
+
+    INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, 0, NEAREST_PADDING,
+              0);
+#endif
+  } else if constexpr (sizeof(T) == 8) {
+    // 64-bit version
+    using T32 = typename std::conditional<std::is_same_v<T, int64_t>, int32_t,
+                                          uint32_t>::type;
+
+    __gm__ T32 *src_32 = reinterpret_cast<__gm__ T32 *>(src_ptr);
+    __ubuf__ T32 *dst_32 = reinterpret_cast<__ubuf__ T32 *>(dst_ptr);
+
+    nddma_desc::loop_desc loop0(src->sizes[2] * 2, dst->strides[2] * 2,
+                                src->strides[2] * 2);
+    nddma_desc::loop_desc loop1(src->sizes[1] * 2, dst->strides[1] * 2,
+                                src->strides[1] * 2);
+    nddma_desc::loop_desc loop2(src->sizes[0] * 2, dst->strides[0] * 2,
+                                src->strides[0] * 2);
+    nddma_desc desc(loop2, loop1, loop0);
+
+    INTRINSIC(nddma_out_to_ub, dst_32, src_32, 0, desc, 0, NEAREST_PADDING, 0);
+  }
+}
 
 #if BISHENG_TPL_920R1
 // Validate layout and byte-offset arithmetic before forming pointers. Like
@@ -2392,7 +2624,21 @@ load_gm_to_ubuf_span_core(memref_t<__gm__ T, Rank> *src,
     load_gm_to_ubuf_span_core<type, dim, true>(                                \
         src, dst, mode, pad, lp, rp, eviction, axes);                          \
   }
-#endif // BISHENG_TPL_920R1
+#endif
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_by_nddma(
+    memref_t<__gm__ T, 2> *src, memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
+    typename PadValueType<T>::type pad_value, int64_t left_padding_num,
+    uint8_t l2_cache_ctl, unsigned broadcast_axes);
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void
+load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
+                            memref_t<__ubuf__ T, 3> *dst, uint8_t l2_cache_ctl,
+                            unsigned broadcast_axes);
+
+#endif
 
 template <typename T>
 __aiv__ __attribute__((always_inline)) void set_atomic_type() {
@@ -2455,6 +2701,7 @@ __aiv__ __attribute__((always_inline)) T set_pad_value_null() {
   }
 }
 
+#if BISHENG_TPL_REGBASE
 /// Rewrite the per-row padding of a b64 UB buffer with pad_value.
 ///
 /// All addressing is anchored at the aligned DMA start
@@ -2567,135 +2814,22 @@ apply_padding_b64(memref_t<__ubuf__ T, DIM> *dst, int64_t left_padding_num,
     }
   }
 }
-
-/// GM->UB NDDMA load of an N-axis window, 1 <= N <= 5.
-///
-/// loop0 is the innermost descriptor level, so axis N-1 drives loop0 and
-/// axis 0 drives loop N-1. Only loop0 carries the pad counts, because they
-/// address the innermost axis.
-template <typename T, size_t N>
+#else
+///========================================
+/// m300 arch
+///========================================
+template <typename T, int DIM,
+          typename = std::enable_if_t<std::is_same_v<T, int64_t> ||
+                                      std::is_same_v<T, uint64_t>>>
 __aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_nd_by_nddma(memref_t<__gm__ T, N> *src,
-                            memref_t<__ubuf__ T, N> *dst,
-                            uint8_t l2_cache_ctl) {
-  static_assert(N >= 1 && N <= 5,
-                "NDDMA drives loop0 .. loop4, so at most five axes.");
-  static_assert(sizeof(T) <= 4,
-                "nddma_out_to_ub has no 64-bit overload; the load cores keep "
-                "wider elements on the scalar path.");
-
-  // nddma_out_to_ub has no FP8 overload, and this is pure data movement, so
-  // the buffers move through u8 of the same bit width.
-  using DmaType = SameSizeUIntT<T>;
-
-  __gm__ DmaType *src_ptr =
-      reinterpret_cast<__gm__ DmaType *>(src->aligned + src->offset);
-  __ubuf__ DmaType *dst_ptr = reinterpret_cast<__ubuf__ DmaType *>(
-      dst->aligned + dst->offset /*- left_padding_num * dst->strides[N - 1]*/);
-
-  // loops[level] is descriptor level loop<level>, which drives axis
-  // N-1-level.
-  nddma_desc::loop_desc loops[N];
-  for (size_t level = 0; level < N; ++level) {
-    const size_t axis = N - 1 - level;
-    const uint8_t lp = /*level == 0 ? left_padding_num :*/ 0;
-    const uint8_t rp = /*level == 0 ? right_padding_num :*/ 0;
-    loops[level] = nddma_desc::loop_desc(src->sizes[axis], dst->strides[axis],
-                                         src->strides[axis], lp, rp);
-  }
-
-  nddma_desc desc;
-  if constexpr (N == 1) {
-    desc = nddma_desc(loops[0]);
-  } else if constexpr (N == 2) {
-    desc = nddma_desc(loops[1], loops[0]);
-  } else if constexpr (N == 3) {
-    desc = nddma_desc(loops[2], loops[1], loops[0]);
-  } else if constexpr (N == 4) {
-    desc = nddma_desc(loops[3], loops[2], loops[1], loops[0]);
-  } else {
-    desc = nddma_desc(loops[4], loops[3], loops[2], loops[1], loops[0]);
-  }
-
-  INTRINSIC(nddma_out_to_ub, dst_ptr, src_ptr, 0, desc, /*pad_word*/ 0,
-            CONSTANT_PADDING, l2_cache_ctl);
+apply_padding_b64(memref_t<__ubuf__ T, DIM> *dst, int64_t left_padding_num,
+                  int64_t row_base, int64_t pad_value, int64_t repeat) {
+  // m300: b64 tail padding repair is not implemented; keep the signature in
+  // sync with the C310 variant so shared callers compile on both arches.
 }
+#endif
 
-/// Descriptor field widths: nddma_desc::loop_desc packs each loop's size and
-/// UB stride into 20 bits and the GM stride into 40, and the pad counts into
-/// 8. A tile outside those ranges cannot be described.
-constexpr int64_t NDDMA_MAX_LOOP_SIZE = (int64_t{1} << 20) - 1;
-constexpr int64_t NDDMA_MAX_DST_STRIDE = (int64_t{1} << 20) - 1;
-constexpr int64_t NDDMA_MAX_SRC_STRIDE = (int64_t{1} << 40) - 1;
-
-/// Whether the descriptor can express this tile at all. Unlike the block-DMA
-/// burst it needs no aligned destination and no monotonic stride order, so
-/// the only limits are the element widths it has overloads for, the five loop
-/// levels, and the field widths above.
-template <typename T, size_t N>
-__aiv__ __attribute__((always_inline)) bool
-nddma_can_move(memref_t<__gm__ T, N> *src, memref_t<__ubuf__ T, N> *dst) {
-  if constexpr (sizeof(T) > 4 || N > 5) {
-    // nddma_out_to_ub has no 64-bit overload, and loop0 .. loop4 is five.
-    return false;
-  } else {
-    for (size_t d = 0; d < N; ++d) {
-      // Negative strides would be reinterpreted as huge positive offsets by
-      // the unsigned bitfields.
-      if (src->strides[d] < 0 || dst->strides[d] < 0) {
-        return false;
-      }
-      if (src->sizes[d] > NDDMA_MAX_LOOP_SIZE ||
-          dst->strides[d] > NDDMA_MAX_DST_STRIDE ||
-          src->strides[d] > NDDMA_MAX_SRC_STRIDE) {
-        return false;
-      }
-    }
-    return true;
-  }
-}
-
-/// Carry a GM->UB tile that no block-DMA burst can take.
-///
-/// The descriptor handles any stride pattern at any alignment, so it is
-/// always a better answer than copying element by element: a scalar copy
-/// drives one load and one store per element through the scalar unit, and a
-/// measured 256-element tile cost about three times the same tile by DMA.
-/// Scalar therefore runs only for what the descriptor cannot express:
-/// 64-bit elements, more than five axes, negative strides, pad counts past
-/// the 8-bit fields, or sizes and strides past the descriptor's.
-template <typename T, size_t N, bool DisableDCache = false>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_nd_by_nddma_or_scalar(memref_t<__gm__ T, N> *src,
-                                      memref_t<__ubuf__ T, N> *dst,
-                                      uint8_t l2_cache_ctl) {
-  if constexpr (sizeof(T) <= 4 && N <= 5) {
-    if (nddma_can_move<T, N>(src, dst)) {
-      load_gm_to_ubuf_nd_by_nddma<T, N>(src, dst, l2_cache_ctl);
-      if constexpr (DisableDCache) {
-        INTRINSIC_NO_ARGS(nd_dma_dci);
-      }
-      return;
-    }
-  }
-  load_gm_to_ubuf_nd_by_scalar<T, N, DisableDCache>(src, dst);
-}
-
-template <typename T>
-__aiv__ __attribute__((always_inline)) void
-copy_ubuf_to_ubuf_1d_core(memref_t<__ubuf__ T, 1> *src,
-                          memref_t<__ubuf__ T, 1> *dst);
-
-template <typename T>
-__aiv__ __attribute__((always_inline)) void
-copy_ubuf_to_cbuf_1d_core(memref_t<__ubuf__ T, 1> *src,
-                          memref_t<__cbuf__ T, 1> *dst);
-
-#define REGISTE_COPY_UB_TO_UB_1D_FUNC(type)                                    \
-  template __aiv__ __attribute__((always_inline)) void                         \
-  copy_ubuf_to_ubuf_1d_core<type>(memref_t<__ubuf__ type, 1> * src,            \
-                                  memref_t<__ubuf__ type, 1> * dst)
-
+#if BISHENG_TPL_REGBASE
 #define REGISTE_DMA_LOAD_NOCACHE(dim, type)                                    \
   __aiv__ __attribute__((always_inline)) void                                  \
       _mlir_ciface_load_gm_to_ubuf_##dim##d_##type##_nocache(                  \
@@ -2705,13 +2839,16 @@ copy_ubuf_to_cbuf_1d_core(memref_t<__ubuf__ T, 1> *src,
     load_gm_to_ubuf_##dim##d_core<type, true>(                                 \
         src, dst, pad_mode, pad_value, left_padding_num, eviction_policy);     \
   }
+#else
+#define REGISTE_DMA_LOAD_NOCACHE(dim, type)
+#endif
 
 #define DECLARE_DMA_LOAD(dim, type)                                            \
   __aiv__ __attribute__((always_inline)) void                                  \
       _mlir_ciface_load_gm_to_ubuf_##dim##d_##type(                            \
           memref_t<__gm__ type, dim> *src, memref_t<__ubuf__ type, dim> *dst,  \
-          PadMode pad_mode, PadValueT<type> pad_value,                         \
-          int64_t left_padding_num, EvictionPolicy eviction_policy)
+          PadMode pad_mode, type pad_value, int64_t left_padding_num,          \
+          EvictionPolicy eviction_policy)
 
 #define REGISTE_DMA_LOAD(dim, type)                                            \
   DECLARE_DMA_LOAD(dim, type) {                                                \
