@@ -56,6 +56,8 @@ inline bool containsBlockingShmemOp(Operation *loop) {
           return WalkResult::interrupt();
         return symbol == "aclshmem_barrier" ||
                        symbol == "aclshmem_barrier_all" ||
+                       symbol == "aclshmem_barrier_mix_1_2" ||
+                       symbol == "aclshmem_barrier_all_mix_1_2" ||
                        symbol == "aclshmemx_barrier_vec" ||
                        symbol == "aclshmemx_barrier_all_vec"
                    ? WalkResult::interrupt()
