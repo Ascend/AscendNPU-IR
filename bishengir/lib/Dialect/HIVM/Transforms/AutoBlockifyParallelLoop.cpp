@@ -61,13 +61,19 @@ namespace {
 /// This pass will add a loop over the blocks when the logical block num is
 /// larger than physical one.
 ///
-/// for outer from 0,...,ceildiv(logical_block_dim,physical_block_dim)
-/// 	 for inner from 0,...,physical_block_dim  <- get as block.idx
-///    use(min(outer*physical_block_dim + inner, logical_block_dim))
+/// By default each physical core strides through the logical blocks. When
+/// continuous binding is enabled, each core processes a contiguous range:
+///   blocksPerCore = ceildiv(logical_block_dim, physical_block_dim)
+///   for block from block.idx * blocksPerCore
+///            to min((block.idx + 1) * blocksPerCore, logical_block_dim)
 struct AutoBlockifyParallelLoopPass
     : public impl::AutoBlockifyParallelLoopBase<AutoBlockifyParallelLoopPass> {
   using AutoBlockifyParallelLoopBase<
       AutoBlockifyParallelLoopPass>::AutoBlockifyParallelLoopBase;
+
+  explicit AutoBlockifyParallelLoopPass(bool enableContinuousBinding) {
+    this->enableContinuousBinding = enableContinuousBinding;
+  }
 
 public:
   void runOnOperation() override;
@@ -441,8 +447,8 @@ static bool needsBlockifyWithoutProgramId(func::FuncOp funcOp) {
   return result.wasInterrupted();
 }
 
-static LogicalResult loopOnLogicBlock(func::FuncOp funcOp,
-                                      IRRewriter &rewriter) {
+static LogicalResult loopOnLogicBlock(func::FuncOp funcOp, IRRewriter &rewriter,
+                                      bool enableContinuousBinding) {
   auto &entryBlock = funcOp.getBody().front();
   mlir::Location loc = entryBlock.front().getLoc();
   hivm::GetBlockIdxOp getBlockIdxOp;
@@ -497,8 +503,33 @@ static LogicalResult loopOnLogicBlock(func::FuncOp funcOp,
         rewriter.create<arith::CeilDivSIOp>(loc, upperBound, blockifyV2);
   auto blockID = rewriter.create<arith::TruncIOp>(loc, rewriter.getI32Type(),
                                                   getBlockIdxOp);
+  // Preserve the legacy strided mapping unless contiguous binding is
+  // explicitly enabled.
+  Value lowerBound = blockID;
+  Value loopUpperBound = upperBound;
+  Value step = physicalBlockNum;
+  if (enableContinuousBinding) {
+    // blocksPerCore = ceildiv(upperBound, physicalBlockNum)
+    // for blockIdx in [blockID * blocksPerCore,
+    //                  min((blockID + 1) * blocksPerCore, upperBound))
+    auto blocksPerCore =
+        rewriter.create<arith::CeilDivSIOp>(loc, upperBound, physicalBlockNum);
+    lowerBound = rewriter.create<arith::MulIOp>(loc, blockID, blocksPerCore);
+    // Clamp the run length before adding it to the lower bound. Computing
+    // start + chunk directly can overflow i32 near INT_MAX and silently
+    // produce an empty loop for the last physical cores.
+    auto remaining =
+        rewriter.create<arith::SubIOp>(loc, upperBound, lowerBound);
+    auto run = rewriter.create<arith::MinSIOp>(loc, remaining, blocksPerCore);
+    loopUpperBound = rewriter.create<arith::AddIOp>(loc, lowerBound, run);
+    // Reuse the block size constant when it is one to avoid shifting the SSA
+    // names of every other constant in the module.
+    step = blockifyV2;
+    if (blockifyNum != 1)
+      step = rewriter.create<arith::ConstantIntOp>(loc, 1, intBits);
+  }
   auto forOp =
-      rewriter.create<scf::ForOp>(loc, blockID, upperBound, physicalBlockNum);
+      rewriter.create<scf::ForOp>(loc, lowerBound, loopUpperBound, step);
 
   Block *loopBody = forOp.getBody();
   Operation *yieldOp = loopBody->getTerminator();
@@ -526,7 +557,7 @@ void AutoBlockifyParallelLoopPass::runOnOperation() {
   }
   MLIRContext *ctx = funOp->getContext();
   IRRewriter rewriter(ctx);
-  if (failed(loopOnLogicBlock(funOp, rewriter))) {
+  if (failed(loopOnLogicBlock(funOp, rewriter, enableContinuousBinding))) {
     return signalPassFailure();
   }
   // Build both alias views once for the function. LICM uses the custom HIVM
@@ -548,4 +579,10 @@ void AutoBlockifyParallelLoopPass::runOnOperation() {
 
 std::unique_ptr<Pass> mlir::hivm::createAutoBlockifyParallelLoopPass() {
   return std::make_unique<AutoBlockifyParallelLoopPass>();
+}
+
+std::unique_ptr<Pass>
+mlir::hivm::createAutoBlockifyParallelLoopPass(bool enableContinuousBinding) {
+  return std::make_unique<AutoBlockifyParallelLoopPass>(
+      enableContinuousBinding);
 }

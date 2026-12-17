@@ -1908,6 +1908,10 @@ def AutoBlockifyParallelLoop
                 "than physical one";
   let constructor = "mlir::hivm::createAutoBlockifyParallelLoopPass()";
   let dependentDialects = ["hivm::HIVMDialect", "hacc::HACCDialect"];
+  let options = [Option<"enableContinuousBinding", "enable-continuous-binding",
+                         "bool", /*default=*/"false",
+                         "Bind each physical core to a contiguous logical block "
+                         "range with unit step instead of the legacy stride">];
 }
 
 def ComposeCollapseExpand : HIVMPass<"compose-collapse-expand"> {

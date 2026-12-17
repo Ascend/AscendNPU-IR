@@ -445,6 +445,8 @@ std::unique_ptr<Pass> createInsertL12UBForDebugPass();
 /// Create a pass to loop on blocks when logical blocknum is larger than
 /// physical one
 std::unique_ptr<Pass> createAutoBlockifyParallelLoopPass();
+std::unique_ptr<Pass>
+createAutoBlockifyParallelLoopPass(bool enableContinuousBinding);
 
 // Create CV pipelining pass
 std::unique_ptr<Pass>
