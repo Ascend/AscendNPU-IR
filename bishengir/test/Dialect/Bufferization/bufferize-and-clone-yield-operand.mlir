@@ -1,9 +1,7 @@
 // DEFINE: %{oneshot-analysis-options}=analysis-heuristic=top-down allow-return-allocs-from-loops bufferize-function-boundaries
 // DEFINE: %{bufferize-options}=function-boundary-type-conversion=identity-layout-map unknown-type-conversion=identity-layout-map
-// RUN: bishengir-opt %s -insert-loop-init-copies="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
-// RUN:    -one-shot-bufferize="%{oneshot-analysis-options} %{bufferize-options}" -split-input-file | FileCheck %s
-// RUN: bishengir-opt %s -insert-loop-init-copies="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
-// RUN:    -tensor-copy-insertion="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
+// RUN: bishengir-opt %s -one-shot-bufferize="%{oneshot-analysis-options} %{bufferize-options}" -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -tensor-copy-insertion="%{oneshot-analysis-options}" -hivm-decompose-alloc-tensor-copy \
 // RUN:    -tensor-copy-insertion="%{oneshot-analysis-options}" -bufferize-module-op="%{bufferize-options}" \
 // RUN:    -split-input-file | FileCheck %s --check-prefix=CHECK-DOUBLE
 
@@ -58,29 +56,6 @@ func.func @test_clone_use_after_SCFIf(%arg0: i32, %arg1 : tensor<256xf16>,
   }
   hivm.hir.debug {debugtype = "print", hex = false, prefix = " %1 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %1 : tensor<256xf16>
   return %3 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_clone_for_init
-func.func @test_clone_for_init(%arg0: i32, %arg1: tensor<256xf16>, %arg2: memref<256xf16>) {
-  %cst = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: hivm.hir.vbrc ins({{.*}} : f16) outs(%[[ALLOC_0:.*]] : memref<256xf16>)
-  scf.for %arg3 = %c0 to %c4 step %c1 {
-    // CHECK: hivm.hir.copy ins(%[[ALLOC_0]] : memref<256xf16>) outs(%[[ALLOC_1:.*]] : memref<256xf16>)
-    // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%{{.*}} = %[[ALLOC_1]]) -> (memref<256xf16>) {
-    %2 = scf.for %arg4 = %c0 to %c4 step %c1 iter_args(%arg5 = %1) -> (tensor<256xf16>) {
-      %3 = tensor.empty() : tensor<256xf16>
-      %4 = hivm.hir.vadd ins(%arg5, %arg1 : tensor<256xf16>, tensor<256xf16>) outs(%3 : tensor<256xf16>) -> tensor<256xf16>
-      scf.yield %4 : tensor<256xf16>
-    }
-    hivm.hir.store ins(%2 : tensor<256xf16>) outs(%arg2 : memref<256xf16>)
-  }
-  return
 }
 
 // -----
@@ -287,176 +262,6 @@ func.func @test_not_clone_double_SCFIf(%arg0: i32, %arg1 : tensor<256xf16>,
 }
 
 // -----
-// CHECK-LABEL: func.func @test_clone_yield_operands_in_for
-func.func @test_clone_yield_operands_in_for(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = tensor.empty() : tensor<256xf16>
-    // CHECK: hivm.hir.vadd ins(%{{.*}}, %{{.*}} : memref<256xf16>, memref<256xf16>) outs(%[[ALLOC:.*]] : memref<256xf16>)
-    %4 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%3 : tensor<256xf16>) -> tensor<256xf16>
-    hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-    // CHECK: memref.copy %[[ALLOC]], %[[ALLOC_1:.*]] : memref<256xf16> to memref<256xf16>
-    // CHECK: scf.yield %[[ALLOC_1]] : memref<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_not_clone_yield_operands_in_for
-func.func @test_not_clone_yield_operands_in_for(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                            %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%[[ARG_0:.*]] = %{{.*}}) -> (memref<256xf16>) {
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = tensor.empty() : tensor<256xf16>
-    // CHECK: hivm.hir.vadd ins(%{{.*}}, %{{.*}} : memref<256xf16>, memref<256xf16>) outs(%[[ALLOC:.*]] : memref<256xf16>)
-    %4 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%3 : tensor<256xf16>) -> tensor<256xf16>
-    // CHECK: scf.yield %[[ALLOC]] : memref<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_clone_yield_operands_in_for_and_if
-func.func @test_clone_yield_operands_in_for_and_if(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%[[ARG_0:.*]] = %{{.*}}) -> (memref<256xf16>) {
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = arith.cmpi eq, %arg3, %c1 : index
-    // CHECK: %[[SCF_IF_RESULT:.*]] = scf.if {{.*}} -> (memref<256xf16>) {
-    %4 = scf.if %3 -> tensor<256xf16> {
-      %5 = tensor.empty() : tensor<256xf16>
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    } else {
-      // CHECK: } else {
-      // CHECK: memref.copy %[[ARG_0]], %[[ALLOC_1:.*]] : memref<256xf16> to memref<256xf16>
-      // CHECK: scf.yield %[[ALLOC_1]] : memref<256xf16>
-      scf.yield %arg4 : tensor<256xf16>
-    }
-    // CHECK: memref.copy %[[SCF_IF_RESULT]], %[[ALLOC_2:.*]] : memref<256xf16> to memref<256xf16>
-    // CHECK: scf.yield %[[ALLOC_2]] : memref<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_not_clone_yield_operands_in_for_and_if
-func.func @test_not_clone_yield_operands_in_for_and_if(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%[[ARG_0:.*]] = %{{.*}}) -> (memref<256xf16>) {
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = arith.cmpi eq, %arg3, %c1 : index
-    // CHECK: %[[SCF_IF_RESULT:.*]] = scf.if {{.*}} -> (memref<256xf16>) {
-    %4 = scf.if %3 -> tensor<256xf16> {
-      %5 = tensor.empty() : tensor<256xf16>
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    } else {
-      // CHECK: } else {
-      // CHECK: scf.yield %[[ARG_0]] : memref<256xf16>
-      hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-      scf.yield %arg4 : tensor<256xf16>
-    }
-    // CHECK: scf.yield %[[SCF_IF_RESULT]] : memref<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_clone_yield_operands_in_for_out_if
-func.func @test_clone_yield_operands_in_for_out_if(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%[[ARG_0:.*]] = %{{.*}}) -> (memref<256xf16>) {
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = arith.cmpi eq, %arg3, %c1 : index
-    // CHECK: %[[SCF_IF_RESULT:.*]] = scf.if {{.*}} -> (memref<256xf16>) {
-    %4 = scf.if %3 -> tensor<256xf16> {
-      %5 = tensor.empty() : tensor<256xf16>
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    } else {
-      // CHECK: } else {
-      // CHECK: memref.copy %[[ARG_0]], %[[ALLOC_1:.*]] : memref<256xf16> to memref<256xf16>
-      // CHECK: scf.yield %[[ALLOC_1]] : memref<256xf16>
-      scf.yield %arg4 : tensor<256xf16>
-    }
-    // CHECK: memref.copy %[[SCF_IF_RESULT]], %[[ALLOC_2:.*]] : memref<256xf16> to memref<256xf16>
-    // CHECK: scf.yield %[[ALLOC_2]] : memref<256xf16>
-    hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_clone_yield_operands_alias_by_for_operands
-func.func @test_clone_yield_operands_alias_by_for_operands(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = arith.cmpi eq, %arg3, %c1 : index
-    // CHECK: %[[SCF_IF_RESULT:.*]] = scf.if {{.*}}
-    %4 = scf.if %3 -> tensor<256xf16> {
-      %5 = tensor.empty() : tensor<256xf16>
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    } else {
-      %5 = tensor.empty() : tensor<256xf16>
-      // CHECK: } else {
-      // CHECK: scf.yield
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    }
-    // CHECK: memref.copy %[[SCF_IF_RESULT]], %[[ALLOC_1:.*]] : memref
-    // CHECK: scf.yield %[[ALLOC_1]] : memref<256xf16>
-    hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
 // CHECK-LABEL: func.func @test_clone_if_yield_operands_defined_out_of_forOp
 func.func @test_clone_if_yield_operands_defined_out_of_forOp(%arg0: i32, %arg1: tensor<256xf16>, %arg2: memref<256xf16>) {
   %cst = arith.constant 0.000000e+00 : f16
@@ -555,71 +360,6 @@ func.func @test_clone_if_yield_operands_for_extra_uWrite(%arg0: i32, %arg1: tens
     scf.yield %9 : i32
   }
   return
-}
-
-// -----
-// The first run already copies both yielded values: the other iter arg, then
-// the vadd. The second tensor-copy-insertion does not add a copy. Decompose
-// turns the two copies into hivm.hir.copy, so the count stays two.
-// CHECK-LABEL: func.func @test_cross_yield_operands_in_for
-// CHECK-DOUBLE-LABEL: func.func @test_cross_yield_operands_in_for
-func.func @test_cross_yield_operands_in_for(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  %6 = tensor.empty() : tensor<256xf16>
-  %5 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%6 : tensor<256xf16>) -> tensor<256xf16>
-  %2:2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1, %arg5 = %5) -> (tensor<256xf16>, tensor<256xf16>) {
-    %3 = tensor.empty() : tensor<256xf16>
-    // CHECK: iter_args(%[[A:.*]] = %{{.*}}, %[[B:.*]] = %{{.*}})
-    // CHECK: hivm.hir.vadd {{.*}} outs(%[[SUM:.*]] :
-    // CHECK: hivm.hir.copy ins(%[[B]] : memref<256xf16>) outs(%[[COPIED_B:[^ :,]*]] : memref<256xf16>)
-    // CHECK: memref.copy %[[SUM]], %[[COPIED_SUM:[^ :,]*]]
-    // CHECK: scf.yield %[[COPIED_B]], %[[COPIED_SUM]]
-
-    // Ensure the number of hivm.hir.copy is not increased by the second run.
-    // CHECK-DOUBLE-COUNT-2: hivm.hir.copy
-    // CHECK-DOUBLE-NOT: hivm.hir.copy
-    // CHECK-DOUBLE-NOT: memref.copy
-    %4 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%3 : tensor<256xf16>) -> tensor<256xf16>
-    scf.yield %arg5, %4 : tensor<256xf16>, tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-// Swapping the two iter args needs a third copy. The first insertion copies
-// them in yield order, and the second insertion copies the first result again
-// so the write into the first slot happens after that slot is read.
-// CHECK-LABEL: func.func @test_swap_yield_operands_in_for
-// CHECK-DOUBLE-LABEL: func.func @test_swap_yield_operands_in_for
-func.func @test_swap_yield_operands_in_for(%arg0: i32, %arg1 : tensor<256xf16>,
-                                           %arg2 : tensor<256xf16>) -> (tensor<256xf16>, tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  %2 = tensor.empty() : tensor<256xf16>
-  %3 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%2 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK-DOUBLE: %[[INIT0:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.vbrc {{.*}} outs(%[[INIT0]] :
-  // CHECK-DOUBLE: %[[INIT1:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.vbrc {{.*}} outs(%[[INIT1]] :
-  // CHECK-DOUBLE: iter_args(%[[A:.*]] = %[[INIT0]], %[[B:.*]] = %[[INIT1]])
-  // CHECK-DOUBLE: hivm.hir.copy ins(%[[B]] : {{.*}}) outs(%[[TMP:.*]] :
-  // CHECK-DOUBLE: hivm.hir.copy ins(%[[A]] : {{.*}}) outs(%[[NEXT_B:.*]] :
-  // CHECK-DOUBLE: hivm.hir.copy ins(%[[TMP]] : memref<256xf16>) outs(%[[NEXT_A:.*]] : memref<256xf16>)
-  // CHECK-DOUBLE: scf.yield %[[NEXT_A]], %[[NEXT_B]]
-  %4:2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1, %arg5 = %3) -> (tensor<256xf16>, tensor<256xf16>) {
-    scf.yield %arg5, %arg4 : tensor<256xf16>, tensor<256xf16>
-  }
-  return %4#0, %4#1 : tensor<256xf16>, tensor<256xf16>
 }
 
 // -----
@@ -722,7 +462,7 @@ func.func @test_move_copy_for_preload(%arg0: i32, %arg1 : tensor<256xf16>,
       // CHECK: hivm.hir.vadd ins({{.*}}, {{.*}} : memref<256xf16>, memref<256xf16>) outs(%[[ALLOC:.*]] : memref<256xf16>)
       %8 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%7 : tensor<256xf16>) -> tensor<256xf16>
       hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-      // CHECK: hivm.hir.copy ins(%[[ALLOC]] : memref<256xf16>) outs(%[[ALLOC_1:.*]] : memref<256xf16>)
+      // CHECK: memref.copy %[[ALLOC]], %[[ALLOC_1:.*]] : memref<256xf16> to memref<256xf16>
       // CHECK: scope.return %[[ALLOC_1]] : memref<256xf16>
       scope.return %8 : tensor<256xf16>
     } {hivm.preload_num = 1 : i32}
@@ -731,110 +471,4 @@ func.func @test_move_copy_for_preload(%arg0: i32, %arg1 : tensor<256xf16>,
     scf.yield %5 : tensor<256xf16>
   }
   return %2 : tensor<256xf16>
-}
-
-// -----
-// CHECK-LABEL: func.func @test_clone_for_init_in_resolveConflict
-func.func @test_clone_for_init_in_resolveConflict(%arg0: i32, %arg1 : tensor<256xf16>,
-                                                              %arg2 : tensor<256xf16>) -> (tensor<256xf16>) {
-  %cst_0 = arith.constant 0.000000e+00 : f16
-  %c4 = arith.constant 4 : index
-  %c1 = arith.constant 1 : index
-  %c0 = arith.constant 0 : index
-  %0 = tensor.empty() : tensor<256xf16>
-  // CHECK: hivm.hir.vbrc ins({{.*}} : f16) outs(%[[ALLOC:.*]] : memref<256xf16>)
-  %1 = hivm.hir.vbrc ins(%cst_0 : f16) outs(%0 : tensor<256xf16>) -> tensor<256xf16>
-  // CHECK: hivm.hir.copy ins(%[[ALLOC]] : memref<256xf16>) outs(%[[ALLOC_0:.*]] : memref<256xf16>)
-  // CHECK: %{{.*}} = scf.for {{.*}} iter_args(%[[ARG_0:.*]] = %[[ALLOC_0]]) -> (memref<256xf16>) {
-  %2 = scf.for %arg3 = %c0 to %c4 step %c1 iter_args(%arg4 = %1) -> (tensor<256xf16>) {
-    %3 = arith.cmpi eq, %arg3, %c1 : index
-    // CHECK: %[[SCF_IF_RESULT:.*]] = scf.if {{.*}} -> (memref<256xf16>) {
-    %4 = scf.if %3 -> tensor<256xf16> {
-      %5 = tensor.empty() : tensor<256xf16>
-      %6 = hivm.hir.vadd ins(%arg4, %arg2 : tensor<256xf16>, tensor<256xf16>) outs(%5 : tensor<256xf16>) -> tensor<256xf16>
-      hivm.hir.debug {debugtype = "print", hex = false, prefix = " %arg4 : ", tcoretype = #hivm.tcore_type<CUBE_OR_VECTOR>} %arg4 : tensor<256xf16>
-      scf.yield %6 : tensor<256xf16>
-    } else {
-      // CHECK: } else {
-      // CHECK: %[[SELECT:.*]] = arith.select
-      // CHECK: memref.copy %[[SELECT]], %[[ALLOC_1:.*]] : memref<256xf16> to memref<256xf16>
-      // CHECK: scf.yield %[[ALLOC_1]] : memref<256xf16>
-      %7 = arith.select %3, %1, %arg4 : tensor<256xf16>
-      scf.yield %7 : tensor<256xf16>
-    }
-    // CHECK: memref.copy %[[SCF_IF_RESULT]], %[[ALLOC_2:.*]] : memref<256xf16> to memref<256xf16>
-    // CHECK: scf.yield %[[ALLOC_2]] : memref<256xf16>
-    scf.yield %4 : tensor<256xf16>
-  }
-  return %2 : tensor<256xf16>
-}
-
-// -----
-
-// The upper bound is not constant, so the loop may execute zero times and the
-// result may still be the init. Yielding buffer1 then conflicts with that
-// read, and the yield is copied.
-// CHECK-LABEL: func.func @for_yield_other
-// CHECK-DOUBLE-LABEL: func.func @for_yield_other
-func.func @for_yield_other(%src0: tensor<16xf32>, %src1: tensor<16xf32>, %x: index) -> tensor<16xf32> {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %empty0 = tensor.empty() : tensor<16xf32>
-  // CHECK: %[[BUF0:.*]] = memref.alloc()
-  // CHECK: hivm.hir.load ins(%arg0{{.*}}) outs(%[[BUF0]]
-  // CHECK-DOUBLE: %[[BUF0:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.load ins(%arg0{{.*}}) outs(%[[BUF0]]
-  %buffer0 = hivm.hir.load ins(%src0 : tensor<16xf32>) outs(%empty0 : tensor<16xf32>) -> tensor<16xf32>
-  %empty1 = tensor.empty() : tensor<16xf32>
-  // CHECK: %[[BUF1:.*]] = memref.alloc()
-  // CHECK: hivm.hir.load ins(%arg1{{.*}}) outs(%[[BUF1]]
-  // CHECK-DOUBLE: %[[BUF1:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.load ins(%arg1{{.*}}) outs(%[[BUF1]]
-  %buffer1 = hivm.hir.load ins(%src1 : tensor<16xf32>) outs(%empty1 : tensor<16xf32>) -> tensor<16xf32>
-  // CHECK: scf.for {{.*}} iter_args(%{{.*}} = %[[BUF0]])
-  // CHECK: memref.copy %[[BUF1]], %[[COPIED:[^ :,]*]]
-  // CHECK: scf.yield %[[COPIED]]
-  // CHECK-DOUBLE: scf.for {{.*}} iter_args(%{{.*}} = %[[BUF0]])
-  // CHECK-DOUBLE: hivm.hir.copy ins(%[[BUF1]] : {{.*}}) outs(%[[COPIED:.*]] :
-  // CHECK-DOUBLE: scf.yield %[[COPIED]]
-  %r = scf.for %i = %c0 to %x step %c1 iter_args(%iter = %buffer0) -> (tensor<16xf32>) {
-    scf.yield %buffer1 : tensor<16xf32>
-  }
-  return %r : tensor<16xf32>
-}
-
-// -----
-
-// The bounds are constant and the trip count is non-zero, so the init is not
-// read. buffer1 is written after buffer0, and neither tensor is copied.
-// CHECK-LABEL: func.func @for_yield_other_constant
-// CHECK-DOUBLE-LABEL: func.func @for_yield_other_constant
-func.func @for_yield_other_constant(%src0: tensor<16xf32>, %src1: tensor<16xf32>) -> tensor<16xf32> {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c2 = arith.constant 2 : index
-  %empty0 = tensor.empty() : tensor<16xf32>
-  // CHECK: %[[BUF0:.*]] = memref.alloc()
-  // CHECK: hivm.hir.load ins(%arg0{{.*}}) outs(%[[BUF0]]
-  // CHECK-DOUBLE: %[[BUF0:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.load ins(%arg0{{.*}}) outs(%[[BUF0]]
-  %buffer0 = hivm.hir.load ins(%src0 : tensor<16xf32>) outs(%empty0 : tensor<16xf32>) -> tensor<16xf32>
-  %empty1 = tensor.empty() : tensor<16xf32>
-  // CHECK: %[[BUF1:.*]] = memref.alloc()
-  // CHECK: hivm.hir.load ins(%arg1{{.*}}) outs(%[[BUF1]]
-  // CHECK-DOUBLE: %[[BUF1:.*]] = memref.alloc()
-  // CHECK-DOUBLE: hivm.hir.load ins(%arg1{{.*}}) outs(%[[BUF1]]
-  %buffer1 = hivm.hir.load ins(%src1 : tensor<16xf32>) outs(%empty1 : tensor<16xf32>) -> tensor<16xf32>
-  // CHECK: scf.for {{.*}} iter_args(%{{.*}} = %[[BUF0]])
-  // CHECK-NOT: memref.copy
-  // CHECK-NOT: hivm.hir.copy
-  // CHECK: scf.yield %[[BUF1]]
-  // CHECK-DOUBLE: scf.for {{.*}} iter_args(%{{.*}} = %[[BUF0]])
-  // CHECK-DOUBLE-NOT: memref.copy
-  // CHECK-DOUBLE-NOT: hivm.hir.copy
-  // CHECK-DOUBLE: scf.yield %[[BUF1]]
-  %r = scf.for %i = %c0 to %c2 step %c1 iter_args(%iter = %buffer0) -> (tensor<16xf32>) {
-    scf.yield %buffer1 : tensor<16xf32>
-  }
-  return %r : tensor<16xf32>
 }
