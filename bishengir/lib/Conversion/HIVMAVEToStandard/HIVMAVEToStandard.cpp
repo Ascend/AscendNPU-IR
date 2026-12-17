@@ -913,6 +913,7 @@ void ConvertHIVMAVEToStandardPass::runOnOperation() {
 
   // ops replaced here
   target.addIllegalOp<hivmave::VFDivFHPOp>();
+  target.addIllegalOp<hivmave::VFSqrtFHPOp>();
   target.addIllegalOp<hivmave::VFModOp>();
   target.addIllegalOp<hivmave::VFModUIOp>();
   // apply all patterns

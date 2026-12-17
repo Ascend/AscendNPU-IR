@@ -134,4 +134,15 @@ def MathExt_DivFHPOp : MathExt_FloatBinaryOp<"divfhp"> {
   let hasFolder = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// SqrtFHPOp
+//===----------------------------------------------------------------------===//
+
+def MathExt_SqrtFHPOp : MathExt_FloatUnaryOp<"sqrtfhp"> {
+  let summary = "a high precision square root";
+  let description = [{
+    Computes the correctly rounded (round-to-nearest-even) square root.
+  }];
+}
+
 #endif // MATHEXT_OPS

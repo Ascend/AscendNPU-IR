@@ -34,6 +34,7 @@
 #include "bishengir/Dialect/HIVM/Pipelines/regbase/Passes.h"
 #include "bishengir/Dialect/HIVM/Pipelines/v2/Passes.h"
 #include "bishengir/Dialect/HIVM/Pipelines/v2/TargetUtils.h"
+#include "bishengir/Transforms/LowerPreciseMath.h"
 #include "bishengir/Transforms/Passes.h"
 
 #include "mlir/Pass/PassManager.h"
@@ -124,6 +125,8 @@ void appendV2Pipeline(OpPassManager &pm,
 
 void buildV2HIRPipeline(OpPassManager &pm,
                         const BiShengIRCompileMainConfig &config) {
+  // Lower explicit precise div/sqrt before HFusion/HIVM legalization.
+  pm.nest<func::FuncOp>().addPass(bishengir::createLowerPreciseMathPass());
   if (!config.getCompileHost()) {
     pm.addPass(
         hacc::createAppendDeviceSpecPass(hacc::AppendTargetDeviceSpecOptions{

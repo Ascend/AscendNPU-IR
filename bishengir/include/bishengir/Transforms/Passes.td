@@ -27,6 +27,15 @@ def CanonicalizeModule : Pass<"canonicalize-module", "mlir::ModuleOp"> {
   let constructor = "bishengir::createCanonicalizeModulePass()";
 }
 
+def LowerPreciseMath : Pass<"lower-precise-math", "mlir::func::FuncOp"> {
+  let summary = "Lower precise div/sqrt to the correctly rounded regbase ops";
+  let description = [{
+    Lower arithExt.divfhp / mathExt.sqrtfhp to the high precision
+    hfusion elementwise ops (divfhp / sqrtfhp) and the scalar fallbacks.
+  }];
+  let constructor = "bishengir::createLowerPreciseMathPass()";
+}
+
 def LowerToCPUBackend : Pass<"hivm-lower-to-cpu-backend", "mlir::ModuleOp"> {
   let summary = "lower current context to trace the intrinsics in cpu backend, "
                 "which helps to verify correctness of intrinsics.";

@@ -152,10 +152,11 @@ static bool shouldLegalizeFP8Op(Operation *op) {
   if (isa<hfusion::ElemwiseUnaryOp>(op)) {
     auto unaryOp = cast<hfusion::ElemwiseUnaryOp>(op);
     auto funAttr = unaryOp.getFun();
-    // Support the sin,cos,erf,exp2,log2,rsqrt,sqrt_rn operation
+    // Support the sin,cos,erf,exp2,log2,rsqrt,sqrt,sqrtfhp operation
     using unary = hfusion::UnaryFn;
     return llvm::is_contained({unary::sin, unary::cos, unary::erf, unary::exp2,
-                               unary::log2, unary::rsqrt, unary::sqrt},
+                               unary::log2, unary::rsqrt, unary::sqrt,
+                               unary::sqrtfhp},
                               funAttr);
   }
   if (isa<hfusion::ElemwiseBinaryOp>(op)) {

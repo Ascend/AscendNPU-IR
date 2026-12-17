@@ -101,9 +101,19 @@ ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VLnOp)
 ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VReluOp)
 ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VExpOp)
 ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VRsqrtOp)
-ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VSqrtOp)
 ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF(VRecOp)
 #undef ENABLE_VECTOR_BINARY_AND_UNARY_OP_BUILD_WITH_TMPBUFF
+
+//===----------------------------------------------------------------------===//
+// VSqrtOp
+//===----------------------------------------------------------------------===//
+
+void VSqrtOp::build(OpBuilder &odsBuilder, OperationState &odsState,
+                    TypeRange result, ValueRange src, ValueRange dst,
+                    DenseI64ArrayAttr transpose, DenseI64ArrayAttr broadcast) {
+  build(odsBuilder, odsState, result, src, dst, /*temp_buffer=*/Value(),
+        /*isHP=*/BoolAttr(), transpose, broadcast);
+}
 
 //===----------------------------------------------------------------------===//
 // VMaxOp

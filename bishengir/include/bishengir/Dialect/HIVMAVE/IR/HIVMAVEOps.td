@@ -1001,6 +1001,9 @@ def AVE_VFNotOp : AVE_UnaryOp<"vnot", [DeclareOpInterfaceMethods<AVELibraryFunct
 
 def AVE_VFExpOp : AVE_UnaryOp<"vexp">;
 def AVE_VFSqrtOp : AVE_UnaryOp<"vsqrt">;
+def AVE_VFSqrtFHPOp : AVE_UnaryOp<"vsqrtfhp",[DeclareOpInterfaceMethods<AVELibraryFunctionOpInterface,["getOpLibraryCallName"]>]>{
+  let extraClassDeclaration = opNameDeclaration;
+}
 def AVE_VFRsqrtOp : AVE_UnaryOp<"vrsqrt">;
 def AVE_VFLnOp : AVE_UnaryOp<"vln">;
 def AVE_VFReluOp : AVE_UnaryOp<"vrelu">;

@@ -381,6 +381,7 @@ def VSqrtOp : HIVM_ElementwiseUnaryOp<"vsqrt",
   let arguments = (ins Variadic<AnyShaped>:$src,
                        Variadic<AnyShaped>:$dst,
                        Optional<AnyMemRef>:$temp_buffer,
+                       DefaultValuedAttr<BoolAttr, "false">:$isHP,
                        DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$transpose,
                        DefaultValuedAttr<DenseI64ArrayAttr, "{}">:$broadcast
   );
@@ -391,6 +392,7 @@ def VSqrtOp : HIVM_ElementwiseUnaryOp<"vsqrt",
       attr-dict `ins` `(` $src `:` type($src) `)`
       `outs` `(` $dst  `:` type($dst) `)`
       (`temp_buffer` `(` $temp_buffer^ `:` type($temp_buffer) `)`)?
+      (`isHP` `=` $isHP^)?
       (`broadcast` `=` $broadcast^)?
       (`transpose` `=` $transpose^)?
       (`->` type($result)^)?

@@ -1813,7 +1813,8 @@ template <typename... OpTypes> struct ScalarToVectorOpList {
 
 /// The scalar ops this pass rewrites to vector form
 using UnaryScalarToVectorOps =
-    ScalarToVectorOpList<math::AbsFOp, math::LogOp, math::RoundOp>;
+    ScalarToVectorOpList<math::AbsFOp, math::LogOp, math::RoundOp,
+                         mathExt::SqrtFHPOp>;
 using BinaryScalarToVectorOps =
     ScalarToVectorOpList<mathExt::DivFHPOp, arith::AndIOp, arith::XOrIOp,
                          arith::MulFOp, arith::SubFOp, arith::CmpFOp>;
