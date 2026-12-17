@@ -692,10 +692,7 @@ public:
     Location location = matmulOp.getLoc();
     auto newMatmulOp =
         rewriter.create<MMOP>(location, ValueRange{lhs, rhs}, ValueRange{bias});
-    std::string inputPrecisionStr{"input_precision"};
-    if (auto inputPrecisionAttr = matmulOp->getAttr(inputPrecisionStr)) {
-      newMatmulOp->setAttr(inputPrecisionStr, inputPrecisionAttr);
-    }
+    newMatmulOp->setDiscardableAttrs(matmulOp->getDiscardableAttrDictionary());
     rewriter.replaceOp(addOp, newMatmulOp->getResult(0));
     rewriter.eraseOp(matmulOp);
     return success();

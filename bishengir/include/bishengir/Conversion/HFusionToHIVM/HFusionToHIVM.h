@@ -35,13 +35,36 @@
 namespace mlir {
 class RewritePatternSet;
 
-void populateReductionPatternsAndLegality(RewritePatternSet &patterns,
-                                          ConversionTarget &target,
-                                          bool _isRegBasedArch);
+// Legacy annotation mark for packed s4-in-i8 matmul inputs; kept until packed
+// input formats are unified under a generalized matmul data-format attribute.
+inline constexpr llvm::StringLiteral kEnableI4AttrName = "enable_i4";
+
+/// Resolved pass options and execution model for HFusion-to-HIVM lowering.
+struct HFusionToHIVMLoweringConfig {
+  ConvertHFusionToHIVMOptions passOptions;
+  bool isRegBased = false;
+};
+
+/// Base class for HFusion-to-HIVM patterns that depend on lowering config.
+template <typename OpTy>
+class HFusionToHIVMPattern : public OpRewritePattern<OpTy> {
+public:
+  HFusionToHIVMPattern(MLIRContext *context,
+                       const HFusionToHIVMLoweringConfig &config,
+                       PatternBenefit benefit = 1)
+      : OpRewritePattern<OpTy>(context, benefit), config(config) {}
+
+protected:
+  const HFusionToHIVMLoweringConfig config;
+};
+
+void populateReductionPatternsAndLegality(
+    RewritePatternSet &patterns, ConversionTarget &target,
+    const HFusionToHIVMLoweringConfig &config);
 
 void populateMatmulPatternsAndLegality(
     RewritePatternSet &patterns, ConversionTarget &target,
-    const ConvertHFusionToHIVMOptions &options, bool _isRegBasedArch);
+    const HFusionToHIVMLoweringConfig &config);
 
 } // namespace mlir
 
