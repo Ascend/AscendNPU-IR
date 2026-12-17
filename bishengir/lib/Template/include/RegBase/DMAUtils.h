@@ -2306,12 +2306,10 @@ load_gm_to_ubuf_by_nddma(memref_t<__gm__ T, Rank> *src,
 #endif  // BISHENG_TPL_920R1
 
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
-                            memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
-                            typename PadValueType<T>::type pad_value,
-                            int64_t left_padding_num, uint8_t l2_cache_ctl,
-                            unsigned broadcast_axes = 0) {
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_by_nddma(
+    memref_t<__gm__ T, 2> *src, memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
+    typename PadValueType<T>::type pad_value, int64_t left_padding_num,
+    uint8_t l2_cache_ctl, unsigned broadcast_axes = 0) {
   static_assert(
       sizeof(T) <= 8,
       "DMA only supports types up to 64-bit. "
@@ -2437,11 +2435,9 @@ load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
 }
 
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
-                            memref_t<__ubuf__ T, 3> *dst,
-                            uint8_t l2_cache_ctl = 0,
-                            unsigned broadcast_axes = 0) {
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_by_nddma(
+    memref_t<__gm__ T, 3> *src, memref_t<__ubuf__ T, 3> *dst,
+    uint8_t l2_cache_ctl = 0, unsigned broadcast_axes = 0) {
   static_assert(
       sizeof(T) <= 8,
       "DMA only supports types up to 64-bit. "
@@ -2631,18 +2627,16 @@ load_gm_to_ubuf_span_core(memref_t<__gm__ T, Rank> *src,
 #endif
 
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-load_gm_to_ubuf_2d_by_nddma(memref_t<__gm__ T, 2> *src,
-                            memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
-                            typename PadValueType<T>::type pad_value,
-                            int64_t left_padding_num, uint8_t l2_cache_ctl,
-                            unsigned broadcast_axes);
+__aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_by_nddma(
+    memref_t<__gm__ T, 2> *src, memref_t<__ubuf__ T, 2> *dst, PadMode pad_mode,
+    typename PadValueType<T>::type pad_value, int64_t left_padding_num,
+    uint8_t l2_cache_ctl, unsigned broadcast_axes);
 
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 load_gm_to_ubuf_3d_by_nddma(memref_t<__gm__ T, 3> *src,
-                            memref_t<__ubuf__ T, 3> *dst,
-                            uint8_t l2_cache_ctl, unsigned broadcast_axes);
+                            memref_t<__ubuf__ T, 3> *dst, uint8_t l2_cache_ctl,
+                            unsigned broadcast_axes);
 
 #endif
 
