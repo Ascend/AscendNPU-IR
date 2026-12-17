@@ -28,6 +28,7 @@ include "bishengir/Dialect/HIVM/IR/HIVMInterfaces.td"
 include "bishengir/Dialect/HIVM/IR/HIVMTraits.td"
 
 include "mlir/IR/BuiltinAttributes.td"
+include "mlir/Interfaces/ViewLikeInterface.td"
 
 //===----------------------------------------------------------------------===//
 // HIVM pipe synchronization operations.
@@ -438,6 +439,147 @@ def FreeLockVarOp
 
   let extraClassDeclaration = [{
     static StringRef getOpName() { return "free_lock_var"; }
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// HIVM counting barrier (pbarrier) operations.
+//===----------------------------------------------------------------------===//
+//
+def CreatePBarriersOp
+    : HIVM_Op<"create_pbarriers", [Pure, ViewLikeOpInterface]> {
+  let summary = "carve an array of counting barriers out of a buffer.";
+  let description = [{
+    Returns a view of `num_barriers` counters laid out with the specified stride,
+    taken from the caller-provided Global Memory buffer `barrier_buf`.
+
+    The buffer must be zero-initialized by the host before launch; this
+    operation does not clear it. A barrier whose counter starts at a nonzero
+    value will release its waiters early.
+
+    Example:
+
+    ```mlir
+      %bars = hivm.hir.create_pbarriers from %arg, %count
+                : from memref<?xi8> to memref<?xi32, strided<[32]>>
+    ```
+  }];
+  let extraClassDeclaration = [{
+    // A5 counter spacing in i32 elements. Keep accepting older HIVM layouts.
+    static constexpr int64_t kDefaultStride = 128 / sizeof(int32_t);
+    static constexpr int64_t kLegacyStride = 64 / sizeof(int32_t);
+    Value getViewSource() { return getBarrierBuf(); }
+  }];
+  let arguments = (ins MemRefRankOf<[I8], [1]>:$barrier_buf,
+      Index:$num_barriers);
+  let results = (outs MemRefRankOf<[I32], [1]>:$barriers);
+
+  let assemblyFormat = [{
+    `from` $barrier_buf `,` $num_barriers attr-dict
+        `:` `from` type($barrier_buf) `to` type($barriers)
+  }];
+
+  let hasVerifier = 1;
+}
+
+class HIVM_PBarrierOp<string mnemonic, list<Trait> traits = []>
+    : HIVM_SynchronizationOp<mnemonic, traits> {
+  let hasVerifier = 1;
+}
+
+def PBarrierArriveOp : HIVM_PBarrierOp<"pbarrier_arrive"> {
+  let summary = "signal arrival at a counting barrier.";
+  let description = [{
+    Atomically increments the selected counter by one and produces no result.
+
+    Completes prior GM writes on the issuing paths before publishing the
+    increment. Producers must clean dirty scalar payload lines before arrival.
+    The host supplies a zero-initialized counter array.
+
+    Example:
+
+    ```mlir
+      hivm.hir.pbarrier_arrive %bars[%idx] : memref<?xi32, strided<[32]>>
+    ```
+  }];
+  let arguments = (ins MemRefRankOf<[I32], [1]>:$barriers, Index:$index);
+
+  let assemblyFormat = [{
+    $barriers `[` $index `]` attr-dict `:` type($barriers)
+  }];
+
+  let extraClassDeclaration = [{
+    static StringRef getOpName() { return "pbarrier_arrive"; }
+  }];
+}
+
+def PBarrierWaitOp : HIVM_PBarrierOp<"pbarrier_wait"> {
+  let summary = "block until a counting barrier reaches its threshold.";
+  let description = [{
+    Spins until the selected counter is greater than or equal to the threshold.
+    The threshold is either a compile-time attribute or a runtime value; exactly
+    one form is required, following the convention used for flag ids elsewhere
+    in this file.
+
+    A5 polls with an uncached scalar load so the waiter can observe arrivals
+    from other cores. Failed probes are separated by a short delay. A successful
+    wait performs cache maintenance for previously cached payload data.
+
+    Example:
+
+    ```mlir
+      hivm.hir.pbarrier_wait %bars[%idx], threshold = 16 : memref<?xi32, strided<[32]>>
+      hivm.hir.pbarrier_wait %bars[%idx], threshold = %n : memref<?xi32, strided<[32]>>
+    ```
+  }];
+  let arguments = (ins MemRefRankOf<[I32], [1]>:$barriers, Index:$index,
+      OptionalAttr<Builtin_IntegerAttr>:$static_threshold,
+      Optional<I32>:$dynamic_threshold);
+
+  let assemblyFormat = [{
+    $barriers `[` $index `]` `,` `threshold` `=`
+    custom<Threshold>($static_threshold, $dynamic_threshold)
+    attr-dict `:` type($barriers)
+  }];
+
+  let extraClassDeclaration = [{
+    static StringRef getOpName() { return "pbarrier_wait"; }
+    ::mlir::OpFoldResult getThreshold();
+  }];
+}
+
+def PBarrierTryWaitOp : HIVM_PBarrierOp<"pbarrier_try_wait"> {
+  let summary = "test a counting barrier without blocking.";
+  let description = [{
+    Reads the selected counter once and returns whether it has reached the
+    threshold. Does not consume anything and does not block, so a scheduler can
+    move on to other work instead of occupying a core on a barrier that is not
+    ready yet.
+
+    The counter read bypasses the scalar cache. On success, acquire the
+    payload as in `pbarrier_wait`.
+
+    Example:
+
+    ```mlir
+      %ready = hivm.hir.pbarrier_try_wait %bars[%idx], threshold = 16
+                 : memref<?xi32, strided<[32]>> -> i1
+    ```
+  }];
+  let arguments = (ins MemRefRankOf<[I32], [1]>:$barriers, Index:$index,
+      OptionalAttr<Builtin_IntegerAttr>:$static_threshold,
+      Optional<I32>:$dynamic_threshold);
+  let results = (outs I1:$ready);
+
+  let assemblyFormat = [{
+    $barriers `[` $index `]` `,` `threshold` `=`
+    custom<Threshold>($static_threshold, $dynamic_threshold)
+    attr-dict `:` type($barriers) `->` type($ready)
+  }];
+
+  let extraClassDeclaration = [{
+    static StringRef getOpName() { return "pbarrier_try_wait"; }
+    ::mlir::OpFoldResult getThreshold();
   }];
 }
 

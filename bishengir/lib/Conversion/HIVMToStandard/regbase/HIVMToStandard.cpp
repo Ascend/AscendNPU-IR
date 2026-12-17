@@ -150,7 +150,9 @@ static func::CallOp createLibCall(PatternRewriter &rewriter, Operation *op,
     // special cases such as debug helper functions or the core
     // type of original op.
     std::optional<hivm::TFuncCoreType> funcCoreType;
-    if (llvm::StringRef(libCallName).starts_with("_mlir_ciface_init_debug") ||
+    if (isa<hivm::PBarrierArriveOp, hivm::PBarrierWaitOp,
+            hivm::PBarrierTryWaitOp>(op) ||
+        llvm::StringRef(libCallName).starts_with("_mlir_ciface_init_debug") ||
         llvm::StringRef(libCallName).starts_with("_mlir_ciface_finish_debug") ||
         llvm::StringRef(libCallName).starts_with("proton_scope_boundary")) {
       funcCoreType = hivm::TFuncCoreType::AIC_OR_AIV;
@@ -2715,6 +2717,56 @@ public:
     return success();
   }
 };
+
+/// Rebase the byte buffer as i32, then apply the requested counter spacing.
+struct CreatePBarriersLowering : OpRewritePattern<hivm::CreatePBarriersOp> {
+  using OpRewritePattern::OpRewritePattern;
+  LogicalResult matchAndRewrite(hivm::CreatePBarriersOp op,
+                                PatternRewriter &rewriter) const override {
+    auto type = op.getBarriers().getType();
+    auto zero = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), 0);
+    auto baseType =
+        MemRefType::get({}, type.getElementType(), MemRefLayoutAttrInterface{},
+                        type.getMemorySpace());
+    auto base = rewriter.create<memref::ViewOp>(
+        op.getLoc(), baseType, op.getBarrierBuf(), zero, ValueRange{});
+    OpFoldResult size = op.getNumBarriers();
+    if (!type.isDynamicDim(0))
+      size = rewriter.getIndexAttr(type.getDimSize(0));
+    auto stride =
+        cast<StridedLayoutAttr>(type.getLayout()).getStrides().front();
+    rewriter.replaceOpWithNewOp<memref::ReinterpretCastOp>(
+        op, type, base, rewriter.getIndexAttr(0), ArrayRef<OpFoldResult>{size},
+        ArrayRef<OpFoldResult>{rewriter.getIndexAttr(stride)});
+    return success();
+  }
+};
+
+template <typename PBarrierOp>
+class PBarrierOpToLibraryCallPattern : public OpRewritePattern<PBarrierOp> {
+public:
+  using OpRewritePattern<PBarrierOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(PBarrierOp op,
+                                PatternRewriter &rewriter) const final {
+    if (!hacc::utils::isAscend950(op->template getParentOfType<ModuleOp>()))
+      return rewriter.notifyMatchFailure(op, "pbarrier requires Ascend950");
+
+    SmallVector<Value> operands{op.getBarriers(), op.getIndex()};
+    if constexpr (!std::is_same_v<PBarrierOp, hivm::PBarrierArriveOp>) {
+      OpFoldResult threshold = op.getThreshold();
+      if (auto attr = dyn_cast<Attribute>(threshold))
+        operands.push_back(rewriter.create<arith::ConstantOp>(
+            op.getLoc(), cast<IntegerAttr>(attr)));
+      else
+        operands.push_back(cast<Value>(threshold));
+    }
+
+    replaceWithLibCall(rewriter, op, op.getOpName().str(), operands,
+                       op->getResultTypes());
+    return success();
+  }
+};
 template <typename OpTy>
 class SIMTOpToLibraryCallPattern : public OpRewritePattern<OpTy> {
 public:
@@ -2819,6 +2871,10 @@ void populateHIVMToStandardConversionPatternsRegBase(
                SyncBlockOpToLibraryCallPattern<hivm::SyncBlockLockOp>,
                SyncBlockOpToLibraryCallPattern<hivm::SyncBlockUnlockOp>,
                SyncBlockOpToLibraryCallPattern<hivm::FreeLockVarOp>,
+               CreatePBarriersLowering,
+               PBarrierOpToLibraryCallPattern<hivm::PBarrierArriveOp>,
+               PBarrierOpToLibraryCallPattern<hivm::PBarrierWaitOp>,
+               PBarrierOpToLibraryCallPattern<hivm::PBarrierTryWaitOp>,
                SIMTOpToLibraryCallPattern<hivm::EmbeddingGatherOp>,
                SIMTOpToLibraryCallPattern<hivm::IndirectLoadOp>,
                StrideLoadOpToLibraryCallPattern,
@@ -2914,6 +2970,10 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
                       hivm::SyncBlockLockOp,
                       hivm::SyncBlockUnlockOp,
                       hivm::FreeLockVarOp,
+                      hivm::CreatePBarriersOp,
+                      hivm::PBarrierArriveOp,
+                      hivm::PBarrierWaitOp,
+                      hivm::PBarrierTryWaitOp,
                       hivm::VSortOp,
                       hivm::IndirectLoadOp,
                       hivm::StrideLoadOp,

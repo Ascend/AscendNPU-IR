@@ -910,4 +910,6 @@ const llvm::DenseMap<std::pair<hivm::PIPE, hivm::PIPE>, uint64_t>
         {{hivm::PIPE::PIPE_V, hivm::PIPE::PIPE_S}, 1},
         {{hivm::PIPE::PIPE_S, hivm::PIPE::PIPE_V}, 1},
         {{hivm::PIPE::PIPE_MTE2, hivm::PIPE::PIPE_V}, 1},
+        {{hivm::PIPE::PIPE_MTE3, hivm::PIPE::PIPE_S}, 1},
+        {{hivm::PIPE::PIPE_FIX, hivm::PIPE::PIPE_S}, 1},
 };
