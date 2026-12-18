@@ -155,6 +155,7 @@ CATLASS_DEVICE void copyTransposedAByFormat(
   }
 }
 
+#if !BISHENG_TPL_HAS_MAD_MX_EXPLICIT_ADDRS
 // A5 mad_mx has no separate bias operand. Bias table address is packed into
 // Xd[63:32], with C address in Xd[31:0] (same as AscendC MmadCal).
 template <class ElementACC>
@@ -167,6 +168,7 @@ packCWithBiasAddr(__cc__ ElementACC *l0CPhyAddr, uint64_t biasAddr,
                 ((biasAddr & 0xffffffffULL) << 32);
   return reinterpret_cast<__cc__ ElementACC *>(xd);
 }
+#endif
 
 // A-side storage K handling: only an int8_t-packed A (legacy fp8/fp4 and the
 // hif4hif4 form) is sub-byte packed; a native f16/bf16/fp8 A keeps the logical
@@ -193,21 +195,34 @@ CATLASS_DEVICE uint32_t toMxAStorageK(uint32_t logicalK,
 // One typed mad_mx call. The operand element types are fixed at compile time,
 // which is what the intrinsic overload resolution needs.
 template <class ElementA, class ElementB, class ElementACC>
-CATLASS_DEVICE void
-invokeMxMmad(__cc__ ElementACC *cAddr, uint64_t l0APhyAddr, uint64_t l0BPhyAddr,
-             uint32_t actualM, uint32_t kL0Actual, uint32_t actualN,
-             uint8_t unitFlag, bool cmatrixSource, bool cmatrixInitVal) {
+CATLASS_DEVICE void invokeMxMmad(uint64_t l0CPhyAddr, uint64_t biasAddr,
+                                 uint64_t l0APhyAddr, uint64_t l0BPhyAddr,
+                                 uint32_t actualM, uint32_t kL0Actual,
+                                 uint32_t actualN, uint8_t unitFlag,
+                                 bool cmatrixSource, bool cmatrixInitVal) {
+#if BISHENG_TPL_HAS_MAD_MX_EXPLICIT_ADDRS
+  // L0A_MX/L0B_MX byte addresses are 1/16 of L0A/L0B, matching copyScaleTensor.
+  constexpr uint64_t kL0MxAddrScale = 16;
+  INTRINSIC(mad_mx, (__cc__ ElementACC *)l0CPhyAddr,
+            cmatrixSource ? biasAddr : 0ULL, (__ca__ ElementA *)l0APhyAddr,
+            l0APhyAddr / kL0MxAddrScale, (__cb__ ElementB *)l0BPhyAddr,
+            l0BPhyAddr / kL0MxAddrScale, actualM, kL0Actual, actualN, unitFlag,
+            true, cmatrixSource, cmatrixInitVal);
+#else
+  auto *cAddr = packCWithBiasAddr<ElementACC>((__cc__ ElementACC *)l0CPhyAddr,
+                                              biasAddr, cmatrixSource);
   INTRINSIC(mad_mx, cAddr, (__ca__ ElementA *)l0APhyAddr,
             (__cb__ ElementB *)l0BPhyAddr, actualM, kL0Actual, actualN,
             unitFlag, true, cmatrixSource, cmatrixInitVal);
+#endif
 }
 
 template <class ElementACC>
-using MxMmadFn = void (*)(__cc__ ElementACC *cAddr, uint64_t l0APhyAddr,
-                          uint64_t l0BPhyAddr, uint32_t actualM,
-                          uint32_t kL0Actual, uint32_t actualN,
-                          uint8_t unitFlag, bool cmatrixSource,
-                          bool cmatrixInitVal);
+using MxMmadFn = void (*)(uint64_t l0CPhyAddr, uint64_t biasAddr,
+                          uint64_t l0APhyAddr, uint64_t l0BPhyAddr,
+                          uint32_t actualM, uint32_t kL0Actual,
+                          uint32_t actualN, uint8_t unitFlag,
+                          bool cmatrixSource, bool cmatrixInitVal);
 
 // One row of the (lhs, rhs) format-pair dispatch table used by madMxByFormat.
 template <class ElementACC> struct MxMmadFormatEntry {
@@ -264,12 +279,11 @@ madMxByFormat(L0CPhyAddr l0CPhyAddr, L0APhyAddr l0APhyAddr,
   // With bias: C comes from bias table (cmatrixSource=true), so initC is false.
   const bool cmatrixSource = hasBias;
   const bool cmatrixInitVal = initC && !hasBias;
-  auto *cAddr = packCWithBiasAddr<ElementACC>((__cc__ ElementACC *)l0CPhyAddr,
-                                              biasAddr, hasBias);
   // The lhs/rhs format pair selects the operand types.
   for (auto const &entry : MX_MMAD_FORMAT_TABLE<ElementACC>) {
     if (entry.lhsFormat == lhsFormat && entry.rhsFormat == rhsFormat) {
-      entry.mxMmadFn(cAddr, static_cast<uint64_t>(l0APhyAddr),
+      entry.mxMmadFn(static_cast<uint64_t>(l0CPhyAddr), biasAddr,
+                     static_cast<uint64_t>(l0APhyAddr),
                      static_cast<uint64_t>(l0BPhyAddr), actualM, kL0Actual,
                      actualN, unitFlag, cmatrixSource, cmatrixInitVal);
       return;
@@ -565,14 +579,14 @@ L1MxMmad(__cc__ ElementACC *l0C, __cbuf__ ElementA *l1A, __cbuf__ ElementB *l1B,
     auto layoutBiasInBT = tla::MakeLayout(actualN);
     auto tensorL0Bias =
         tla::MakeTensor(btTile, layoutBiasInBT, Arch::PositionBias{});
-    auto *cAddr = packCWithBiasAddr<ElementACC>(
-        (__cc__ ElementACC *)tensorL0C.data().GetPhyAddr(),
-        applyBias ? (uint64_t)tensorL0Bias.data().GetPhyAddr() : 0, applyBias);
-    INTRINSIC(mad_mx, cAddr, (__ca__ ElementA *)tensorL0A.data().GetPhyAddr(),
-              (__cb__ ElementB *)tensorL0B.data().GetPhyAddr(), actualM,
-              kL0Actual, actualN, /* unitFlag = */ 0b00, true,
-              /* cmatrixSource = */ applyBias,
-              /* cmatrixInitVal = */ initC && !applyBias);
+    invokeMxMmad<ElementA, ElementB, ElementACC>(
+        static_cast<uint64_t>(tensorL0C.data().GetPhyAddr()),
+        applyBias ? static_cast<uint64_t>(tensorL0Bias.data().GetPhyAddr()) : 0,
+        static_cast<uint64_t>(tensorL0A.data().GetPhyAddr()),
+        static_cast<uint64_t>(tensorL0B.data().GetPhyAddr()), actualM,
+        kL0Actual, actualN, /* unitFlag = */ 0b00,
+        /* cmatrixSource = */ applyBias,
+        /* cmatrixInitVal = */ initC && !applyBias);
 
     // Notify to move the next L0B tile
     AscendCBisheng::SetFlag<AscendCBisheng::HardEvent::M_MTE1>(l0EventId);
