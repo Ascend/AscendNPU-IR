@@ -25,6 +25,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Target/NPU/NPUArchitectureFeatures.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -200,9 +201,7 @@ template <typename T,
                                std::is_same_v<T, hfusion::MatMulMxOp>>>
 class MmadL1InfoCollector {
 public:
-  explicit MmadL1InfoCollector(const T op,
-                               const HFusionToHIVMLoweringConfig &config)
-      : op_(op) {
+  explicit MmadL1InfoCollector(T op) : op_(op) {
     mmadL1A_ = op_.getDpsInputOperand(0)->get();
     mmadL1B_ = op_.getDpsInputOperand(1)->get();
     mmadL0C_ = op_.getDpsInitOperand(0)->get();
@@ -223,12 +222,12 @@ public:
       enableHF32_ =
           getMatmulInputPrecision(op_) == hfusion::InputPrecision::HF32;
       bool hasI4Inputs = false;
-      if (!config.isRegBased) {
+      auto arch = hacc::utils::getEnclosingArchitecture(op_);
+      if (!arch ||
+          bishengir::npu::getMatmulTransposeFolding(*arch) !=
+              bishengir::npu::MatmulTransposeFolding::kDuringNormalization) {
         hasI4Inputs = getElementTypeOrSelf(mmadL1A_).isInteger(4) &&
                       getElementTypeOrSelf(mmadL1B_).isInteger(4);
-        // On reg-based arches, input transposes are left as hivm.hir.vtranspose
-        // for NormalizeMatmul (FoldVtransposePattern /
-        // FoldFractalVtransposePattern) to absorb later.
         foldLastAxisTranspose(mmadL1A_, transposeA_);
         foldLastAxisTranspose(mmadL1B_, transposeB_);
       }
@@ -349,8 +348,8 @@ private:
   /// here use recursion to gradually build up the init flag
   LogicalResult buildInitCondition(InitTensorInfo &info,
                                    PatternRewriter &rewriter) const;
-  LogicalResult buildInitConditionRegBased(InitTensorInfo &info,
-                                           PatternRewriter &rewriter) const;
+  LogicalResult buildScopeInitCondition(InitTensorInfo &info,
+                                        PatternRewriter &rewriter) const;
 
   /// Insert and use new init tensor in linalg::MatmulOp/BatchMatmulOp.
   void insertAndUseNewInitTensor(InitTensorInfo info,
@@ -429,7 +428,7 @@ void MmadL1InfoCollector<T, U>::extractInitCondition(
     initInfo.currentCondition = rewriter.create<arith::ConstantIntOp>(
         op_->getLoc(), /*value*/ 1, /*width*/ 1);
     // Get defining op for init tensor and build up condition
-    if (succeeded(buildInitConditionRegBased(initInfo, rewriter))) {
+    if (succeeded(buildScopeInitCondition(initInfo, rewriter))) {
       initCondition_ = initInfo.currentCondition;
       insertAndUseNewInitTensor(initInfo, rewriter);
       return;
@@ -598,7 +597,7 @@ MmadL1InfoCollector<T, U>::buildInitCondition(InitTensorInfo &info,
 }
 
 template <typename T, typename U>
-LogicalResult MmadL1InfoCollector<T, U>::buildInitConditionRegBased(
+LogicalResult MmadL1InfoCollector<T, U>::buildScopeInitCondition(
     InitTensorInfo &info, PatternRewriter &rewriter) const {
   // If current destination value satisfies empty space, return
   if (isZeroOrEmptyTensor(info.currentValue)) {
@@ -644,7 +643,7 @@ LogicalResult MmadL1InfoCollector<T, U>::buildInitConditionRegBased(
   // Joint condition is `((iv == lower_bound) && currentCondition)`
   info.currentCondition = rewriter.create<arith::AndIOp>(
       loc, info.currentCondition, additionalCondition);
-  return buildInitConditionRegBased(info, rewriter);
+  return buildScopeInitCondition(info, rewriter);
 }
 
 template <typename T, typename U>
@@ -715,10 +714,9 @@ template <> struct MadLikeMapping<linalg::BatchMatmulOp> {
 ///     (FoldVtransposePattern / FoldFractalVtransposePattern).
 ///   - Init condition is extracted from the IR.
 ///   - A new init tensor is created and inserted before the outermost K loop.
-template <typename T>
-class FuseOpsToMmadL1LikeOp : public HFusionToHIVMPattern<T> {
+template <typename T> class FuseOpsToMmadL1LikeOp : public OpRewritePattern<T> {
 public:
-  using HFusionToHIVMPattern<T>::HFusionToHIVMPattern;
+  using OpRewritePattern<T>::OpRewritePattern;
   using U = typename MadLikeMapping<T>::U;
 
   LogicalResult matchAndRewrite(T op,
@@ -727,7 +725,7 @@ public:
       return failure();
     }
 
-    MmadL1InfoCollector<T, U> info(op, this->config);
+    MmadL1InfoCollector<T, U> info(op);
     // Get L0C init condition.
     info.extractInitCondition(rewriter);
 
@@ -910,14 +908,14 @@ convertDataformat(mlir::hfusion::Dataformat fmt) {
 
 template <>
 struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
-    : public HFusionToHIVMPattern<hfusion::MatMulMxOp> {
-  using HFusionToHIVMPattern::HFusionToHIVMPattern;
+    : public OpRewritePattern<hfusion::MatMulMxOp> {
+  using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(hfusion::MatMulMxOp op,
                                 PatternRewriter &rewriter) const override {
     // convert hfusion::MatMulMxOp to hivm::MmadMxL1Op
     OpBuilder::InsertionGuard guard(rewriter);
-    MmadL1InfoCollector<hfusion::MatMulMxOp> info(op, config);
+    MmadL1InfoCollector<hfusion::MatMulMxOp> info(op);
     info.extractInitCondition(rewriter);
     auto zeroCst = rewriter.create<arith::ConstantOp>(op->getLoc(),
                                                       rewriter.getIndexAttr(0));
@@ -951,14 +949,14 @@ struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
 
 void mlir::populateMatmulPatternsAndLegality(
     RewritePatternSet &patterns, ConversionTarget &target,
-    const HFusionToHIVMLoweringConfig &config) {
+    const ConvertHFusionToHIVMOptions &options) {
   target.addIllegalOp<linalg::MatmulOp, linalg::BatchMatmulOp,
                       linalg::MatmulTransposeAOp, linalg::MatmulTransposeBOp,
                       hfusion::GroupMatmulOp>();
-  if (config.passOptions.mmMapMode == mlir::hfusion::MmMapMode::MacroInstr) {
+  if (options.mmMapMode == mlir::hfusion::MmMapMode::MacroInstr) {
     patterns.add<FuseOpsToMmadL1LikeOp<linalg::MatmulOp>,
                  FuseOpsToMmadL1LikeOp<linalg::BatchMatmulOp>>(
-        patterns.getContext(), config);
+        patterns.getContext());
   } else {
     patterns.add<MatmulOpToHIVMMatmulOp<linalg::MatmulOp>,
                  MatmulOpToHIVMMatmulOp<linalg::MatmulTransposeAOp>,
@@ -974,5 +972,5 @@ void mlir::populateMatmulPatternsAndLegality(
   patterns.add<InlineMatmulMxInputBitcastPattern>(patterns.getContext(),
                                                   PatternBenefit(2));
   patterns.add<MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>>(
-      patterns.getContext(), config);
+      patterns.getContext());
 }

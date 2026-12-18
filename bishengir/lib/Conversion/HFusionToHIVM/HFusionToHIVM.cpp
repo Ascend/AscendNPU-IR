@@ -1764,7 +1764,7 @@ public:
 
     populateLowerHFusionToHIVMPatterns(patterns, config);
     populateReductionPatternsAndLegality(patterns, target, config);
-    populateMatmulPatternsAndLegality(patterns, target, config);
+    populateMatmulPatternsAndLegality(patterns, target, passOptions);
     if (failed(applyPartialConversion(rootOp, target, std::move(patterns)))) {
       signalPassFailure();
     }
