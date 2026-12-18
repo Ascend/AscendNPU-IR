@@ -1944,7 +1944,7 @@ void mlir::triton::ascend::populateAscendElementwiseOpToLLVMPatterns(
   POPULATE_UNARY_OP(triton::BitcastOp, LLVM::BitcastOp)
   POPULATE_UNARY_OP(triton::IntToPtrOp, LLVM::IntToPtrOp)
   POPULATE_UNARY_OP(triton::PtrToIntOp, LLVM::PtrToIntOp)
-  POPULATE_UNARY_OP(triton::PreciseSqrtOp, ascend_dpx::SqrtOp)
+  POPULATE_UNARY_OP(triton::PreciseSqrtOp, ascend_dpx::SqrtRnOp)
 #undef POPULATE_UNARY_OP
 
 #define POPULATE_BINARY_OP(SRC_OP, DST_OP)                                     \
@@ -1978,7 +1978,7 @@ void mlir::triton::ascend::populateAscendElementwiseOpToLLVMPatterns(
   POPULATE_BINARY_OP(arith::MinUIOp, LLVM::UMinOp) // umin
   POPULATE_BINARY_OP(arith::MaxUIOp, LLVM::UMaxOp) // umax
   POPULATE_BINARY_OP(triton::MulhiUIOp, ascend_dpx::UmulhiOp)
-  POPULATE_BINARY_OP(triton::PreciseDivFOp, ascend_dpx::DivOp)
+  POPULATE_BINARY_OP(triton::PreciseDivFOp, ascend_dpx::DivRnOp)
 #undef POPULATE_BINARY_OP
 
   mlir::triton::populateMinMaxFOpToLLVMPattern(
