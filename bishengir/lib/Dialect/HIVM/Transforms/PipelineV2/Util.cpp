@@ -33,6 +33,7 @@
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
@@ -145,6 +146,39 @@ Value traceValueDef(Value v) {
     return blkArg;
   OpOperand *init = loop.getTiedLoopInit(blkArg);
   return init ? traceValueDef(init->get()) : blkArg;
+}
+
+void collectPreloadConsumerScopes(Value root,
+                                  SmallVectorImpl<ScopeOp> &consumers) {
+  DenseSet<Value> visited;
+  SmallVector<Value> worklist{root};
+  while (!worklist.empty()) {
+    Value value = worklist.pop_back_val();
+    if (!visited.insert(value).second)
+      continue;
+    Value base = traceValueDef(value);
+    for (OpOperand &use : value.getUses()) {
+      Operation *user = use.getOwner();
+      if (isa<annotation::MarkOp>(user))
+        continue;
+      auto scope = user->getParentOfType<ScopeOp>();
+      while (scope && !scope->hasAttr(PreloadNumAttr::name))
+        scope = scope->getParentOfType<ScopeOp>();
+      if (scope)
+        consumers.push_back(scope);
+      if (isa<scope::ReturnOp>(user)) {
+        worklist.push_back(
+            user->getParentOp()->getResult(use.getOperandNumber()));
+        continue;
+      }
+      // Within a stage only aliases extend the storage lifetime; independent
+      // computations and copies end it. Outside, keep tracing to the first
+      // stage.
+      for (Value result : user->getResults())
+        if (!scope || traceValueDef(result) == base)
+          worklist.push_back(result);
+    }
+  }
 }
 
 memref::AllocOp traceAlloc(Value v) {

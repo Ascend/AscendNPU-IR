@@ -63,6 +63,11 @@ std::optional<TCoreType> getScopeCoreType(ScopeOp scope);
 /// and loop iter_arg operations to its underlying defining value.
 Value traceValueDef(Value v);
 
+/// Collect staged consumers, continuing through scope results that alias the
+/// consumed storage. Both buffer marking and UB estimation need this lifetime.
+void collectPreloadConsumerScopes(Value root,
+                                  SmallVectorImpl<ScopeOp> &consumers);
+
 /// Trace `v` backward to its underlying `memref.alloc` operation if present.
 memref::AllocOp traceAlloc(Value v);
 
