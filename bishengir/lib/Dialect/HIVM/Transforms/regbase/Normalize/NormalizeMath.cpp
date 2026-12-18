@@ -169,7 +169,7 @@ struct HIVMNormalizePowfTraits : public NormalizeTraitsBase {
                                         Value negativeTwo,
                                         Value positiveOne) {
     Type elemType = getElementTypeOrSelf(mod.getType());
-    if (archisAscend950 && elemType.isF32()) {
+    if (isAscend950() && elemType.isF32()) {
       // math.fma requires all operands to have the same type, so broadcast the
       // scalar constants to match the tensor shape of `mod`.
       auto likeMod = utils::createEmptyOp(rewriter, loc, mod);
@@ -288,7 +288,7 @@ struct HIVMNormalizeCeilandFloorTraits : public NormalizeTraitsBase {
     Type outType = getElementTypeOrSelf(op.getSingleDst().getType());
     if (!((inType.isF16() || inType.isBF16()) && inType == outType))
       return false;
-    if (archisAscend950)
+    if (isAscend950())
       return false;
     return true;
   }

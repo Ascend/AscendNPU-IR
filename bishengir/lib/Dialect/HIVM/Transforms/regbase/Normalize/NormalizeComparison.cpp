@@ -33,21 +33,6 @@ struct HIVMComparisonNormalizeTraitsBase : public NormalizeTraitsBase {
   }
 };
 
-/// Normalizes `hivm.hir.vcmp(..., compare_mode = ne)` to:
-///   tmp = vcmp(lhs, rhs, eq)
-///   result = vnot(tmp)
-struct HIVMCmpVneTraits : public HIVMComparisonNormalizeTraitsBase {
-  static bool shouldNormalize(VCmpOp op) {
-    if (!hasPureTensorNoTransformAttrs(op)) {
-      op->emitWarning("NormalizeCmpVneOp: skipping op with non-empty broadcast/transpose attributes");
-      return false;
-    }
-    return op.getCompareMode() == CompareMode::NE;
-  }
-};
-
-using NormalizeCmpVneOp = mlir::NormalizeCmpVneOpTemplate<VCmpOp, HIVMCmpVneTraits>;
-
 /// Removes the redundant `overflow_mode` annotation attached to the result of
 /// `hivm.hir.vcmp`.
 struct HIVMCmpTraits : public HIVMComparisonNormalizeTraitsBase {
@@ -57,66 +42,6 @@ struct HIVMCmpTraits : public HIVMComparisonNormalizeTraitsBase {
 };
 
 using NormalizeCmpOp = mlir::NormalizeCmpOpTemplate<VCmpOp, HIVMCmpTraits>;
-
-/// Normalizes `hivm.hir.vcmp(ne, x, zero)` to `hivm.hir.vcast(x -> i1)`.
-struct HIVMCmpToCastTraits : public HIVMComparisonNormalizeTraitsBase {
-  static bool shouldNormalizeCmpToCast(VCmpOp op) {
-    return hasPureTensorNoTransformAttrs(op) &&
-           op.getCompareMode() == CompareMode::NE;
-  }
-
-  /// Matches the zero-tensor producer shape that this HIVM pattern accepts:
-  /// `hivm.hir.vbrc(0) -> tensor<...>`.
-  static bool isZeroTensorProducer(Value value) {
-    auto brcOp = value.getDefiningOp<VBrcOp>();
-    if (!brcOp)
-      return false;
-    Value input = brcOp.getDpsInputs()[0];
-    auto cstOp = input.getDefiningOp<arith::ConstantIntOp>();
-    return cstOp && cstOp.value() == 0;
-  }
-
-  static bool isSupportedCastToBool(Type elemType) {
-    // Only accept element types that NormalizeCastLowering's
-    // castSrcTypeToI1ByCmp can further lower to `vcmp(eq, 0) → vnot`. f8 types
-    // are not covered by that lowering path yet, so they must stay as `vcmp`
-    // and not be converted to `vcast(... → i1)` here.
-    return elemType.isInteger(8) || elemType.isInteger(16) ||
-           elemType.isInteger(32) || elemType.isInteger(64) ||
-           elemType.isF16() || elemType.isF32() || elemType.isBF16();
-  }
-};
-
-using NormalizeCmpToCastOp =
-    mlir::NormalizeCmpToCastOpTemplate<VCmpOp, HIVMCmpToCastTraits>;
-
-/// Normalizes i8 compare to f16 compare, and i32 non-eq/ne compare to i64.
-struct HIVMI8I32CmpTraits : public HIVMComparisonNormalizeTraitsBase {
-  static bool shouldNormalize(VCmpOp op) {
-    return op.getIsSigned() && hasPureTensorNoTransformAttrs(op);
-  }
-
-  static bool isEqOrNeCompare(VCmpOp op) {
-    return op.getCompareMode() == CompareMode::EQ ||
-           op.getCompareMode() == CompareMode::NE;
-  }
-};
-
-using NormalizeI8I32CmpOp =
-    mlir::NormalizeI8I32CmpOpTemplate<VCmpOp, HIVMI8I32CmpTraits>;
-
-/// Normalizes `hivm.hir.vxor(x, y)` to:
-///   tmp_or = vor(x, y)
-///   tmp_and = vand(x, y)
-///   tmp_not = vnot(tmp_and)
-///   result = vand(tmp_not, tmp_or)
-struct HIVMXorTraits : public HIVMComparisonNormalizeTraitsBase {
-  static bool shouldNormalizeXor(VXorOp op) {
-    return hasPureTensorNoTransformAttrs(op);
-  }
-};
-
-using NormalizeXorOp = mlir::NormalizeXorOpTemplate<VXorOp, HIVMXorTraits>;
 
 /// Normalizes `hivm.hir.vshr` on `tensor<...xi8>` to:
 ///   vcast(i8 -> i16) -> vshr(i16) -> vcast(i16 -> i8)
@@ -202,16 +127,6 @@ using NormalizeIsInfOp =
 using NormalizeIsNanOp =
     mlir::NormalizeIsNanOpTemplate<VIsNanOp, HIVMIsNanTraits>;
 
-void populateNormalizeI8I32CmpPatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
-    patterns.add<NormalizeI8I32CmpOp>(patterns.getContext());
-}
-
-void populateNormalizeCmpToCastPatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
-    patterns.add<NormalizeCmpToCastOp>(patterns.getContext());
-}
-
 void populateNormalizeComparisonCleanupPatterns(RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
   patterns.add<NormalizeCmpOp>(ctx);
@@ -219,22 +134,8 @@ void populateNormalizeComparisonCleanupPatterns(RewritePatternSet &patterns) {
   patterns.add<NormalizeIsNanOp>(ctx);
 }
 
-void populateNormalizeBitwiseComparisonPatterns(RewritePatternSet &patterns) {
-  MLIRContext *ctx = patterns.getContext();
-  if (!NormalizeTraitsBase::archIsRegbased()) {
-    patterns.add<NormalizeXorOp>(ctx);
-    patterns.add<NormalizeShiftRightI8ToI16>(ctx);
-  }
-}
-
 void populateNormalizeShiftI8ToI16(RewritePatternSet &patterns) {
-  if (NormalizeTraitsBase::archIsRegbased())
-    patterns.add<NormalizeShiftRightI8ToI16>(patterns.getContext());
-}
-
-void populateNormalizeCmpVnePatterns(RewritePatternSet &patterns) {
-  if (!NormalizeTraitsBase::archIsRegbased())
-    patterns.add<NormalizeCmpVneOp>(patterns.getContext());
+  patterns.add<NormalizeShiftRightI8ToI16>(patterns.getContext());
 }
 
 } // namespace mlir::hivm

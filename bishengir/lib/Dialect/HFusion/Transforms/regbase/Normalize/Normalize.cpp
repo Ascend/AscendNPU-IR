@@ -16,17 +16,17 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizePatterns.h"
+#include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizeTraitsBase.h"
 #include "bishengir/Dialect/HFusion/Transforms/regbase/RegBaseArchUtils.h"
 
 #define DEBUG_TYPE "hfusion-normalize-ops"
 
 namespace mlir::hfusion {
 
-thread_local bool archIsRegbased{false};
-thread_local bool archisAscend950{false};
-thread_local bool archisAscend310B{false};
-thread_local bool archisMembased{false};
 thread_local bool archisModFma{false};
+thread_local bool isRegbasedArch{false};
+thread_local bool isMembasedArch{false};
+thread_local bool isAscend950{false};
 
 void populateNormalizeHFusionRegBasePatterns(RewritePatternSet &patterns,
                                              bool enableHighPrecision,
@@ -69,11 +69,11 @@ LogicalResult runNormalizeRegBase(Operation *op, bool enableHighPrecision,
                                   bool enableFastDiv, bool enableDivRemPow2,
                                   bool enableFma) {
   ModuleOp moduleOp = op->getParentOfType<ModuleOp>();
-  archIsRegbased = hacc::utils::isRegBasedArch(moduleOp);
-  archisAscend950 = hacc::utils::isAscend950(moduleOp);
-  archisAscend310B = hacc::utils::isAscend310B(moduleOp);
-  archisMembased = hacc::utils::isMemBasedArch(moduleOp);
   archisModFma = enableFma;
+  isRegbasedArch = hacc::utils::isRegBasedArch(moduleOp);
+  isMembasedArch = hacc::utils::isMemBasedArch(moduleOp);
+  isAscend950 = hacc::utils::isAscend950(moduleOp);
+
   RewritePatternSet patterns(op->getContext());
   populateNormalizeHFusionRegBasePatterns(
       patterns, enableHighPrecision, enableFastDiv, enableDivRemPow2,
@@ -82,7 +82,7 @@ LogicalResult runNormalizeRegBase(Operation *op, bool enableHighPrecision,
     return failure();
   // Software-atomic ops must be fully decomposed here; anything that survives
   // would fall into the late HIVM path and fail far from the root cause.
-  if (archisAscend950 && failed(checkIsLegalAtomicOp(op)))
+  if (NormalizeTraitsBase::isAscend950() && failed(checkIsLegalAtomicOp(op)))
     return failure();
   return success();
 }

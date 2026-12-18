@@ -110,9 +110,8 @@ void populateNormalizeScalarLikeHIVMPatterns(RewritePatternSet &patterns) {
 }
 
 void populateNormalizeNonDenseScalarLikeBroadcastPatterns(
-    RewritePatternSet &patterns, bool isRegbased) {
-  if (isRegbased)
-    addNonDenseScalarLikeBroadcastPatterns<hivm::VBrcOp>(patterns);
+    RewritePatternSet &patterns) {
+  addNonDenseScalarLikeBroadcastPatterns<hivm::VBrcOp>(patterns);
 }
 
 } // namespace mlir::hivm

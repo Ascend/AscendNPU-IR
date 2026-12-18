@@ -1,12 +1,12 @@
-// REQUIRES: regbase
-// TODO: enable when convert-hfusion-to-hivm will is migrated
-// RUN: bishengir-opt --convert-hfusion-to-hivm --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
-
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_compare_i1
-// CHECK-DAG: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32xi1>) outs(%{{.*}} : tensor<32xf16>) -> tensor<32xf16>
-// CHECK-DAG: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<32xi1>) outs(%{{.*}} : tensor<32xf16>) -> tensor<32xf16>
-// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[LHS]], %[[RHS]] : tensor<32xf16>, tensor<32xf16>) outs(%{{.*}} : tensor<32xi1>) -> tensor<32xi1>
-// CHECK: hivm.hir.vnot ins(%[[CMP]] : tensor<32xi1>) outs(%{{.*}} : tensor<32xi1>) -> tensor<32xi1>
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --convert-hfusion-to-hivm --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_compare_i1(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<32xi1>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<32xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32xi1>) outs(%[[EMPTY_1]] : tensor<32xf16>) -> tensor<32xf16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<32xf16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%arg1 : tensor<32xi1>) outs(%[[EMPTY_2]] : tensor<32xf16>) -> tensor<32xf16>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[CAST]], %[[CAST_1]] : tensor<32xf16>, tensor<32xf16>) outs(%[[EMPTY]] : tensor<32xi1>) compare_mode = <ne> -> tensor<32xi1>
+// CHECK: return %[[CMP]] : tensor<32xi1>
 func.func @test_NormalizeToTargetType_compare_i1(%arg0: tensor<32xi1>, %arg1: tensor<32xi1>) -> tensor<32xi1> {
   %0 = tensor.empty() : tensor<32xi1>
   %1 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>}
@@ -14,11 +14,10 @@ func.func @test_NormalizeToTargetType_compare_i1(%arg0: tensor<32xi1>, %arg1: te
     outs(%0 : tensor<32xi1>) -> tensor<32xi1>
   return %1 : tensor<32xi1>
 }
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_select_i8
-// CHECK-DAG: %[[TRUE_F16:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: %[[FALSE_F16:.*]] = hivm.hir.vcast ins(%arg2 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%arg0, %[[TRUE_F16]], %[[FALSE_F16]] : tensor<16xi1>, tensor<16xf16>, tensor<16xf16>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: hivm.hir.vcast ins(%[[SEL]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_select_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%arg0, %arg1, %arg2 : tensor<16xi1>, tensor<16xi8>, tensor<16xi8>) outs(%[[EMPTY]] : tensor<16xi8>) -> tensor<16xi8>
+// CHECK: return %[[SEL]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_select_i8(%arg0: tensor<16xi1>, %arg1: tensor<16xi8>, %arg2: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = hfusion.select
@@ -29,13 +28,20 @@ func.func @test_NormalizeToTargetType_select_i8(%arg0: tensor<16xi1>, %arg1: ten
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_broadcast_i1
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<8x1xi1>) outs(%{{.*}} : tensor<8x1xf16>) -> tensor<8x1xf16>
-// CHECK: %[[DST_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<8x16xi1>) outs(%{{.*}} : tensor<8x16xf16>) -> tensor<8x16xf16>
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[SRC_F16]] : tensor<8x1xf16>) outs(%[[DST_F16]] : tensor<8x16xf16>) broadcast_dims = [1] -> tensor<8x16xf16>
-// CHECK: %[[ZERO_BRC:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<8x16xf16>) -> tensor<8x16xf16>
-// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[BRC]], %[[ZERO_BRC]] : tensor<8x16xf16>, tensor<8x16xf16>) outs(%{{.*}} : tensor<8x16xi1>) -> tensor<8x16xi1>
-// CHECK: hivm.hir.vnot ins(%[[CMP]] : tensor<8x16xi1>) outs(%{{.*}} : tensor<8x16xi1>) -> tensor<8x16xi1>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_broadcast_i1(
+// CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<8x16xi1>
+// CHECK: %[[EXPAND:.*]] = tensor.expand_shape %arg0 {{\[\[}}0, 1{{\]\]}} output_shape [8, 1] : tensor<8xi1> into tensor<8x1xi1>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<8x1xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%[[EXPAND]] : tensor<8x1xi1>) outs(%[[EMPTY_1]] : tensor<8x1xf16>) -> tensor<8x1xf16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<8x16xf16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[EMPTY]] : tensor<8x16xi1>) outs(%[[EMPTY_2]] : tensor<8x16xf16>) -> tensor<8x16xf16>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CAST]] : tensor<8x1xf16>) outs(%[[CAST_1]] : tensor<8x16xf16>) broadcast_dims = [1] -> tensor<8x16xf16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<8x16xf16>
+// CHECK: %[[BRC_1:.*]] = hivm.hir.vbrc ins(%[[CST]] : f16) outs(%[[EMPTY_3]] : tensor<8x16xf16>) -> tensor<8x16xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<8x16xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[BRC]], %[[BRC_1]] : tensor<8x16xf16>, tensor<8x16xf16>) outs(%[[EMPTY_4]] : tensor<8x16xi1>) compare_mode = <ne> -> tensor<8x16xi1>
+// CHECK: return %[[CMP]] : tensor<8x16xi1>
 func.func @test_NormalizeToTargetType_broadcast_i1(%arg0: tensor<8xi1>) -> tensor<8x16xi1> {
   %0 = tensor.empty() : tensor<8x16xi1>
   %1 = linalg.broadcast
@@ -47,11 +53,11 @@ func.func @test_NormalizeToTargetType_broadcast_i1(%arg0: tensor<8xi1>) -> tenso
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_broadcast_i8
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<8x1xi8>) outs(%{{.*}} : tensor<8x1xf16>) round_mode = <trunc> -> tensor<8x1xf16>
-// CHECK: %[[DST_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<8x16xi8>) outs(%{{.*}} : tensor<8x16xf16>) round_mode = <trunc> -> tensor<8x16xf16>
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[SRC_F16]] : tensor<8x1xf16>) outs(%[[DST_F16]] : tensor<8x16xf16>) broadcast_dims = [1] -> tensor<8x16xf16>
-// CHECK: hivm.hir.vcast ins(%[[BRC]] : tensor<8x16xf16>) outs(%{{.*}} : tensor<8x16xi8>) round_mode = <trunc> -> tensor<8x16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_broadcast_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<8x16xi8>
+// CHECK: %[[EXPAND:.*]] = tensor.expand_shape %arg0 {{\[\[}}0, 1{{\]\]}} output_shape [8, 1] : tensor<8xi8> into tensor<8x1xi8>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[EXPAND]] : tensor<8x1xi8>) outs(%[[EMPTY]] : tensor<8x16xi8>) broadcast_dims = [1] -> tensor<8x16xi8>
+// CHECK: return %[[BRC]] : tensor<8x16xi8>
 func.func @test_NormalizeToTargetType_broadcast_i8(%arg0: tensor<8xi8>) -> tensor<8x16xi8> {
   %0 = tensor.empty() : tensor<8x16xi8>
   %1 = linalg.broadcast
@@ -60,13 +66,19 @@ func.func @test_NormalizeToTargetType_broadcast_i8(%arg0: tensor<8xi8>) -> tenso
     dimensions = [1]
   return %1 : tensor<8x16xi8>
 }
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_transpose_i1
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32x8xi1>) outs(%{{.*}} : tensor<32x8xf16>) -> tensor<32x8xf16>
-// CHECK: %[[DST_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<8x32xi1>) outs(%{{.*}} : tensor<8x32xf16>) -> tensor<8x32xf16>
-// CHECK: %[[TRANS:.*]] = hivm.hir.vtranspose ins(%[[SRC_F16]] : tensor<32x8xf16>) outs(%[[DST_F16]] : tensor<8x32xf16>) permutation = [1, 0] -> tensor<8x32xf16>
-// CHECK: %[[ZERO_BRC:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<8x32xf16>) -> tensor<8x32xf16>
-// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[TRANS]], %[[ZERO_BRC]] : tensor<8x32xf16>, tensor<8x32xf16>) outs(%{{.*}} : tensor<8x32xi1>) -> tensor<8x32xi1>
-// CHECK: hivm.hir.vnot ins(%[[CMP]] : tensor<8x32xi1>) outs(%{{.*}} : tensor<8x32xi1>) -> tensor<8x32xi1>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_transpose_i1(
+// CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<8x32xi1>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<32x8xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32x8xi1>) outs(%[[EMPTY_1]] : tensor<32x8xf16>) -> tensor<32x8xf16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<8x32xf16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[EMPTY]] : tensor<8x32xi1>) outs(%[[EMPTY_2]] : tensor<8x32xf16>) -> tensor<8x32xf16>
+// CHECK: %[[TRANS:.*]] = hivm.hir.vtranspose ins(%[[CAST]] : tensor<32x8xf16>) outs(%[[CAST_1]] : tensor<8x32xf16>) permutation = [1, 0] -> tensor<8x32xf16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<8x32xf16>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CST]] : f16) outs(%[[EMPTY_3]] : tensor<8x32xf16>) -> tensor<8x32xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<8x32xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[TRANS]], %[[BRC]] : tensor<8x32xf16>, tensor<8x32xf16>) outs(%[[EMPTY_4]] : tensor<8x32xi1>) compare_mode = <ne> -> tensor<8x32xi1>
+// CHECK: return %[[CMP]] : tensor<8x32xi1>
 func.func @test_NormalizeToTargetType_transpose_i1(%arg0: tensor<32x8xi1>) -> tensor<8x32xi1> {
   %dst = tensor.empty() : tensor<8x32xi1>
   %transposed = linalg.transpose ins(%arg0 : tensor<32x8xi1>) outs(%dst : tensor<8x32xi1>) permutation = [1, 0]
@@ -75,13 +87,21 @@ func.func @test_NormalizeToTargetType_transpose_i1(%arg0: tensor<32x8xi1>) -> te
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_interleave_i1
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x2x32xi1>) outs(%{{.*}} : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<4x2x32xi1>) outs(%{{.*}} : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
-// CHECK: %[[INTER:.*]] = hivm.hir.vinterleave ins(%[[LHS]], %[[RHS]] : tensor<4x2x32xf16>, tensor<4x2x32xf16>) outs(%{{.*}} : tensor<4x2x64xf16>) interleave_channel_nums = 2 -> tensor<4x2x64xf16>
-// CHECK: %[[ZERO_BRC:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<4x2x64xf16>) -> tensor<4x2x64xf16>
-// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[INTER]], %[[ZERO_BRC]] : tensor<4x2x64xf16>, tensor<4x2x64xf16>) outs(%{{.*}} : tensor<4x2x64xi1>) -> tensor<4x2x64xi1>
-// CHECK: hivm.hir.vnot ins(%[[CMP]] : tensor<4x2x64xi1>) outs(%{{.*}} : tensor<4x2x64xi1>) -> tensor<4x2x64xi1>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_interleave_i1(
+// CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x2x64xi1>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<4x2x32xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x2x32xi1>) outs(%[[EMPTY_1]] : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<4x2x32xf16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%arg1 : tensor<4x2x32xi1>) outs(%[[EMPTY_2]] : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<4x2x64xf16>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[EMPTY]] : tensor<4x2x64xi1>) outs(%[[EMPTY_3]] : tensor<4x2x64xf16>) -> tensor<4x2x64xf16>
+// CHECK: %[[INTER:.*]] = hivm.hir.vinterleave ins(%[[CAST]], %[[CAST_1]] : tensor<4x2x32xf16>, tensor<4x2x32xf16>) outs(%[[CAST_2]] : tensor<4x2x64xf16>) interleave_channel_nums = 2 -> tensor<4x2x64xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<4x2x64xf16>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CST]] : f16) outs(%[[EMPTY_4]] : tensor<4x2x64xf16>) -> tensor<4x2x64xf16>
+// CHECK: %[[EMPTY_5:.*]] = tensor.empty() : tensor<4x2x64xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[INTER]], %[[BRC]] : tensor<4x2x64xf16>, tensor<4x2x64xf16>) outs(%[[EMPTY_5]] : tensor<4x2x64xi1>) compare_mode = <ne> -> tensor<4x2x64xi1>
+// CHECK: return %[[CMP]] : tensor<4x2x64xi1>
 func.func @test_NormalizeToTargetType_interleave_i1(%arg0: tensor<4x2x32xi1>, %arg1: tensor<4x2x32xi1>) -> tensor<4x2x64xi1> {
   %1 = tensor.empty() : tensor<4x2x64xi1>
   %2 = hfusion.interleave %arg0, %arg1 : tensor<4x2x32xi1>, tensor<4x2x32xi1> -> tensor<4x2x64xi1>
@@ -90,11 +110,10 @@ func.func @test_NormalizeToTargetType_interleave_i1(%arg0: tensor<4x2x32xi1>, %a
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_interleave_i8
-// CHECK: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x2x32xi8>) outs(%{{.*}} : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
-// CHECK: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<4x2x32xi8>) outs(%{{.*}} : tensor<4x2x32xf16>) -> tensor<4x2x32xf16>
-// CHECK: %[[INTER:.*]] = hivm.hir.vinterleave ins(%[[LHS]], %[[RHS]] : tensor<4x2x32xf16>, tensor<4x2x32xf16>) outs(%{{.*}} : tensor<4x2x64xf16>) interleave_channel_nums = 2 -> tensor<4x2x64xf16>
-// CHECK: hivm.hir.vcast ins(%[[INTER]] : tensor<4x2x64xf16>) outs(%{{.*}} : tensor<4x2x64xi8>) round_mode = <trunc> -> tensor<4x2x64xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_interleave_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x2x64xi8>
+// CHECK: %[[INTER:.*]] = hivm.hir.vinterleave ins(%arg0, %arg1 : tensor<4x2x32xi8>, tensor<4x2x32xi8>) outs(%[[EMPTY]] : tensor<4x2x64xi8>) interleave_channel_nums = 2 -> tensor<4x2x64xi8>
+// CHECK: return %[[INTER]] : tensor<4x2x64xi8>
 func.func @test_NormalizeToTargetType_interleave_i8(%arg0: tensor<4x2x32xi8>, %arg1: tensor<4x2x32xi8>) -> tensor<4x2x64xi8> {
   %2 = hfusion.interleave %arg0, %arg1 : tensor<4x2x32xi8>, tensor<4x2x32xi8> -> tensor<4x2x64xi8>
   return %2 : tensor<4x2x64xi8>
@@ -102,10 +121,10 @@ func.func @test_NormalizeToTargetType_interleave_i8(%arg0: tensor<4x2x32xi8>, %a
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_deinterleave_i8
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32xi8>) outs(%{{.*}} : tensor<32xf16>) -> tensor<32xf16>
-// CHECK: %[[DEINTER:.*]] = hivm.hir.vdeinterleave ins(%[[SRC_F16]] : tensor<32xf16>) outs(%{{.*}} : tensor<16xf16>) index_mode = <CHANNEL_0> -> tensor<16xf16>
-// CHECK: hivm.hir.vcast ins(%[[DEINTER]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_deinterleave_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[DEINTER:.*]] = hivm.hir.vdeinterleave ins(%arg0 : tensor<32xi8>) outs(%[[EMPTY]] : tensor<16xi8>) index_mode = <CHANNEL_0> -> tensor<16xi8>
+// CHECK: return %[[DEINTER]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_deinterleave_i8(%arg0: tensor<32xi8>) -> tensor<16xi8> {
   %1 = hfusion.deinterleave %arg0 channel<0> : tensor<32xi8> -> tensor<16xi8>
   return %1 : tensor<16xi8>
@@ -115,14 +134,16 @@ func.func @test_NormalizeToTargetType_deinterleave_i8(%arg0: tensor<32xi8>) -> t
 
 // CHECK-LABEL: func.func @test_NormalizeToTargetType_reduce_with_index_i1
 // CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<32x32xi1>) outs(%{{.*}} : tensor<32x32xf16>) -> tensor<32x32xf16>
-// CHECK: %[[RED:.*]]:2 = hivm.hir.vreduce <min_with_index_left> ins(%[[SRC_F16]] : tensor<32x32xf16>) outs(%{{.*}}, %{{.*}} : tensor<32x1xf16>, tensor<32x1xi32>) unsigned_src = false tie_break_left = true reduce_dims = [1] -> tensor<32x1xf16>, tensor<32x1xi32>
-// CHECK: %[[ZERO_BRC:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<32x1xf16>) -> tensor<32x1xf16>
-// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[RED]]#0, %[[ZERO_BRC]] : tensor<32x1xf16>, tensor<32x1xf16>) outs(%{{.*}} : tensor<32x1xi1>) -> tensor<32x1xi1>
-// CHECK: %[[NOT:.*]] = hivm.hir.vnot ins(%[[CMP]] : tensor<32x1xi1>) outs(%{{.*}} : tensor<32x1xi1>) -> tensor<32x1xi1>
-// CHECK: %[[BOOL:.*]] = tensor.collapse_shape %[[NOT]]
+// CHECK: %[[NAN_SEL:.*]] = hivm.hir.vsel ins(%{{.*}}, %{{.*}}, %[[SRC_F16]] : tensor<32x32xi1>, f16, tensor<32x32xf16>) outs(%{{.*}} : tensor<32x32xf16>) -> tensor<32x32xf16>
+// CHECK: %[[RED:.*]]:2 = hivm.hir.vreduce {already_initialize_init} <min_with_index_left> ins(%[[NAN_SEL]] : tensor<32x32xf16>) outs(%{{.*}}, %{{.*}} : tensor<32x1xf16>, tensor<32x1xi32>) reduce_dims = [1] -> tensor<32x1xf16>, tensor<32x1xi32>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[RED]]#0, %{{.*}} : tensor<32x1xf16>, tensor<32x1xf16>) outs(%{{.*}} : tensor<32x1xi1>) compare_mode = <ne> -> tensor<32x1xi1>
+// Map the winning position back to the caller-provided indices.
+// CHECK: %[[GATHER:.*]] = hivm.hir.vgather {hivm.vf_mode = #hivm.vf_mode<SIMT>} ins(%arg1 : tensor<32x32xi32>) indices(%[[RED]]#1 : tensor<32x1xi32>) outs(%{{.*}} : tensor<32x1xi32>) gather_axis = 1 -> tensor<32x1xi32>
+// CHECK: %[[BOOL:.*]] = tensor.collapse_shape %[[CMP]]
 // CHECK-SAME: tensor<32x1xi1> into tensor<32xi1>
-// CHECK: %[[IDX:.*]] = tensor.collapse_shape %{{.*}}#1
+// CHECK: %[[IDX:.*]] = tensor.collapse_shape %[[GATHER]]
 // CHECK-SAME: tensor<32x1xi32> into tensor<32xi32>
+// CHECK: return %[[BOOL]], %[[IDX]] : tensor<32xi1>, tensor<32xi32>
 func.func @test_NormalizeToTargetType_reduce_with_index_i1(%arg0: tensor<32x32xi1>, %arg1: tensor<32x32xi32>) -> (tensor<32xi1>, tensor<32xi32>) {
   %0 = tensor.empty() : tensor<32xi1>
   %1 = tensor.empty() : tensor<32xi32>
@@ -135,21 +156,25 @@ func.func @test_NormalizeToTargetType_reduce_with_index_i1(%arg0: tensor<32x32xi
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_reduce_with_index_i8
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_reduce_with_index_i8(
 // CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x64xi8>) outs(%{{.*}} : tensor<4x64xf16>) -> tensor<4x64xf16>
-// CHECK: %[[RED:.*]]:2 = hivm.hir.vreduce <max_with_index_left> ins(%[[SRC_F16]] : tensor<4x64xf16>) outs(%{{.*}}, %{{.*}} : tensor<4x1xf16>, tensor<4x1xi32>) unsigned_src = false tie_break_left = true reduce_dims = [1] -> tensor<4x1xf16>, tensor<4x1xi32>
-// CHECK: hivm.hir.vcast ins(%{{.*}}#0 : tensor<4x1xf16>) outs(%{{.*}} : tensor<4x1xi8>) round_mode = <trunc> -> tensor<4x1xi8>
+// CHECK: %[[NAN_SEL:.*]] = hivm.hir.vsel ins(%{{.*}}, %{{.*}}, %[[SRC_F16]] : tensor<4x64xi1>, f16, tensor<4x64xf16>) outs(%{{.*}} : tensor<4x64xf16>) -> tensor<4x64xf16>
+// CHECK: %[[RED:.*]]:2 = hivm.hir.vreduce {already_initialize_init} <max_with_index_left> ins(%[[NAN_SEL]] : tensor<4x64xf16>) outs(%{{.*}}, %{{.*}} : tensor<4x1xf16>, tensor<4x1xi32>) reduce_dims = [1] -> tensor<4x1xf16>, tensor<4x1xi32>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%[[RED]]#0 : tensor<4x1xf16>) outs(%{{.*}} : tensor<4x1xi8>) round_mode = <trunc> -> tensor<4x1xi8>
+// CHECK: %[[GATHER:.*]] = hivm.hir.vgather {hivm.vf_mode = #hivm.vf_mode<SIMT>} ins(%arg1 : tensor<4x64xi32>) indices(%[[RED]]#1 : tensor<4x1xi32>) outs(%{{.*}} : tensor<4x1xi32>) gather_axis = 1 -> tensor<4x1xi32>
+// CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[CAST]] {{\[\[}}0, 1{{\]\]}} : tensor<4x1xi8> into tensor<4xi8>
+// CHECK: %[[COLLAPSED_1:.*]] = tensor.collapse_shape %[[GATHER]] {{\[\[}}0, 1{{\]\]}} : tensor<4x1xi32> into tensor<4xi32>
+// CHECK: return %[[COLLAPSED]], %[[COLLAPSED_1]] : tensor<4xi8>, tensor<4xi32>
 func.func @test_NormalizeToTargetType_reduce_with_index_i8(%arg0: tensor<4x64xi8>, %arg1: tensor<4x64xi32>) -> (tensor<4xi8>, tensor<4xi32>) {
   %0 = tensor.empty() : tensor<4xi8>
   %1 = tensor.empty() : tensor<4xi32>
   %2:2 = hfusion.reduce_with_index {tie_break_left = true, unsigned_src = false} <max> ins(%arg0, %arg1 : tensor<4x64xi8>, tensor<4x64xi32>) outs(%0, %1 : tensor<4xi8>, tensor<4xi32>) dimensions = [1] -> tensor<4xi8>, tensor<4xi32>
   return %2#0, %2#1 : tensor<4xi8>, tensor<4xi32>
 }
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_gather_i8
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<4x64xi8>) outs(%{{.*}} : tensor<4x64xf16>) -> tensor<4x64xf16>
-// CHECK: %[[DST_F16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<4x32xi8>) outs(%{{.*}} : tensor<4x32xf16>) -> tensor<4x32xf16>
-// CHECK: %[[GATHER:.*]] = hivm.hir.vgather {hivm.vf_mode = #hivm.vf_mode<SIMT>} ins(%[[SRC_F16]] : tensor<4x64xf16>) indices(%arg1 : tensor<4x32xi32>) outs(%[[DST_F16]] : tensor<4x32xf16>) gather_axis = 1 -> tensor<4x32xf16>
-// CHECK: hivm.hir.vcast ins(%[[GATHER]] : tensor<4x32xf16>) outs(%{{.*}} : tensor<4x32xi8>) round_mode = <trunc> -> tensor<4x32xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_gather_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x32xi8>
+// CHECK: %[[GATHER:.*]] = hivm.hir.vgather {hivm.vf_mode = #hivm.vf_mode<SIMT>} ins(%arg0 : tensor<4x64xi8>) indices(%arg1 : tensor<4x32xi32>) outs(%[[EMPTY]] : tensor<4x32xi8>) gather_axis = 1 -> tensor<4x32xi8>
+// CHECK: return %[[GATHER]] : tensor<4x32xi8>
 func.func @test_NormalizeToTargetType_gather_i8(%arg0: tensor<4x64xi8>, %arg1: tensor<4x32xi32>) -> tensor<4x32xi8> {
   %0 = tensor.empty() : tensor<4x32xi8>
   %1 = hfusion.gather ins(%arg0, %arg1 : tensor<4x64xi8>, tensor<4x32xi32>) outs(%0 : tensor<4x32xi8>) axis = 1 -> tensor<4x32xi8>
@@ -158,13 +183,16 @@ func.func @test_NormalizeToTargetType_gather_i8(%arg0: tensor<4x64xi8>, %arg1: t
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_mod_i8
-// CHECK-DAG: hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: hivm.hir.vcast ins(%{{.*}} : tensor<16xf16>) outs(%{{.*}} : tensor<16xi16>) round_mode = <trunc> -> tensor<16xi16>
-// CHECK-DAG: hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: hivm.hir.vcast ins(%{{.*}} : tensor<16xf16>) outs(%{{.*}} : tensor<16xi16>) round_mode = <trunc> -> tensor<16xi16>
-// CHECK: %[[MOD:.*]] = hivm.hir.vmod ins(%{{.*}}, %{{.*}} : tensor<16xi16>, tensor<16xi16>) outs(%{{.*}} : tensor<16xi16>) -> tensor<16xi16>
-// CHECK: hivm.hir.vcast ins(%[[MOD]] : tensor<16xi16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <truncwithoverflow> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_mod_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%[[EMPTY_1]] : tensor<16xi16>) -> tensor<16xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%[[EMPTY_2]] : tensor<16xi16>) -> tensor<16xi16>
+// CHECK: %[[MOD:.*]] = hivm.hir.vmod ins(%[[CAST]], %[[CAST_1]] : tensor<16xi16>, tensor<16xi16>) outs(%[[EMPTY]] : tensor<16xi16>) -> tensor<16xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[MOD]] : tensor<16xi16>) outs(%[[EMPTY_3]] : tensor<16xi8>) round_mode = <truncwithoverflow> -> tensor<16xi8>
+// CHECK: return %[[CAST_2]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_mod_i8(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = hfusion.elemwise_binary {fun = #hfusion.binary_fn<mod>}
@@ -175,13 +203,16 @@ func.func @test_NormalizeToTargetType_mod_i8(%arg0: tensor<16xi8>, %arg1: tensor
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_modui_i8
-// CHECK-DAG: hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) cast = <cast_unsigned> -> tensor<16xf16>
-// CHECK-DAG: hivm.hir.vcast ins(%{{.*}} : tensor<16xf16>) outs(%{{.*}} : tensor<16xi16>) round_mode = <trunc> -> tensor<16xi16>
-// CHECK-DAG: hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) cast = <cast_unsigned> -> tensor<16xf16>
-// CHECK-DAG: hivm.hir.vcast ins(%{{.*}} : tensor<16xf16>) outs(%{{.*}} : tensor<16xi16>) round_mode = <trunc> -> tensor<16xi16>
-// CHECK: %[[MOD:.*]] = hivm.hir.vmodui ins(%{{.*}}, %{{.*}} : tensor<16xi16>, tensor<16xi16>) outs(%{{.*}} : tensor<16xi16>) -> tensor<16xi16>
-// CHECK: hivm.hir.vcast ins(%[[MOD]] : tensor<16xi16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <truncwithoverflow> cast = <cast_unsigned> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_modui_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%[[EMPTY_1]] : tensor<16xi16>) cast = <cast_unsigned> -> tensor<16xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<16xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%[[EMPTY_2]] : tensor<16xi16>) cast = <cast_unsigned> -> tensor<16xi16>
+// CHECK: %[[MODUI:.*]] = hivm.hir.vmodui ins(%[[CAST]], %[[CAST_1]] : tensor<16xi16>, tensor<16xi16>) outs(%[[EMPTY]] : tensor<16xi16>) -> tensor<16xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[MODUI]] : tensor<16xi16>) outs(%[[EMPTY_3]] : tensor<16xi8>) round_mode = <truncwithoverflow> cast = <cast_unsigned> -> tensor<16xi8>
+// CHECK: return %[[CAST_2]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_modui_i8(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = hfusion.elemwise_binary {fun = #hfusion.binary_fn<modui>}
@@ -192,11 +223,10 @@ func.func @test_NormalizeToTargetType_modui_i8(%arg0: tensor<16xi8>, %arg1: tens
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_add_i8
-// CHECK-DAG: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: %[[ADD:.*]] = hivm.hir.vadd ins(%[[LHS]], %[[RHS]] : tensor<16xf16>, tensor<16xf16>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: hivm.hir.vcast ins(%[[ADD]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_add_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[ADD:.*]] = hivm.hir.vadd ins(%arg0, %arg1 : tensor<16xi8>, tensor<16xi8>) outs(%[[EMPTY]] : tensor<16xi8>) -> tensor<16xi8>
+// CHECK: return %[[ADD]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_add_i8(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
@@ -207,11 +237,10 @@ func.func @test_NormalizeToTargetType_add_i8(%arg0: tensor<16xi8>, %arg1: tensor
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_sub_i8
-// CHECK-DAG: %[[LHS:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: %[[RHS:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%[[LHS]], %[[RHS]] : tensor<16xf16>, tensor<16xf16>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: hivm.hir.vcast ins(%[[SUB]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_sub_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%arg0, %arg1 : tensor<16xi8>, tensor<16xi8>) outs(%[[EMPTY]] : tensor<16xi8>) -> tensor<16xi8>
+// CHECK: return %[[SUB]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_sub_i8(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>}
@@ -222,15 +251,27 @@ func.func @test_NormalizeToTargetType_sub_i8(%arg0: tensor<16xi8>, %arg1: tensor
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_mul_i8
-// CHECK-DAG: %[[LHS_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: %[[LHS_F32:.*]] = hivm.hir.vcast ins(%[[LHS_F16]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xf32>) -> tensor<16xf32>
-// CHECK-DAG: %[[RHS_F16:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK-DAG: %[[RHS_F32:.*]] = hivm.hir.vcast ins(%[[RHS_F16]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xf32>) -> tensor<16xf32>
-// CHECK: %[[MUL:.*]] = hivm.hir.vmul ins(%[[LHS_F32]], %[[RHS_F32]] : tensor<16xf32>, tensor<16xf32>) outs(%{{.*}} : tensor<16xf32>) -> tensor<16xf32>
-// CHECK: %[[MUL_I32:.*]] = hivm.hir.vcast ins(%[[MUL]] : tensor<16xf32>) outs(%{{.*}} : tensor<16xi32>) round_mode = <trunc> -> tensor<16xi32>
-// CHECK: annotation.mark %[[MUL_I32]] {overflow_mode = "trunc"} : tensor<16xi32>
-// CHECK: hivm.hir.vcast ins(%[[MUL_I32]] : tensor<16xi32>) outs(%{{.*}} : tensor<16xi8>) round_mode = <truncwithoverflow> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_mul_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<16xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%[[EMPTY_1]] : tensor<16xf16>) -> tensor<16xf16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[CAST]] : tensor<16xf16>) outs(%[[EMPTY_2]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<16xf16>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%arg1 : tensor<16xi8>) outs(%[[EMPTY_3]] : tensor<16xf16>) -> tensor<16xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[CAST_3:.*]] = hivm.hir.vcast ins(%[[CAST_2]] : tensor<16xf16>) outs(%[[EMPTY_4]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[EMPTY_5:.*]] = tensor.empty() : tensor<16xf16>
+// CHECK: %[[CAST_4:.*]] = hivm.hir.vcast ins(%[[EMPTY]] : tensor<16xi8>) outs(%[[EMPTY_5]] : tensor<16xf16>) -> tensor<16xf16>
+// CHECK: %[[EMPTY_6:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[CAST_5:.*]] = hivm.hir.vcast ins(%[[CAST_4]] : tensor<16xf16>) outs(%[[EMPTY_6]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[MUL:.*]] = hivm.hir.vmul ins(%[[CAST_1]], %[[CAST_3]] : tensor<16xf32>, tensor<16xf32>) outs(%[[CAST_5]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[EMPTY_7:.*]] = tensor.empty() : tensor<16xi32>
+// CHECK: %[[CAST_6:.*]] = hivm.hir.vcast ins(%[[MUL]] : tensor<16xf32>) outs(%[[EMPTY_7]] : tensor<16xi32>) round_mode = <truncwithoverflow> -> tensor<16xi32>
+// CHECK: %[[EMPTY_8:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[CAST_7:.*]] = hivm.hir.vcast ins(%[[CAST_6]] : tensor<16xi32>) outs(%[[EMPTY_8]] : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK: annotation.mark %[[CAST_7]] {overflow_mode = "trunc"} : tensor<16xi8>
+// CHECK: return %[[CAST_7]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_mul_i8(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
@@ -241,10 +282,10 @@ func.func @test_NormalizeToTargetType_mul_i8(%arg0: tensor<16xi8>, %arg1: tensor
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeToTargetType_absi_i8
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<16xi8>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: %[[ABS:.*]] = hivm.hir.vabs ins(%[[SRC_F16]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xf16>) -> tensor<16xf16>
-// CHECK: hivm.hir.vcast ins(%[[ABS]] : tensor<16xf16>) outs(%{{.*}} : tensor<16xi8>) round_mode = <trunc> -> tensor<16xi8>
+// CHECK-LABEL: func.func @test_NormalizeToTargetType_absi_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xi8>
+// CHECK: %[[ABS:.*]] = hivm.hir.vabs ins(%arg0 : tensor<16xi8>) outs(%[[EMPTY]] : tensor<16xi8>) -> tensor<16xi8>
+// CHECK: return %[[ABS]] : tensor<16xi8>
 func.func @test_NormalizeToTargetType_absi_i8(%arg0: tensor<16xi8>) -> tensor<16xi8> {
   %dst = tensor.empty() : tensor<16xi8>
   %res = hfusion.elemwise_unary {fun = #hfusion.unary_fn<absi>}
@@ -258,14 +299,12 @@ func.func @test_NormalizeToTargetType_absi_i8(%arg0: tensor<16xi8>) -> tensor<16
 // CHECK-LABEL: func.func @test_DoNotNormalizeToTargetType_add_i8_ascend950
 // CHECK-NOT: hivm.hir.vcast
 // CHECK: hivm.hir.vadd ins(%{{.*}}, %{{.*}} : tensor<16xi8>, tensor<16xi8>)
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @test_DoNotNormalizeToTargetType_add_i8_ascend950(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
     %dst = tensor.empty() : tensor<16xi8>
     %res = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
             ins(%arg0, %arg1 : tensor<16xi8>, tensor<16xi8>)
             outs(%dst : tensor<16xi8>) -> tensor<16xi8>
     return %res : tensor<16xi8>
-  }
 }
 
 // -----
@@ -276,14 +315,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @test_DoNotNormalizeToTargetType_sub_i8_ascend950
 // CHECK-NOT: hivm.hir.vcast
 // CHECK: hivm.hir.vsub ins(%{{.*}}, %{{.*}} : tensor<16xi8>, tensor<16xi8>)
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   func.func @test_DoNotNormalizeToTargetType_sub_i8_ascend950(%arg0: tensor<16xi8>, %arg1: tensor<16xi8>) -> tensor<16xi8> {
     %dst = tensor.empty() : tensor<16xi8>
     %res = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>}
             ins(%arg0, %arg1 : tensor<16xi8>, tensor<16xi8>)
             outs(%dst : tensor<16xi8>) -> tensor<16xi8>
     return %res : tensor<16xi8>
-  }
 }
 
 // -----
@@ -367,24 +404,15 @@ func.func @test_NormalizeCumOpF16ToF32Type_cumprod_f16(%arg0: tensor<4x64xf16>) 
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeCumOpI8ToTargetType_cumsum_i8
-// CHECK-SAME: (%[[ARG0:.*]]: tensor<4x64xi8>) -> tensor<4x32xi8>
-// CHECK: %[[EMPTY_IN_F16:.*]] = tensor.empty() : tensor<4x64xf16>
-// CHECK: %[[CAST_IN_F16:.*]] = hivm.hir.vcast ins(%[[ARG0]] : tensor<4x64xi8>) outs(%[[EMPTY_IN_F16]] : tensor<4x64xf16>)
-// CHECK: %[[EMPTY_IN_F32:.*]] = tensor.empty() : tensor<4x64xf32>
-// CHECK: %[[CAST_IN_F32:.*]] = hivm.hir.vcast ins(%[[CAST_IN_F16]] : tensor<4x64xf16>) outs(%[[EMPTY_IN_F32]] : tensor<4x64xf32>)
-// CHECK: %[[EMPTY_OUT_F16:.*]] = tensor.empty() : tensor<4x32xf16>
-// CHECK: %[[CAST_OUT_F16:.*]] = hivm.hir.vcast ins(%0 : tensor<4x32xi8>) outs(%[[EMPTY_OUT_F16]] : tensor<4x32xf16>)
-// CHECK: %[[EMPTY_OUT_F32:.*]] = tensor.empty() : tensor<4x32xf32>
-// CHECK: %[[CAST_OUT_F32:.*]] = hivm.hir.vcast ins(%[[CAST_OUT_F16]] : tensor<4x32xf16>) outs(%[[EMPTY_OUT_F32]] : tensor<4x32xf32>)
-// CHECK: %[[CUMSUM:.*]] = hivm.hir.vcumsum ins(%[[CAST_IN_F32]] : tensor<4x64xf32>) outs(%[[CAST_OUT_F32]] : tensor<4x32xf32>) cum_dims = [0] reverse = true -> tensor<4x32xf32>
-// CHECK: %[[EMPTY_I32:.*]] = tensor.empty() : tensor<4x32xi32>
-// CHECK: %[[CAST_I32:.*]] = hivm.hir.vcast ins(%[[CUMSUM]] : tensor<4x32xf32>) outs(%[[EMPTY_I32]] : tensor<4x32xi32>) round_mode = <trunc>
-// CHECK: annotation.mark %[[CAST_I32]] {overflow_mode = "trunc"} : tensor<4x32xi32>
-// CHECK: %[[EMPTY_I8:.*]] = tensor.empty() : tensor<4x32xi8>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[CAST_I32]] : tensor<4x32xi32>) outs(%[[EMPTY_I8]] : tensor<4x32xi8>) round_mode = <truncwithoverflow>
-// CHECK: return %[[RES]]
-func.func @test_NormalizeCumOpI8ToTargetType_cumsum_i8(%arg0: tensor<4x64xi8>) -> tensor<4x32xi8> {
+// The old membase rewrite widened i8 cum-ops to f16/f32 and cast back.
+// Regbased targets must leave the op in i8.
+// CHECK-LABEL: func.func @test_NormalizeCumOpI8_cumsum_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x32xi8>
+// CHECK: %[[CUMSUM:.*]] = hivm.hir.vcumsum ins(%arg0 : tensor<4x64xi8>) outs(%[[EMPTY]] : tensor<4x32xi8>) cum_dims = [0] reverse = true -> tensor<4x32xi8>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[CUMSUM]] : tensor<4x32xi8>
+func.func @test_NormalizeCumOpI8_cumsum_unchanged(%arg0: tensor<4x64xi8>) -> tensor<4x32xi8> {
   %0 = tensor.empty() : tensor<4x32xi8>
   %1 = hfusion.cumsum %arg0 : tensor<4x64xi8> cum_dims = [0] reverse = true -> tensor<4x32xi8>
   return %1 : tensor<4x32xi8>
@@ -392,24 +420,13 @@ func.func @test_NormalizeCumOpI8ToTargetType_cumsum_i8(%arg0: tensor<4x64xi8>) -
 
 // -----
 
-// CHECK-LABEL: func.func @test_NormalizeCumOpI8ToTargetType_cumprod_i8
-// CHECK-SAME: (%[[ARG0:.*]]: tensor<4x64xi8>) -> tensor<4x32xi8>
-// CHECK: %[[EMPTY_IN_F16:.*]] = tensor.empty() : tensor<4x64xf16>
-// CHECK: %[[CAST_IN_F16:.*]] = hivm.hir.vcast ins(%[[ARG0]] : tensor<4x64xi8>) outs(%[[EMPTY_IN_F16]] : tensor<4x64xf16>)
-// CHECK: %[[EMPTY_IN_F32:.*]] = tensor.empty() : tensor<4x64xf32>
-// CHECK: %[[CAST_IN_F32:.*]] = hivm.hir.vcast ins(%[[CAST_IN_F16]] : tensor<4x64xf16>) outs(%[[EMPTY_IN_F32]] : tensor<4x64xf32>)
-// CHECK: %[[EMPTY_OUT_F16:.*]] = tensor.empty() : tensor<4x32xf16>
-// CHECK: %[[CAST_OUT_F16:.*]] = hivm.hir.vcast ins(%0 : tensor<4x32xi8>) outs(%[[EMPTY_OUT_F16]] : tensor<4x32xf16>)
-// CHECK: %[[EMPTY_OUT_F32:.*]] = tensor.empty() : tensor<4x32xf32>
-// CHECK: %[[CAST_OUT_F32:.*]] = hivm.hir.vcast ins(%[[CAST_OUT_F16]] : tensor<4x32xf16>) outs(%[[EMPTY_OUT_F32]] : tensor<4x32xf32>)
-// CHECK: %[[CUMPROD:.*]] = hivm.hir.vcumprod ins(%[[CAST_IN_F32]] : tensor<4x64xf32>) outs(%[[CAST_OUT_F32]] : tensor<4x32xf32>) cum_dims = [1] reverse = true -> tensor<4x32xf32>
-// CHECK: %[[EMPTY_I32:.*]] = tensor.empty() : tensor<4x32xi32>
-// CHECK: %[[CAST_I32:.*]] = hivm.hir.vcast ins(%[[CUMPROD]] : tensor<4x32xf32>) outs(%[[EMPTY_I32]] : tensor<4x32xi32>) round_mode = <trunc>
-// CHECK: annotation.mark %[[CAST_I32]] {overflow_mode = "trunc"} : tensor<4x32xi32>
-// CHECK: %[[EMPTY_I8:.*]] = tensor.empty() : tensor<4x32xi8>
-// CHECK: %[[RES:.*]] = hivm.hir.vcast ins(%[[CAST_I32]] : tensor<4x32xi32>) outs(%[[EMPTY_I8]] : tensor<4x32xi8>) round_mode = <truncwithoverflow>
-// CHECK: return %[[RES]]
-func.func @test_NormalizeCumOpI8ToTargetType_cumprod_i8(%arg0: tensor<4x64xi8>) -> tensor<4x32xi8> {
+// CHECK-LABEL: func.func @test_NormalizeCumOpI8_cumprod_unchanged(
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<4x32xi8>
+// CHECK: %[[CUMPROD:.*]] = hivm.hir.vcumprod ins(%arg0 : tensor<4x64xi8>) outs(%[[EMPTY]] : tensor<4x32xi8>) cum_dims = [1] reverse = true -> tensor<4x32xi8>
+// CHECK-NOT: hivm.hir.vcast
+// CHECK: return %[[CUMPROD]] : tensor<4x32xi8>
+func.func @test_NormalizeCumOpI8_cumprod_unchanged(%arg0: tensor<4x64xi8>) -> tensor<4x32xi8> {
   %0 = tensor.empty() : tensor<4x32xi8>
   %1 = hfusion.cumprod %arg0 : tensor<4x64xi8> cum_dims = [1] reverse = true -> tensor<4x32xi8>
   return %1 : tensor<4x32xi8>
@@ -417,13 +434,23 @@ func.func @test_NormalizeCumOpI8ToTargetType_cumprod_i8(%arg0: tensor<4x64xi8>) 
 
 // -----
 
-// CHECK-LABEL: func.func @test_ReduceI1AddToSelectXorCompare_from_hfusion
-// CHECK: %[[ONES:.*]] = linalg.fill
-// CHECK: %[[ZEROS:.*]] = linalg.fill
-// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%arg0, %[[ONES]], %[[ZEROS]] : tensor<8xi1>, tensor<8xi16>, tensor<8xi16>) outs(%{{.*}} : tensor<8xi16>) -> tensor<8xi16>
-// CHECK: %[[RED:.*]] = hivm.hir.vreduce <xori> ins(%[[SEL]] : tensor<8xi16>) outs(%{{.*}} : tensor<1xi16>) unsigned_src = false reduce_dims = [0] -> tensor<1xi16>
-// CHECK: hivm.hir.vcmp ins(%[[RED]], {{.*}} : tensor<1xi16>, i16) outs(%{{.*}} : tensor<1xi1>) compare_mode = <ne> -> tensor<1xi1>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+// CHECK-LABEL: func.func @test_ReduceI1AddToSelectXorCompare_from_hfusion(
+// CHECK: %[[CST:.*]] = arith.constant 0 : i16
+// CHECK: %[[CST_1:.*]] = arith.constant 1 : i16
+// CHECK: %[[ALLOC:.*]] = bufferization.alloc_tensor() : tensor<i1>
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<8xi16>
+// CHECK: %[[FILL:.*]] = linalg.fill ins(%[[CST_1]] : i16) outs(%[[EMPTY]] : tensor<8xi16>) -> tensor<8xi16>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<8xi16>
+// CHECK: %[[FILL_1:.*]] = linalg.fill ins(%[[CST]] : i16) outs(%[[EMPTY_1]] : tensor<8xi16>) -> tensor<8xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<8xi16>
+// CHECK: %[[SEL:.*]] = hivm.hir.vsel ins(%arg0, %[[FILL]], %[[FILL_1]] : tensor<8xi1>, tensor<8xi16>, tensor<8xi16>) outs(%[[EMPTY_2]] : tensor<8xi16>) -> tensor<8xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<1xi16>
+// CHECK: %[[FILL_2:.*]] = linalg.fill ins(%[[CST]] : i16) outs(%[[EMPTY_3]] : tensor<1xi16>) -> tensor<1xi16>
+// CHECK: %[[RED:.*]] = hivm.hir.vreduce <xori> ins(%[[SEL]] : tensor<8xi16>) outs(%[[FILL_2]] : tensor<1xi16>) reduce_dims = [0] -> tensor<1xi16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<1xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[RED]], %[[CST]] : tensor<1xi16>, i16) outs(%[[EMPTY_4]] : tensor<1xi1>) compare_mode = <ne> -> tensor<1xi1>
+// CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[CMP]] [] : tensor<1xi1> into tensor<i1>
+// CHECK: return %[[COLLAPSED]] : tensor<i1>
   func.func @test_ReduceI1AddToSelectXorCompare_from_hfusion(%arg0: tensor<8xi1>) -> tensor<i1> {
     %cst_0 = arith.constant false
     %0 = bufferization.alloc_tensor() : tensor<i1>
@@ -435,19 +462,27 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
         }
     return %reduced : tensor<i1>
   }
-}
 
 // -----
 
-// CHECK-LABEL: func.func @test_ReduceI1AndOrToI16_from_hfusion_any
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1x1024xi1>) outs(%{{.*}} : tensor<1x1024xf16>) -> tensor<1x1024xf16>
-// CHECK: %[[SRC_I16:.*]] = hivm.hir.vcast ins(%[[SRC_F16]] : tensor<1x1024xf16>) outs(%{{.*}} : tensor<1x1024xi16>) round_mode = <trunc> -> tensor<1x1024xi16>
-// CHECK: %[[INIT_I16:.*]] = linalg.fill
-// CHECK: %[[RED:.*]] = hivm.hir.vreduce <min> ins(%[[SRC_I16]] : tensor<1x1024xi16>) outs(%[[INIT_I16]] : tensor<1x1xi16>) unsigned_src = false reduce_dims = [1] -> tensor<1x1xi16>
-// CHECK: %[[RED_F16:.*]] = hivm.hir.vcast ins(%[[RED]] : tensor<1x1xi16>) outs(%{{.*}} : tensor<1x1xf16>) -> tensor<1x1xf16>
-// CHECK: %[[ZERO_F16:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<1x1xf16>) -> tensor<1x1xf16>
-// CHECK: hivm.hir.vcmp ins(%[[RED_F16]], %[[ZERO_F16]] : tensor<1x1xf16>, tensor<1x1xf16>) outs(%{{.*}} : tensor<1x1xi1>) compare_mode = <ne> -> tensor<1x1xi1>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+// CHECK-LABEL: func.func @test_ReduceI1AndOrToI16_from_hfusion_any(
+// CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK: %[[CST_1:.*]] = arith.constant 0 : i16
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<1x1024xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1x1024xi1>) outs(%[[EMPTY]] : tensor<1x1024xf16>) -> tensor<1x1024xf16>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<1x1024xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[CAST]] : tensor<1x1024xf16>) outs(%[[EMPTY_1]] : tensor<1x1024xi16>) round_mode = <trunc> -> tensor<1x1024xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<1x1xi16>
+// CHECK: %[[FILL:.*]] = linalg.fill ins(%[[CST_1]] : i16) outs(%[[EMPTY_2]] : tensor<1x1xi16>) -> tensor<1x1xi16>
+// CHECK: %[[RED:.*]] = hivm.hir.vreduce <min> ins(%[[CAST_1]] : tensor<1x1024xi16>) outs(%[[FILL]] : tensor<1x1xi16>) reduce_dims = [1] -> tensor<1x1xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<1x1xf16>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[RED]] : tensor<1x1xi16>) outs(%[[EMPTY_3]] : tensor<1x1xf16>) -> tensor<1x1xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<1x1xf16>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CST]] : f16) outs(%[[EMPTY_4]] : tensor<1x1xf16>) -> tensor<1x1xf16>
+// CHECK: %[[EMPTY_5:.*]] = tensor.empty() : tensor<1x1xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[CAST_2]], %[[BRC]] : tensor<1x1xf16>, tensor<1x1xf16>) outs(%[[EMPTY_5]] : tensor<1x1xi1>) compare_mode = <ne> -> tensor<1x1xi1>
+// CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[CMP]] {{\[\[}}0, 1{{\]\]}} : tensor<1x1xi1> into tensor<1xi1>
+// CHECK: return %[[COLLAPSED]] : tensor<1xi1>
   func.func @test_ReduceI1AndOrToI16_from_hfusion_any(%arg0: tensor<1x1024xi1>) -> tensor<1xi1> {
     %dst = tensor.empty() : tensor<1xi1>
     %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%dst : tensor<1xi1>) dimensions = [1]
@@ -457,19 +492,27 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
       }
     return %reduced : tensor<1xi1>
   }
-}
 
 // -----
 
-// CHECK-LABEL: func.func @test_ReduceI1AndOrToI16_from_hfusion_all
-// CHECK: %[[SRC_F16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1x1024xi1>) outs(%{{.*}} : tensor<1x1024xf16>) -> tensor<1x1024xf16>
-// CHECK: %[[SRC_I16:.*]] = hivm.hir.vcast ins(%[[SRC_F16]] : tensor<1x1024xf16>) outs(%{{.*}} : tensor<1x1024xi16>) round_mode = <trunc> -> tensor<1x1024xi16>
-// CHECK: %[[INIT_I16:.*]] = linalg.fill
-// CHECK: %[[RED:.*]] = hivm.hir.vreduce <max> ins(%[[SRC_I16]] : tensor<1x1024xi16>) outs(%[[INIT_I16]] : tensor<1x1xi16>) unsigned_src = false reduce_dims = [1] -> tensor<1x1xi16>
-// CHECK: %[[RED_F16:.*]] = hivm.hir.vcast ins(%[[RED]] : tensor<1x1xi16>) outs(%{{.*}} : tensor<1x1xf16>) -> tensor<1x1xf16>
-// CHECK: %[[ZERO_F16:.*]] = hivm.hir.vbrc ins(%{{.*}} : f16) outs(%{{.*}} : tensor<1x1xf16>) -> tensor<1x1xf16>
-// CHECK: hivm.hir.vcmp ins(%[[RED_F16]], %[[ZERO_F16]] : tensor<1x1xf16>, tensor<1x1xf16>) outs(%{{.*}} : tensor<1x1xi1>) compare_mode = <ne> -> tensor<1x1xi1>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+// CHECK-LABEL: func.func @test_ReduceI1AndOrToI16_from_hfusion_all(
+// CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK: %[[CST_1:.*]] = arith.constant -1 : i16
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<1x1024xf16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<1x1024xi1>) outs(%[[EMPTY]] : tensor<1x1024xf16>) -> tensor<1x1024xf16>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<1x1024xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[CAST]] : tensor<1x1024xf16>) outs(%[[EMPTY_1]] : tensor<1x1024xi16>) round_mode = <trunc> -> tensor<1x1024xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<1x1xi16>
+// CHECK: %[[FILL:.*]] = linalg.fill ins(%[[CST_1]] : i16) outs(%[[EMPTY_2]] : tensor<1x1xi16>) -> tensor<1x1xi16>
+// CHECK: %[[RED:.*]] = hivm.hir.vreduce <max> ins(%[[CAST_1]] : tensor<1x1024xi16>) outs(%[[FILL]] : tensor<1x1xi16>) reduce_dims = [1] -> tensor<1x1xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<1x1xf16>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[RED]] : tensor<1x1xi16>) outs(%[[EMPTY_3]] : tensor<1x1xf16>) -> tensor<1x1xf16>
+// CHECK: %[[EMPTY_4:.*]] = tensor.empty() : tensor<1x1xf16>
+// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[CST]] : f16) outs(%[[EMPTY_4]] : tensor<1x1xf16>) -> tensor<1x1xf16>
+// CHECK: %[[EMPTY_5:.*]] = tensor.empty() : tensor<1x1xi1>
+// CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[CAST_2]], %[[BRC]] : tensor<1x1xf16>, tensor<1x1xf16>) outs(%[[EMPTY_5]] : tensor<1x1xi1>) compare_mode = <ne> -> tensor<1x1xi1>
+// CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[CMP]] {{\[\[}}0, 1{{\]\]}} : tensor<1x1xi1> into tensor<1xi1>
+// CHECK: return %[[COLLAPSED]] : tensor<1xi1>
   func.func @test_ReduceI1AndOrToI16_from_hfusion_all(%arg0: tensor<1x1024xi1>) -> tensor<1xi1> {
     %dst = tensor.empty() : tensor<1xi1>
     %reduced = linalg.reduce ins(%arg0 : tensor<1x1024xi1>) outs(%dst : tensor<1xi1>) dimensions = [1]
@@ -479,16 +522,21 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
       }
     return %reduced : tensor<1xi1>
   }
-}
 
 // -----
 
-// CHECK-LABEL: func.func @test_ReduceNormalize910_95_from_hfusion_sum_i8
-// CHECK: %[[SRC_I16:.*]] = hivm.hir.vcast ins(%arg0 : tensor<5x8x7xi8>) outs(%{{.*}} : tensor<5x8x7xi16>) -> tensor<5x8x7xi16>
-// CHECK: %[[DST_I16:.*]] = hivm.hir.vcast ins(%{{.*}} : tensor<1x8x1xi8>) outs(%{{.*}} : tensor<1x8x1xi16>) -> tensor<1x8x1xi16>
-// CHECK: %[[RED:.*]] = hivm.hir.vreduce <sum> ins(%[[SRC_I16]] : tensor<5x8x7xi16>) outs(%[[DST_I16]] : tensor<1x8x1xi16>) unsigned_src = false reduce_dims = [0, 2] -> tensor<1x8x1xi16>
-// CHECK: hivm.hir.vcast ins(%[[RED]] : tensor<1x8x1xi16>) outs(%{{.*}} : tensor<1x8x1xi8>) round_mode = <truncwithoverflow> -> tensor<1x8x1xi8>
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
+// CHECK-LABEL: func.func @test_ReduceNormalize910_95_from_hfusion_sum_i8(
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<8xi8>
+// CHECK: %[[EXPAND:.*]] = tensor.expand_shape %[[EMPTY]] {{\[\[}}0, 1, 2{{\]\]}} output_shape [1, 8, 1] : tensor<8xi8> into tensor<1x8x1xi8>
+// CHECK: %[[EMPTY_1:.*]] = tensor.empty() : tensor<5x8x7xi16>
+// CHECK: %[[CAST:.*]] = hivm.hir.vcast ins(%arg0 : tensor<5x8x7xi8>) outs(%[[EMPTY_1]] : tensor<5x8x7xi16>) -> tensor<5x8x7xi16>
+// CHECK: %[[EMPTY_2:.*]] = tensor.empty() : tensor<1x8x1xi16>
+// CHECK: %[[CAST_1:.*]] = hivm.hir.vcast ins(%[[EXPAND]] : tensor<1x8x1xi8>) outs(%[[EMPTY_2]] : tensor<1x8x1xi16>) -> tensor<1x8x1xi16>
+// CHECK: %[[RED:.*]] = hivm.hir.vreduce <sum> ins(%[[CAST]] : tensor<5x8x7xi16>) outs(%[[CAST_1]] : tensor<1x8x1xi16>) reduce_dims = [0, 2] -> tensor<1x8x1xi16>
+// CHECK: %[[EMPTY_3:.*]] = tensor.empty() : tensor<1x8x1xi8>
+// CHECK: %[[CAST_2:.*]] = hivm.hir.vcast ins(%[[RED]] : tensor<1x8x1xi16>) outs(%[[EMPTY_3]] : tensor<1x8x1xi8>) round_mode = <truncwithoverflow> -> tensor<1x8x1xi8>
+// CHECK: %[[COLLAPSED:.*]] = tensor.collapse_shape %[[CAST_2]] {{\[\[}}0, 1, 2{{\]\]}} : tensor<1x8x1xi8> into tensor<8xi8>
+// CHECK: return %[[COLLAPSED]] : tensor<8xi8>
   func.func @test_ReduceNormalize910_95_from_hfusion_sum_i8(%arg0: tensor<5x8x7xi8>) -> tensor<8xi8> {
     %dst = tensor.empty() : tensor<8xi8>
     %reduced = linalg.reduce ins(%arg0 : tensor<5x8x7xi8>) outs(%dst : tensor<8xi8>) dimensions = [0, 2]
@@ -497,7 +545,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
         linalg.yield %0 : i8
       }
     return %reduced : tensor<8xi8>
-  }
 }
 
 // -----
@@ -509,7 +556,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: %[[SEL_I16:.*]] = hivm.hir.vsel ins(%arg0, %[[TRUE_I16]], %[[FALSE_I16]] : tensor<16xi1>, tensor<16xi16>, tensor<16xi16>) outs(%{{.*}} : tensor<16xi16>) -> tensor<16xi16>
 // CHECK: %[[CMP:.*]] = hivm.hir.vcmp ins(%[[SEL_I16]], {{.*}} : tensor<16xi16>, tensor<16xi16>) outs(%{{.*}} : tensor<16xi1>) compare_mode = <ne> -> tensor<16xi1>
 // CHECK: return %[[CMP]]
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeToTargetType_select_i1(%arg0: tensor<16xi1>, %arg1: tensor<16xi1>, %arg2: tensor<16xi1>) -> tensor<16xi1> {
     %dst = tensor.empty() : tensor<16xi1>
     %res = hfusion.select
@@ -517,4 +563,3 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
       outs(%dst : tensor<16xi1>) -> tensor<16xi1>
     return %res : tensor<16xi1>
   }
-}

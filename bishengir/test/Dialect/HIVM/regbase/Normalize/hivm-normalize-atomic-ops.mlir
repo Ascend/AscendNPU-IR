@@ -1,4 +1,4 @@
-// RUN: bishengir-opt --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hivm-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
 
 // CHECK-LABEL: func.func @test_NormalizeAtomicOps_Elemwise_atomic_or_i16
 // CHECK: scope.scope : () -> () {
@@ -13,7 +13,6 @@
 // CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-NOT: bufferization.to_memref
 // CHECK-NOT: hivm.hir.store
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeAtomicOps_Elemwise_atomic_or_i16(%arg0 : memref<?xi16> {tt.divisibility = 16 : i32}, %arg1 : tensor<256xi16>) {
     %c256_i32 = arith.constant 256 : i32
     %0 = arith.index_cast %c256_i32 : i32 to index
@@ -21,7 +20,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %1 = bufferization.to_memref %arg1 : memref<256xi16, strided<[1]>>
     hivm.hir.store ins(%1 : memref<256xi16, strided<[1]>>) outs(%reinterpret_cast : memref<256xi16, strided<[1], offset: ?>>) atomic = <or>
     return
-  }
 }
 
 // -----
@@ -40,7 +38,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-NOT: bufferization.to_memref
 // CHECK-NOT: hivm.hir.atomic_cas
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeAtomicOps_CAS_atomic_cas_i16(%arg0: memref<?xi16>) {
     %alloc = memref.alloc() : memref<256xi16>
     %alloc_0 = memref.alloc() : memref<256xi16>
@@ -52,7 +49,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%c0], sizes: [256], strides: [1] : memref<?xi16> to memref<256xi16, strided<[1]>>
     hivm.hir.atomic_cas ins(%cmp, %store : memref<256xi16>, memref<256xi16>) outs(%reinterpret_cast : memref<256xi16, strided<[1]>>)
     return
-  }
 }
 
 // -----
@@ -68,7 +64,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 // CHECK: } {hivm.allow_flatten, hivm.tcore_type = #hivm.tcore_type<VECTOR>}
 // CHECK-NOT: bufferization.to_memref
 // CHECK-NOT: hivm.hir.atomic_xchg
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @test_NormalizeAtomicOps_XCHG_atomic_xchg_i16(%arg0: memref<?xi16>) {
     %alloc = memref.alloc() : memref<256xi16>
     %ub_tensor = bufferization.to_tensor %alloc restrict writable : memref<256xi16>
@@ -77,7 +72,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%c0], sizes: [256], strides: [1] : memref<?xi16> to memref<256xi16, strided<[1]>>
     hivm.hir.atomic_xchg ins(%ub : memref<256xi16>) outs(%reinterpret_cast : memref<256xi16, strided<[1]>>)
     return
-  }
 }
 
 // -----
