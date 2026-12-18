@@ -26,6 +26,7 @@
 #include <numeric>
 #include <string>
 
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
@@ -35,6 +36,7 @@
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -586,10 +588,25 @@ struct IdentityVFAddsOpPattern : public OpRewritePattern<VFAddsOp> {
       return failure();
 
     auto constValue = constOp.getValue();
-    bool isZero = (isa<FloatType>(constValue.getType()) &&
-                   utils::isConst<FloatAttr, float_t>(constValue, 0.0)) ||
-                  (isa<IntegerType>(constValue.getType()) &&
-                   utils::isConst<IntegerAttr, int64_t>(constValue, 0));
+    // utils::isConst only matches +0.0 (bitwise equality), so the untightened
+    // pattern folds `vadds(x, +0.0)`, which turns x = -0.0 into +0.0. On
+    // Ascend950 where strict float-zero folding is enforced, only fold a
+    // floating-point negative zero (a true additive identity); integer zero
+    // stays foldable. Other targets keep the historical fold.
+    auto funcOp = op->getParentOfType<func::FuncOp>();
+    auto moduleOp = funcOp ? funcOp->getParentOfType<ModuleOp>() : nullptr;
+    bool strictFloatZero = moduleOp && hacc::utils::isAscend950(moduleOp);
+    bool isZero = false;
+    if (isa<FloatType>(constValue.getType())) {
+      if (strictFloatZero) {
+        if (auto floatAttr = dyn_cast<FloatAttr>(constValue))
+          isZero = floatAttr.getValue().isNegZero();
+      } else {
+        isZero = utils::isConst<FloatAttr, float_t>(constValue, 0.0);
+      }
+    } else if (isa<IntegerType>(constValue.getType())) {
+      isZero = utils::isConst<IntegerAttr, int64_t>(constValue, 0);
+    }
     if (!isZero || !isAllTrueMask(op.getMask()))
       return failure();
 

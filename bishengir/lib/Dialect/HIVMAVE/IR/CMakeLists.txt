@@ -17,6 +17,7 @@ add_bishengir_dialect_library(MLIRAVEDialect
 
   LINK_LIBS PUBLIC
   BiShengIRHIVMDialect
+  BiShengIRHACCUtils
   MLIRArithDialect
   MLIRDestinationStyleOpInterface
   MLIRLinalgDialect

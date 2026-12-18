@@ -880,25 +880,45 @@ bool isConstZero(Value v) {
   return false;
 }
 
-template <typename AddOP>
-LogicalResult simplifyAdd(PatternRewriter &rewriter, AddOP addOp) {
-  if (isConstZero(addOp.getOperand(0))) {
-    rewriter.replaceOp(addOp, addOp.getOperand(1));
-    return success();
-  }
-  if (isConstZero(addOp.getOperand(1))) {
-    rewriter.replaceOp(addOp, addOp.getOperand(0));
-    return success();
-  }
-  return failure();
-}
-
 /// Return true when zero folding on \p op must use the strict value-exact
 /// predicate rather than the historical isConstZero() check. Only Ascend950
 /// adopts the strict predicate; other targets keep their existing IR.
 static bool usesStrictZeroFold(Operation *op) {
   auto moduleOp = op->getParentOfType<ModuleOp>();
   return moduleOp && hacc::utils::isAscend950(moduleOp);
+}
+
+template <typename AddOP>
+LogicalResult simplifyAdd(PatternRewriter &rewriter, AddOP addOp) {
+  if (!usesStrictZeroFold(addOp)) {
+    if (isConstZero(addOp.getOperand(0))) {
+      rewriter.replaceOp(addOp, addOp.getOperand(1));
+      return success();
+    }
+    if (isConstZero(addOp.getOperand(1))) {
+      rewriter.replaceOp(addOp, addOp.getOperand(0));
+      return success();
+    }
+    return failure();
+  }
+  if (!addOp.hasPureTensorSemantics() || addOp->getNumResults() != 1)
+    return failure();
+  // The surviving operand must already have the result type: implicit
+  // promotion and scalar broadcasting have to stay explicit.
+  Type resultType = addOp->getResult(0).getType();
+  if (addOp.getOperand(1).getType() == resultType &&
+      utils::isIdentityZeroOperand(addOp.getOperand(0), resultType,
+                                   /*isAdd=*/true)) {
+    rewriter.replaceOp(addOp, addOp.getOperand(1));
+    return success();
+  }
+  if (addOp.getOperand(0).getType() == resultType &&
+      utils::isIdentityZeroOperand(addOp.getOperand(1), resultType,
+                                   /*isAdd=*/true)) {
+    rewriter.replaceOp(addOp, addOp.getOperand(0));
+    return success();
+  }
+  return failure();
 }
 
 template <typename SubOP>
@@ -916,7 +936,8 @@ LogicalResult simplifySub(PatternRewriter &rewriter, SubOP subOp) {
   // is not, and the surviving operand must already have the result type.
   Type resultType = subOp->getResult(0).getType();
   if (subOp.getOperand(0).getType() == resultType &&
-      utils::isSubIdentityZeroOperand(subOp.getOperand(1), resultType)) {
+      utils::isIdentityZeroOperand(subOp.getOperand(1), resultType,
+                                   /*isAdd=*/false)) {
     rewriter.replaceOp(subOp, subOp.getOperand(0));
     return success();
   }
@@ -1308,7 +1329,8 @@ struct CollapseElemwiseAddTreeToMul
 
   LogicalResult matchAndRewrite(linalg::ElemwiseBinaryOp root,
                                 PatternRewriter &rewriter) const override {
-    if (root.getFun() != linalg::BinaryFn::add || root.getNumDpsInits() != 1)
+    if (root.getFun() != linalg::BinaryFn::add ||
+        !root.hasPureTensorSemantics() || root->getNumResults() != 1)
       return failure();
     auto tensorTy = dyn_cast<RankedTensorType>(root->getResult(0).getType());
     if (!tensorTy || !tensorTy.hasStaticShape() ||

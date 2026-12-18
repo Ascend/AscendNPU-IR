@@ -102,3 +102,12 @@ func.func @sub_memref(%x: memref<4xf32>, %y: memref<4xf32>, %dst: memref<4xf32>)
   linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%x, %y : memref<4xf32>, memref<4xf32>) outs(%dst : memref<4xf32>)
   return
 }
+
+// -----
+// CHECK-LABEL: func.func @add_memref(
+// CHECK-SAME: %[[X:[^:]+]]: memref<4xf32>, %[[Y:[^:]+]]: memref<4xf32>, %[[DST:[^:]+]]: memref<4xf32>)
+// CHECK: linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%[[X]], %[[Y]] : memref<4xf32>, memref<4xf32>) outs(%[[DST]] : memref<4xf32>)
+func.func @add_memref(%x: memref<4xf32>, %y: memref<4xf32>, %dst: memref<4xf32>) {
+  linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%x, %y : memref<4xf32>, memref<4xf32>) outs(%dst : memref<4xf32>)
+  return
+}
