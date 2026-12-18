@@ -4,9 +4,9 @@
 module {
   // CHECK-LABEL: func.func private @leading_units_fused_0
   // CHECK: vector.transfer_read
-  // CHECK: vector.shape_cast {{.*}} : vector<1x1x4xf16> to vector<4xf16>
-  // CHECK: arith.extf {{.*}} {round_mode = #hfusion.round_mode<rint>} : vector<4xf16> to vector<4xf32>
-  // CHECK: vector.shape_cast {{.*}} : vector<4xf32> to vector<1x1x4xf32>
+  // CHECK: vector.shape_cast {{.*}} : vector<1x1x64xf16> to vector<64xf16>
+  // CHECK: arith.extf {{.*}} {round_mode = #hfusion.round_mode<rint>} : vector<64xf16> to vector<64xf32>
+  // CHECK: vector.shape_cast {{.*}} : vector<64xf32> to vector<1x1x64xf32>
   // CHECK: vector.transfer_write
   func.func @leading_units(%input: tensor<1x1x4xf16>,
                            %init: tensor<1x1x4xf32>) -> tensor<1x1x4xf32> {
@@ -16,9 +16,9 @@ module {
   }
 
   // CHECK-LABEL: func.func private @matrix_fused_0
-  // CHECK: vector.shape_cast {{.*}} : vector<4x16xf16> to vector<64xf16>
+  // CHECK: vector.shape_cast {{.*}} : vector<1x64xf16> to vector<64xf16>
   // CHECK: arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
-  // CHECK: vector.shape_cast {{.*}} : vector<64xf32> to vector<4x16xf32>
+  // CHECK: vector.shape_cast {{.*}} : vector<64xf32> to vector<1x64xf32>
   func.func @matrix(%input: tensor<4x16xf16>,
                     %init: tensor<4x16xf32>) -> tensor<4x16xf32> {
     %result = hivm.hir.vcast ins(%input : tensor<4x16xf16>)
@@ -27,9 +27,9 @@ module {
   }
 
   // CHECK-LABEL: func.func private @narrow_fused_0
-  // CHECK: vector.shape_cast {{.*}} : vector<4x16xf32> to vector<64xf32>
+  // CHECK: vector.shape_cast {{.*}} : vector<1x64xf32> to vector<64xf32>
   // CHECK: arith.truncf {{.*}} {enable_saturate = true, round_mode = #hfusion.round_mode<rint>} : vector<64xf32> to vector<64xf16>
-  // CHECK: vector.shape_cast {{.*}} : vector<64xf16> to vector<4x16xf16>
+  // CHECK: vector.shape_cast {{.*}} : vector<64xf16> to vector<1x64xf16>
   func.func @narrow(%input: tensor<4x16xf32>,
                     %init: tensor<4x16xf16>) -> tensor<4x16xf16> {
     %result = hivm.hir.vcast {enable_saturate = true, enable_overflow = true}

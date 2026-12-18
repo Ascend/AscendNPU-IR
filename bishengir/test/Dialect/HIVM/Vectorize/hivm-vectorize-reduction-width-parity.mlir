@@ -37,8 +37,9 @@ module {
   // REGBASE: vector.mask %[[MASK]] { vector.reduction <minui>
   // REGBASE-SAME: vector<64xi64> into i64
   // CPU-LABEL: func.func private @unsigned_min_i64_fused_0
-  // CPU: vector.reduction <minui>
-  // CPU-SAME: vector<8xi64> into i64
+  // CPU: %[[CPU_MASK:.*]] = vector.constant_mask [8] : vector<64xi1>
+  // CPU: vector.mask %[[CPU_MASK]] { vector.reduction <minui>
+  // CPU-SAME: vector<64xi64> into i64
   func.func @unsigned_min_i64(%input: tensor<8xi64>, %init: tensor<1xi64>)
       -> tensor<1xi64> {
     %result = hivm.hir.vreduce<min> ins(%input : tensor<8xi64>)
