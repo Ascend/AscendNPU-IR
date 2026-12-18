@@ -21,15 +21,18 @@
 
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
 #include "bishengir/Dialect/HIVMAVE/Transforms/Passes.h"
+#include "bishengir/Dialect/HIVMAVE/Utils/Utils.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/Utils/RegbaseUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/APInt.h"
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -144,6 +147,70 @@ public:
 
 namespace {
 
+// There is no vector-scalar subtract: `x - s` is `vadds x, -s`. The rewrite is
+// exact for integers only, so floats keep the subtract.
+struct FoldBroadcastInSubOp : public OpRewritePattern<hivmave::VFSubOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hivmave::VFSubOp op,
+                                PatternRewriter &rewriter) const override {
+    auto resVecType = dyn_cast<VectorType>(op.getOut().getType());
+    if (!resVecType || resVecType.getRank() != 1)
+      return failure();
+    // i1 and i64 have no RegBase vector-scalar add intrinsic. Floats have one,
+    // but the negation below is exact for integers only.
+    auto elemType = resVecType.getElementType();
+    if (!elemType.isSignlessInteger() || elemType.getIntOrFloatBitWidth() < 8 ||
+        elemType.getIntOrFloatBitWidth() > 32)
+      return failure();
+    // The scalar is taken as is; a broadcast of another type is not rewritten.
+    Value scalar;
+    if (auto broadcast =
+            op.getRhs().getDefiningOp<hivmave::VFBroadcastScalarOp>()) {
+      scalar = broadcast.getSrc();
+    } else if (auto broadcast =
+                   op.getRhs()
+                       .getDefiningOp<hivmave::VFBroadcastScalarMaskOp>()) {
+      // A masked broadcast only supplies the scalar on its active lanes, so it
+      // stands for the scalar only under the consumer's mask or when it is
+      // all-true.
+      // The conversion passes build a separate all-true mask for each op,
+      // so identity of masks is not enough to recognise the common case.
+      if (broadcast.getMask() != op.getMask() &&
+          !hivmave::isAllTrueMask(broadcast.getMask()))
+        return failure();
+      scalar = broadcast.getSrc();
+    }
+    if (!scalar || scalar.getType() != elemType)
+      return failure();
+    // The negation wraps, as the subtract does.
+    Value negated;
+    if (auto cst = scalar.getDefiningOp<arith::ConstantOp>()) {
+      if (auto value = dyn_cast<IntegerAttr>(cst.getValue())) {
+        APInt negatedValue = value.getValue();
+        negatedValue.negate();
+        negated = rewriter.create<arith::ConstantOp>(
+            op.getLoc(), rewriter.getIntegerAttr(elemType, negatedValue));
+      }
+    }
+    if (!negated) {
+      // Build the negation where the broadcast is, not where the subtract is.
+      // A loop-invariant broadcast sits outside its loop by now, and the
+      // negation should run once there instead of on every iteration.
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointAfter(op.getRhs().getDefiningOp());
+      negated = rewriter.create<arith::SubIOp>(
+          op.getLoc(),
+          rewriter.create<arith::ConstantOp>(op.getLoc(),
+                                             rewriter.getZeroAttr(elemType)),
+          scalar);
+    }
+    rewriter.replaceOpWithNewOp<hivmave::VFAddsOp>(op, resVecType, op.getLhs(),
+                                                   negated, op.getMask());
+    return success();
+  }
+};
+
 // Compare results are predicate vectors, so they cannot use the arithmetic
 // fold, which selects support from the data-vector result element type.
 struct FoldBF16BroadcastInCompare : public OpRewritePattern<hivmave::VFCmpOp> {
@@ -190,6 +257,8 @@ void ReplaceWithVectorScalarPass::runOnOperation() {
   MLIRContext *ctx = &getContext();
   auto funcOp = getOperation();
   RewritePatternSet patterns(ctx);
+  if (foldScalarSub)
+    patterns.add<FoldBroadcastInSubOp>(ctx);
   patterns.add<FoldBF16BroadcastInCompare>(ctx);
   patterns
       .add<FoldBroadcastInBinaryOp<hivmave::VFAddOp, hivmave::VFAddsOp, true>,
@@ -208,6 +277,7 @@ void ReplaceWithVectorScalarPass::runOnOperation() {
   }
 }
 
-std::unique_ptr<Pass> hivmave::createReplaceWithVectorScalarPass() {
-  return std::make_unique<ReplaceWithVectorScalarPass>();
+std::unique_ptr<Pass> hivmave::createReplaceWithVectorScalarPass(
+    const ReplaceWithVectorScalarOptions &options) {
+  return std::make_unique<ReplaceWithVectorScalarPass>(options);
 }

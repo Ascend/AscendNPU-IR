@@ -21,6 +21,11 @@ def ReplaceWithVectorScalar : Pass<"ave-replace-with-vector-scalar", "func::Func
   let summary = "Replace vector-vector op with vector-scalar op if possible";
   let constructor = "mlir::hivmave::createReplaceWithVectorScalarPass()";
   let dependentDialects = ["arith::ArithDialect", "vector::VectorDialect","hivmave::AVEDialect"];
+  let options = [
+    Option<"foldScalarSub", "fold-scalar-sub", "bool", /*default=*/"true",
+           "Fold a vector-vector subtract of a broadcast scalar into a "
+           "vector-scalar add of the negated scalar.">
+  ];
 }
 
 def PLTToPGE : Pass<"ave-plt-to-pge", "func::FuncOp"> {
