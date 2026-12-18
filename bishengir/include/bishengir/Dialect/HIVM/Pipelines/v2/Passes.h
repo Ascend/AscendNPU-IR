@@ -53,9 +53,21 @@ struct V2PipelineOptions : public mlir::PassPipelineOptions<V2PipelineOptions> {
       llvm::cl::desc("Mark/enable multi-buffering on the unsplit MIX"),
       llvm::cl::init(false)};
 
+  /// A6-only MTE2 ROB pre-allocation (per-function attr still applies).
+  PassOptions::Option<bool> enablePreAllocation{
+      *this, "enable-pre-allocation",
+      llvm::cl::desc("Mark L1 MTE2 DMA ops for ROB pre-allocation (A6)"),
+      llvm::cl::init(false)};
+
   PassOptions::Option<bool> enableAutoBlockifyLoop{
       *this, "enable-auto-blockify-loop",
       llvm::cl::desc("Loop over logical blocks beyond the physical core count"),
+      llvm::cl::init(false)};
+
+  PassOptions::Option<bool> enableContiguousAutoBlockifyLoop{
+      *this, "enable-contiguous-auto-blockify-loop",
+      llvm::cl::desc("Bind each physical core to a contiguous logical block "
+                     "range in AutoBlockifyParallelLoop"),
       llvm::cl::init(false)};
 
   // V2 uses graph solvers except for intra-core barrier-all mode.

@@ -325,4 +325,13 @@ def Hfusion_CumOpTypeEnum :
   let cppNamespace = "::mlir::hfusion";
 }
 
+def HFUSION_INPUT_PRECISION_IEEE : I32EnumAttrCase<"IEEE", 0, "ieee">;
+def HFUSION_INPUT_PRECISION_HF32 : I32EnumAttrCase<"HF32", 1, "hf32">;
+
+def HFusion_InputPrecisionEnum :
+  HFusion_I32Enum<"InputPrecision", "HFusion matmul input precision", [
+  HFUSION_INPUT_PRECISION_IEEE,
+  HFUSION_INPUT_PRECISION_HF32,
+]> {}
+
 #endif // BISHENGIR_DIALECT_HFUSION_IR_HFUSIONENUMS_TD

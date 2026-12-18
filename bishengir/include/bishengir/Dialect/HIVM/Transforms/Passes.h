@@ -445,6 +445,8 @@ std::unique_ptr<Pass> createInsertL12UBForDebugPass();
 /// Create a pass to loop on blocks when logical blocknum is larger than
 /// physical one
 std::unique_ptr<Pass> createAutoBlockifyParallelLoopPass();
+std::unique_ptr<Pass>
+createAutoBlockifyParallelLoopPass(bool enableContinuousBinding);
 
 // Create CV pipelining pass
 std::unique_ptr<Pass>
@@ -549,6 +551,10 @@ std::unique_ptr<Pass> createNormalizeConvOpsPass();
 
 /// Prepare storage versions for iteration-local preload buffers.
 std::unique_ptr<Pass> createMarkPreloadBuffersPass();
+
+/// Propagate the function-level pre-allocation policy to MTE2 DMA ops.
+std::unique_ptr<Pass> createMarkPreAllocationPass();
+std::unique_ptr<Pass> createMarkPreAllocationPass(bool enablePreAllocation);
 
 /// Create a pass to create preload for CV pipelining
 std::unique_ptr<Pass>

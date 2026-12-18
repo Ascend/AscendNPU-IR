@@ -30,11 +30,27 @@
     copy_gm_to_cbuf_nchw2c1hwnc0_core<type>(src, dst, groups);                \
   }
 
-#if defined(__DAV_C310__)
+// clang-format off
+#define DECLARE_NCHW2C1HWNC0_PREALLOC(type)                                    \
+  __aicore__ __attribute__((always_inline)) void                               \
+  _mlir_ciface_nchw2c1hwnc0_##type##_prealloc(memref_t<__gm__ type, 4> *src,   \
+                                              memref_t<__cbuf__ type, 5> *dst, \
+                                              int64_t groups)
+
+#define REGISTER_NCHW2C1HWNC0_PREALLOC(type)                                   \
+  DECLARE_NCHW2C1HWNC0_PREALLOC(type) {                                        \
+    copy_gm_to_cbuf_nchw2c1hwnc0_core<type, true>(src, dst, groups);           \
+  }
+// clang-format on
+
+#if defined(__DAV_C310__) || defined(__DAV_920R1__)
 extern "C" {
 DECLARE_NCHW2C1HWNC0(half);
+DECLARE_NCHW2C1HWNC0_PREALLOC(half);
 DECLARE_NCHW2C1HWNC0(float);
+DECLARE_NCHW2C1HWNC0_PREALLOC(float);
 DECLARE_NCHW2C1HWNC0(bfloat16_t);
+DECLARE_NCHW2C1HWNC0_PREALLOC(bfloat16_t);
 }
 #endif
 

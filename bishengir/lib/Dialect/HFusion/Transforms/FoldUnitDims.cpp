@@ -388,7 +388,7 @@ FailureOr<Value> tryCollapseValue(Value oldVal, OpBuilder &builder,
                                                        reassocIdxVec);
     } else {
       llvm::report_fatal_error("[tryCollapseValue] "
-                       "type must be MemRefType or RankedTensorType");
+                               "type must be MemRefType or RankedTensorType");
     }
     isModified = true;
   }
@@ -487,7 +487,7 @@ tryExpandValueWithUnitDim(Value oldVal, Value refVal,
     }
   } else {
     llvm::report_fatal_error("[tryExpandValueWithUnitDim] "
-                     "type must be MemRefType or RankedTensorType");
+                             "type must be MemRefType or RankedTensorType");
   }
   Value newVal = expandOp->getResult(0);
   return newVal;
@@ -663,7 +663,8 @@ public:
     if (maybeNewDst.has_value()) {
       rewriter.replaceAllUsesWith(dst, maybeNewDst.value());
     } else {
-      llvm::report_fatal_error("[DropUnitDimsAllocPattern] fails in tryExpandValueWithUnitDim");
+      llvm::report_fatal_error(
+          "[DropUnitDimsAllocPattern] fails in tryExpandValueWithUnitDim");
     }
 
     return success();
@@ -697,7 +698,7 @@ public:
     auto castOp = cast<memref::CastOp>(dstDefOp);
     auto castSrc = castOp.getSource();
     auto castSrcTy = cast<ShapedType>(castSrc.getType());
-    if (!castSrcTy.hasStaticShape()){
+    if (!castSrcTy.hasStaticShape()) {
       return rewriter.notifyMatchFailure(
           copyOp, "[CanonicalizeBufMIDPattern] MaterializeInDestinationOp's "
                   "dst is not defined by memref.cast with static shape");
@@ -789,7 +790,8 @@ public:
       if (maybeNewDst.has_value()) {
         rewriter.replaceAllUsesWith(dst, maybeNewDst.value());
       } else {
-        llvm::report_fatal_error("[DropUnitDimsToTensorPattern] fails in tryExpandValueWithUnitDim");
+        llvm::report_fatal_error(
+            "[DropUnitDimsToTensorPattern] fails in tryExpandValueWithUnitDim");
       }
     } else {
       return failure();
@@ -1189,7 +1191,8 @@ struct DropUnitDimsSubViewPattern : public OpRewritePattern<SubViewOp> {
     if (maybeNewDst.has_value()) {
       rewriter.replaceAllUsesWith(op.getResult(), maybeNewDst.value());
     } else {
-      llvm::report_fatal_error("[DropUnitDimsSubViewPattern] fails in tryExpandValueWithUnitDim");
+      llvm::report_fatal_error(
+          "[DropUnitDimsSubViewPattern] fails in tryExpandValueWithUnitDim");
     }
 
     return success();
@@ -1221,10 +1224,9 @@ struct DropUnitDimsInsertSlicePattern
       }
     }
 
-    if(!srcExpanded && !src.getType().hasStaticShape()){
-      LLVM_DEBUG(llvm::dbgs()
-                     << "[DropUnitDimsInsertSlicePattern] "
-                        "Can't deal with dynamic src shape\n";);
+    if (!srcExpanded && !src.getType().hasStaticShape()) {
+      LLVM_DEBUG(llvm::dbgs() << "[DropUnitDimsInsertSlicePattern] "
+                                 "Can't deal with dynamic src shape\n";);
       return failure();
     }
 
@@ -1275,7 +1277,7 @@ struct DropUnitDimsInsertSlicePattern
       rewriter.replaceAllUsesWith(op.getResult(), maybeNewDst.value());
     } else {
       llvm::report_fatal_error("[DropUnitDimsInsertSlicePattern] fails in "
-                       "tryExpandValueWithUnitDim");
+                               "tryExpandValueWithUnitDim");
     }
 
     return success();
@@ -1297,9 +1299,8 @@ struct DropUnitDimsDeinterleavePattern
     : public OpRewritePattern<hfusion::DeinterleaveOp> {
   using OpRewritePattern<hfusion::DeinterleaveOp>::OpRewritePattern;
 
-  LogicalResult
-  matchAndRewrite(hfusion::DeinterleaveOp op,
-                  PatternRewriter &rewriter) const override {
+  LogicalResult matchAndRewrite(hfusion::DeinterleaveOp op,
+                                PatternRewriter &rewriter) const override {
     if (op.getOutput().size() != 1)
       return failure();
 
@@ -1323,8 +1324,8 @@ struct DropUnitDimsDeinterleavePattern
     Location loc = op.getLoc();
     Value collapsedInput = rewriter.create<tensor::CollapseShapeOp>(
         loc, op.getInput(), reassociation);
-    auto squeezedOutputType = tensor::CollapseShapeOp::inferCollapsedType(
-        outputType, reassociation);
+    auto squeezedOutputType =
+        tensor::CollapseShapeOp::inferCollapsedType(outputType, reassociation);
     auto newDeinterleave = rewriter.create<hfusion::DeinterleaveOp>(
         loc, TypeRange{squeezedOutputType}, collapsedInput,
         op.getChannelIndexAttr());
@@ -1335,8 +1336,7 @@ struct DropUnitDimsDeinterleavePattern
   }
 };
 
-struct DropUnitDimsPrintOpPattern
-    : public OpRewritePattern<hfusion::PrintOp> {
+struct DropUnitDimsPrintOpPattern : public OpRewritePattern<hfusion::PrintOp> {
   using OpRewritePattern<hfusion::PrintOp>::OpRewritePattern;
 
   LogicalResult
@@ -1385,7 +1385,8 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
       rewriter.setInsertionPoint(op);
       auto maybeCollapsedInit = tryCollapseValue(initVal, rewriter, loc);
       if (succeeded(maybeCollapsedInit)) {
-        LDBG("Before altering: " << (op->getParentOp() ? *(op->getParentOp()) : *op));
+        LDBG("Before altering: " << (op->getParentOp() ? *(op->getParentOp())
+                                                       : *op));
         // inits
         auto collapsedInit = maybeCollapsedInit.value();
         auto collapsedInitTy = collapsedInit.getType();
@@ -1402,7 +1403,8 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
           rewriter.replaceAllUsesExcept(iterArg, expandedIterArg,
                                         expandedIterArg.getDefiningOp());
         } else {
-          llvm::report_fatal_error("[DropUnitDimsSCFForPattern] fails in tryExpandValueWithUnitDim");
+          llvm::report_fatal_error(
+              "[DropUnitDimsSCFForPattern] fails in tryExpandValueWithUnitDim");
         }
         // yield values
         auto origYield = mutableYields[idx].get();
@@ -1419,7 +1421,8 @@ struct DropUnitDimsSCFForPattern : public OpRewritePattern<scf::ForOp> {
             loc, resOrigTy, res, reassocIdxVec);
         auto expandedRes = expandResOp.getResult();
         rewriter.replaceAllUsesExcept(res, expandedRes, expandResOp);
-        LDBG("After altering: " << (op->getParentOp() ? *(op->getParentOp()) : *op));
+        LDBG("After altering: " << (op->getParentOp() ? *(op->getParentOp())
+                                                      : *op));
         isModified = true;
       }
     }
@@ -1440,7 +1443,8 @@ struct DropUnitDimsLinalgOp
       : OpInterfaceRewritePattern<linalg::LinalgOp>(context, benefit),
         options(std::move(options)), shouldSkip(shouldSkip) {}
 
-  static bool rewriteNoOpReduce(PatternRewriter& rewriter, linalg::LinalgOp op) {
+  static bool rewriteNoOpReduce(PatternRewriter &rewriter,
+                                linalg::LinalgOp op) {
     auto reduce = dyn_cast<linalg::ReduceOp>(op.getOperation());
     if (!reduce || !reduce.hasPureTensorSemantics())
       return false;
@@ -1466,7 +1470,8 @@ struct DropUnitDimsLinalgOp
 
     auto loc = reduce.getLoc();
 
-    auto dropUnitDim = [&](Value tensor, auto resultTy, auto dimToDrop) -> Value {
+    auto dropUnitDim = [&](Value tensor, auto resultTy,
+                           auto dimToDrop) -> Value {
       auto tensorTy = dyn_cast<RankedTensorType>(tensor.getType());
       if (!tensorTy || tensorTy.getRank() < 2)
         return {};
@@ -1481,7 +1486,8 @@ struct DropUnitDimsLinalgOp
       } else if (dimToDrop == tensorTy.getRank() - 1) {
         for (auto i = 0; i < tensorTy.getRank() - 2; ++i)
           reassociation.push_back({i});
-        reassociation.push_back({tensorTy.getRank() - 2, tensorTy.getRank() - 1});
+        reassociation.push_back(
+            {tensorTy.getRank() - 2, tensorTy.getRank() - 1});
       } else {
         for (auto i = 0; i < dimToDrop - 1; ++i)
           reassociation.push_back({i});
@@ -1542,7 +1548,8 @@ struct DropUnitDimsLinalgOp
       if (!elemTy)
         return tensor;
 
-      auto maskTy = RankedTensorType::get(tensorTy.getShape(), rewriter.getI1Type());
+      auto maskTy =
+          RankedTensorType::get(tensorTy.getShape(), rewriter.getI1Type());
       Value nanMask = rewriter.create<hfusion::IsNanOp>(loc, maskTy, tensor);
 
       auto inf = APFloat::getInf(elemTy.getFloatSemantics(),
@@ -1617,7 +1624,8 @@ struct DropUnitDimsLinalgOp
 
     // tt.reduce
     if (reduce->getNumResults() == 1) {
-      auto resultTy = dyn_cast<RankedTensorType>(reduce->getResult(0).getType());
+      auto resultTy =
+          dyn_cast<RankedTensorType>(reduce->getResult(0).getType());
       if (!resultTy)
         return false;
 
@@ -1633,7 +1641,8 @@ struct DropUnitDimsLinalgOp
       if (kind == ReduceKind::MaxNumF)
         replacement = buildNanNormalizedTensor(replacement, /*isMaxLike=*/true);
       else if (kind == ReduceKind::MinNumF)
-        replacement = buildNanNormalizedTensor(replacement, /*isMaxLike=*/false);
+        replacement =
+            buildNanNormalizedTensor(replacement, /*isMaxLike=*/false);
 
       if (!replacement)
         return false;
@@ -1811,9 +1820,8 @@ struct RankReducedInsertSliceOp : public OpRewritePattern<InsertOpTy> {
 struct RepairMemRefCastPattern : public OpRewritePattern<memref::CastOp> {
   using OpRewritePattern<memref::CastOp>::OpRewritePattern;
 
-  LogicalResult
-  matchAndRewrite(memref::CastOp op,
-                  PatternRewriter &rewriter) const override {
+  LogicalResult matchAndRewrite(memref::CastOp op,
+                                PatternRewriter &rewriter) const override {
     auto srcType = cast<MemRefType>(op.getSource().getType());
     auto resType = cast<MemRefType>(op.getResult().getType());
 
@@ -1827,18 +1835,18 @@ struct RepairMemRefCastPattern : public OpRewritePattern<memref::CastOp> {
 #else
     if (failed(srcType.getStridesAndOffset(srcStrides, srcOffset)) ||
 #endif
-        #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
         failed(getStridesAndOffset(resType, resStrides, resOffset)))
-        #else
+#else
         failed(resType.getStridesAndOffset(resStrides, resOffset)))
-        #endif
+#endif
       return failure();
 
     auto newLayout =
         StridedLayoutAttr::get(op->getContext(), resOffset, srcStrides);
     auto newResType =
-        MemRefType::get(srcType.getShape(), srcType.getElementType(),
-                        newLayout, srcType.getMemorySpace());
+        MemRefType::get(srcType.getShape(), srcType.getElementType(), newLayout,
+                        srcType.getMemorySpace());
 
     if (!memref::CastOp::areCastCompatible(srcType, newResType))
       return failure();
@@ -1852,25 +1860,24 @@ struct RepairMemorySpaceCastPattern
     : public OpRewritePattern<memref::MemorySpaceCastOp> {
   using OpRewritePattern<memref::MemorySpaceCastOp>::OpRewritePattern;
 
-  LogicalResult
-  matchAndRewrite(memref::MemorySpaceCastOp op,
-                  PatternRewriter &rewriter) const override {
+  LogicalResult matchAndRewrite(memref::MemorySpaceCastOp op,
+                                PatternRewriter &rewriter) const override {
     auto srcType = cast<MemRefType>(op.getSource().getType());
     auto resType = cast<MemRefType>(op.getResult().getType());
 
     if (srcType.getShape() == resType.getShape()) {
       SmallVector<int64_t> srcStrides, resStrides;
       int64_t srcOffset, resOffset;
-      #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
       if (succeeded(getStridesAndOffset(srcType, srcStrides, srcOffset)) &&
-      #else
+#else
       if (succeeded(srcType.getStridesAndOffset(srcStrides, srcOffset)) &&
-      #endif
-          #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
+#endif
+#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
           succeeded(getStridesAndOffset(resType, resStrides, resOffset)) &&
-          #else
+#else
           succeeded(resType.getStridesAndOffset(resStrides, resOffset)) &&
-          #endif
+#endif
           srcStrides == resStrides && srcOffset == resOffset)
         return failure();
     }
@@ -1879,8 +1886,7 @@ struct RepairMemorySpaceCastPattern
         MemRefType::get(srcType.getShape(), srcType.getElementType(),
                         srcType.getLayout(), resType.getMemorySpace());
 
-    rewriter.modifyOpInPlace(op,
-                             [&]() { op.getResult().setType(newResType); });
+    rewriter.modifyOpInPlace(op, [&]() { op.getResult().setType(newResType); });
     return success();
   }
 };
@@ -1891,7 +1897,8 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
   Operation *funcOp = getOperation();
   bool foundMatmul = false;
   funcOp->walk([&](Operation *op) {
-    if (llvm::isa<linalg::MatmulOp, linalg::BatchMatmulOp, hfusion::MatMulMxOp>(op)) {
+    if (llvm::isa<linalg::MatmulOp, linalg::BatchMatmulOp, hfusion::MatMulMxOp>(
+            op)) {
       foundMatmul = true;
       return WalkResult::interrupt();
     }
@@ -1920,13 +1927,14 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
   // First drop unit dims on memref related ops
   {
     RewritePatternSet patterns(context);
-    patterns.insert<FilteredPattern<DropUnitDimsLoadStorePattern<memref::CopyOp>,
-                                    memref::CopyOp>>(context, shouldSkip);
+    patterns.insert<FilteredPattern<
+        DropUnitDimsLoadStorePattern<memref::CopyOp>, memref::CopyOp>>(
+        context, shouldSkip);
     patterns.insert<FilteredPattern<
         DropUnitDimsLoadStorePattern<bufferization::MaterializeInDestinationOp>,
         bufferization::MaterializeInDestinationOp>>(context, shouldSkip);
     patterns.insert<FilteredPattern<DropUnitDimsLoadStorePattern<hivm::StoreOp>,
-        hivm::StoreOp>>(context, shouldSkip);
+                                    hivm::StoreOp>>(context, shouldSkip);
     patterns.insert<FilteredPattern<DropUnitDimsToTensorPattern,
                                     bufferization::ToTensorOp>>(context,
                                                                 shouldSkip);
@@ -1964,10 +1972,9 @@ void HFusionFoldUnitDimsPass::runOnOperation() {
     options.avoidZeroRanks = true;
     patterns.add<DropUnitDimsLinalgOp>(context, shouldSkip, options);
     patterns.add<FilteredPattern<DropUnitDimsDeinterleavePattern,
-                                 hfusion::DeinterleaveOp>>(context,
-                                                          shouldSkip);
-    patterns.add<FilteredPattern<DropUnitDimsPrintOpPattern,
-                                 hfusion::PrintOp>>(context, shouldSkip);
+                                 hfusion::DeinterleaveOp>>(context, shouldSkip);
+    patterns.add<FilteredPattern<DropUnitDimsPrintOpPattern, hfusion::PrintOp>>(
+        context, shouldSkip);
     patterns.add<FilteredPattern<DropUnitDimsSCFForPattern, scf::ForOp>>(
         context, shouldSkip);
     patterns.add<RankReducedExtractSliceOp,

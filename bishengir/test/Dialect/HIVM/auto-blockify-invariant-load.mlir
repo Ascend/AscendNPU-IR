@@ -1,4 +1,5 @@
 // RUN: bishengir-opt %s -allow-unregistered-dialect -auto-blockify-parallel-loop -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt %s -allow-unregistered-dialect -auto-blockify-parallel-loop="enable-continuous-binding=true" -split-input-file -verify-diagnostics | FileCheck %s
 
 // Regression: invariant GM-to-UB loads from the blockify body are hoisted,
 // while an inner-loop load that depends on its induction variable stays put.

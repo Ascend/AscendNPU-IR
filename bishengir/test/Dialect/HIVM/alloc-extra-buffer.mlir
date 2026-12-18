@@ -2837,3 +2837,111 @@ func.func @test_ara_peeled_strided_xori_i32() {
   hivm.hir.vreduce <xori> ins(%src : memref<2x100x3xi32, strided<[1600, 16, 1]>>) outs(%dst : memref<2x1x3xi32, strided<[16, 16, 1]>>) reduce_dims = [1]
   return
 }
+// -----
+
+// 1D unaligned i32 sum (r=4 <= numPerBlock=8): 2 * 1 * 8 = 16 (64B, 32B-aligned).
+func.func @test_reduce_r_i32_unaligned_sum() {
+  %src = memref.alloc() : memref<4xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<16xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<16xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<4xi32, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// 1D unaligned i32 xori (r=4 <= numPerBlock=8): 3 * 1 * 8 = 24 (96B, 32B-aligned).
+func.func @test_reduce_r_i32_unaligned_xori() {
+  %src = memref.alloc() : memref<4xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<24xi32>
+  // CHECK: hivm.hir.vreduce <xori>{{.*}}temp_buffer({{.*}}memref<24xi32>)
+  hivm.hir.vreduce <xori> ins(%src : memref<4xi32, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// 1D unaligned f32 prod (r=4 <= numPerBlock=8): 2 * 1 * 8 = 16 (64B, 32B-aligned).
+func.func @test_reduce_r_f32_unaligned_prod() {
+  %src = memref.alloc() : memref<4xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xf32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<16xf32>
+  // CHECK: hivm.hir.vreduce <prod>{{.*}}temp_buffer({{.*}}memref<16xf32>)
+  hivm.hir.vreduce <prod> ins(%src : memref<4xf32, #hivm.address_space<ub>>) outs(%dst : memref<1xf32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// 1D i32 sum (numPerBlock=8 < r=9 <= numPerRepeat=64): main_size=8, 1*8 + 1*8 = 16.
+func.func @test_reduce_r_i32_mid_sum() {
+  %src = memref.alloc() : memref<9xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<16xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<16xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<9xi32, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// 1D i32 xori (numPerBlock=8 < r=9 <= numPerRepeat=64): ceil(9,8)=16, main_size=8, 16 + 8 + 8 = 32.
+func.func @test_reduce_r_i32_mid_xori() {
+  %src = memref.alloc() : memref<9xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<32xi32>
+  // CHECK: hivm.hir.vreduce <xori>{{.*}}temp_buffer({{.*}}memref<32xi32>)
+  hivm.hir.vreduce <xori> ins(%src : memref<9xi32, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// 2D unaligned i32 sum (a=4, r=4 <= numPerBlock=8): 4*8 + 4*8 = 64.
+func.func @test_reduce_ar_i32_unaligned_sum() {
+  %src = memref.alloc() : memref<4x4xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<64xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<64xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<4x4xi32, #hivm.address_space<ub>>) outs(%dst : memref<4x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
+  return
+}
+
+// -----
+
+// 2D i32 sum (a=100, r=60 <= numPerRepeat=64): main_size=32, 100*32 + 100*8 = 4000 (tighter than 2*src).
+func.func @test_reduce_ar_i32_tight_sum() {
+  %src = memref.alloc() : memref<100x60xi32, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<100x1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<4000xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<4000xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<100x60xi32, #hivm.address_space<ub>>) outs(%dst : memref<100x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
+  return
+}
+
+// -----
+
+// 1D odd i8 xori (r=63 -> effectiveR=64, numPerBlock=32): ceil(63,32)=64, main_size=64, 64 + 64 + 32 = 160.
+func.func @test_reduce_r_i8_odd_xori() {
+  %src = memref.alloc() : memref<63xi8, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi8, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<160xi8>
+  // CHECK: hivm.hir.vreduce <xori>{{.*}}temp_buffer({{.*}}memref<160xi8>)
+  hivm.hir.vreduce <xori> ins(%src : memref<63xi8, #hivm.address_space<ub>>) outs(%dst : memref<1xi8, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+
+// -----
+
+// Dynamic 1D i32 sum backed by 4-element alloc: 2 * ceil(4, 8) = 16 (32B-aligned).
+func.func @test_reduce_r_i32_dynamic_unaligned_sum(%n: index) {
+  %alloc = memref.alloc() : memref<4xi32, #hivm.address_space<ub>>
+  %src = memref.subview %alloc[0] [%n] [1] : memref<4xi32, #hivm.address_space<ub>> to memref<?xi32, strided<[1]>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<16xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<16xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<?xi32, strided<[1]>, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}

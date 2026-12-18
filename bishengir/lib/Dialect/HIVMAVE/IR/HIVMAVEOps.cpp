@@ -472,10 +472,31 @@ SmallVector<Value> VFGatherOp::getOpLibraryCallInputs(OpBuilder &b) {
 // AVEOps Method
 //===----------------------------------------------------------------------===//
 
+static bool isFullVectorRegister(VectorType type) {
+  return type.getRank() == 1 && !type.isScalable() &&
+         type.getNumElements() * type.getElementTypeBitWidth() ==
+             hivm::util::VL_BITS;
+}
+
 LogicalResult VFLoadOp::verify() {
-  unsigned rank =  static_cast<unsigned>(getMemRefType().getRank());
+  unsigned rank = static_cast<unsigned>(getMemRefType().getRank());
   if (getIndices().size() != rank) {
     return emitOpError("requires ") << rank << " indices";
+  }
+  if (getPattern() == LoadDist::DINTLV_B16 ||
+      getPattern() == LoadDist::DINTLV_B32) {
+    auto ty = dyn_cast<VectorType>(getRes().getType());
+    unsigned width = getPattern() == LoadDist::DINTLV_B16 ? 16 : 32;
+    if (!ty || !getRes1() || getRes1().getType() != ty ||
+        ty.getElementTypeBitWidth() != width || !isFullVectorRegister(ty))
+      return emitOpError("deinterleaving load requires two matching 2048-bit "
+                         "registers with the distribution's element width");
+    Type srcElem = getMemRefType().getElementType();
+    if (!srcElem.isIntOrFloat() || srcElem.getIntOrFloatBitWidth() != width)
+      return emitOpError("deinterleaving load requires a source element width "
+                         "matching the distribution");
+  } else if (getRes1()) {
+    return emitOpError("a second result requires DINTLV_B16 or DINTLV_B32");
   }
   return success();
 }
@@ -702,12 +723,6 @@ LogicalResult PregDeinterleaveOp::verify() {
   return success();
 }
 
-static bool isFullVectorRegister(VectorType type) {
-  return type.getRank() == 1 && !type.isScalable() &&
-         type.getNumElements() * type.getElementTypeBitWidth() ==
-             hivm::util::VL_BITS;
-}
-
 // Layout analysis annotates vector types. Logical shape verification must not
 // reject those annotations before remove-vector-layout-attr runs.
 static bool sameLogicalVectorType(VectorType lhs, VectorType rhs) {
@@ -718,10 +733,10 @@ static bool sameLogicalVectorType(VectorType lhs, VectorType rhs) {
 
 static LogicalResult verifyRegisterMask(Operation *op, VectorType src,
                                         Value mask) {
-  if (!sameLogicalVectorType(
-          cast<VectorType>(mask.getType()),
-          VectorType::get(src.getShape(),
-                          IntegerType::get(op->getContext(), 1))))
+  auto maskType = dyn_cast<VectorType>(mask.getType());
+  auto i1 = IntegerType::get(op->getContext(), 1);
+  if (!maskType ||
+      !sameLogicalVectorType(maskType, VectorType::get(src.getShape(), i1)))
     return op->emitOpError("mask must have the source logical lane count");
   return success();
 }
@@ -800,6 +815,17 @@ LogicalResult VFVpackOp::verify() {
 }
 
 LogicalResult VFExtFOp::verify() {
+  if (getElementTypeOrSelf(getSrc().getType()).isF16() &&
+      getElementTypeOrSelf(getRes().getType()).isBF16()) {
+    if (getPart() != VCVT_PartType::PART_EVEN)
+      return emitOpError("FP16 to BF16 conversion requires part_even");
+    auto src = dyn_cast<VectorType>(getSrc().getType());
+    auto dst = dyn_cast<VectorType>(getRes().getType());
+    if (!src || !dst || !isFullVectorRegister(src) ||
+        !isFullVectorRegister(dst))
+      return emitOpError("FP16 to BF16 conversion requires 128 lanes");
+    return verifyRegisterMask(*this, src, getMask());
+  }
 #if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
   if (isa<HiFloat8Type>(getElementTypeOrSelf(getSrc().getType())) &&
       !getElementTypeOrSelf(getRes().getType()).isF32())

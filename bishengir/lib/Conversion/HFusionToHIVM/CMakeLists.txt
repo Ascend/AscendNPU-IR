@@ -9,9 +9,13 @@ add_bishengir_conversion_library(BiShengIRHFusionToHIVM
 
   DEPENDS
   BiShengIRConversionPassIncGen
+  BiShengIRMmadCapabilityBindingIncGen
+  BiShengIRMmadCapabilityIncGen
+  BiShengIRNPUArchitectureFeaturesIncGen
 
   LINK_LIBS PUBLIC
   BiShengIRHIVMDialect
+  BiShengIRNPUMmadCapability
   MLIRIR
   MLIRBufferizationTransforms
   MLIRLinalgDialect

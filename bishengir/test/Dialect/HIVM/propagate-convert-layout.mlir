@@ -710,11 +710,11 @@ func.func @propagate_insert_slice_intra_tile_through_for(
 
 // -----
 
-// Recreating scf.for must keep discardable attrs (e.g. hivm.multi_buffer).
+// Recreating scf.for must keep discardable attrs (e.g. hivm.discardable_sample).
 // CHECK-LABEL:   func.func @propagate_up_from_for_result_keeps_attrs(
 // CHECK:           %[[FOR_RETURN:.*]] = scf.for
 // CHECK:             scf.yield
-// CHECK:           } {hivm.multi_buffer = 2 : i32}
+// CHECK:           } {hivm.discardable_sample = 2 : i32}
 // CHECK:           return %[[FOR_RETURN]] : tensor<1x1x16x16xf16>
 func.func @propagate_up_from_for_result_keeps_attrs(
   %init: tensor<16x16xf16>, %lb: index, %ub: index, %step: index
@@ -724,7 +724,7 @@ func.func @propagate_up_from_for_result_keeps_attrs(
     %tmp = tensor.empty() : tensor<16x16xf16>
     %mid = hivm.hir.vexp ins(%arg : tensor<16x16xf16>) outs(%tmp : tensor<16x16xf16>) -> tensor<16x16xf16>
     scf.yield %mid : tensor<16x16xf16>
-  } {hivm.multi_buffer = 2 : i32}
+  } {hivm.discardable_sample = 2 : i32}
 
   %r_up = hivm.hir.convert_layout %r output_shape [1, 1, 16, 16]
     {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,
@@ -741,7 +741,7 @@ func.func @propagate_up_from_for_result_keeps_attrs(
 // CHECK:        scf.yield
 // CHECK:      } else {
 // CHECK:        scf.yield
-// CHECK:      } {hivm.multi_buffer = 2 : i32}
+// CHECK:      } {hivm.discardable_sample = 2 : i32}
 // CHECK:      %[[DOWN:.*]] = hivm.hir.convert_layout %[[IFR]] output_shape [16, 16]
 // CHECK:      return %[[DOWN]] : tensor<16x16xf16>
 func.func @propagate_down_from_if_yields_keeps_attrs(
@@ -766,7 +766,7 @@ func.func @propagate_down_from_if_yields_keeps_attrs(
     %tmp = tensor.empty() : tensor<16x16xf16>
     %vabs_b = hivm.hir.vabs ins(%b_nd : tensor<16x16xf16>) outs(%tmp : tensor<16x16xf16>) -> tensor<16x16xf16>
     scf.yield %vabs_b : tensor<16x16xf16>
-  } {hivm.multi_buffer = 2 : i32}
+  } {hivm.discardable_sample = 2 : i32}
   return %r : tensor<16x16xf16>
 }
 
@@ -774,7 +774,7 @@ func.func @propagate_down_from_if_yields_keeps_attrs(
 
 // CHECK-LABEL: func.func @propagate_up_from_while_result_keeps_attrs(
 // CHECK:      %[[W:.*]] = scf.while
-// CHECK:      attributes {hivm.multi_buffer = 2 : i32}
+// CHECK:      attributes {hivm.discardable_sample = 2 : i32}
 // CHECK:      %[[RAW:.*]] = hivm.hir.convert_layout
 // CHECK:      return %[[RAW]], %[[W]] : tensor<16x16xf16>, tensor<1x1x16x16xf16>
 func.func @propagate_up_from_while_result_keeps_attrs(
@@ -787,7 +787,7 @@ func.func @propagate_up_from_while_result_keeps_attrs(
     %tmp = tensor.empty() : tensor<16x16xf16>
     %mid = hivm.hir.vexp ins(%arg : tensor<16x16xf16>) outs(%tmp : tensor<16x16xf16>) -> tensor<16x16xf16>
     scf.yield %mid : tensor<16x16xf16>
-  } attributes {hivm.multi_buffer = 2 : i32}
+  } attributes {hivm.discardable_sample = 2 : i32}
 
   %w_up = hivm.hir.convert_layout %w output_shape [1, 1, 16, 16]
     {dstLayout = #hivm.data_layout<Fractal, fractalSizes = [16, 16]>,

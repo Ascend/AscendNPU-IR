@@ -176,9 +176,9 @@ jobs:
             NPUIR_BRANCH_NAME="${{ inputs.npuir_branch || atomgit.ref_name }}"
           fi
 
-          OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
+          OBS_ROOT="${OBS_ROOT:-triton-ascend}"
           OBS_ROOT="${OBS_ROOT%/}"
-          echo "obs_prefix=${OBS_ROOT}/triton-ascend/snapshots/${NPUIR_BRANCH_NAME}/$(date -u +%Y%m%d)/" >> "$ATOMGIT_OUTPUT"
+          echo "obs_prefix=${OBS_ROOT}/snapshots/${NPUIR_BRANCH_NAME}/$(date -u +%Y%m%d)/" >> "$ATOMGIT_OUTPUT"
 
       - name: Download and install CANN toolkit
         run: |

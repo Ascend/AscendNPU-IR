@@ -30,6 +30,7 @@ jobs:
       - name: 同步结果
         uses: openlibing/pr-sync-action@v1.0.2
         with:
+          ignore_failure: "true"
           label_enabled: "true"
           running_label: 'SC-RUNNING'
           success_label: 'SC-SUCC'

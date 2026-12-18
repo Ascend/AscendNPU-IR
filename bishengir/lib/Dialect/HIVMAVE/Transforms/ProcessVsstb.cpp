@@ -142,8 +142,13 @@ static bool checkTwoLoadCanCombine(SmallVector<Operation *> &opList1,
     return false;
   if (op1.getVectorType() != op2.getVectorType())
     return false;
-  // DINTLV_B32 operates on 32-bit elements.
-  if (op1.getVectorType().getElementTypeBitWidth() != 32)
+  // Only form a dual load when its results are full B32 registers.
+  VectorType ty = op1.getVectorType();
+  if (ty.getRank() != 1 || ty.isScalable() ||
+      ty.getElementTypeBitWidth() != 32 ||
+      ty.getNumElements() != util::VL_BITS / 32 ||
+      op1.getMemRefType().getElementTypeBitWidth() != 32 ||
+      op2.getMemRefType().getElementTypeBitWidth() != 32)
     return false;
   // TODO: check the two ub address of load ops are contiguous.
   return true;

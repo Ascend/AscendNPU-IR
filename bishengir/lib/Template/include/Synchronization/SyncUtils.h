@@ -68,16 +68,14 @@ __aiv__ __attribute__((always_inline)) void
 free_lock_var_unordered(memref_t<__gm__ int64_t, 1> *lock_var);
 
 __aiv__ __attribute__((always_inline)) void
-sync_block_lock_unordered_with_subblock(
-    memref_t<__gm__ int64_t, 1> *lock_var);
+sync_block_lock_unordered_with_subblock(memref_t<__gm__ int64_t, 1> *lock_var);
 
 __aiv__ __attribute__((always_inline)) void
 sync_block_unlock_unordered_with_subblock(
     memref_t<__gm__ int64_t, 1> *lock_var);
 
 __aiv__ __attribute__((always_inline)) void
-free_lock_var_unordered_with_subblock(
-    memref_t<__gm__ int64_t, 1> *lock_var);
+free_lock_var_unordered_with_subblock(memref_t<__gm__ int64_t, 1> *lock_var);
 
 #define DECLARE_SYNCBLOCKLOCK()                                                \
   __aiv__ __attribute__((always_inline)) void _mlir_ciface_sync_block_lock(    \
@@ -183,6 +181,31 @@ free_lock_var_unordered_with_subblock(
     free_lock_var_unordered_with_subblock(lock_var);                           \
   }
 
+// A5 GM counting barriers, callable from cube and vector.
+#define DECLARE_PBARRIER_ARRIVE()                                              \
+  __aicore__ __attribute__((always_inline)) void _mlir_ciface_pbarrier_arrive( \
+      memref_t<__gm__ int32_t, 1> *barriers, int64_t index)
+
+#define REGISTE_PBARRIER_ARRIVE()                                              \
+  DECLARE_PBARRIER_ARRIVE() { pbarrier_arrive(barriers, index); }
+
+#define DECLARE_PBARRIER_WAIT()                                                \
+  __aicore__ __attribute__((always_inline)) void _mlir_ciface_pbarrier_wait(   \
+      memref_t<__gm__ int32_t, 1> *barriers, int64_t index, int32_t threshold)
+
+#define REGISTE_PBARRIER_WAIT()                                                \
+  DECLARE_PBARRIER_WAIT() { pbarrier_wait(barriers, index, threshold); }
+
+#define DECLARE_PBARRIER_TRY_WAIT()                                            \
+  __aicore__ __attribute__((always_inline)) bool                               \
+  _mlir_ciface_pbarrier_try_wait(memref_t<__gm__ int32_t, 1> *barriers,        \
+                                 int64_t index, int32_t threshold)
+
+#define REGISTE_PBARRIER_TRY_WAIT()                                            \
+  DECLARE_PBARRIER_TRY_WAIT() {                                                \
+    return pbarrier_try_wait(barriers, index, threshold);                      \
+  }
+
 extern "C" {
 //===-------------------------------------------------------------------===//
 // sync_block_lock
@@ -243,5 +266,20 @@ DECLARE_SYNCBLOCKUNLOCK_UNORDERED_WITH_SUBBLOCK();
 // free_lock_var_unordered_with_subblock
 //===-------------------------------------------------------------------===//
 DECLARE_FREE_LOCK_VAR_UNORDERED_WITH_SUBBLOCK();
+
+//===-------------------------------------------------------------------===//
+// pbarrier_arrive
+//===-------------------------------------------------------------------===//
+DECLARE_PBARRIER_ARRIVE();
+
+//===-------------------------------------------------------------------===//
+// pbarrier_wait
+//===-------------------------------------------------------------------===//
+DECLARE_PBARRIER_WAIT();
+
+//===-------------------------------------------------------------------===//
+// pbarrier_try_wait
+//===-------------------------------------------------------------------===//
+DECLARE_PBARRIER_TRY_WAIT();
 }
 #endif // BISHENGIR_LIB_TEMPLATE_INCLUDE_SYNC_UTILS_H

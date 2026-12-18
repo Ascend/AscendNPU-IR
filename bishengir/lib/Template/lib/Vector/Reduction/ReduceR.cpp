@@ -209,13 +209,16 @@ reduce_r_core(memref_t<__ubuf__ T, 1> *src0, memref_t<__ubuf__ T, 1> *dst,
 /// 1. dim of src/dst must be 1.
 /// 2. the start pointer address, namely aligned + offset, should be aligned
 /// to ub_block_unit.
-/// 3. the tmp buffer size is as follows:
+/// 3. the tmp buffer size is as follows (delegates to reduce_ar with a = 1):
 ///    * r > num_per_repeat:
-///        For reduce_xor: tmp_buf_size = r0 * 2 + r1 / 2
-///        For the others: tmp_buf_size = r0 + r1 / 2
-///    * r <= num_per_repeat:
-///        For reduce_xor: tmp_buf_size = 2.5 * src_size
-///        For the others: tmp_buf_size = 1.5 * src_size
+///        For reduce_xor: tmp_buf_size = r0 * 2 + r1
+///        For the others: tmp_buf_size = r0 + r1
+///    * num_per_block < r <= num_per_repeat:
+///        For reduce_xor: tmp_buf_size = aligned(r, r1) + main_size + r1
+///        For the others: tmp_buf_size = main_size + r1
+///    * r <= num_per_block:
+///        For reduce_xor: tmp_buf_size = 3 * r1
+///        For the others: tmp_buf_size = 2 * r1
 /// 4. r0 is the max number per repeat that intrinsic can handles.
 /// 5. r1 is the max number per block that intrinsic can handles.
 ///

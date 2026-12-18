@@ -168,19 +168,19 @@ def LoadOp
     With lp = 2, rp = 1 and W = 3 the destination row becomes
     `[pad pad a0 a1 a2 pad]`, because `D = 2 + 3 + 1 = 6`.
   }];
-  let arguments = (ins TensorOrMemref:$src,
-                       TensorOrMemref:$dst,
-                       OptionalAttr<HIVM_PadModeAttr>:$pad_mode,
-                       Optional<AnyType>:$pad_value,
-                       Optional<Index>:$left_padding_num,
-                       Optional<AnyType>:$right_padding_num,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
-                       Optional<AnyType>:$init_condition,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$may_implicit_transpose_with_last_axis,
-                       OptionalAttr<HIVM_EvictionPolicyAttr>:$eviction_policy,
-                       OptionalAttr<DenseI64ArrayAttr>:$broadcast_axes,
-                       DefaultValuedOptionalAttr<HIVM_TCoreTypeAttr, "::mlir::hivm::TCoreType::CUBE_OR_VECTOR">:$tcoretype
-  );
+  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
+      OptionalAttr<HIVM_PadModeAttr>:$pad_mode, Optional<AnyType>:$pad_value,
+      Optional<Index>:$left_padding_num, Optional<AnyType>:$right_padding_num,
+      DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
+      Optional<AnyType>:$init_condition,
+      DefaultValuedOptionalAttr<BoolAttr,
+                                "false">:$may_implicit_transpose_with_last_axis,
+      OptionalAttr<HIVM_EvictionPolicyAttr>:$eviction_policy,
+      OptionalAttr<DenseI64ArrayAttr>:$broadcast_axes,
+      DefaultValuedOptionalAttr<
+                       HIVM_TCoreTypeAttr,
+                       "::mlir::hivm::TCoreType::CUBE_OR_VECTOR">:$tcoretype,
+      OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let builders = [
     OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst)>,
@@ -338,12 +338,10 @@ def CopyOp : HIVM_DmaOp<"copy", [
     ```
     Means that the 0th and 1st axes are collapsed contiguously.
   }];
-  let arguments = (ins TensorOrMemref:$src,
-                       TensorOrMemref:$dst,
-                       OptionalAttr<HIVM_PadModeAttr>:$pad_mode,
-                       Optional<AnyType>:$pad_value,
-                       OptionalAttr<IndexListArrayAttr>:$collapse_reassociation
-  );
+  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
+      OptionalAttr<HIVM_PadModeAttr>:$pad_mode, Optional<AnyType>:$pad_value,
+      OptionalAttr<IndexListArrayAttr>:$collapse_reassociation,
+      OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let builders = [
     OpBuilder<(ins "TypeRange":$res, "Value":$src, "Value":$dst)>
@@ -494,14 +492,11 @@ def ND2NZOp : HIVM_DmaOp<"nd2nz", [
     Constraints:
     - if `init_out_buffer` is true, `pad_value` should have value.
   }];
-  let arguments = (ins AnyShaped:$src,
-                       AnyShaped:$dst,
-                       OptionalAttr<UnitAttr>:$dst_continuous,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
-                       Optional<AnyType>:$pad_value,
-                       Optional<AnyType>:$init_condition,
-                       OptionalAttr<I32Attr>:$l2_cache_mode
-  );
+  let arguments = (ins AnyShaped:$src, AnyShaped:$dst,
+      OptionalAttr<UnitAttr>:$dst_continuous,
+      DefaultValuedOptionalAttr<BoolAttr, "false">:$init_out_buffer,
+      Optional<AnyType>:$pad_value, Optional<AnyType>:$init_condition,
+      OptionalAttr<I32Attr>:$l2_cache_mode, OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs Variadic<AnyRankedTensor>:$result_tensor);
   let assemblyFormat = [{
     attr-dict
@@ -581,9 +576,9 @@ def LoadMXScaleOp : HIVM_DmaOp<"load_scale", [
     Loads an MX scale tensor from global memory to L1 using the specialized
     data layout required by MX matrix multiplication.
   }];
-  let arguments = (ins TensorOrMemref:$src,
-                       TensorOrMemref:$dst,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$is_transposed);
+  let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
+      DefaultValuedOptionalAttr<BoolAttr, "false">:$is_transposed,
+      OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let assemblyFormat = [{
     attr-dict
@@ -695,9 +690,9 @@ def NCHW2NC1HWC0Op : HIVM_DmaOp<"nchw2nc1hwc0", [
     attribute specifies the number of groups for grouped channel
     transformation.
   }];
-  let arguments = (ins AnyMemRef:$src,
-                       AnyMemRef:$dst,
-                       DefaultValuedAttr<I64Attr, "1">:$groups);
+  let arguments = (ins AnyMemRef:$src, AnyMemRef:$dst,
+      DefaultValuedAttr<I64Attr, "1">:$groups,
+      OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs);
   let assemblyFormat = [{
     attr-dict
@@ -726,9 +721,9 @@ def NCHW2C1HWNC0Op : HIVM_DmaOp<"nchw2c1hwnc0", [
     Only `f16`, `bf16`, and `f32` element types are supported. The `groups`
     attribute specifies how the output-channel dimension is partitioned.
   }];
-  let arguments = (ins AnyMemRef:$src,
-                       AnyMemRef:$dst,
-                       DefaultValuedAttr<I64Attr, "1">:$groups);
+  let arguments = (ins AnyMemRef:$src, AnyMemRef:$dst,
+      DefaultValuedAttr<I64Attr, "1">:$groups,
+      OptionalAttr<UnitAttr>:$pre_alloc);
   let results = (outs);
   let assemblyFormat = [{
     attr-dict

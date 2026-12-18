@@ -16,7 +16,7 @@
 
 #include "DMA/NCHW2NC1HWC0.h"
 
-#if defined(__DAV_C310__)
+#if defined(__DAV_C310__) || defined(__DAV_920R1__)
 
 template <typename T>
 __aicore__ __attribute__((always_inline)) void
@@ -68,7 +68,7 @@ check_nchw2nc1hwc0_inputs(memref_t<__gm__ T, 4> *src,
 /// with shape [N, G*ceil(C/C0), H, W, C0], where C0 * sizeof(T) is 32 bytes.
 /// Each group is converted as an independent DN matrix. The DN2NZ intrinsic
 /// pads each group's C tail with zeroes when C is not C0-aligned.
-template <typename T>
+template <typename T, bool PreAllocation = false>
 __aicore__ __attribute__((always_inline)) void
 copy_gm_to_cbuf_nchw2nc1hwc0_core(memref_t<__gm__ T, 4> *src,
                                   memref_t<__cbuf__ T, 5> *dst,
@@ -104,6 +104,17 @@ copy_gm_to_cbuf_nchw2nc1hwc0_core(memref_t<__gm__ T, 4> *src,
 
   // A physical [C, H*W] row-major matrix is a [H*W, C] DN matrix. DN2NZ
   // therefore places C in the innermost C0 dimension and produces NC1HWC0.
+#if defined(__DAV_920R1__)
+  INTRINSIC(copy_gm_to_cbuf_multi_dn2nz, dstPtr, srcPtr,
+            /*sid=*/0,
+            /*loop1_src_stride=*/src->strides[1] * sizeof(T),
+            /*l2_cache_ctrl_mode=*/0,
+            /*nValue=*/static_cast<uint16_t>(spatialSize),
+            /*dValue=*/static_cast<uint32_t>(channelsPerGroup),
+            /*loop4_src_stride=*/channelsPerGroup * src->strides[1] * sizeof(T),
+            /*smallc0_en=*/false,
+            /*pre_allocation=*/PreAllocation);
+#else
   INTRINSIC(copy_gm_to_cbuf_multi_dn2nz, dstPtr, srcPtr,
             /*sid=*/0,
             /*loop1_src_stride=*/src->strides[1] * sizeof(T),
@@ -112,6 +123,13 @@ copy_gm_to_cbuf_nchw2nc1hwc0_core(memref_t<__gm__ T, 4> *src,
             /*dValue=*/static_cast<uint32_t>(channelsPerGroup),
             /*loop4_src_stride=*/channelsPerGroup * src->strides[1] * sizeof(T),
             /*smallc0_en=*/false);
+#endif
 }
+
+#if defined(__DAV_920R1__)
+REGISTER_NCHW2NC1HWC0_PREALLOC(half);
+REGISTER_NCHW2NC1HWC0_PREALLOC(float);
+REGISTER_NCHW2NC1HWC0_PREALLOC(bfloat16_t);
+#endif
 
 #endif

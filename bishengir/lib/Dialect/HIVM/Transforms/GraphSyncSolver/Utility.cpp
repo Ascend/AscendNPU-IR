@@ -328,6 +328,7 @@ int64_t getHWAvailableEventIdNum(SyncMode syncMode, SyncIdKind idKind,
         {{hivm::PIPE::PIPE_MTE2, hivm::PIPE::PIPE_S}, 1},
         {{hivm::PIPE::PIPE_MTE2, hivm::PIPE::PIPE_V}, 1},
         {{hivm::PIPE::PIPE_MTE3, hivm::PIPE::PIPE_S}, 1},
+        {{hivm::PIPE::PIPE_FIX, hivm::PIPE::PIPE_S}, 1},
         {{hivm::PIPE::PIPE_FIX, hivm::PIPE::PIPE_M}, 1},
     };
     int64_t eventIdNum = INTRA_CORE_EVENT_ID_NUM;

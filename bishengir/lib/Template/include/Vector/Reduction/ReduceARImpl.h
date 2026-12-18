@@ -502,9 +502,13 @@ reduce_ar_vcg(memref_t<__ubuf__ T, 2> *src0, memref_t<__ubuf__ T, 2> *dst,
 ///    * r > num_per_repeat:
 ///        For reduce_xor: tmp_buf_size = a * r0 * 2 + a * r1
 ///        For the others: tmp_buf_size = a * r0 + a * r1
-///    * r <= num_per_repeat:
-///        For reduce_xor: tmp_buf_size = 3 * a * aligned(r, ub_block_unit)
-///        For the others: tmp_buf_size = 2 * a * aligned(r, ub_block_unit)
+///    * num_per_block < r <= num_per_repeat:
+///        For reduce_xor: tmp_buf_size = a * aligned(r, r1) + a * main_size + a
+///        * r1 For the others: tmp_buf_size = a * main_size + a * r1 (where
+///        main_size = largest power of 2 <= effective r)
+///    * r <= num_per_block:
+///        For reduce_xor: tmp_buf_size = 3 * a * r1
+///        For the others: tmp_buf_size = 2 * a * r1
 /// 4. r0 is the max number per repeat that intrinsic can handles, r1 is the
 /// max number per block that intrinsic can handles.
 /// 5. 'n1' is r aligned to ub_block_unit, 'n2' is 1 or aligned to a block.

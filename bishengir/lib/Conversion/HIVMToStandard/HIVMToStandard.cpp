@@ -476,6 +476,10 @@ public:
           "ND2NZOp's library function implementation requires continuous dst!");
       return failure();
     }
+    if (isPreAllocationEnabled(op) &&
+        cast<MemRefType>(op.getSrc().getType()).getRank() == 3)
+      return op.emitOpError(
+          "pre_alloc is not supported for batched ND2NZ lowering yet");
 
     replaceWithLibCall(rewriter, op,
                        cast<OpWithLibraryFunction>(op.getOperation())
@@ -918,6 +922,17 @@ public:
         return op.emitOpError("broadcast_axes cannot be combined with padding "
                               "in the legacy load form");
     }
+    if constexpr (std::is_same_v<CopyOpType, hivm::CopyOp>) {
+      if (isPreAllocationEnabled(op))
+        return op.emitOpError(
+            "pre_alloc is not supported for copy lowering yet");
+    }
+    if constexpr (std::is_same_v<CopyOpType, hivm::LoadOp>) {
+      if (isPreAllocationEnabled(op) && !isCopyToCbuf(op))
+        return op.emitOpError(
+            "pre_alloc is not supported for GM->UB lowering yet");
+    }
+
     MemRefType srcType = dyn_cast<MemRefType>(op.getSrcOperandType());
 
     int64_t rank = srcType.getRank();

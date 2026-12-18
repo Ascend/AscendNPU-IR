@@ -411,16 +411,17 @@ refineReduceExtraBufferSize(ShapedType srcType, int64_t srcAllocTotalSize,
                             bool saveUbUf,
                             ShapedType dstType = ShapedType()) {
   auto eleType = srcType.getElementType();
+  const int numPerBlock = getNumPerBlock(eleType);
   if (!srcType.hasStaticShape()) {
     if (eleType.isInteger() && (reductionDim == srcType.getRank() - 1)) {
+      int64_t alignedTotal = ceilFactor(srcAllocTotalSize, numPerBlock);
       if (arithOp == hivm::ReduceOperation::xori) {
-        return 3 * srcAllocTotalSize;
+        return 3 * alignedTotal;
       }
-      return 2 * srcAllocTotalSize;
+      return 2 * alignedTotal;
     }
     return srcAllocTotalSize;
   }
-  const int numPerBlock = getNumPerBlock(eleType);
   const int numPerRepeat = getNumPerRepeat(eleType);
 
   int64_t rDim = srcType.getShape()[reductionDim];
@@ -444,10 +445,25 @@ refineReduceExtraBufferSize(ShapedType srcType, int64_t srcAllocTotalSize,
         extraBufferSize = aDim * numPerRepeat + aDim * numPerBlock;
       }
     } else {
+      // int8/uint8 bitwise reduce pads odd r to even before view_as<int16>.
+      bool isI8Bitwise = (eleType.getIntOrFloatBitWidth() == 8) &&
+                         (arithOp == hivm::ReduceOperation::xori ||
+                          arithOp == hivm::ReduceOperation::ori ||
+                          arithOp == hivm::ReduceOperation::andi);
+      int64_t effectiveR = isI8Bitwise ? ceilFactor(rDim, 2) : rDim;
+      // Match reduce_ar_core layout (all segments are multiples of
+      // numPerBlock):
+      // - r <= numPerBlock: tmp_buf_2d uses a * numPerBlock
+      // - numPerBlock < r <= numPerRepeat: reduceARxToARyByDichotomy sets
+      //   dst stride to main_size = largestPow2Le(effectiveR)
+      // - block reduce tail (reduceAR1ToAByDichotomy) uses a * numPerBlock
+      int64_t reduceBufPerRow =
+          (effectiveR <= numPerBlock) ? numPerBlock : largestPow2Le(effectiveR);
       if (arithOp == hivm::ReduceOperation::xori) {
-        extraBufferSize = 3 * srcAllocTotalSize;
+        extraBufferSize = aDim * ceilFactor(rDim, numPerBlock) +
+                          aDim * reduceBufPerRow + aDim * numPerBlock;
       } else {
-        extraBufferSize = 2 * srcAllocTotalSize;
+        extraBufferSize = aDim * reduceBufPerRow + aDim * numPerBlock;
       }
     }
     return extraBufferSize;

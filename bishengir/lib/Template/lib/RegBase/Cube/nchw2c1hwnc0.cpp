@@ -17,7 +17,7 @@
 
 #include "compat/DMA/Cbuf/nchw2c1hwnc0.cpp"
 
-#if defined(__DAV_C310__)
+#if defined(__DAV_C310__) || defined(__DAV_920R1__)
 extern "C" {
 REGISTER_NCHW2C1HWNC0(half);
 REGISTER_NCHW2C1HWNC0(float);

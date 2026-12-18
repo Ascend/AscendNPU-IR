@@ -1908,6 +1908,10 @@ def AutoBlockifyParallelLoop
                 "than physical one";
   let constructor = "mlir::hivm::createAutoBlockifyParallelLoopPass()";
   let dependentDialects = ["hivm::HIVMDialect", "hacc::HACCDialect"];
+  let options = [Option<"enableContinuousBinding", "enable-continuous-binding",
+                         "bool", /*default=*/"false",
+                         "Bind each physical core to a contiguous logical block "
+                         "range with unit step instead of the legacy stride">];
 }
 
 def ComposeCollapseExpand : HIVMPass<"compose-collapse-expand"> {
@@ -2078,6 +2082,40 @@ def CombineOptimizedConvertLayout
       [Option<"bypassShapeRegistry", "bypass-shape-registry", "bool",
               /*default=*/"false",
               "Bypass shape registry check for duplicate inserted L1 staging">];
+}
+
+def MarkPreAllocation : HIVMPass<"hivm-mark-pre-allocation", "func::FuncOp"> {
+  let summary =
+      "Propagate the function-level pre-allocation policy to MTE2 DMA ops";
+  let description = [{
+    When the function carries `hivm.pre_allocation = true` (or the pass-level
+    `enable` option is set), mark the L1-targeting MTE2 DMA ops that support
+    the hardware control bit (load, copy, nd2nz, nchw2nc1hwc0, nchw2c1hwnc0,
+    load_scale) with the `pre_alloc` unit attribute. An op may carry an explicit
+    per-op instruction, which has higher priority than the function-level
+    policy and the global switch: `pre_alloc` (for example
+    `hivm.hir.load ... {pre_alloc}`) forces the control bit on, while
+    `no_pre_alloc` forces it off (and wins if both are present). An op with
+    neither attribute follows the automatic decision.
+
+    ISA restrictions implemented by the pass (they are hardware requirements
+    and still apply to explicit per-op attributes):
+    * No NOP/BARRIER is inserted: a pre-allocated MTE2 already ignores prior
+      BAR/WAIT_FLAG/GET_BUF/BUF_ALLOC and delays the ROB->destination write
+      until the barrier is released.
+    * If one mix task has both AIC ND2NZ (MOV to L1) and AIV NDDMA (GM->UB),
+      pre-allocation is disabled on both interfaces.
+    * If the MTE2 source is produced by an earlier instruction (output/inout/
+      workspace argument, computed buffer, or any aliasing prior write), the
+      control bit stays clear.
+  }];
+  let constructor = "mlir::hivm::createMarkPreAllocationPass()";
+  let dependentDialects = ["hivm::HIVMDialect"];
+  let options = [Option<"enablePreAllocation", "enable", "bool",
+                        /*default=*/"false",
+                        "Treat every function as opted in regardless of the "
+                        "hivm.pre_allocation function attribute.">,
+  ];
 }
 
 def MarkPreloadBuffers : HIVMPass<"hivm-mark-preload-buffers", "ModuleOp"> {

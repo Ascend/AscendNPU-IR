@@ -20,7 +20,7 @@ Auto Blockify Pass通过高效地将逻辑块映射到硬件物理块，是昇�
 
 在运行Triton内核（通过triton-ascend）时，Auto Blockify默认开启，可添加以下环境变量关闭该功能：`TRITON_ALL_BLOCKS_PARALLEL=0`。
 
-对于AscendNPU IR开发者，可在`bishengir-compile`命令中添加以下标志：`--enable-auto-blockify-loop`。
+对于AscendNPU IR开发者，标准/regbase流水线需在`bishengir-compile`中同时开启`--enable-triton-kernel-compile`与`--enable-auto-blockify-loop`。默认仍使用原有的跨步映射；如需每个物理核连续执行一段逻辑块，再追加`--enable-contiguous-auto-blockify-loop`。
 
 ![image](../../../images/developer_guide/AutoBlockify.jpg)
 
@@ -28,13 +28,19 @@ Auto Blockify Pass通过高效地将逻辑块映射到硬件物理块，是昇�
 
 ### 算法原理
 
-Auto Blockify Pass（AutoBlockifyParallelLoop）通过引入额外的循环层来变换IR，具体逻辑如下：
+Auto Blockify Pass（AutoBlockifyParallelLoop）通过引入额外的循环层来变换IR。默认保持原有的跨步映射：物理核`c`依次执行`c, c+P, c+2P, ...`。当启用`--enable-contiguous-auto-blockify-loop`时，每个物理核获得一段连续的逻辑块，并按递增顺序依次执行，使相邻迭代访问相邻的数据区域。连续区间算法如下（仅在启用该选项时生效）：
+
+设 `U = logical_block_num`；若 `auto_blockify_size = B > 1`，则先令 `U = ceildiv(U, B)`，下文 `U` 均指块组数。
 
 ```plaintext
-for outer from 0,...,ceildiv(logical_block_dim, physical_block_dim)
-    for inner from 0,...,physical_block_dim  <- 作为 block.idx 使用
-        use(min(outer * physical_block_dim + inner, logical_block_dim))
+blocks_per_core = ceildiv(logical_block_dim, physical_block_dim)
+for block from block.idx * blocks_per_core
+         to min((block.idx + 1) * blocks_per_core, logical_block_dim):
+    use(block)
 ```
+
+实现采用等价且溢出安全的形式 `end = start + min(U-start, chunk)`，避免 `U` 接近 `INT_MAX` 时
+`start + chunk` 在 i32 中回绕。
 
 **逻辑说明**：
 
@@ -65,17 +71,25 @@ for outer from 0,...,ceildiv(logical_block_dim, physical_block_dim)
 
 3. 使用Auto Blockify后的最终逻辑
 
-   经Auto Blockify Pass自动补全循环结构，最终执行逻辑如下：
+   默认（保持旧行为）：
 
    ```plaintext
-   for outer from 0,...,ceildiv(logical_block_dim, physical_block_dim)
-       for inner from 0,...,physical_block_dim  <- 作为 block.idx 使用
-           use(min(outer * physical_block_dim + inner, logical_block_dim))
+   for block from block.idx to logical_block_dim step physical_block_dim:
+       use(block)
+   ```
+
+   启用`--enable-contiguous-auto-blockify-loop`后：
+
+   ```plaintext
+   blocks_per_core = ceildiv(logical_block_dim, physical_block_dim)
+   for block from block.idx * blocks_per_core
+            to min((block.idx + 1) * blocks_per_core, logical_block_dim):
+       use(block)
    ```
 
 **接口说明**：
 
-该功能通过bishengir-compile中的`--enable-auto-blockify-loop`标志控制，也可通过bishengir-opt的`--auto-blockify-parallel-loop`标志直接调用。
+标准/regbase流水线中，`--enable-triton-kernel-compile`与`--enable-auto-blockify-loop`共同控制是否启用Pass；`--enable-contiguous-auto-blockify-loop`（默认`false`）控制映射方式，需与前两者同时使用。`bishengir-opt`侧对应`-auto-blockify-parallel-loop="enable-continuous-binding=true"`。
 
 为正确使用此功能，需注意以下几点：
 
@@ -134,7 +148,7 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
 }
 ```
 
-输出示例：
+以下为启用`--enable-contiguous-auto-blockify-loop`后的输出示例：
 
 ```mlir
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 20 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 20 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 40 : i32>, #dlti.dl_entry<"UB_SIZE", 1572864 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 1048576 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>, hivm.module_core_type = #hivm.module_core_type<AIV>} {
@@ -142,51 +156,52 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
     %0 = arith.muli %arg6, %arg7 : i32
     %1 = arith.muli %0, %arg8 : i32
     annotation.mark %1 {logical_block_num} : i32  // 此 logical_block_num 是原始的大数值
-    %c0_i32 = arith.constant 0 : i32
+    %2 = hivm.hir.get_block_idx -> i64   // for block.idx from 0,...,block_num
     %c40_i32 = arith.constant 40 : i32 // 40 为此处的物理块数
-    %2 = arith.ceildivsi %1, %c40_i32 : i32 // ceildiv(logical_block_num, physical_block_dim)
     %c1_i32 = arith.constant 1 : i32
-    scf.for %arg9 = %c0_i32 to %2 step %c1_i32  : i32 { // 外层循环
+    %3 = arith.trunci %2 : i64 to i32 // block.idx
+    %4 = arith.ceildivsi %1, %c40_i32 : i32 // ceildiv(logical_block_num, physical_block_dim)，即每个物理核负责的逻辑块数
+    %5 = arith.muli %3, %4 : i32 // block.idx * blocks_per_core，本物理核负责的第一个逻辑块
+    %6 = arith.subi %1, %5 : i32 // remaining = logical_block_num - start，先截断避免上界溢出
+    %7 = arith.minsi %6, %4 : i32 // run = min(remaining, blocks_per_core)
+    %8 = arith.addi %5, %7 : i32 // end = start + run，数学上等于 min(start + chunk, U)
+    scf.for %arg9 = %5 to %8 step %c1_i32  : i32 { // 本物理核负责的连续逻辑块区间
+      %9 = arith.muli %arg9, %c1_i32 : i32
+      %10 = arith.extsi %9 : i32 to i64
       %c1024 = arith.constant 1024 : index
       %c1024_i32 = arith.constant 1024 : i32
       %c0 = arith.constant 0 : index
       hivm.hir.set_mask_norm
-      %3 = hivm.hir.get_block_idx -> i64 // 内层循环（锁定到物理块）
-      %4 = arith.trunci %3 : i64 to i32
-      %5 = arith.muli %arg9, %c40_i32 : i32 // outer_i * physical_block_num
-      %6 = arith.addi %5, %4 : i32 // outer_i * physical_block_num + inner
-      %7 = arith.minsi %6, %1 : i32 // (min(outer*physical_block_dim + inner, logical_block_num))
-      %8 = arith.extsi %7 : i32 to i64
-      %9 = arith.trunci %8 : i64 to i32
-      %10 = arith.muli %arg8, %arg7 : i32
-      %11 = arith.divsi %9, %10 : i32
-      %12 = arith.remsi %11, %arg6 : i32
-      %13 = arith.muli %12, %c1024_i32 : i32
-      %14 = arith.index_cast %13 : i32 to index
-      %reinterpret_cast = memref.reinterpret_cast %arg2 to offset: [%14], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
+      %11 = arith.trunci %10 : i64 to i32
+      %12 = arith.muli %arg8, %arg7 : i32
+      %13 = arith.divsi %11, %12 : i32
+      %14 = arith.remsi %13, %arg6 : i32
+      %15 = arith.muli %14, %c1024_i32 : i32
+      %16 = arith.index_cast %15 : i32 to index
+      %reinterpret_cast = memref.reinterpret_cast %arg2 to offset: [%16], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
       %alloc = memref.alloc() : memref<1024xf32>
-      %15 = arith.addi %14, %c1024 : index
-      %16 = arith.index_cast %arg5 : i32 to index
-      %17 = arith.maxsi %14, %16 : index
-      %18 = arith.minsi %15, %17 : index
-      %19 = arith.subi %18, %14 : index
-      %subview = memref.subview %reinterpret_cast[0] [%19] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
-      %subview_0 = memref.subview %alloc[0] [%19] [1] : memref<1024xf32> to memref<?xf32, strided<[1]>>
+      %17 = arith.addi %16, %c1024 : index
+      %18 = arith.index_cast %arg5 : i32 to index
+      %19 = arith.maxsi %16, %18 : index
+      %20 = arith.minsi %17, %19 : index
+      %21 = arith.subi %20, %16 : index
+      %subview = memref.subview %reinterpret_cast[0] [%21] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
+      %subview_0 = memref.subview %alloc[0] [%21] [1] : memref<1024xf32> to memref<?xf32, strided<[1]>>
       hivm.hir.load ins(%subview : memref<?xf32, strided<[1], offset: ?>>) outs(%subview_0 : memref<?xf32, strided<[1]>>) left_padding_num = %c0 : index
-      %20 = bufferization.to_tensor %alloc restrict writable : memref<1024xf32>
-      %reinterpret_cast_1 = memref.reinterpret_cast %arg3 to offset: [%14], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
+      %22 = bufferization.to_tensor %alloc restrict writable : memref<1024xf32>
+      %reinterpret_cast_1 = memref.reinterpret_cast %arg3 to offset: [%16], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
       %alloc_2 = memref.alloc() : memref<1024xf32>
-      %subview_3 = memref.subview %reinterpret_cast_1[0] [%19] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
-      %subview_4 = memref.subview %alloc_2[0] [%19] [1] : memref<1024xf32> to memref<?xf32, strided<[1]>>
+      %subview_3 = memref.subview %reinterpret_cast_1[0] [%21] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
+      %subview_4 = memref.subview %alloc_2[0] [%21] [1] : memref<1024xf32> to memref<?xf32, strided<[1]>>
       hivm.hir.load ins(%subview_3 : memref<?xf32, strided<[1], offset: ?>>) outs(%subview_4 : memref<?xf32, strided<[1]>>) left_padding_num = %c0 : index
-      %21 = bufferization.to_tensor %alloc_2 restrict writable : memref<1024xf32>
-      %22 = tensor.empty() : tensor<1024xf32>
-      %23 = hivm.hir.vadd ins(%20, %21 : tensor<1024xf32>, tensor<1024xf32>) outs(%22 : tensor<1024xf32>) -> tensor<1024xf32>
-      %reinterpret_cast_5 = memref.reinterpret_cast %arg4 to offset: [%14], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
-      %extracted_slice = tensor.extract_slice %23[0] [%19] [1] : tensor<1024xf32> to tensor<?xf32>
-      %subview_6 = memref.subview %reinterpret_cast_5[0] [%19] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
-      hivm.hir.store ins(%extracted_slice : tensor<?xf32>) outs(%subview_6 : memref<?xf32, strided<[1], offset: ?>>)
-    }
+      %23 = bufferization.to_tensor %alloc_2 restrict writable : memref<1024xf32>
+      %24 = tensor.empty() : tensor<1024xf32>
+      %25 = hivm.hir.vadd ins(%22, %23 : tensor<1024xf32>, tensor<1024xf32>) outs(%24 : tensor<1024xf32>) -> tensor<1024xf32>
+      %reinterpret_cast_5 = memref.reinterpret_cast %arg4 to offset: [%16], sizes: [1024], strides: [1] : memref<?xf32> to memref<1024xf32, strided<[1], offset: ?>>
+      %extracted_slice = tensor.extract_slice %25[0] [%21] [1] : tensor<1024xf32> to tensor<?xf32>
+      %subview_6 = memref.subview %reinterpret_cast_5[0] [%21] [1] : memref<1024xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
+      hivm.hir.store ins(%extracted_slice : tensor<?xf32>) outs(%subview_6 : memref<?xf32, strided<[1], offset: ?>>) {autoblockify.dma}
+    } {autoblockify.subloop}
     return
   }
 }

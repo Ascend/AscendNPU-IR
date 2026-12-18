@@ -75,26 +75,15 @@ void eliminateForOp(scf::ForOp op, IRRewriter &rewriter) {
 }
 
 void eliminateNormalOp(Operation *op, IRRewriter &rewriter) {
-  bool isTarget = false;
-  SmallVector<Type> results;
-  for (auto res : op->getResults()) {
-    if (auto vecRes = dyn_cast<VectorType>(res.getType())) {
-      isTarget = true;
-      results.push_back(vecRes.cloneWith({}));
-    } else {
-      results.push_back(res.getType());
+  // A vector result can belong to a region operation such as scf.if. Keep
+  // its regions intact so the pre-order worklist still holds live operations.
+  for (OpResult result : op->getResults()) {
+    if (auto vectorType = dyn_cast<VectorType>(result.getType())) {
+      Type strippedType = vectorType.cloneWith({});
+      if (strippedType != vectorType)
+        rewriter.modifyOpInPlace(op, [&] { result.setType(strippedType); });
     }
   }
-  if (!isTarget)
-    return;
-
-  rewriter.setInsertionPoint(op);
-  OperationState state(op->getLoc(), op->getName());
-  state.addOperands(op->getOperands());
-  state.addAttributes(op->getAttrs());
-  state.addTypes(results);
-  auto replacer = rewriter.create(state);
-  rewriter.replaceOp(op, replacer);
 }
 
 void eliminateVectorLayoutCastOp(hivmave::VectorLayoutCastOp op,

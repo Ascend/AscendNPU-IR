@@ -556,7 +556,8 @@ static void hivmPreBufferizationOptimizationPipeline(
   // num. of physical blocks we loop on is dependent on core type
   if (hivmPipelineOptions.enableTritonKernelCompile &&
       hivmPipelineOptions.enableAutoBlockifyLoop) {
-    pm.addPass(createAutoBlockifyParallelLoopPass());
+    pm.addPass(createAutoBlockifyParallelLoopPass(
+        hivmPipelineOptions.enableContiguousAutoBlockifyLoop));
     pm.nest<func::FuncOp>().addPass(createInitEntryKernelPass());
   }
 

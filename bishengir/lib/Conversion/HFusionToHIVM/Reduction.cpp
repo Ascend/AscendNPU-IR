@@ -17,10 +17,10 @@
 
 #include "bishengir/Conversion/HFusionToHIVM/HFusionToHIVM.h"
 #include "bishengir/Conversion/HFusionToHIVM/Utils.h"
-#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "bishengir/Transforms/regbase/Normalize/Utils/ReductionTemplateHelpers.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -33,8 +33,6 @@
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir;
-
-static thread_local bool isRegBasedArch{false};
 
 static BoolAttr getReduceTieBreakLeftAttr(Operation *op) {
   if (auto reduceWithIndexOp = dyn_cast<hfusion::ReduceWithIndexOp>(op)) {
@@ -99,7 +97,8 @@ getReduceWithIndexOpAttr(hfusion::ReduceWithIndexOp reduceOp) {
   }
 }
 
-static hivm::ReduceOpAttr getReduceOpAttr(Operation *op) {
+static hivm::ReduceOpAttr getReduceOpAttr(Operation *op,
+                                          bool supportsUnsigned) {
   hivm::ReduceOperation kind;
   auto *ctx = op->getContext();
 
@@ -130,11 +129,11 @@ static hivm::ReduceOpAttr getReduceOpAttr(Operation *op) {
       kind = hivm::ReduceOperation::prod;
     } else if (isa<arith::MaximumFOp>(bodyOp) || isa<arith::MaxSIOp>(bodyOp) ||
                isa<arith::MaxNumFOp>(bodyOp) ||
-               (isRegBasedArch && isa<arith::MaxUIOp>(bodyOp))) {
+               (supportsUnsigned && isa<arith::MaxUIOp>(bodyOp))) {
       kind = hivm::ReduceOperation::max;
     } else if (isa<arith::MinimumFOp>(bodyOp) || isa<arith::MinSIOp>(bodyOp) ||
                isa<arith::MinNumFOp>(bodyOp) ||
-               (isRegBasedArch && isa<arith::MinUIOp>(bodyOp))) {
+               (supportsUnsigned && isa<arith::MinUIOp>(bodyOp))) {
       kind = hivm::ReduceOperation::min;
     } else {
       reduceOp.emitOpError("unsupported reduce operation: ");
@@ -156,9 +155,8 @@ namespace {
 
 // HIVM value reductions start from their operation's identity. A scalar
 // linalg.reduce can instead start from any value supplied by its caller.
-static Operation *getScalarI64Extremum(linalg::ReduceOp op) {
-  if (!isRegBasedArch || !op.hasPureTensorSemantics() ||
-      op.getNumResults() != 1)
+static Operation *getScalarI64Extremum(linalg::ReduceOp op, bool isRegBased) {
+  if (!isRegBased || !op.hasPureTensorSemantics() || op.getNumResults() != 1)
     return nullptr;
   auto type = cast<RankedTensorType>(op.getResult(0).getType());
   if (type.getRank() != 0 || !type.getElementType().isInteger(64))
@@ -205,8 +203,8 @@ static Value combineScalarInit(PatternRewriter &rewriter, Location loc,
 }
 
 template <typename ReduceOpTy>
-struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
-  using OpRewritePattern<ReduceOpTy>::OpRewritePattern;
+struct LinalgToHIVMReduceLikeOp : public HFusionToHIVMPattern<ReduceOpTy> {
+  using HFusionToHIVMPattern<ReduceOpTy>::HFusionToHIVMPattern;
 
   LogicalResult matchAndRewrite(ReduceOpTy reduceOp,
                                 PatternRewriter &rewriter) const override {
@@ -224,7 +222,7 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
 
     Operation *scalarExtremum = nullptr;
     if constexpr (std::is_same_v<ReduceOpTy, linalg::ReduceOp>) {
-      scalarExtremum = getScalarI64Extremum(reduceOp);
+      scalarExtremum = getScalarI64Extremum(reduceOp, this->config.isRegBased);
       if (scalarExtremum &&
           llvm::is_contained(
               cast<ShapedType>(reduceOpInputs[0].getType()).getShape(), 0)) {
@@ -253,21 +251,21 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
       }
     }
 
-    // For reduce with index op that has index as input, note that the index is
-    // not used in the hivm op because hivm op creates its own index.
-    auto indices = (reduceOpInputs.size() > 1) ? reduceOpInputs[1] : nullptr;
-    auto hivmOp =
-        isRegBasedArch
-            ? rewriter.create<hivm::VReduceOp>(
-                  reduceOp.getLoc(), TypeRange(resTypeVec), reduceOpInputs[0],
-                  ValueRange(expandShapeOps), getReduceOpAttr(reduceOp),
-                  getReduceUnsignedSourceAttr(reduceOp),
-                  getReduceTieBreakLeftAttr(reduceOp),
-                  reduceOp.getDimensionsAttr())
-            : rewriter.create<hivm::VReduceOp>(
-                  reduceOp.getLoc(), TypeRange(resTypeVec), reduceOpInputs[0],
-                  ValueRange(expandShapeOps), getReduceOpAttr(reduceOp),
-                  reduceOp.getDimensionsAttr(), indices);
+    // Memory-based reductions consume supplied indices directly. Register-based
+    // reductions generate positional indices (and carry signedness and
+    // tie-breaking), then map authoritative caller indices via vgather below.
+    Value indices = (reduceOpInputs.size() > 1) ? reduceOpInputs[1] : Value{};
+    BoolAttr unsignedSrc, tieBreakLeft;
+    if (this->config.isRegBased) {
+      unsignedSrc = getReduceUnsignedSourceAttr(reduceOp);
+      tieBreakLeft = getReduceTieBreakLeftAttr(reduceOp);
+    }
+    auto hivmOp = rewriter.create<hivm::VReduceOp>(
+        reduceOp.getLoc(), TypeRange(resTypeVec), reduceOpInputs[0],
+        ValueRange(expandShapeOps), /*temp_buffer=*/Value{},
+        getReduceOpAttr(reduceOp, this->config.isRegBased), unsignedSrc,
+        tieBreakLeft, reduceOp.getDimensionsAttr(),
+        this->config.isRegBased ? Value{} : indices);
 
     // The hivm reduce only synthesizes the position of the winning element.
     // A positional index operand is redundant with it, so nothing is needed.
@@ -281,7 +279,8 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
         reduceOp->hasAttr(hfusion::kIndexOperandIsPositionAttr) ||
         (indices && hfusion::isPositionalIndexOperand(
                         indices, reduceOp.getDimensions().front()));
-    if (isRegBasedArch && indices && !hasPureTensor && !indexIsPosition) {
+    if (this->config.isRegBased && indices && !hasPureTensor &&
+        !indexIsPosition) {
       // The index mapping is only implemented for tensor semantics; silently
       // keeping the synthesized position for buffer semantics would return a
       // wrong index.
@@ -289,7 +288,8 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
                            "reduce-with-index is not supported on this target");
       return failure();
     }
-    if (isRegBasedArch && indices && hasPureTensor && !indexIsPosition) {
+    if (this->config.isRegBased && indices && hasPureTensor &&
+        !indexIsPosition) {
       Value positionIndex = hivmOp.getResult()[1];
       Value gatherInit =
           utils::createEmptyOp(rewriter, reduceOp.getLoc(), positionIndex);
@@ -302,9 +302,8 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
       gatheredIndex = gatherOp->getResult(0);
     }
 
-    if (isRegBasedArch && reduceOp->hasAttr("already_initialize_init"))
-      hivmOp->setDiscardableAttr("already_initialize_init",
-                                 UnitAttr::get(rewriter.getContext()));
+    if (this->config.isRegBased && isReductionInitAlreadyNormalized(*reduceOp))
+      markReductionInitNormalized(*hivmOp);
 
     Value firstCollapseSrc =
         hasPureTensor ? hivmOp.getResult()[0] : hivmOp.getDstValue();
@@ -343,12 +342,12 @@ struct LinalgToHIVMReduceLikeOp : public OpRewritePattern<ReduceOpTy> {
 
 } // namespace
 
-void mlir::populateReductionPatternsAndLegality(RewritePatternSet &patterns,
-                                                ConversionTarget &target,
-                                                bool _isRegBasedArch) {
-  isRegBasedArch = _isRegBasedArch;
+void mlir::populateReductionPatternsAndLegality(
+    RewritePatternSet &patterns, ConversionTarget &target,
+    const HFusionToHIVMLoweringConfig &config) {
   MLIRContext *context = patterns.getContext();
   target.addIllegalOp<linalg::ReduceOp, hfusion::ReduceWithIndexOp>();
   patterns.add<LinalgToHIVMReduceLikeOp<linalg::ReduceOp>,
-               LinalgToHIVMReduceLikeOp<hfusion::ReduceWithIndexOp>>(context);
+               LinalgToHIVMReduceLikeOp<hfusion::ReduceWithIndexOp>>(context,
+                                                                     config);
 }

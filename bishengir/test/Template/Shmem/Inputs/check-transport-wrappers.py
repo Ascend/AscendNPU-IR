@@ -96,6 +96,19 @@ for arch, opt_level in itertools.product(("c220", "c310"), ("O2", "O0")):
                     assert name not in definitions, name
         for op, (result, args) in collectives.items():
             check(definitions, f"_mlir_ciface_aclshmemx_{op}", result, args)
+        for name_suffix, scalar in (
+                ("float", "float"),
+                ("int8", "i8"),
+                ("int16", "i16"),
+                ("int32", "i32"),
+                ("int64", "i64"),
+                ("uint8", "i8"),
+                ("uint16", "i16"),
+                ("uint32", "i32"),
+                ("uint64", "i64"),
+                ("char", "i8")):
+            check(definitions, f"_mlir_ciface_aclshmem_{name_suffix}_test", "i32",
+                  ["ptr", scalar, scalar])
         for op in ("fetch", "set", "swap", "compare_swap", "inc", "add",
                    "fetch_inc", "fetch_add"):
             scalar_types = [("uint32", "i32"), ("uint64", "i64")]

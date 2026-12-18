@@ -44,6 +44,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -1360,7 +1361,8 @@ struct HIVM2VLLoadOpLowering : public ConvertOpToLLVMPattern<VFLoadOp> {
   LogicalResult
   matchAndRewrite(VFLoadOp load, VFLoadOp::Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (load.getPattern() != hivmave::LoadDist::DINTLV_B32)
+    if (load.getPattern() != hivmave::LoadDist::DINTLV_B32 &&
+        load.getPattern() != hivmave::LoadDist::DINTLV_B16)
       return failure();
     VectorType vectorTy = load.getVectorType();
     auto loc = load->getLoc();
@@ -1369,21 +1371,44 @@ struct HIVM2VLLoadOpLowering : public ConvertOpToLLVMPattern<VFLoadOp> {
                                                adaptor.getIndices(), rewriter);
     Value offset = rewriter.create<LLVM::ConstantOp>(
         loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(0));
+    if (load->hasAttr(UnalignedAttr::name)) {
+      // VLDSX2 requires a 32-byte-aligned start. Read the two contiguous
+      // registers independently before splitting their even and odd lanes.
+      auto readRegister = [&](Value ptr) -> Value {
+        Value align = buildVldasOp(ptr, rewriter)->getResult(0);
+        auto *read = buildVldusPostOp(ptr, align, offset,
+                                      vectorTy.getElementType(), rewriter);
+        return rewriter.create<LLVM::ExtractValueOp>(loc, read->getResult(0),
+                                                     0);
+      };
+      Value first = readRegister(dataPtr);
+      Value next = rewriter.create<LLVM::GEPOp>(
+          loc, dataPtr.getType(), vectorTy, dataPtr, ArrayRef<LLVM::GEPArg>{1});
+      Value second = readRegister(next);
+      rewriter.replaceOpWithNewOp<VFDeInterleaveOp>(
+          load, vectorTy, vectorTy, first, second, Layout_Change::SPARSE);
+      return success();
+    }
     Value mode = rewriter.create<LLVM::ConstantOp>(
         loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(0));
     Value dist = rewriter.create<LLVM::ConstantOp>(
         loc, rewriter.getI32Type(), static_cast<uint32_t>(load.getPattern()));
+    // The intrinsic returns two raw 256-byte registers represented as f32,
+    // independently of the element type and deinterleaving distribution.
+    auto registerTy = VectorType::get({64}, rewriter.getF32Type());
     auto dstType = LLVM::LLVMStructType::getLiteral(rewriter.getContext(),
-                                                    {vectorTy, vectorTy});
+                                                    {registerTy, registerTy});
     auto result = rewriter.create<Vldsx2V64F32InstrOp>(loc, dstType, dataPtr,
                                                        offset, dist, mode);
     Value extractOp0 =
         rewriter.create<LLVM::ExtractValueOp>(loc, result->getResult(0), 0);
     Value extractOp1 =
         rewriter.create<LLVM::ExtractValueOp>(loc, result->getResult(0), 1);
-    rewriter.replaceAllUsesWith(load.getRes(), extractOp0);
-    rewriter.replaceAllUsesWith(load.getRes1(), extractOp1);
-    rewriter.eraseOp(load);
+    if (vectorTy != registerTy) {
+      extractOp0 = rewriter.create<LLVM::BitcastOp>(loc, vectorTy, extractOp0);
+      extractOp1 = rewriter.create<LLVM::BitcastOp>(loc, vectorTy, extractOp1);
+    }
+    rewriter.replaceOp(load, {extractOp0, extractOp1});
     return success();
   }
 };
@@ -1394,7 +1419,8 @@ struct HIVMLoadOpLowering : public ConvertOpToLLVMPattern<VFLoadOp> {
   LogicalResult
   matchAndRewrite(VFLoadOp load, VFLoadOp::Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (load.getPattern() == hivmave::LoadDist::DINTLV_B32)
+    if (load.getPattern() == hivmave::LoadDist::DINTLV_B32 ||
+        load.getPattern() == hivmave::LoadDist::DINTLV_B16)
       return failure();
     // Only 1-D vectors can be lowered to LLVM.
     VectorType vectorTy = load.getVectorType();
@@ -3222,7 +3248,11 @@ struct HIVMTypeConvertionOpLowering
     // to interleave/deinterleave when type cast, otherwise need.
     Operation *newOp = nullptr;
     if constexpr (std::is_same_v<OpToBeConverted, VFExtFOp>) {
-      if (outElemType.isF32()) {
+      if (inElemType.isF16() && outElemType.isBF16()) {
+        newOp = rewriter.create<VcvtffF162BF16InstrOp>(
+            loc, dstVLVectorTy, srcCasted, mask,
+            cstValue(hivm::RoundMode::RINT));
+      } else if (outElemType.isF32()) {
         if (inElemType.isBF16()) {
           newOp = rewriter.create<VcvtffBF162F32InstrOp>(
 #if defined(BSPUB_DAVINCI_BISHENGIR) && BSPUB_DAVINCI_BISHENGIR
@@ -5717,6 +5747,13 @@ struct HIVMAVEToAVEIntrinPass
         return WalkResult::interrupt();
       }
 #endif
+      if (auto ext = dyn_cast<VFExtFOp>(op);
+          ext && getElementTypeOrSelf(ext.getSrc().getType()).isF16() &&
+          getElementTypeOrSelf(ext.getResult().getType()).isBF16() &&
+          !hacc::utils::isAscend950(moduleOp)) {
+        ext.emitOpError("FP16 to BF16 conversion requires Ascend950");
+        return WalkResult::interrupt();
+      }
       if (isa<GroupReductionOp>(op) && !hacc::utils::isAscend950(moduleOp)) {
         op->emitOpError("group reduction currently supports only Ascend950");
         return WalkResult::interrupt();
