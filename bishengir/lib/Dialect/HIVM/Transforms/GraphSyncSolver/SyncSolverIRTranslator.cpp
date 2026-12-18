@@ -696,8 +696,8 @@ IRTranslator::getDestinationStyleInterfaceOp(Operation *op,
       op->hasAttrOfType<UnitAttr>(hivm::AutoBlockifyDMAAttr::name);
   if (isa<UnitFlagEnabledInterface>(op)) {
     bool skipUnitFlag = false;
-    // Standalone MMAD lowering currently accepts DISABLED only. Use ordinary
-    // pipe events even when the solver's UnitFlag optimization is enabled.
+    // Use pipe events for dependencies on standalone MMAD. Its unit flag
+    // mode can already be set explicitly by the caller.
     if (isa<hivm::MmadL0Op>(op))
       skipUnitFlag = true;
     // A dual-dst fixpipe may fall back to a software split (two

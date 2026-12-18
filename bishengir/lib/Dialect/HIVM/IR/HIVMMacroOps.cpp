@@ -40,6 +40,7 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
@@ -2106,11 +2107,13 @@ LogicalResult MmadL0Op::verify() {
                            "bias must have BiasBUF (biasbuf) address space")))
       return failure();
     if (cast<ShapedType>(getBias().getType()).getRank() != 1)
-      return emitOpError("bias must be a rank-1 BT vector");
+      return emitOpError("requires a rank-1 bias operand");
     if (!matchPattern(getIsWithBias(), m_One()))
-      return emitOpError("bias requires constant is_with_bias = true");
+      return emitOpError(
+          "requires 'is_with_bias' to be constant true when bias is present");
     if (!matchPattern(getInitCondition(), m_Zero()))
-      return emitOpError("BT bias requires constant init_condition = false");
+      return emitOpError("requires 'init_condition' to be constant false when "
+                         "bias is present");
   }
   return success();
 }
@@ -2150,33 +2153,34 @@ LogicalResult L12BTOp::verify() {
 //===----------------------------------------------------------------------===//
 
 void L12L0Op::build(OpBuilder &odsBuilder, OperationState &odsState, Value src,
-                    Value dst, bool is_transposed) {
-  if (!src || !dst)
-    llvm::report_fatal_error(
-        "L12L0Op buffer builder requires non-null operands");
-  auto srcType = dyn_cast<MemRefType>(src.getType());
-  auto dstType = dyn_cast<MemRefType>(dst.getType());
-  if (!srcType || !dstType)
-    llvm::report_fatal_error("L12L0Op buffer builder requires memref operands");
+                    Value dst, bool isTransposed) {
+  auto getBufferType = [](Value operand, StringRef name) {
+    auto type =
+        operand ? dyn_cast<MemRefType>(operand.getType()) : MemRefType{};
+    if (!type)
+      llvm::report_fatal_error(getOperationName() + " builder requires '" +
+                               name + "' to be a non-null ranked memref");
+    if (!type.hasStaticShape() || (type.getRank() != 2 && type.getRank() != 4))
+      llvm::report_fatal_error(getOperationName() + " builder requires '" +
+                               name +
+                               "' to have a static rank-2 or rank-4 shape");
+    if (llvm::any_of(type.getShape(), [](int64_t size) { return size <= 0; }))
+      llvm::report_fatal_error(getOperationName() + " builder requires '" +
+                               name + "' to have positive dimensions");
+    return type;
+  };
+  MemRefType srcType = getBufferType(src, "src");
+  MemRefType dstType = getBufferType(dst, "dst");
   if (getOptionalHIVMAddressSpace(srcType) != AddressSpace::L1)
-    llvm::report_fatal_error(
-        "L12L0Op buffer builder requires src in L1 (cbuf)");
+    llvm::report_fatal_error(getOperationName() +
+                             " builder requires 'src' in cbuf");
   auto space = getOptionalHIVMAddressSpace(dstType);
   if (space != AddressSpace::L0A && space != AddressSpace::L0B)
-    llvm::report_fatal_error(
-        "L12L0Op buffer builder requires dst in L0A (ca) or L0B (cb)");
-  for (MemRefType type : {srcType, dstType}) {
-    if (!type.hasStaticShape() || (type.getRank() != 2 && type.getRank() != 4))
-      llvm::report_fatal_error(
-          "L12L0Op buffer builder requires static rank-2 or rank-4 memrefs");
-    if (llvm::any_of(type.getShape(), [](int64_t size) { return size <= 0; }))
-      llvm::report_fatal_error(
-          "L12L0Op buffer builder requires positive dimensions");
-  }
+    llvm::report_fatal_error(getOperationName() +
+                             " builder requires 'dst' in ca or cb");
   bool toA = space == AddressSpace::L0A;
-  // The destination view is the complete copy region, not a larger slot.
-  // Its axes are independent of the source transpose flag. Physical L0A/B
-  // descriptors both store [K/C0, MN/16, 16, C0].
+  // The destination view defines the copy extents. Both physical layouts use
+  // [K/C0, MN/16, 16, C0], independent of the source transpose flag.
   int64_t mn, k;
   if (dstType.getRank() == 2) {
     mn = dstType.getDimSize(toA ? 0 : 1);
@@ -2185,15 +2189,15 @@ void L12L0Op::build(OpBuilder &odsBuilder, OperationState &odsState, Value src,
                                mn) ||
              llvm::MulOverflow(dstType.getDimSize(0), dstType.getDimSize(3),
                                k)) {
-    llvm::report_fatal_error(
-        "L12L0Op buffer builder copy extents overflow int64_t");
+    llvm::report_fatal_error(getOperationName() +
+                             " destination copy extents overflow int64_t");
   }
   auto kAttr = odsBuilder.getI64IntegerAttr(k);
   build(odsBuilder, odsState, /*result_tensor=*/TypeRange{}, src, dst,
         /*k_part_idx=*/odsBuilder.getI64IntegerAttr(0), /*k_part=*/kAttr,
         /*k_part_ceil=*/kAttr, /*k_part_loop=*/odsBuilder.getI64IntegerAttr(1),
         /*k_part_actual=*/kAttr, /*m=*/odsBuilder.getI64IntegerAttr(mn),
-        odsBuilder.getBoolAttr(is_transposed));
+        odsBuilder.getBoolAttr(isTransposed));
 }
 
 SmallVector<IteratorType> L12L0Op::getIteratorTypesArray() {

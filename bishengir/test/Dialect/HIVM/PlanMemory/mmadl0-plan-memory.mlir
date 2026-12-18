@@ -36,7 +36,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     hivm.hir.l12l0 ins(%src_b : memref<4x2x16x16xf16, #hivm.address_space<cbuf>>)
       outs(%b0 : memref<2x4x16x16xf16, #hivm.address_space<cb>>)
       {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 64}
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a0, %b0, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -48,7 +48,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     hivm.hir.l12l0 ins(%src_b : memref<4x2x16x16xf16, #hivm.address_space<cbuf>>)
       outs(%b1 : memref<2x4x16x16xf16, #hivm.address_space<cb>>)
       {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 64}
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a1, %b1, %m, %k, %n, %false, %false, %false :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
