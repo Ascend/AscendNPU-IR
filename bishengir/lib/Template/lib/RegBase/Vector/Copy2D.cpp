@@ -70,28 +70,6 @@ align_pad_for_load_b64_2d(memref_t<__ubuf__ T, 2> *dst, int64_t pad_value,
 #if BISHENG_TPL_REGBASE
 #if BISHENG_TPL_920R1
 template <typename T>
-__aiv__ __attribute__((always_inline)) bool canUseNddmaForOrdinaryLoad2d(
-    const memref_t<__gm__ T, 2> *src, const memref_t<__ubuf__ T, 2> *dst,
-    PadMode pad_mode, int64_t left_padding_num, AtomicKind atomic_kind) {
-  const int64_t rows = src->sizes[0];
-  const int64_t width = src->sizes[1];
-  const int64_t stride0_gm = src->strides[0];
-  const int64_t stride0_ub = dst->strides[0];
-  const int64_t stride1_gm = src->strides[1];
-  const int64_t stride1_ub = dst->strides[1];
-  return pad_mode == PadMode::Null && left_padding_num == 0 &&
-         atomic_kind == AtomicKind::None && rows > 0 && rows <= 0xfffff &&
-         width > 0 && width <= 0xfffff && width % (128 / sizeof(T)) == 0 &&
-         rows == dst->sizes[0] && width == dst->sizes[1] && stride1_gm == 1 &&
-         stride1_ub == 1 && stride0_gm >= width && stride0_gm <= 0xffffffffLL &&
-         stride0_ub >= width && stride0_ub <= 0xfffff && src->offset >= 0 &&
-         dst->offset >= 0 &&
-         src->offset <=
-             INT64_MAX / sizeof(T) - (rows - 1) * stride0_gm - width &&
-         dst->offset <= INT64_MAX / sizeof(T) - (rows - 1) * stride0_ub - width;
-}
-
-template <typename T>
 __aiv__ __attribute__((always_inline)) bool
 isBroadcastLoad2dValid(const memref_t<__gm__ T, 2> *src,
                        const memref_t<__ubuf__ T, 2> *dst,
@@ -291,21 +269,6 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
     load_gm_to_ubuf_2d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
-
-#if BISHENG_TPL_920R1
-  // Admission is an instruction-selection policy, not a load restriction.
-  // Keep all other shapes on the existing MOV/scalar paths below. In
-  // particular, do not truncate SDK count/dst-step (20 bits) or the src-step
-  // constructor's uint32_t argument. No single-buffer capacity is assumed.
-  if constexpr (sizeof(T) <= 4) {
-    if (canUseNddmaForOrdinaryLoad2d<T>(src, dst, pad_mode, left_padding_num,
-                                        atomic_kind)) {
-      load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value, 0,
-                                     static_cast<uint8_t>(eviction_policy));
-      return;
-    }
-  }
-#endif
 
   // The pulled-back, padded vector DMA below is only sound for a unit-stride
   // innermost axis: MTE's leftPaddingNum addresses whole contiguous rows, so
