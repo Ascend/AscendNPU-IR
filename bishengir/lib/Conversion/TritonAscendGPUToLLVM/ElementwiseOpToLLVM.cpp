@@ -1866,13 +1866,18 @@ struct TritonFpToFpConversion
     for (int i = 0; i < numElemsPerThread; i += packedElement) {
       SmallVector<Value> block;
       for (auto &operands : unpackedOperands) {
-        Type elemTy = getElementType(operands[i]);
-        Type t = vec_ty(typeConverter->convertType(elemTy), packedElement);
-        Value packed = b.undef(t);
+        Type elemTy = typeConverter->convertType(getElementType(operands[i]));
+        // Pack FP8 as bytes so masked loads keep integer constants in PHIs.
+        Type storageTy =
+            needsFP8ByteStorage(elemTy) ? rewriter.getI8Type() : elemTy;
+        Value packed = b.undef(vec_ty(storageTy, packedElement));
         for (int k = 0; k < packedElement; ++k) {
-          packed = b.insert_element(packed, operands[i + k], b.i32_val(k));
+          Value lane = rewriter.createOrFold<LLVM::BitcastOp>(loc, storageTy,
+                                                              operands[i + k]);
+          packed = b.insert_element(packed, lane, b.i32_val(k));
         }
-        block.push_back(packed);
+        block.push_back(rewriter.createOrFold<LLVM::BitcastOp>(
+            loc, vec_ty(elemTy, packedElement), packed));
       }
 
       auto res = rewriter
