@@ -264,8 +264,8 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
   if constexpr (sizeof(T) <= 4) {
     // The existing 3D emitter has the default cache policy. Leave other
     // policies on the original path instead of silently dropping them.
-    if (canUseNddmaForOrdinaryLoad3d<T>(
-            src, dst, pad_mode, has_padding, eviction_policy, atomic_kind)) {
+    if (canUseNddmaForOrdinaryLoad3d<T>(src, dst, pad_mode, has_padding,
+                                        eviction_policy, atomic_kind)) {
       load_gm_to_ubuf_3d_by_nddma<T>(src, dst);
       return;
     }

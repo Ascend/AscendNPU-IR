@@ -31,7 +31,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: ::bishengir::npu::DefaultHIVMPipeline defaultHivmPipeline;
 // CHECK-NEXT: ::bishengir::npu::ExecutionModel executionModel;
 // CHECK: kDav920R1Profile{
-// CHECK: DefaultHIVMPipeline::kV2,
+// CHECK: DefaultHIVMPipeline::kV1,
 // CHECK: kDavC220Profile{
 // CHECK-NEXT: NPUArchitectureKind::kDavC220,
 // CHECK-NEXT: CubeVectorDataExchange::kGlobalMemoryOnly,

@@ -1662,21 +1662,19 @@ llvm::Error bishengir::runHIVMCCompileA5(ModuleOp hirCompileModule,
   if (runtime && runtime->isActive())
     runtime->emitEvent("MAIN", "lir_lowering", "begin");
 
-  if (config.shouldEnableSimdSimtMixCompile()) {
+  if (config.shouldEnableSIMTOnly()) {
+    runPipelineStatus = success(runSIMTToLLVMCompile(hirCompileModule, config));
+  } else {
     auto [mainMod, simtMods] = getMixedModules(hirCompileModule);
     // SIMT modules run triton lowering pipeline
     // Main module runs regular pipeline
-    if (runSIMTToLLVMCompile(simtMods, config) &&
-        runSIMDToLLVMCompile(mainMod, config)) {
-      // Once both are lowered, flatten into single module
-      runPipelineStatus =
-          runPipeline(hirCompileModule, buildFinalMixVFCompilePipeline, config,
-                      "BiShengFinishLLVM");
-    }
-  } else if (config.shouldEnableSIMTOnly()) {
-    runPipelineStatus = success(runSIMTToLLVMCompile(hirCompileModule, config));
-  } else {
-    runPipelineStatus = success(runSIMDToLLVMCompile(hirCompileModule, config));
+    runPipelineStatus = success(runSIMTToLLVMCompile(simtMods, config) &&
+                                runSIMDToLLVMCompile(mainMod, config));
+  }
+
+  if (succeeded(runPipelineStatus)) {
+    runPipelineStatus = runPipeline(hirCompileModule, buildHIREpiloguePipeline,
+                                    config, "BiShengHIREpilogue");
   }
 
   if (config.shouldOnlyRunHIVMPipeline()) {

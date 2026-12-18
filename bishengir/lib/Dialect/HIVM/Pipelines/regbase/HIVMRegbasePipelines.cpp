@@ -155,6 +155,12 @@ isCVPipeliningDisabled(const HIVMPipelineOptions &hivmPipelineOptions) {
          hivmPipelineOptions.setCVPipelineMode == CVPipelineMode::Off;
 }
 
+static void normalizeMatmulPipeline(OpPassManager &pm) {
+  pm.nest<func::FuncOp>().addPass(
+      mlir::hivm::createFoldTransposeIntoMatmulPass());
+  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+}
+
 static void hivmAutoInsertLdStForMixCVPipeline(
     OpPassManager &pm, const HIVMPipelineOptions &hivmPipelineOptions) {
   InsertLoadStoreForMixCVOptions options;
@@ -196,8 +202,16 @@ hivmCVCommunicationPipeline(OpPassManager &pm,
 static void
 hivmIntraCoreSyncPipeline(OpPassManager &pm,
                           const HIVMPipelineOptions &hivmPipelineOptions) {
-  if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
+  if (hivmPipelineOptions.disableHIVMAutoInjectSync) {
+    return;
+  }
+  if (hivmPipelineOptions.enableHIVMBufIntraCoreGSS &&
       !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
+    BufIntraCoreGSSOptions bufOptions;
+    bufOptions.bufSolverVersion = hivmPipelineOptions.hivmBufSolverVersion;
+    pm.nest<func::FuncOp>().addPass(createBufIntraCoreGSSPass(bufOptions));
+  } else if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
+             !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
     GraphSyncSolverOptions gssOptions;
     gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
@@ -481,7 +495,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   }
 
   pm.addPass(mlir::scf::createRemoveRedundantLoopInitPass());
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(mlir::hivm::createNormalizeConvOpsPass());
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
   pm.addPass(mlir::hivm::createInsertFixpipePass());
@@ -511,7 +525,7 @@ static void hivmPreBufferizationOptimizationPipeline(
     pm.nest<func::FuncOp>().addPass(
         createTileBatchMMIntoLoopPass(tileBatchMMOpts));
   }
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
 
   if (hacc::utils::isAscend950(hivmPipelineOptions.target)) {
     pm.addPass(createInsertL12UBForDebugPass());

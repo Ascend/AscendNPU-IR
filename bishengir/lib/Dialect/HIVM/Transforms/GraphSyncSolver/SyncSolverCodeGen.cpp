@@ -330,6 +330,31 @@ void CodeGenerator::insertWaitFlagOp(IRRewriter &rewriter,
   }
 }
 
+// Insert a GET_BUF/RLS_BUF bracket at the anchor.
+void CodeGenerator::insertBufSyncOp(IRRewriter &rewriter, OperationBase *opBase,
+                                    BufSyncOp *bufSyncOp, bool insertAfterOp) {
+  assert(opBase != nullptr && bufSyncOp != nullptr);
+  assert(!bufSyncOp->bufIds.empty());
+  setProperInsertionPoint(rewriter, opBase, insertAfterOp);
+  auto *ctx = funcOp->getContext();
+  Location loc = getProperLoc(opBase);
+  auto pipeAttr = PipeAttr::get(ctx, bufSyncOp->pipe);
+  auto modeAttr = BoolAttr::get(ctx, static_cast<bool>(bufSyncOp->mode));
+
+  OpFoldResult bufId = rewriter.getI64IntegerAttr(bufSyncOp->bufIds.front());
+  if (bufSyncOp->bufIds.size() > 1) {
+    Value dynamicId = getBufMultiBufferSelectOp(rewriter, bufSyncOp);
+    assert(dynamicId && "multibuffer select must succeed when more than one "
+                        "buffer id is allocated");
+    bufId = dynamicId;
+  }
+
+  if (isa<GetBufOpNode>(bufSyncOp))
+    rewriter.create<hivm::GetBufOp>(loc, pipeAttr, bufId, modeAttr);
+  else
+    rewriter.create<hivm::RlsBufOp>(loc, pipeAttr, bufId, modeAttr);
+}
+
 // Insert SetBlockFlagOp(s) handling multi-buffer and conditional (first/last
 // iter) wrapping.
 void CodeGenerator::insertSetBlockFlagOp(IRRewriter &rewriter,
@@ -409,6 +434,21 @@ CodeGenerator::getEventIdsWithOffset(const llvm::SmallVector<int64_t> &eventIds,
   return newEventIds;
 }
 
+Block *
+CodeGenerator::getModularCounterBody(IRRewriter &rewriter,
+                                     LoopLikeOpInterface multibufferLoop) {
+  Operation *loopOp = multibufferLoop.getOperation();
+  if (auto forOp = dyn_cast<scf::ForOp>(loopOp))
+    return forOp.getBody();
+
+  auto whileOp = cast<scf::WhileOp>(loopOp);
+  Block *insertionBlock = rewriter.getInsertionBlock();
+  if (insertionBlock &&
+      whileOp.getBefore().findAncestorBlockInRegion(*insertionBlock))
+    return whileOp.getBeforeBody();
+  return whileOp.getAfterBody();
+}
+
 // Build/select a runtime i64 value that picks which buffer/event to use for
 // multi-buffer sync.
 Value CodeGenerator::getNestedIndexModular(IRRewriter &rewriter,
@@ -416,8 +456,9 @@ Value CodeGenerator::getNestedIndexModular(IRRewriter &rewriter,
                                            int64_t mod, int64_t offset) {
   Value modularIndex;
   PatternRewriter::InsertionGuard guard(rewriter);
+  Block *counterBody = getModularCounterBody(rewriter, multibufferLoop);
   {
-    auto key = std::make_tuple(multibufferLoop, mod, /*offset=*/0);
+    auto key = std::make_tuple(counterBody, mod, /*offset=*/0);
     auto [it, isInserted] = nestedIndexModularMem.insert({key, Value{}});
     if (isInserted) {
       it->second = createNestedIndexModular(rewriter, multibufferLoop, mod);
@@ -425,7 +466,7 @@ Value CodeGenerator::getNestedIndexModular(IRRewriter &rewriter,
     modularIndex = it->second;
   }
   if (offset) {
-    auto key = std::make_tuple(multibufferLoop, mod, offset);
+    auto key = std::make_tuple(counterBody, mod, offset);
     auto [it, isInserted] = nestedIndexModularMem.insert({key, Value{}});
     if (isInserted) {
       auto loc = multibufferLoop->getLoc();
@@ -514,7 +555,7 @@ Value CodeGenerator::getMultiBufferSelectOpConsecutive(IRRewriter &rewriter,
 
   auto key = std::make_tuple(multibufferLoop, preloadOffset);
   auto [it, isInserted] =
-      bufferSelectedMem[key].insert({syncOp->eventIds, Value{}});
+      eventIdSelectorCache[key].insert({syncOp->eventIds, Value{}});
   if (!isInserted) {
     return it->second;
   }
@@ -560,7 +601,7 @@ Value CodeGenerator::getMultiBufferSelectOp(IRRewriter &rewriter,
       getEventIdsWithOffset(syncOp->eventIds, preloadOffset);
 
   auto key = std::make_tuple(multibufferLoop, 0);
-  auto [it, isInserted] = bufferSelectedMem[key].insert({eventIds, Value{}});
+  auto [it, isInserted] = eventIdSelectorCache[key].insert({eventIds, Value{}});
   if (!isInserted) {
     return it->second;
   }
@@ -608,6 +649,66 @@ Value CodeGenerator::getMultiBufferSelectOp(IRRewriter &rewriter,
     bufferSelected = selectedValue;
   }
 
+  return it->second = bufferSelected;
+}
+
+Value CodeGenerator::getBufMultiBufferSelectOp(IRRewriter &rewriter,
+                                               BufSyncOp *bufSyncOp) {
+  assert(bufSyncOp != nullptr);
+
+  auto *loop = bufSyncOp->getMultibufferLoop();
+  assert(loop != nullptr);
+  auto multibufferLoop = dyn_cast_if_present<LoopLikeOpInterface>(loop->op);
+  assert(multibufferLoop != nullptr);
+
+  const auto &bufIds = bufSyncOp->bufIds;
+  int64_t slotNum = static_cast<int64_t>(bufIds.size());
+  Value counter = getNestedIndexModular(rewriter, multibufferLoop, slotNum);
+
+  auto [it, isInserted] =
+      bufferIdSelectorCache[counter].insert({bufIds, Value{}});
+  if (!isInserted) {
+    return it->second;
+  }
+
+  PatternRewriter::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPointAfter(counter.getDefiningOp());
+  auto loc = counter.getLoc();
+
+  Value bufferSelected;
+  if (bufIds.size() == 2) {
+    Value counterI1 = rewriter.create<arith::IndexCastOp>(
+        counter.getLoc(), rewriter.getI1Type(), counter);
+#ifndef BSPUB_DAVINCI_BISHENGIR_A5
+    Value firstID = rewriter.create<arith::ConstantIntOp>(
+        loc, bufIds[0], rewriter.getI64Type());
+    Value secondID = rewriter.create<arith::ConstantIntOp>(
+        loc, bufIds[1], rewriter.getI64Type());
+#else
+    Value firstID = rewriter.create<arith::ConstantIntOp>(
+        loc, rewriter.getI64Type(), bufIds[0]);
+    Value secondID = rewriter.create<arith::ConstantIntOp>(
+        loc, rewriter.getI64Type(), bufIds[1]);
+#endif
+    bufferSelected = rewriter.create<arith::SelectOp>(
+        loc, rewriter.getI64Type(), counterI1, firstID, secondID);
+  } else {
+    Value selectedValue{nullptr};
+    for (auto [i, bufId] : llvm::enumerate(bufIds)) {
+      auto bufIdAttr = rewriter.getIntegerAttr(rewriter.getI64Type(), bufId);
+      Value bufIdValue = rewriter.create<arith::ConstantOp>(loc, bufIdAttr);
+      if (!selectedValue) {
+        selectedValue = bufIdValue;
+        continue;
+      }
+      Value iVal = rewriter.create<arith::ConstantIndexOp>(loc, i);
+      Value cmpEqOp = rewriter.create<arith::CmpIOp>(
+          loc, arith::CmpIPredicate::eq, counter, iVal);
+      selectedValue = rewriter.create<arith::SelectOp>(
+          loc, rewriter.getI64Type(), cmpEqOp, bufIdValue, selectedValue);
+    }
+    bufferSelected = selectedValue;
+  }
   return it->second = bufferSelected;
 }
 
@@ -1040,14 +1141,24 @@ void CodeGenerator::generateResultOps() {
   }
   for (auto &[op, syncOps] : syncMapBefore) {
     assert(op != nullptr);
-    for (auto &syncOp : syncOps) {
+    auto insertBefore = [&, op = op](const auto &syncOp) {
       if (auto *barrierOp = dyn_cast<BarrierOp>(syncOp.get())) {
         insertBarrierOp(rewriter, op, barrierOp, false);
+      } else if (auto *bufSyncOp = dyn_cast<BufSyncOp>(syncOp.get())) {
+        insertBufSyncOp(rewriter, op, bufSyncOp, false);
       } else if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp.get())) {
         insertSetFlagOp(rewriter, op, setFlagOp, false);
       } else if (auto *waitFlagOp = dyn_cast<WaitFlagOp>(syncOp.get())) {
         insertWaitFlagOp(rewriter, op, waitFlagOp, false);
       }
+    };
+    // Repeated insertion at the start of a block prepends each instruction.
+    // Traverse in reverse to preserve the order in the sync map.
+    auto *placeHolder = dyn_cast<PlaceHolder>(op);
+    if (placeHolder && placeHolder->scopeBegin) {
+      llvm::for_each(llvm::reverse(syncOps), insertBefore);
+    } else {
+      llvm::for_each(syncOps, insertBefore);
     }
   }
   for (auto &[op, syncOps] : syncMapAfter) {
@@ -1055,6 +1166,8 @@ void CodeGenerator::generateResultOps() {
     for (auto &syncOp : llvm::reverse(syncOps)) {
       if (auto *barrierOp = dyn_cast<BarrierOp>(syncOp.get())) {
         insertBarrierOp(rewriter, op, barrierOp, true);
+      } else if (auto *bufSyncOp = dyn_cast<BufSyncOp>(syncOp.get())) {
+        insertBufSyncOp(rewriter, op, bufSyncOp, true);
       } else if (auto *setFlagOp = dyn_cast<SetFlagOp>(syncOp.get())) {
         insertSetFlagOp(rewriter, op, setFlagOp, true);
       } else if (auto *waitFlagOp = dyn_cast<WaitFlagOp>(syncOp.get())) {

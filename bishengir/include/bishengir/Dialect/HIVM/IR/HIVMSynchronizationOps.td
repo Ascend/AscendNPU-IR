@@ -177,12 +177,12 @@ def SyncIntraBlockSetOp : HIVM_SyncIntraBlockOp<"sync_intra_block_set">;
 def SyncIntraBlockWaitOp : HIVM_SyncIntraBlockOp<"sync_intra_block_wait">;
 
 class HIVM_BufferSyncOp<string mnemonic> : HIVM_SynchronizationOp<mnemonic> {
-  let summary = "Acquire or release an A5 buffer synchronization token.";
-  let description = [{
-    The buffer ID is in [0, 31], including for dynamic IDs. The pipe and mode
-    are compile-time attributes. Mode false blocks the issuing pipeline;
-    mode true selects nonblocking execution. Available on Ascend950.
-    These operations have unknown effects to preserve synchronization ordering.
+  string bufferSyncDescription = [{
+    The buffer ID is either a static integer attribute or an i64 SSA operand.
+    Its value must be in [0, 31]. The pipe attribute selects the execution
+    pipeline. The boolean mode attribute encodes mode 0 (false) or mode 1
+    (true). The operation has unknown effects to preserve synchronization
+    ordering.
   }];
   let arguments = (ins HIVM_PipeAttr:$pipe,
                        OptionalAttr<Builtin_IntegerAttr>:$static_buf_id,
@@ -200,8 +200,24 @@ class HIVM_BufferSyncOp<string mnemonic> : HIVM_SynchronizationOp<mnemonic> {
   let hasVerifier = 1;
 }
 
-def GetBufOp : HIVM_BufferSyncOp<"get_buf">;
-def RlsBufOp : HIVM_BufferSyncOp<"rls_buf">;
+def GetBufOp : HIVM_BufferSyncOp<"get_buf"> {
+  let summary = "Acquire a buffer synchronization token.";
+  let description = bufferSyncDescription # [{
+    In mode 0, the GET blocks issue on its pipeline until all earlier
+    same-ID releases in program order on other pipelines have retired.
+    In mode 1, the GET does not block issue.
+  }];
+}
+
+def RlsBufOp : HIVM_BufferSyncOp<"rls_buf"> {
+  let summary = "Release a buffer synchronization token.";
+  let description = bufferSyncDescription # [{
+    In mode 0, the RLS retires after all earlier instructions on its pipeline
+    have retired. In mode 1, it also waits for all earlier same-ID releases
+    in program order across pipelines to retire. In either mode, the RLS
+    does not block issue of younger instructions on its pipeline.
+  }];
+}
 
 def SyncBlockOp : HIVM_SynchronizationOp<"sync_block"> {
   let summary = "hivm sync block between different kernels.";

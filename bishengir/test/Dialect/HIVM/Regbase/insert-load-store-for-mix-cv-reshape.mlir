@@ -7,7 +7,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: %[[TRANSFER:.*]] = hivm.hir.fixpipe {{.*}} ins(%[[ACC]] : tensor<32x32xf32>)
   // CHECK: %[[FLAT:.*]] = tensor.collapse_shape %[[TRANSFER]]
   // CHECK: hivm.hir.vcast {{.*}}ins(%[[FLAT]] :
-  func.func @collapse_shape_after_mmad(%lhs: tensor<32x32xf32>, %rhs: tensor<32x32xf32>) -> tensor<1024xi32>
+  func.func @collapse_shape_after_mmad(%lhs: tensor<32x32xf32>, %rhs: tensor<32x32xf32>, %output: memref<1024xi32>)
       attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c32 = arith.constant 32 : index
@@ -18,7 +18,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %flat = tensor.collapse_shape %acc [[0, 1]] : tensor<32x32xf32> into tensor<1024xf32>
     %empty = tensor.empty() : tensor<1024xi32>
     %cast = hivm.hir.vcast ins(%flat : tensor<1024xf32>) outs(%empty : tensor<1024xi32>) round_mode = <trunc> -> tensor<1024xi32>
-    return %cast : tensor<1024xi32>
+    hivm.hir.store ins(%cast : tensor<1024xi32>) outs(%output : memref<1024xi32>)
+    return
   }
 
   // CHECK-LABEL: func.func @reshape_after_mmad(
@@ -26,7 +27,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK: %[[TRANSFER:.*]] = hivm.hir.fixpipe {{.*}} ins(%[[ACC]] : tensor<32x32xf32>)
   // CHECK: %[[FLAT:.*]] = tensor.reshape %[[TRANSFER]]
   // CHECK: hivm.hir.vcast {{.*}}ins(%[[FLAT]] :
-  func.func @reshape_after_mmad(%lhs: tensor<32x32xf32>, %rhs: tensor<32x32xf32>, %shape: tensor<1xi64>) -> tensor<1024xi32>
+  func.func @reshape_after_mmad(%lhs: tensor<32x32xf32>, %rhs: tensor<32x32xf32>, %shape: tensor<1xi64>, %output: memref<1024xi32>)
       attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %c32 = arith.constant 32 : index
@@ -37,6 +38,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %flat = tensor.reshape %acc(%shape) : (tensor<32x32xf32>, tensor<1xi64>) -> tensor<1024xf32>
     %empty = tensor.empty() : tensor<1024xi32>
     %cast = hivm.hir.vcast ins(%flat : tensor<1024xf32>) outs(%empty : tensor<1024xi32>) round_mode = <trunc> -> tensor<1024xi32>
-    return %cast : tensor<1024xi32>
+    hivm.hir.store ins(%cast : tensor<1024xi32>) outs(%output : memref<1024xi32>)
+    return
   }
 }

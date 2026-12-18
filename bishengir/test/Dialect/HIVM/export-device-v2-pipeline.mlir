@@ -31,7 +31,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %result = hivm.hir.mmadL1 {already_set_real_mkn}
         ins(%cast, %rhs, %true, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
         outs(%out : tensor<16x16xf32>) -> tensor<16x16xf32>
-    bufferization.materialize_in_destination %result in writable %dst : (tensor<16x16xf32>, memref<16x16xf32>) -> ()
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%dst : memref<16x16xf32>)
     return
   }
 }

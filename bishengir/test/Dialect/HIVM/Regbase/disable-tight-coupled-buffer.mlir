@@ -8,7 +8,7 @@
 
 // CHECK: hivm.hir.vmul ins(%[[LOAD]],
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
-  func.func @test_fixpipe_load_to_vector(%arg0: tensor<16x16xf16>, %arg1: tensor<16x16xf16>) -> tensor<16x16xf16> attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+  func.func @test_fixpipe_load_to_vector(%arg0: tensor<16x16xf16>, %arg1: tensor<16x16xf16>, %output: memref<16x16xf16>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
     %cst = arith.constant 2.000000e+00 : f16
     %c16 = arith.constant 16 : index
@@ -17,6 +17,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     %2 = tensor.empty() : tensor<16x16xf16>
     %3 = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>} ins(%1 : tensor<16x16xf32>) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     %4 = hivm.hir.vmul ins(%3, %cst : tensor<16x16xf16>, f16) outs(%2 : tensor<16x16xf16>) -> tensor<16x16xf16>
-    return %4 : tensor<16x16xf16>
+    hivm.hir.store ins(%4 : tensor<16x16xf16>) outs(%output : memref<16x16xf16>)
+    return
   }
 }

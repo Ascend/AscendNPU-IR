@@ -18,6 +18,7 @@
 #include "bishengir/Tools/bishengir-compile/regbase/Utility.h"
 
 #include "bishengir/Dialect/HIVM/Transforms/PartitionAndBindSubBlock/PartitionTypes.h"
+#include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -118,6 +119,16 @@ LogicalResult inferLayoutOptimization(ModuleOp &module,
     return WalkResult::advance();
   });
   return success();
+}
+
+void inferSimdSimtMixCompile(ModuleOp module,
+                             BiShengIRCompileMainConfig &config) {
+  auto result = module.walk([](scope::ScopeOp scopeOp) {
+    return hivm::util::isSIMTVF(scopeOp) ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+  });
+  if (result.wasInterrupted())
+    config.setEnableSimdSimtMixCompile(true);
 }
 
 std::vector<std::string>

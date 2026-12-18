@@ -158,7 +158,8 @@ static bool collectInternalReservations(func::FuncOp function,
   });
   for (const auto &[pair, ids] : fixed) {
     int64_t available = syncsolver::getHWAvailableEventIdNum(
-        syncsolver::SyncMode::INTRA_CORE_SYNC, pair.first, pair.second);
+        syncsolver::SyncMode::INTRA_CORE_SYNC, syncsolver::SyncIdKind::Flag,
+        pair.first, pair.second);
     for (int64_t id : ids)
       if (id >= 0 && id < available)
         ++reservations[pair];
@@ -322,7 +323,8 @@ static LogicalResult analyzeFunction(FunctionPlan &plan) {
     int64_t syncLimit = std::numeric_limits<int32_t>::max();
     for (PipePair pair : directions) {
       int64_t available = syncsolver::getHWAvailableEventIdNum(
-          syncsolver::SyncMode::INTRA_CORE_SYNC, pair.first, pair.second);
+          syncsolver::SyncMode::INTRA_CORE_SYNC, syncsolver::SyncIdKind::Flag,
+          pair.first, pair.second);
       syncLimit = std::min(syncLimit, available - used[pair]);
     }
     int64_t memoryLimit = originalSlots;

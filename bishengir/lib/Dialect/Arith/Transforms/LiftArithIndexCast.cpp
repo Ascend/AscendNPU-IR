@@ -165,6 +165,12 @@ struct ArithIndexCast : public OpRewritePattern<CastOp> {
               return rewriteBinaryOpWithType(rewriter, op, oldOp, dstVecTy,
                                              dstVecTy);
             })
+            .Case([&](vector::ShapeCastOp oldOp) -> Operation * {
+              auto operandTy = oldOp.getSourceVectorType().cloneWith(
+                  std::nullopt, dstVecTy.getElementType());
+              return rewriteUnaryOpWithType(rewriter, op, oldOp, operandTy,
+                                            dstVecTy);
+            })
             // vector.broadcast that appeared in input code
             .Case([&](vector::BroadcastOp oldOp) -> Operation * {
               auto operandTy = dstVecTy.getElementType();

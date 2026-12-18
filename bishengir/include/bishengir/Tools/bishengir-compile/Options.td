@@ -144,8 +144,7 @@ def EnableHIVMCompile : FeatureControlOptions<
 
 def UsePipelineVersion
     : FeatureControlOptions<"Select the HIVM pipeline version: 0 = target "
-                            "default (v2 on Ascend960, "
-                            "v1 otherwise), 1 = v1, 2 = v2.",
+                            "default (v1), 1 = v1, 2 = v2.",
                             "int", "0">;
 
 def EnableHfusionCompile : FeatureControlOptions<
@@ -243,6 +242,22 @@ def EnableHIVMGraphSyncSolver : FeatureControlOptions<
   "bool",
   "true"
 > {
+  let passGroup = ["HIVM"];
+}
+
+def EnableHIVMBufIntraCoreGSS : FeatureControlOptions<
+  "Use hivm buf-intra-core-gss (GET_BUF/RLS_BUF) instead of "
+  "graph-sync-solver for intra-core auto-sync.",
+  "bool",
+  "false"
+> {
+  let passGroup = ["HIVM"];
+}
+
+def HIVMBufSolverVersion
+    : FeatureControlOptions<
+          "Select the intra-core buffer synchronization solver implementation.",
+          "std::string", "\"v2\""> {
   let passGroup = ["HIVM"];
 }
 
@@ -1273,7 +1288,7 @@ def EnableSimdSimtMixCompile : HIVMOptimizationControlOptions<
   "false"
 > {
   let passGroup = [];
-  bit isSharedWithDownstreamToolchain = 1;
+  bit isSharedWithDownstreamToolchain = 0;
 }
 
 //===----------------------------------------------------------------------===//

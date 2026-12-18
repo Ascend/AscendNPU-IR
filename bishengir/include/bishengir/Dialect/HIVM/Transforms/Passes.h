@@ -92,6 +92,9 @@ std::unique_ptr<Pass> createEnableHIVMCCompatiblePrintPass();
 /// Create a pass to normalize hivm ops.
 std::unique_ptr<Pass> createHIVMNormalizeOpsPass();
 
+/// Create a pass to fold vtranspose into matmul transpose flags.
+std::unique_ptr<Pass> createFoldTransposeIntoMatmulPass();
+
 /// Create a pass to normalize hivm matmul op.
 std::unique_ptr<Pass> createNormalizeMatmulPass();
 
@@ -160,6 +163,13 @@ createInjectSyncPass(const InjectSyncOptions &options = {});
 /// Create a pass to graph sync solver.
 std::unique_ptr<Pass>
 createGraphSyncSolverPass(const GraphSyncSolverOptions &options = {});
+
+/// Create a pass to auto-inject GET_BUF/RLS_BUF buffer-sync brackets.
+std::unique_ptr<Pass>
+createBufIntraCoreGSSPass(const BufIntraCoreGSSOptions &options = {});
+
+/// Create a pass to test the buffer sync solver on generated kernels.
+std::unique_ptr<Pass> createBufIntraCoreGSSTesterPass();
 
 /// Create a pass to cross-core graph-sync-solver.
 std::unique_ptr<Pass>
@@ -498,9 +508,6 @@ std::unique_ptr<Pass> createMarkSimtScopeNoInlinePass();
 
 // Inline vf-scope regions nested within preload scopes
 std::unique_ptr<Pass> createInlineVFScopePass();
-
-// Create scope for gather_load and scatter_store
-std::unique_ptr<Pass> createAutoScopePass();
 
 std::unique_ptr<Pass> createInsertAllocBasePlaceholderPass();
 std::unique_ptr<Pass> createWriteBackSharedPass();

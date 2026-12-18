@@ -37,8 +37,10 @@
 #include <deque>
 
 #define INTRA_CORE_EVENT_ID_NUM (int64_t)8
+#define INTRA_CORE_BUF_ID_NUM (int64_t)32
 #define CROSS_CORE_EVENT_ID_NUM (int64_t)16
 #define TEST_INTRA_CORE_EVENT_ID_NUM (int64_t)8
+#define TEST_INTRA_CORE_BUF_ID_NUM (int64_t)32
 #define TEST_CROSS_CORE_EVENT_ID_NUM (int64_t)999
 
 namespace mlir::hivm::syncsolver {
@@ -66,6 +68,11 @@ enum SyncMode {
 };
 
 enum class SyncSolverVersion {
+  V1,
+  V2,
+};
+
+enum class BufSolverVersion {
   V1,
   V2,
 };
@@ -135,6 +142,15 @@ struct SyncSolverOptions {
 
   // Select which SyncSolver implementation to use.
   SyncSolverVersion solverVersion{SyncSolverVersion::V1};
+
+  // Select which buffer solver implementation to use.
+  BufSolverVersion bufSolverVersion{BufSolverVersion::V2};
+
+  // Allow reuse of buffer synchronization IDs.
+  bool allowIdSharing{true};
+
+  // Merge compatible generated buffer brackets when building the sync maps.
+  bool mergeBufferBrackets{false};
 
   SyncSolverOptions(SyncMode syncMode, bool isMemBasedArch, bool isRegBasedArch)
       : syncMode(syncMode), isMemBasedArch(isMemBasedArch),
@@ -368,6 +384,8 @@ struct Occurrence {
   }
 };
 
+enum class SyncIdKind { Flag, Buffer };
+
 struct ConflictPair {
 
   static std::atomic<int> globalIdCounter;
@@ -402,6 +420,9 @@ struct ConflictPair {
   bool setWaitPairInside{false};
   Loop *backwardSyncLoopOp{nullptr};
   Occurrence *backwardSyncLoopOcc{nullptr};
+
+  // GET/RLS pairs use the buffer ID pool. SET/WAIT pairs use flag event IDs.
+  SyncIdKind idKind{SyncIdKind::Flag};
 
   // EventIdInfo / SetWaitPairInfo
   EventIdInfo eventIdInfo;
@@ -473,6 +494,7 @@ struct ConflictPair {
     clonedConflictPair->backwardSyncLoopOp = backwardSyncLoopOp;
     clonedConflictPair->backwardSyncLoopOcc = backwardSyncLoopOcc;
 
+    clonedConflictPair->idKind = idKind;
     clonedConflictPair->eventIdInfo = eventIdInfo;
     clonedConflictPair->eventIdNode = eventIdNode;
     clonedConflictPair->pinnedEventId = pinnedEventId;
@@ -637,16 +659,15 @@ struct MmadMxL1SyncArgs {
   Value l1ScaleBWaitL0Event; // Set ScaleB
 };
 
-// Return hardware-available EVENT ids for a given (setPipe, waitPipe) pair.
-int64_t
-getHWAvailableEventIdNum(SyncMode syncMode,
-                         hivm::PIPE setPipe = hivm::PIPE::PIPE_UNASSIGNED,
-                         hivm::PIPE waitPipe = hivm::PIPE::PIPE_UNASSIGNED);
+// Return the available ID count after applying pipe-specific flag reservations.
+int64_t getHWAvailableEventIdNum(SyncMode syncMode, SyncIdKind idKind,
+                                 hivm::PIPE setPipe, hivm::PIPE waitPipe);
 
-llvm::SmallVector<int64_t>
-getHWAvailableEventIds(SyncMode syncMode,
-                       hivm::PIPE setPipe = hivm::PIPE::PIPE_UNASSIGNED,
-                       hivm::PIPE waitPipe = hivm::PIPE::PIPE_UNASSIGNED);
+// Return the available IDs in ascending order.
+llvm::SmallVector<int64_t> getHWAvailableEventIds(SyncMode syncMode,
+                                                  SyncIdKind idKind,
+                                                  hivm::PIPE setPipe,
+                                                  hivm::PIPE waitPipe);
 
 std::optional<int64_t> getStaticLoopCount(LoopLikeOpInterface forOp);
 

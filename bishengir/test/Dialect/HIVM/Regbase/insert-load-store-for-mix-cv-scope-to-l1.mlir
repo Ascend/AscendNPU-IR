@@ -13,8 +13,7 @@
 // CHECK: %[[COPY:.*]] = hivm.hir.copy ins(%[[EX2]] : tensor<2x1x16x8xf32>) outs(%[[TENSOR]] : tensor<2x1x16x8xf32>) {"hivm.inserted-copy"} -> tensor<2x1x16x8xf32>
 // CHECK: hivm.hir.mmadL1 {{.*}}ins(%[[COPY]]
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
-  func.func @scope_to_mmadL1(%arg0: tensor<16x16xf32>)
-      -> tensor<16x16xf32>
+  func.func @scope_to_mmadL1(%arg0: tensor<16x16xf32>, %output: memref<16x16xf32>)
       attributes {hacc.entry,
                   hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
@@ -27,6 +26,7 @@ module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
         ins(%scope_result, %arg0, %true, %c16, %c16, %c16
             : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
         outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
-    return %res : tensor<16x16xf32>
+    hivm.hir.store ins(%res : tensor<16x16xf32>) outs(%output : memref<16x16xf32>)
+    return
   }
 }

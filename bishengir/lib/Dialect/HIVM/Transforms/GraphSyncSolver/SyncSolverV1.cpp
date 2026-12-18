@@ -158,8 +158,14 @@ bool SyncSolverV1::checkGraphConflict(
       return;
     }
     if (conflictPair->isInnerBackwardPair) {
-      if (eventIdInfo.getEventIdNum() <
-          conflictPair->eventIdInfo.getEventIdNum()) {
+      int64_t existingCount = conflictPair->eventIdInfo.getEventIdNum();
+      if (eventIdInfo.getEventIdNum() < existingCount) {
+        return;
+      }
+      // A branch can skip every intervening release. The earlier buffer ID
+      // must repeat when the access reuses its slot.
+      if (conflictPair->idKind == SyncIdKind::Buffer && existingCount > 1 &&
+          eventIdInfo.getEventIdNum() % existingCount != 0) {
         return;
       }
     }
@@ -547,7 +553,9 @@ void SyncSolverV1::handleConflict(Occurrence *occ1, Occurrence *occ2,
   } else if (auto unitFlagInfo = checkUnitFlagPatterns(occ1, occ2)) {
     handleUnitFlagConflict(occ1, occ2, corePipeSrc, corePipeDst,
                            unitFlagInfo.value(), isUseless);
-  } else {
+  } else if (!tryHandleBufferConflict(occ1, occ2, corePipeSrc, corePipeDst,
+                                      eventIdInfo, setWaitPairInfo,
+                                      isUseless)) {
     handleSetWaitConflict(occ1, occ2, corePipeSrc, corePipeDst, eventIdInfo,
                           setWaitPairInfo, isUseless);
   }

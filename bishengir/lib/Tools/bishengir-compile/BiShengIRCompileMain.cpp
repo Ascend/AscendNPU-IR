@@ -257,7 +257,6 @@ HIVMCMainConfig HIVMCFromBiShengIRConfig(BiShengIRCompileMainConfig& config,
     hivmcConfig.appendBishengOptions(config.getAppendBishengOptions());
     hivmcConfig.compileTriton(config.getEnableTritonKernelCompile());
     hivmcConfig.compileTritonDialect(config.getEnableTritonIRCompile());
-    hivmcConfig.enableSimdSimtMixCompile(config.getEnableSimdSimtMixCompile());
     hivmcConfig.enableSIMTOnly(config.getPureSimt());
     hivmcConfig.enableSanitizer(config.getEnableSanitizer());
     hivmcConfig.enableSIMTFastDiv(config.getEnableSIMTFastDiv());

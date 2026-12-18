@@ -42,5 +42,10 @@ void canonicalizationHIVMPipeline(OpPassManager &pm) {
   pm.nest<func::FuncOp>().addPass(bishengir::createExtendedCanonicalizerPass());
 }
 
+void normalizeMatmulPipeline(OpPassManager &pm) {
+  pm.nest<func::FuncOp>().addPass(createFoldTransposeIntoMatmulPass());
+  pm.addPass(createNormalizeMatmulPass());
+}
+
 } // namespace hivm
 } // namespace mlir

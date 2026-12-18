@@ -12,8 +12,7 @@
 // CHECK-LABEL: @test_ub2l1_fractal_block_size_a5_b8
 // CHECK: tensor.expand_shape {{.*}} : tensor<1x32x32xf8E4M3FN> into tensor<1x1x32x32xf8E4M3FN>
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9599">} {
-  func.func @test_ub2l1_fractal_block_size_a5_b8(%arg0: tensor<32x32xf8E4M3FN>, %arg1: tensor<32x32xf8E4M3FN>)
-      -> tensor<32x32xf32>
+  func.func @test_ub2l1_fractal_block_size_a5_b8(%arg0: tensor<32x32xf8E4M3FN>, %arg1: tensor<32x32xf8E4M3FN>, %output: memref<32x32xf32>)
       attributes {hacc.entry,
                   hacc.function_kind = #hacc.function_kind<DEVICE>} {
     %true = arith.constant true
@@ -26,6 +25,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9599">} {
         ins(%arg0, %scope_result, %true, %c32, %c32, %c32
             : tensor<32x32xf8E4M3FN>, tensor<32x32xf8E4M3FN>, i1, index, index, index)
         outs(%init : tensor<32x32xf32>) -> tensor<32x32xf32>
-    return %res : tensor<32x32xf32>
+    hivm.hir.store ins(%res : tensor<32x32xf32>) outs(%output : memref<32x32xf32>)
+    return
   }
 }

@@ -61,6 +61,8 @@ std::string getOpTypeStr(OpType opType) {
       {OpType::BARRIER_OP, "BarrierOp"},
       {OpType::SET_FLAG_OP, "SetFlagOp"},
       {OpType::WAIT_FLAG_OP, "WaitFlagOp"},
+      {OpType::GET_BUF_OP, "GetBufOp"},
+      {OpType::RLS_BUF_OP, "RlsBufOp"},
       {OpType::RW_OPERATION, "RWOperation"},
       {OpType::MMAD_OPERATION, "MmadOp"},
       {OpType::MMAD_MX_SCOPE, "MmadMxLoop"},
@@ -416,6 +418,46 @@ std::string BarrierOp::str(int indent, bool recursive) const {
   }
   ret += "]";
   return ret;
+}
+
+namespace {
+std::string bufSyncStrImpl(const BufSyncOp &op, int indent) {
+  std::string ret;
+  ret += std::string(indent, ' ') +
+         llvm::convertToCamelFromSnakeCase(getOpTypeStr(op.opType)) +
+         getDebugOpIdSuffix(op.id);
+  ret += " [<";
+  if (op.coreType != hivm::TCoreType::CUBE_OR_VECTOR) {
+    ret += stringifyTCoreType(op.coreType).str() + ">, <";
+  }
+  ret += stringifyPIPE(op.pipe).str() + ">, (";
+  Comma comma;
+  for (auto bufId : op.bufIds) {
+    ret += comma.get() + "BUF_ID" + llvm::itostr(bufId);
+  }
+  ret += "), <";
+  switch (op.mode) {
+  case BufSyncMode::MODE0:
+    ret += "MODE0";
+    break;
+  case BufSyncMode::MODE1:
+    ret += "MODE1";
+    break;
+  case BufSyncMode::MODE_UNASSIGNED:
+    ret += "MODE_UNASSIGNED";
+    break;
+  }
+  ret += ">]";
+  return ret;
+}
+} // namespace
+
+std::string GetBufOpNode::str(int indent, bool recursive) const {
+  return bufSyncStrImpl(*this, indent);
+}
+
+std::string RlsBufOpNode::str(int indent, bool recursive) const {
+  return bufSyncStrImpl(*this, indent);
 }
 
 std::string ConflictPair::str() const {

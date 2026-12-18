@@ -32,3 +32,22 @@ func.func @lift_vector_broadcast() -> vector<1x2xi32> attributes {hivm.vector_fu
   %2 = arith.index_cast %1 : vector<1x2xindex> to vector<1x2xi32>
   return %2 : vector<1x2xi32>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @lift_through_shape_cast
+// CHECK-SAME: (%[[INDEX:.*]]: index)
+// CHECK: %[[SCALAR:.*]] = arith.index_cast %[[INDEX]] : index to i32
+// CHECK: %[[BRC:.*]] = vector.broadcast %[[SCALAR]] : i32 to vector<1x4xi32>
+// CHECK: %[[SCALED:.*]] = arith.muli %[[BRC]], {{.*}} : vector<1x4xi32>
+// CHECK: %[[FLAT:.*]] = vector.shape_cast %[[SCALED]] : vector<1x4xi32> to vector<4xi32>
+// CHECK: return %[[FLAT]] : vector<4xi32>
+func.func @lift_through_shape_cast(%index: index) -> vector<4xi32>
+    attributes {hivm.vector_function} {
+  %stride = arith.constant dense<2> : vector<1x4xindex>
+  %splat = vector.broadcast %index : index to vector<1x4xindex>
+  %scaled = arith.muli %splat, %stride : vector<1x4xindex>
+  %flat = vector.shape_cast %scaled : vector<1x4xindex> to vector<4xindex>
+  %result = arith.index_cast %flat : vector<4xindex> to vector<4xi32>
+  return %result : vector<4xi32>
+}

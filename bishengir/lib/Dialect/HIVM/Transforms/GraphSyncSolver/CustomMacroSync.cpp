@@ -142,8 +142,8 @@ std::optional<int64_t> resolveInternalSlotEventId(
     return pinned;
 
   auto [setPipe, waitPipe] = resolveSlotPipePair(slot, macro);
-  const int64_t eventIdMax =
-      getHWAvailableEventIdNum(options.syncMode, setPipe, waitPipe);
+  const int64_t eventIdMax = getHWAvailableEventIdNum(
+      options.syncMode, SyncIdKind::Flag, setPipe, waitPipe);
   auto allocated =
       getEventIdSolver(setPipe, waitPipe)->allocateUnusedEventId(eventIdMax);
   if (!allocated)
@@ -258,8 +258,8 @@ void CustomMacroSyncState::collectReservedEventIds(
                        "pipe pair across custom_macro ops");
           return;
         }
-        const int64_t eventIdMax =
-            getHWAvailableEventIdNum(options.syncMode, setPipe, waitPipe);
+        const int64_t eventIdMax = getHWAvailableEventIdNum(
+            options.syncMode, SyncIdKind::Flag, setPipe, waitPipe);
         if (*pinned >= eventIdMax) {
           markConflict("user-specified sync event id cannot be satisfied by "
                        "GraphSyncSolver for this pipe pair");

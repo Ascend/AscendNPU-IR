@@ -106,6 +106,19 @@ def EnableHIVMCCompatiblePrint : HIVMPass<"enable-hivmc-compatible-print"> {
   let dependentDialects = ["hivm::HIVMDialect"];
 }
 
+// Runs as a pair with NormalizeMatmul, which only applies to mix and pure AIC
+// kernels: folding vtranspose into the a_transpose/b_transpose flags produces
+// the `fractal_vtranspose_folded` / `dot_pad_only_k` hints that NormalizeMatmul
+// consumes. Keep the kernel kinds in sync so a pure-AIV kernel does not fold
+// transposes that nothing downstream would read.
+def FoldTransposeIntoMatmul
+    : HIVMPass<"hivm-fold-transpose-into-matmul", "func::FuncOp",
+               [MixKernel, PureAicKernel]> {
+  let summary = "Fold vtranspose into matmul transpose flags";
+  let constructor = "mlir::hivm::createFoldTransposeIntoMatmulPass()";
+  let dependentDialects = ["hivm::HIVMDialect"];
+}
+
 def NormalizeMatmul
     : HIVMPass<"hivm-normalize-matmul", AnyOp, [MixKernel, PureAicKernel]> {
   let summary = "Normalize hivm matmul op";
@@ -544,6 +557,49 @@ def CrossCoreGSS : HIVMPass<"hivm-cross-core-gss",
        Option<"forceIsRegBased", "force-is-reg-based", "bool",
               /*default=*/"false",
               "Force register based ai-core architecture mode.">,
+  ];
+}
+
+defvar BufSyncSolverOptions = [
+  Option<"bufSolverVersion", "buf-solver-version", "std::string", "\"v2\"",
+         "Select the buffer solver implementation">,
+  Option<"allowIdSharing", "allow-id-sharing", "bool", "true",
+         "Allow reuse of buffer synchronization IDs">,
+  Option<"mergeBufferBrackets", "merge-buffer-brackets", "bool", "false",
+         "Merge consecutive compatible generated GET_BUF/RLS_BUF brackets">
+];
+
+def BufIntraCoreGSS : HIVMPass<"hivm-buf-intra-core-gss", "func::FuncOp"> {
+  let summary = "Intra-core buffer graph-sync-solver (GET_BUF/RLS_BUF).";
+  let description = [{
+    Inserts synchronization instructions to order conflicting memory accesses
+    across asynchronous pipelines within an AI core.
+  }];
+  let constructor = "mlir::hivm::createBufIntraCoreGSSPass()";
+  let dependentDialects = ["affine::AffineDialect", "hivm::HIVMDialect"];
+  let options = BufSyncSolverOptions;
+}
+
+def BufIntraCoreGSSTester
+    : HIVMPass<"hivm-buf-intra-core-gss-tester", "ModuleOp"> {
+  let summary = "Test the intra-core buffer graph sync solver";
+  let description = [{
+    Generates synthetic kernels and checks the solver output with the buffer
+    synchronization simulator.
+  }];
+  let constructor = "mlir::hivm::createBufIntraCoreGSSTesterPass()";
+  let options = BufSyncSolverOptions # [
+    Option<"numRuns", "num-runs", "int64_t", "1",
+           "Number of synthetic kernels to generate">,
+    Option<"seed", "seed", "int64_t", "0", "Initial random seed">,
+    Option<"numOperations", "num-ops", "int", "30",
+           "Number of generated memory operations per kernel">,
+    Option<"numPointers", "num-ptrs", "int", "10",
+           "Number of memory addresses available to generated operations">,
+    Option<"enableMultiBuffer", "enable-multibuffer", "bool", "false",
+           "Generate kernels with multibuffering">,
+    Option<"enablePreload", "enable-preload", "bool", "false",
+           "Generate kernels that contain preload loops">
   ];
 }
 
@@ -1723,8 +1779,7 @@ def MergeCVScopes
 def IntraStageScheduling
     : HIVMPass<"intra-stage-scheduling", "func::FuncOp",
                [MixKernel, PureAicKernel]> {
-  let summary = "Hoist the cube-facing dependencies of each vector scope into "
-                "a leading sub-scope";
+  let summary = "Schedule cross-core producers and consumers within CV scopes";
   let description = [{
     Runs after MergeCVScopes, scheduling inside a stage rather than across
     stages. For every vector scope followed by a cube scope in the same block,
@@ -1732,10 +1787,21 @@ def IntraStageScheduling
     one new scope placed at the beginning of the vector scope's body, so the
     cube can start as soon as that group retires. The group is closed under
     its dependencies, including the cross-core copy that fills the L1 buffer
-    the cube reads, and carries a `vf-scope` attribute. A vector scope is left
-    unchanged when it returns no value,
+    the cube reads, and carries a `vf-scope` attribute. Transitive users of
+    the handoff operations within the vector stage join the group with their
+    local operand definitions when moving them preserves memory ordering.
+    The stage return and other scopes bound the search. Inside the group,
+    independent consumer chains can run beside their producers so vector
+    fusion can reuse shared values.
+    A vector scope is left unchanged when it returns no value,
     when no following cube scope reads its results, or when every one of its
     results feeds that cube scope.
+
+    In both vector and cube scopes, consumers of results from the other core
+    are then sunk into a trailing `vf-scope` group, allowing independent work
+    to run before waiting for the cross-core dependency. Transitive users,
+    including uses captured by nested regions, and memory-dependent operations
+    stay with the consumers. Scopes with no consumers to move are unchanged.
   }];
   let constructor = "mlir::hivm::createIntraStageSchedulingPass()";
   let dependentDialects = ["hivm::HIVMDialect", "mlir::scope::ScopeDialect",
@@ -1910,12 +1976,6 @@ def InlineVFScope : HIVMPass<"hivm-inline-vf-scope", "ModuleOp"> {
   }];
   let constructor = "mlir::hivm::createInlineVFScopePass()";
   let dependentDialects = ["scope::ScopeDialect", "hivm::HIVMDialect"];
-}
-
-def AutoScope : HIVMPass<"auto-scope"> {
-  let summary = "Create scope for gather_load and scatter_store";
-  let constructor = "mlir::hivm::createAutoScopePass()";
-  let dependentDialects = ["hivm::HIVMDialect", "scope::ScopeDialect"];
 }
 
 def InsertAllocBasePlaceholder

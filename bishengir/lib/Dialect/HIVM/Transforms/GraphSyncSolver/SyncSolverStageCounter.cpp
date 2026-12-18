@@ -47,7 +47,35 @@ using namespace hivm::syncsolver;
 
 namespace {
 
-/// Collects the stage blocks of every software-pipelined loop under \p root.
+/// The block \p op runs once per iteration, or null when \p op is not a loop
+/// whose body repeats.
+/// A `scf.while` repeats its `after` region; the `before` region only computes
+/// the condition.
+Block *loopBodyOf(Operation *op) {
+  if (auto forOp = dyn_cast_or_null<scf::ForOp>(op))
+    return forOp.getBody();
+  if (auto whileOp = dyn_cast_or_null<scf::WhileOp>(op))
+    return whileOp.getAfterBody();
+  return nullptr;
+}
+
+/// True when \p block itself, and not an op nested under it, holds a set or
+/// wait flag whose event id is chosen at run time.
+/// A chosen id means the handshake rotates over several ids, so the id it
+/// reports names the iteration the sync sits in.
+bool holdsRotatingFlag(Block *block) {
+  for (Operation &op : block->without_terminator()) {
+    if (auto setFlag = dyn_cast<hivm::SetFlagOp>(&op))
+      if (setFlag.getDynamicEventId())
+        return true;
+    if (auto waitFlag = dyn_cast<hivm::WaitFlagOp>(&op))
+      if (waitFlag.getDynamicEventId())
+        return true;
+  }
+  return false;
+}
+
+/// Collects stages from software-pipelined loops without direct rotating flags.
 ///
 /// One stage of such a loop is entered once per rotation of the buffers its
 /// transfers use, which is not once per loop iteration. A loop body qualifies
@@ -60,20 +88,15 @@ static llvm::SmallVector<Block *> collectSsbufferStages(Operation *root) {
   if (!root)
     return stages;
   root->walk([&](LoopLikeOpInterface loop) {
-    auto forOp = dyn_cast<scf::ForOp>(loop.getOperation());
-    auto whileOp = dyn_cast<scf::WhileOp>(loop.getOperation());
-    // A stage is a slice of the loop body; the `before` region of a scf.while
-    // only computes the condition.
-    Block *body = forOp     ? forOp.getBody()
-                  : whileOp ? whileOp.getAfterBody()
-                            : nullptr;
+    Block *body = loopBodyOf(loop.getOperation());
     if (!body || body->empty())
       return;
     bool pipelined =
         llvm::any_of(body->without_terminator(), [](Operation &op) {
           return op.hasAttr(hivm::kSsbufferIfAttr);
         });
-    if (!pipelined)
+    // Keep every stage on the original path when this body rotates event ids.
+    if (!pipelined || holdsRotatingFlag(body))
       return;
     for (Operation &op : body->without_terminator()) {
       auto guard = dyn_cast<scf::IfOp>(&op);
@@ -203,7 +226,10 @@ llvm::SmallVector<Value> CodeGenerator::collectedSlotValues() const {
   llvm::SmallVector<Value> slots;
   for (const auto &entry : nestedIndexModularMem)
     slots.push_back(entry.second);
-  for (const auto &entry : bufferSelectedMem)
+  for (const auto &entry : bufferIdSelectorCache)
+    for (const auto &select : entry.second)
+      slots.push_back(select.second);
+  for (const auto &entry : eventIdSelectorCache)
     for (const auto &select : entry.second)
       slots.push_back(select.second);
   for (const auto &entry : explicitBufferSelectedMem)
@@ -252,23 +278,9 @@ Value CodeGenerator::cloneSlotIntoStage(
 }
 
 void CodeGenerator::retargetStageCounters() {
-  // A stage is entered once per rotation of the buffers it transfers and not
-  // once per loop iteration, so a slot index read inside it must advance on the
-  // stage's counter.
-  //
-  // Only what advances with the stage's own counter is retargeted: a stage is
-  // one guard inside a loop body (`collectSsbufferStages`), so its counter and
-  // the loop's counter both advance once per source iteration, while a counter
-  // in any other block counts another loop's iterations and keeps its chain.
-  //
-  // Safety of giving every stage its own counter without reading the flags of
-  // the handshake that protects a buffer:
-  //   A stage is one slice of the loop body, so an entry into it performs one
-  //   iteration's worth of work on the buffers it holds -> a counter advancing
-  //   once per entry, i.e. once per rotation of those buffers.
-  //   A conflict GSS believes crosses stages keeps its sync at the loop body
-  //   holding both, which is stronger than either stage's own sync, so the
-  //   per-stage counter cannot weaken a real cross-stage dependence.
+  // Stage entries count logical iterations rather than polling-loop ticks.
+  // The collector excludes loop bodies with direct rotating flags.
+  // Other loops retain their own counter chains.
   llvm::SmallVector<Block *> stages = collectSsbufferStages(funcOp);
   if (stages.empty())
     return;
@@ -281,6 +293,7 @@ void CodeGenerator::retargetStageCounters() {
   });
 
   llvm::SmallVector<Value> slots = collectedSlotValues();
+
   IRRewriter rewriter(funcOp->getContext());
   // Continues after the ids a previous run over this function left, so a new
   // record never reuses one.
@@ -313,6 +326,7 @@ void CodeGenerator::retargetStage(IRRewriter &rewriter, Block *stage,
       if (stage->findAncestorOpInBlock(*use.getOwner()) &&
           readsStageLoopCounter(use.get(), stage, readsLoopCounter))
         foreignUses.push_back(&use);
+  // A stage with neither cast records nor slot uses needs no counter.
   if (records.empty() && foreignUses.empty())
     return;
 

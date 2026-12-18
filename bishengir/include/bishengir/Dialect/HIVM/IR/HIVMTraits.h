@@ -59,6 +59,7 @@ setIteratorTypesArrayForElemwiseOp(Operation *op,
 
 namespace OpTrait {
 namespace impl {
+LogicalResult verifyCoreTypeTrait(Operation *op, hivm::TCoreType coreType);
 LogicalResult verifyElementwiseNaryOpTrait(Operation *op, int numOperands);
 LogicalResult verifyHIVMOpSameOperandsAndResultRank(Operation *op);
 LogicalResult verifyBroadcastableOTF(Operation *op);
@@ -168,7 +169,12 @@ public:
 template <hivm::TCoreType CoreType> class CoreTypeTrait {
 public:
   template <typename ConcreteType>
-  class Impl : public TraitBase<ConcreteType, CoreTypeTrait<CoreType>::Impl> {};
+  class Impl : public TraitBase<ConcreteType, CoreTypeTrait<CoreType>::Impl> {
+  public:
+    static LogicalResult verifyTrait(Operation *op) {
+      return impl::verifyCoreTypeTrait(op, CoreType);
+    }
+  };
 };
 
 template <typename ConcreteType>

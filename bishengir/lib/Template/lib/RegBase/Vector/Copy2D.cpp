@@ -298,8 +298,8 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_2d_core(
   // particular, do not truncate SDK count/dst-step (20 bits) or the src-step
   // constructor's uint32_t argument. No single-buffer capacity is assumed.
   if constexpr (sizeof(T) <= 4) {
-    if (canUseNddmaForOrdinaryLoad2d<T>(src, dst, pad_mode,
-                                        left_padding_num, atomic_kind)) {
+    if (canUseNddmaForOrdinaryLoad2d<T>(src, dst, pad_mode, left_padding_num,
+                                        atomic_kind)) {
       load_gm_to_ubuf_2d_by_nddma<T>(src, dst, pad_mode, pad_value, 0,
                                      static_cast<uint8_t>(eviction_policy));
       return;

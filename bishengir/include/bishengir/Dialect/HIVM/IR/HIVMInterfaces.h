@@ -56,6 +56,9 @@ bool hasHWUnsupportedScalarOperandImpl(HIVMStructuredOp op);
 
 namespace detail {
 
+/// Query the execution-core traits without running operation-specific
+/// inference.
+std::optional<TCoreType> getStaticCoreType(Operation *op);
 std::optional<TCoreType> queryCoreTypeHelper(Operation *op);
 
 /// Return positions in `iteratorTypes` that match `iteratorTypeName`.

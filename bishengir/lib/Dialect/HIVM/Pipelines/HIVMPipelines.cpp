@@ -63,16 +63,18 @@ markCoreTypeOpts(const HIVMPipelineOptions &pipelineOpts,
 }
 
 static void
-hivmNormSyncPipeline(OpPassManager &pm,
-                     const HIVMPipelineOptions &hivmPipelineOptions) {
+hivmIntraCoreSyncPipeline(OpPassManager &pm,
+                          const HIVMPipelineOptions &hivmPipelineOptions) {
+  if (hivmPipelineOptions.disableHIVMAutoInjectSync) {
+    return;
+  }
   if (hivmPipelineOptions.enableHIVMGraphSyncSolver &&
-      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync &&
-      !hivmPipelineOptions.disableHIVMAutoInjectSync) {
+      !hivmPipelineOptions.enableHIVMInjectBarrierAllSync) {
     GraphSyncSolverOptions gssOptions;
     gssOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     gssOptions.solverVersion = hivmPipelineOptions.hivmSyncSolverVersion;
     pm.nest<func::FuncOp>().addPass(createGraphSyncSolverPass(gssOptions));
-  } else if (!hivmPipelineOptions.disableHIVMAutoInjectSync) {
+  } else {
     InjectSyncOptions syncOptions;
     syncOptions.enableUnitFlag = hivmPipelineOptions.enableHIVMUnitFlagSync;
     syncOptions.assumeAliveLoops =
@@ -181,7 +183,7 @@ static void hivmPreBufferizationOptimizationPipeline(
       tensor::createPropagateReshapePass(propagateOption));
   pm.addPass(mlir::scf::createRemoveRedundantLoopInitPass());
   canonicalizationHIVMPipeline(pm);
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(mlir::hivm::createNormalizeConvOpsPass());
   pm.addPass(mlir::hivm::createNormalizeBitwiseSelectPass());
   // After Insert/Inline split, InlineFixpipe only folds into existing fixpipe.
@@ -206,7 +208,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   }
   pm.nest<func::FuncOp>().addPass(createTileBatchMMIntoLoopPass());
 
-  pm.addPass(mlir::hivm::createNormalizeMatmulPass());
+  normalizeMatmulPipeline(pm);
   pm.addPass(createInsertNZ2NDForDebugPass());
   pm.addPass(mlir::hivm::createCacheModuleTargetPass());
   pm.addPass(mlir::hivm::createInsertFixpipePass());
@@ -504,7 +506,7 @@ static void hivmPostBufferizationOptimizationPipeline(
     pm.addPass(createCreatePreloadPass(preloadOpts));
   }
   // Normal sync (inject-sync, graph-sync-solver) passes.
-  hivmNormSyncPipeline(pm, hivmPipelineOptions);
+  hivmIntraCoreSyncPipeline(pm, hivmPipelineOptions);
   if (hivmPipelineOptions.enablePreload)
     pm.addPass(createPeelPreloadPass());
   pm.addPass(mlir::createMemrefExtLoweringPass());

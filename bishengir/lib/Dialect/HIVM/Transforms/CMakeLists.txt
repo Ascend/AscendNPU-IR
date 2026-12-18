@@ -5,6 +5,8 @@ file(GLOB BUBBLE_UP_EXTRACT_SLICE CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/BubbleUpExtractSlice/*.cpp)
 file(GLOB GRAPH_SYNC_CONFLICT_SOLVER CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/GraphSyncSolver/*.cpp)
+file(GLOB INTRACORE_BUF_GSS CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/GraphSyncSolver/IntraCoreBufGSS/*.cpp)
 file(GLOB INJECT_SYNC ${CMAKE_CURRENT_SOURCE_DIR}/InjectSync/*.cpp)
 file(GLOB INSERT_LOAD_STORE_FOR_MIX_CV ${CMAKE_CURRENT_SOURCE_DIR}/InsertLoadStoreForMixCV/*.cpp)
 file(GLOB NDDMA CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/NDDMA/*.cpp)
@@ -45,6 +47,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   ${ALIGN_BUFFER}
   ${BUBBLE_UP_EXTRACT_SLICE}
   ${GRAPH_SYNC_CONFLICT_SOLVER}
+  ${INTRACORE_BUF_GSS}
   ${INJECT_SYNC}
   ${INSERT_LOAD_STORE_FOR_MIX_CV}
   ${NDDMA}
@@ -63,7 +66,6 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   AllocToAlloca.cpp
   AnnotateVFAlias.cpp
   AutoBlockifyParallelLoop.cpp
-  AutoScope.cpp
   AutoInferBufferSize.cpp
   BindSyncBlockLockArg.cpp
   BindWorkSpaceArg.cpp
@@ -165,6 +167,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   NormalizeBitwiseSelect.cpp
   NormalizeConvOps.cpp
   NormalizeMatmul.cpp
+  NormalizeMatmul/FoldTransposeIntoMatmul.cpp
   NormalizeTmpBufferInVf.cpp
   OptimizeTransposePlacement/OptimizeTransposePlacement.cpp
   OptimizeTransposePlacement/RootReachability.cpp
@@ -218,6 +221,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   LINK_LIBS PUBLIC
   BiShengIRArithTransforms
   BiShengIRVectorTransforms
+  TritonIR
   MLIRAffineDialect
   MLIRAffineTransforms
   MLIRAnalysis

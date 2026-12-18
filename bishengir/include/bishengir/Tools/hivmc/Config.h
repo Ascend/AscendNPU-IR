@@ -261,15 +261,6 @@ public:
   }
   int32_t getSharedDynamicSize() const { return sharedDynamicSizeFlag; };
 
-  HIVMCMainConfig &enableSimdSimtMixCompile(bool enable) {
-    enableSimdSimtMixCompileFlag = enable;
-    return *this;
-  }
-
-  bool shouldEnableSimdSimtMixCompile() const {
-    return enableSimdSimtMixCompileFlag;
-  }
-
   HIVMCMainConfig &highPrecision(bool enable) {
     enableHighPrecisionFlag = enable;
     return *this;
@@ -900,8 +891,6 @@ protected:
 
   /// Dynamic size of shared memory (in bytes) for SIMT-VF.
   int32_t sharedDynamicSizeFlag{122880};
-
-  bool enableSimdSimtMixCompileFlag{false};
 
   /// Enable high precision calculation for sin/cos in HFusion.
   bool enableHighPrecisionFlag{false};

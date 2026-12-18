@@ -98,6 +98,15 @@ func.func @hoist_cube_dependency() attributes {hivm.func_core_type = #hivm.func_
 // The cube scope still reads the L1 tensor through the vector scope result.
 // CHECK:           hivm.hir.mmadL1 {{.*}}, %[[VF]]#2,
 
+// The final vector scope now computes its same-core result before the group
+// waiting for the cube result. The consumer has no escaping result.
+// CHECK:           %[[SAME_CORE:.*]] = hivm.hir.vexp ins(%[[VF]]#0
+// CHECK-NEXT:      scope.scope : () -> () {
+// CHECK-NEXT:        hivm.hir.vexp
+// CHECK-NEXT:        scope.return
+// CHECK-NEXT:      } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT:      scope.return %[[SAME_CORE]]
+
 // CHECK:         scope.scope : () -> () {
 // CHECK-NEXT:      hivm.hir.set_ctrl
 
@@ -260,3 +269,586 @@ func.func @no_following_cube_scope() attributes {hivm.func_core_type = #hivm.fun
 // CHECK-LABEL: func.func @no_following_cube_scope
 // CHECK:         scope.scope : () -> (tensor<128x128xf32>, tensor<8x8x16x16xbf16>) {
 // CHECK-NEXT:      tensor.empty() : tensor<128x128xf32>
+
+// -----
+
+// The fixpipe and its SSA producers move before the remaining cube work
+// within the original scope. The following vector scope consumes the UB tensor.
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @fixpipe_ssa_producers(%a: tensor<16x16xf32>, %b: tensor<16x16xf32>, %x: i32, %y: i32) -> i32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %result = scf.for %i = %c0 to %c1 step %c1 iter_args(%iter = %x) -> (i32) {
+      %stage = scope.scope : () -> i32 {
+        %cube:2 = scope.scope : () -> (tensor<16x16xf32>, i32) {
+          %other = arith.addi %iter, %y : i32
+          %ub = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+          %ub_tensor = bufferization.to_tensor %ub restrict writable : memref<16x16xf32, #hivm.address_space<ub>>
+          %empty = tensor.empty() : tensor<16x16xf32>
+          %value = hivm.hir.vadd ins(%a, %b : tensor<16x16xf32>, tensor<16x16xf32>) outs(%empty : tensor<16x16xf32>) -> tensor<16x16xf32>
+          hivm.hir.fixpipe ins(%value : tensor<16x16xf32>) outs(%ub : memref<16x16xf32, #hivm.address_space<ub>>)
+          scope.return %ub_tensor, %other : tensor<16x16xf32>, i32
+        } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+        scope.scope : () -> () {
+          %empty = tensor.empty() : tensor<16x16xf32>
+          %value = hivm.hir.vexp ins(%cube#0 : tensor<16x16xf32>) outs(%empty : tensor<16x16xf32>) -> tensor<16x16xf32>
+          scope.return
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        scope.return %cube#1 : i32
+      } {cv_merged_scope}
+      scf.yield %stage : i32
+    } {hivm.cv_pipelined_loop}
+    return %result : i32
+  }
+}
+
+// CHECK-LABEL: func.func @fixpipe_ssa_producers(
+// CHECK:         %[[CUBE:.*]]:2 = scope.scope : () -> (tensor<16x16xf32>, i32) {
+// CHECK-NEXT:      %[[UB:.*]] = memref.alloc() : memref<16x16xf32, #hivm.address_space<ub>>
+// CHECK-NEXT:      %[[UB_TENSOR:.*]] = bufferization.to_tensor %[[UB]]
+// CHECK-NEXT:      %[[EMPTY:.*]] = tensor.empty() : tensor<16x16xf32>
+// CHECK-NEXT:      %[[VALUE:.*]] = hivm.hir.vadd ins({{.*}}) outs(%[[EMPTY]] : tensor<16x16xf32>) -> tensor<16x16xf32>
+// CHECK-NEXT:      hivm.hir.fixpipe ins(%[[VALUE]] : tensor<16x16xf32>) outs(%[[UB]] : memref<16x16xf32, #hivm.address_space<ub>>)
+// CHECK-NEXT:      %[[OTHER:.*]] = arith.addi
+// CHECK-NEXT:      scope.return %[[UB_TENSOR]], %[[OTHER]] : tensor<16x16xf32>, i32
+// CHECK-NEXT:    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+// CHECK-NEXT:    scope.scope : () -> () {
+// CHECK:           hivm.hir.vexp ins(%[[CUBE]]#0 : tensor<16x16xf32>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+
+// -----
+
+// The if result and its condition move with the cross-core copy into a
+// leading vector scope. The cube consumes the copied tensor, then a vector
+// scope follows the cube.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @if_producer(%a: tensor<16xf16>, %b: tensor<16xf16>, %x: i32, %y: i32) -> i32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %result = scf.for %i = %c0 to %c1 step %c1 iter_args(%iter = %x) -> (i32) {
+      %stage = scope.scope : () -> i32 {
+        %vf:2 = scope.scope : () -> (tensor<16xf16>, i32) {
+          %other = arith.addi %iter, %y : i32
+          %cond = arith.cmpi slt, %iter, %y : i32
+          %base_empty = tensor.empty() : tensor<16xf16>
+          %base = hivm.hir.vmul ins(%a, %b : tensor<16xf16>, tensor<16xf16>) outs(%base_empty : tensor<16xf16>) -> tensor<16xf16>
+          %chosen = scf.if %cond -> (tensor<16xf16>) {
+            %empty = tensor.empty() : tensor<16xf16>
+            %value = hivm.hir.vadd ins(%base, %b : tensor<16xf16>, tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+            scf.yield %value : tensor<16xf16>
+          } else {
+            scf.yield %base : tensor<16xf16>
+          }
+          %dst = memref.alloc() : memref<16xf16, #hivm.address_space<cbuf>>
+          %dst_tensor = bufferization.to_tensor %dst restrict writable : memref<16xf16, #hivm.address_space<cbuf>>
+          hivm.hir.copy ins(%chosen : tensor<16xf16>) outs(%dst : memref<16xf16, #hivm.address_space<cbuf>>)
+          scope.return %dst_tensor, %other : tensor<16xf16>, i32
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        %cube = scope.scope : () -> tensor<16xf16> {
+          %empty = tensor.empty() : tensor<16xf16>
+          %value = hivm.hir.vexp ins(%vf#0 : tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+          scope.return %value : tensor<16xf16>
+        } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+        scope.scope : () -> () {
+          %empty = tensor.empty() : tensor<16xf16>
+          %value = hivm.hir.vexp ins(%cube : tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+          scope.return
+        } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+        scope.return %vf#1 : i32
+      } {cv_merged_scope}
+      scf.yield %stage : i32
+    } {hivm.cv_pipelined_loop}
+    return %result : i32
+  }
+}
+
+// CHECK-LABEL: func.func @if_producer(
+// CHECK:         %[[VF:.*]]:2 = scope.scope : () -> (tensor<16xf16>, i32) {
+// CHECK-NEXT:      %[[HOISTED:.*]] = scope.scope : () -> tensor<16xf16> {
+// CHECK:           %[[COND:.*]] = arith.cmpi
+// CHECK:           %[[BASE_EMPTY:.*]] = tensor.empty() : tensor<16xf16>
+// CHECK:           %[[BASE:.*]] = hivm.hir.vmul ins({{.*}}) outs(%[[BASE_EMPTY]] : tensor<16xf16>) -> tensor<16xf16>
+// CHECK:           %[[CHOSEN:.*]] = scf.if %[[COND]] -> (tensor<16xf16>) {
+// CHECK:             hivm.hir.vadd ins(%[[BASE]],
+// CHECK:           } else {
+// CHECK:             scf.yield %[[BASE]] : tensor<16xf16>
+// CHECK:           }
+// CHECK:           %[[DST:.*]] = memref.alloc() : memref<16xf16, #hivm.address_space<cbuf>>
+// CHECK:           %[[DST_TENSOR:.*]] = bufferization.to_tensor %[[DST]]
+// CHECK:           hivm.hir.copy ins(%[[CHOSEN]] : tensor<16xf16>) outs(%[[DST]] : memref<16xf16, #hivm.address_space<cbuf>>)
+// CHECK:           scope.return %[[DST_TENSOR]] : tensor<16xf16>
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT:      %[[OTHER:.*]] = arith.addi
+// CHECK-NEXT:      scope.return %[[HOISTED]], %[[OTHER]] : tensor<16xf16>, i32
+// CHECK-NEXT:    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+// CHECK-NEXT:    %[[CUBE:.*]] = scope.scope : () -> tensor<16xf16> {
+// CHECK:           hivm.hir.vexp ins(%[[VF]]#0 : tensor<16xf16>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+// CHECK-NEXT:    scope.scope : () -> () {
+// CHECK:           hivm.hir.vexp ins(%[[CUBE]] : tensor<16xf16>)
+// CHECK:         } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+
+// -----
+
+// Independent work moves before the cross-core consumer. Its transitive user
+// captures the result in a nested region and must move with it.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_vector_consumer(%arg: i32, %cond: i1) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.addi %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %dependent = arith.muli %producer, %arg : i32
+      %independent = arith.addi %iter, %arg : i32
+      %nested = scf.if %cond -> i32 {
+        %value = arith.addi %dependent, %independent : i32
+        scf.yield %value : i32
+      } else {
+        scf.yield %dependent : i32
+      }
+      %later = arith.muli %independent, %arg : i32
+      scope.return %nested, %later : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_vector_consumer
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[LATER:.*]] = arith.muli %[[INDEPENDENT]],
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: %[[DEPENDENT:.*]] = arith.muli %[[PRODUCER]],
+// CHECK-NEXT: %[[NESTED:.*]] = scf.if
+// CHECK-NEXT: %[[VALUE:.*]] = arith.addi %[[DEPENDENT]], %[[INDEPENDENT]]
+// CHECK-NEXT: scf.yield %[[VALUE]]
+// CHECK-NEXT: } else {
+// CHECK-NEXT: scf.yield %[[DEPENDENT]]
+// CHECK-NEXT: }
+// CHECK-NEXT: scope.return %[[NESTED]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[LATER]] : i32, i32
+
+// -----
+
+// Independent work moves before the cross-core consumer. Its transitive user
+// captures the result in a nested region and must move with it.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_cube_consumer(%arg: i32, %cond: i1) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.addi %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %dependent = arith.muli %producer, %arg : i32
+      %independent = arith.addi %iter, %arg : i32
+      %nested = scf.if %cond -> i32 {
+        %value = arith.addi %dependent, %independent : i32
+        scf.yield %value : i32
+      } else {
+        scf.yield %dependent : i32
+      }
+      %later = arith.muli %independent, %arg : i32
+      scope.return %nested, %later : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_cube_consumer
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[LATER:.*]] = arith.muli %[[INDEPENDENT]],
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: %[[DEPENDENT:.*]] = arith.muli %[[PRODUCER]],
+// CHECK-NEXT: %[[NESTED:.*]] = scf.if
+// CHECK-NEXT: %[[VALUE:.*]] = arith.addi %[[DEPENDENT]], %[[INDEPENDENT]]
+// CHECK-NEXT: scf.yield %[[VALUE]]
+// CHECK-NEXT: } else {
+// CHECK-NEXT: scf.yield %[[DEPENDENT]]
+// CHECK-NEXT: }
+// CHECK-NEXT: scope.return %[[NESTED]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[LATER]] : i32, i32
+
+// -----
+
+// A store consuming the other core's result and a following load through an
+// alias stay ordered, even though the store has no SSA results. The allocation
+// and independent arithmetic can stay before the trailing group.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_memory_consumers(%arg: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.muli %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %consumer:3 = scope.scope : () -> (i32, i32, i32) {
+      %buffer = memref.alloc() : memref<1xi32>
+      %alias = memref.cast %buffer : memref<1xi32> to memref<?xi32>
+      %tensor = bufferization.to_tensor %buffer restrict : memref<1xi32>
+      memref.store %producer, %buffer[%c0] : memref<1xi32>
+      %loaded = memref.load %alias[%c0] : memref<?xi32>
+      %element = tensor.extract %tensor[%c0] : tensor<1xi32>
+      %independent = arith.addi %iter, %arg : i32
+      scope.return %loaded, %element, %independent : i32, i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_memory_consumers
+// CHECK: scope.scope : () -> (i32, i32, i32) {
+// CHECK-NEXT: %[[BUFFER:.*]] = memref.alloc
+// CHECK-NEXT: %[[ALIAS:.*]] = memref.cast %[[BUFFER]]
+// CHECK-NEXT: %[[TENSOR:.*]] = bufferization.to_tensor %[[BUFFER]]
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[GROUP:.*]]:2 = scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: memref.store {{.*}}, %[[BUFFER]]
+// CHECK-NEXT: %[[LOADED:.*]] = memref.load %[[ALIAS]]
+// CHECK-NEXT: %[[ELEMENT:.*]] = tensor.extract %[[TENSOR]]
+// CHECK-NEXT: scope.return %[[LOADED]], %[[ELEMENT]] : i32, i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]]#0, %[[GROUP]]#1, %[[INDEPENDENT]] : i32, i32, i32
+
+// -----
+
+// Unknown side effects cannot be crossed. Once the call is included in the
+// consumer slice, everything after it stays ordered as well: no move is legal.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func private @unknown_effect()
+func.func @sink_unknown_effect(%arg: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      scope.return %iter : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %dependent = arith.muli %producer, %arg : i32
+      func.call @unknown_effect() : () -> ()
+      %independent = arith.addi %iter, %arg : i32
+      scope.return %dependent, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_unknown_effect
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[DEPENDENT:.*]] = arith.muli
+// CHECK-NEXT: call @unknown_effect()
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: scope.return %[[DEPENDENT]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// Same-core inputs do not seed a consumer group. Cross-core consumers already
+// at the end, including a whole body of consumers, do not need another scope.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_no_change(%arg: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      scope.return %iter : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %same:2 = scope.scope : () -> (i32, i32) {
+      %dependent = arith.muli %producer, %arg : i32
+      %independent = arith.addi %iter, %arg : i32
+      scope.return %dependent, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %suffix:2 = scope.scope : () -> (i32, i32) {
+      %independent = arith.addi %iter, %arg : i32
+      %dependent = arith.muli %same#0, %arg : i32
+      scope.return %dependent, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    %whole = scope.scope : () -> i32 {
+      %dependent = arith.muli %suffix#0, %arg : i32
+      %user = arith.addi %dependent, %arg : i32
+      scope.return %user : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %whole : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_no_change
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: arith.muli
+// CHECK-NEXT: arith.addi
+// CHECK-NEXT: scope.return
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+// CHECK-NEXT: {{.*}} = scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: arith.addi
+// CHECK-NEXT: arith.muli
+// CHECK-NEXT: scope.return
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+// CHECK-NEXT: {{.*}} = scope.scope : () -> i32 {
+// CHECK-NEXT: arith.muli
+// CHECK-NEXT: arith.addi
+// CHECK-NEXT: scope.return
+
+// -----
+
+// A view between sibling scopes must not hide a cross-core dependency.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_view_consumer(%arg: tensor<4xi32>, %scalar: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %scalar) -> i32 {
+    %producer = scope.scope : () -> tensor<4xi32> {
+      %value = arith.addi %arg, %arg : tensor<4xi32>
+      scope.return %value : tensor<4xi32>
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %view = tensor.expand_shape %producer [[0, 1]] output_shape [2, 2] : tensor<4xi32> into tensor<2x2xi32>
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %dependent = tensor.extract %view[%c0, %c0] : tensor<2x2xi32>
+      %independent = arith.addi %iter, %scalar : i32
+      scope.return %dependent, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_view_consumer
+// CHECK: %[[VIEW:.*]] = tensor.expand_shape
+// CHECK-NEXT: {{.*}} = scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: %[[DEPENDENT:.*]] = tensor.extract %[[VIEW]]
+// CHECK-NEXT: scope.return %[[DEPENDENT]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// A cube can perform an independent matmul before waiting for the vector
+// scope's L1 operand. Check real tensor operations as well as scalar consumers.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_cube_matmul(%lhs: tensor<8x8x16x16xbf16>, %rhs: tensor<8x8x16x16xbf16>) -> tensor<8x8x16x16xf32> attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c128 = arith.constant 128 : index
+  %true = arith.constant true
+  %init = tensor.empty() : tensor<8x8x16x16xf32>
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %init) -> tensor<8x8x16x16xf32> {
+    %producer = scope.scope : () -> tensor<8x8x16x16xbf16> {
+      %value = arith.negf %rhs : tensor<8x8x16x16xbf16>
+      scope.return %value : tensor<8x8x16x16xbf16>
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    %consumer:2 = scope.scope : () -> (tensor<8x8x16x16xf32>, tensor<8x8x16x16xf32>) {
+      %empty0 = tensor.empty() : tensor<8x8x16x16xf32>
+      %dependent = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C} ins(%lhs, %producer, %true, %c128, %c128, %c128 : tensor<8x8x16x16xbf16>, tensor<8x8x16x16xbf16>, i1, index, index, index) outs(%empty0 : tensor<8x8x16x16xf32>) -> tensor<8x8x16x16xf32>
+      %empty1 = tensor.empty() : tensor<8x8x16x16xf32>
+      %independent = hivm.hir.mmadL1 {already_set_real_mkn, fixpipe_for_result_already_inserted = true, normalized_in_L0C} ins(%lhs, %lhs, %true, %c128, %c128, %c128 : tensor<8x8x16x16xbf16>, tensor<8x8x16x16xbf16>, i1, index, index, index) outs(%empty1 : tensor<8x8x16x16xf32>) -> tensor<8x8x16x16xf32>
+      scope.return %dependent, %independent : tensor<8x8x16x16xf32>, tensor<8x8x16x16xf32>
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %consumer#0 : tensor<8x8x16x16xf32>
+  } {hivm.cv_pipelined_loop}
+  return %result : tensor<8x8x16x16xf32>
+}
+}
+
+// CHECK-LABEL: func.func @sink_cube_matmul
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (tensor<8x8x16x16xf32>, tensor<8x8x16x16xf32>) {
+// CHECK-NEXT: %[[EMPTY0:.*]] = tensor.empty
+// CHECK-NEXT: %[[EMPTY1:.*]] = tensor.empty
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[LHS:[^,]+]], %[[LHS]], {{.*}} outs(%[[EMPTY1]]
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> tensor<8x8x16x16xf32> {
+// CHECK-NEXT: %[[DEPENDENT:.*]] = hivm.hir.mmadL1 {{.*}} ins(%[[LHS]], %[[PRODUCER]], {{.*}} outs(%[[EMPTY0]]
+// CHECK-NEXT: scope.return %[[DEPENDENT]] : tensor<8x8x16x16xf32>
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : tensor<8x8x16x16xf32>, tensor<8x8x16x16xf32>
+
+// -----
+
+// The cross-core input is captured only inside an if region, not passed as an
+// operand of the if itself. Sink the entire if and preserve its result users.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_nested_capture(%arg: i32, %cond: i1) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.muli %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %nested = scf.if %cond -> i32 {
+        scf.yield %producer : i32
+      } else {
+        scf.yield %arg : i32
+      }
+      %user = arith.muli %nested, %arg : i32
+      %independent = arith.addi %iter, %arg : i32
+      scope.return %user, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_nested_capture
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: %[[NESTED:.*]] = scf.if
+// CHECK-NEXT: scf.yield %[[PRODUCER]] : i32
+// CHECK-NEXT: } else {
+// CHECK-NEXT: scf.yield
+// CHECK-NEXT: }
+// CHECK-NEXT: %[[USER:.*]] = arith.muli %[[NESTED]],
+// CHECK-NEXT: scope.return %[[USER]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// Accesses to distinct local allocations may cross. Keep the store to A and
+// its following load together, while letting the write and read of B run first.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_disjoint_buffers(%arg: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.muli %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      %a = memref.alloc() : memref<1xi32>
+      %b = memref.alloc() : memref<1xi32>
+      memref.store %producer, %a[%c0] : memref<1xi32>
+      memref.store %arg, %b[%c0] : memref<1xi32>
+      %dependent = memref.load %a[%c0] : memref<1xi32>
+      %independent = memref.load %b[%c0] : memref<1xi32>
+      scope.return %dependent, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_disjoint_buffers
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[A:.*]] = memref.alloc
+// CHECK-NEXT: %[[B:.*]] = memref.alloc
+// CHECK-NEXT: memref.store {{.*}}, %[[B]]
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = memref.load %[[B]]
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: memref.store %[[PRODUCER]], %[[A]]
+// CHECK-NEXT: %[[DEPENDENT:.*]] = memref.load %[[A]]
+// CHECK-NEXT: scope.return %[[DEPENDENT]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// Distinct arguments may alias. Preserve the cross-core store before the load
+// from the other argument, while still sinking both past independent work.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @sink_may_alias_buffers(%a: memref<1xi32>, %b: memref<1xi32>, %arg: i32) -> i32 attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%iter = %arg) -> i32 {
+    %producer = scope.scope : () -> i32 {
+      %value = arith.muli %iter, %arg : i32
+      scope.return %value : i32
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    %consumer:2 = scope.scope : () -> (i32, i32) {
+      memref.store %producer, %a[%c0] : memref<1xi32>
+      %loaded = memref.load %b[%c0] : memref<1xi32>
+      %independent = arith.addi %iter, %arg : i32
+      scope.return %loaded, %independent : i32, i32
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %consumer#0 : i32
+  } {hivm.cv_pipelined_loop}
+  return %result : i32
+}
+}
+
+// CHECK-LABEL: func.func @sink_may_alias_buffers
+// CHECK: %[[PRODUCER:.*]] = scope.scope
+// CHECK: scope.scope : () -> (i32, i32) {
+// CHECK-NEXT: %[[INDEPENDENT:.*]] = arith.addi
+// CHECK-NEXT: %[[GROUP:.*]] = scope.scope : () -> i32 {
+// CHECK-NEXT: memref.store %[[PRODUCER]],
+// CHECK-NEXT: %[[LOADED:.*]] = memref.load
+// CHECK-NEXT: scope.return %[[LOADED]] : i32
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]], %[[INDEPENDENT]] : i32, i32
+
+// -----
+
+// P feeds both the BF16 cube handoff and the running denominator. Keep the
+// row sum and its users in the group so the full FP32 tile stays local.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+func.func @handoff_with_row_sum(%x: tensor<4x8xf32>, %zeros: tensor<4xf32>) -> tensor<4xf32> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %result = scf.for %iv = %c0 to %c1 step %c1 iter_args(%prev = %zeros) -> tensor<4xf32> {
+    %stage:2 = scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+      %tile = hivm.hir.vexp ins(%x : tensor<4x8xf32>) outs(%x : tensor<4x8xf32>) -> tensor<4x8xf32>
+      %empty = tensor.empty() : tensor<4x8xbf16>
+      %narrow = hivm.hir.vcast {enable_overflow = true, enable_saturate = false, hivm.unsigned_mode = #hivm.unsigned_mode<si2si>} ins(%tile : tensor<4x8xf32>) outs(%empty : tensor<4x8xbf16>) -> tensor<4x8xbf16>
+      %dst = memref.alloc() : memref<4x8xbf16, #hivm.address_space<cbuf>>
+      %transfer = bufferization.to_tensor %dst restrict writable : memref<4x8xbf16, #hivm.address_space<cbuf>>
+      hivm.hir.copy ins(%narrow : tensor<4x8xbf16>) outs(%dst : memref<4x8xbf16, #hivm.address_space<cbuf>>)
+      %init = tensor.expand_shape %prev [[0, 1]] output_shape [4, 1] : tensor<4xf32> into tensor<4x1xf32>
+      %sum = hivm.hir.vreduce <sum> ins(%tile : tensor<4x8xf32>) outs(%init : tensor<4x1xf32>) reduce_dims = [1] -> tensor<4x1xf32>
+      %rows = tensor.collapse_shape %sum [[0, 1]] : tensor<4x1xf32> into tensor<4xf32>
+      %denom = hivm.hir.vadd ins(%prev, %rows : tensor<4xf32>, tensor<4xf32>) outs(%zeros : tensor<4xf32>) -> tensor<4xf32>
+      scope.return %transfer, %denom : tensor<4x8xbf16>, tensor<4xf32>
+    } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+    scope.scope : () -> () {
+      %use = tensor.extract %stage#0[%c0, %c0] : tensor<4x8xbf16>
+      scope.return
+    } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
+    scf.yield %stage#1 : tensor<4xf32>
+  } {hivm.cv_pipelined_loop}
+  return %result : tensor<4xf32>
+}
+}
+
+// CHECK-LABEL: func.func @handoff_with_row_sum
+// CHECK: scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+// CHECK-NEXT: %[[GROUP:.*]]:2 = scope.scope : () -> (tensor<4x8xbf16>, tensor<4xf32>) {
+// CHECK: %[[TILE:.*]] = hivm.hir.vexp
+// CHECK: %[[SUM:.*]] = hivm.hir.vreduce <sum> ins(%[[TILE]]
+// CHECK-NEXT: %[[ROWS:.*]] = tensor.collapse_shape %[[SUM]]
+// CHECK-DAG: %[[DENOM:.*]] = hivm.hir.vadd ins(%{{[^,]+}}, %[[ROWS]]
+// CHECK-DAG: %[[NARROW:.*]] = hivm.hir.vcast {{.*}} ins(%[[TILE]]
+// CHECK-DAG: %[[TRANSFER:.*]] = bufferization.to_tensor
+// CHECK-DAG: hivm.hir.copy ins(%[[NARROW]]
+// CHECK: scope.return %[[TRANSFER]], %[[DENOM]]
+// CHECK-NEXT: } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>, "vf-scope"}
+// CHECK-NEXT: scope.return %[[GROUP]]#0, %[[GROUP]]#1
