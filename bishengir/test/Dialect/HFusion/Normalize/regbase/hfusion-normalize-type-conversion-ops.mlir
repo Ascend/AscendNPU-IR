@@ -1,4 +1,5 @@
 // RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hfusion-normalize-ops %s -split-input-file -verify-diagnostics | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 --hfusion-normalize-ops -cse -canonicalize %s -split-input-file -verify-diagnostics | FileCheck %s --check-prefix=REUSE
 // CHECK-LABEL: func.func @test_NormalizeToTargetType_broadcast_i1(
 // CHECK: %[[CST:.*]] = arith.constant 0.000000e+00 : f16
 // CHECK: %[[CAST:.*]] = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, enable_overflow = true, round_mode = #hfusion.round_mode<trunc>} ins(%arg0 : tensor<8xi1>) outs(%{{.*}} : tensor<8xf16>) -> tensor<8xf16>
@@ -143,6 +144,82 @@ func.func @test_NormalizeToTargetType_normalize_deinterleave_i8() -> tensor<4x2x
   %0 = tensor.empty() : tensor<4x2x128xi8>
   %1 = hfusion.deinterleave %0 channel<1> : tensor<4x2x128xi8> -> tensor<4x2x64xi8>
   return %1 : tensor<4x2x64xi8>
+}
+
+// -----
+
+// REUSE-LABEL: func.func @split_bool(
+// REUSE: %[[SHARED:.*]] = hfusion.cast {{.*}}<cast_unsigned>{{.*}} -> tensor<?x2xi8>
+// REUSE: hfusion.deinterleave %[[SHARED]] channel<0>
+// REUSE: hfusion.deinterleave %[[SHARED]] channel<1>
+// CHECK-LABEL: func.func @split_bool(
+// CHECK-SAME: %[[SRC:.*]]: tensor<?x2xi1>
+// CHECK: %[[ZERO:.*]] = arith.constant 0 : i8
+// CHECK: %[[BYTES:.*]] = hfusion.cast {{.*}}cast_unsigned{{.*}} ins(%[[SRC]] : tensor<?x2xi1>) {{.*}} -> tensor<?x2xi8>
+// CHECK: %[[EVEN:.*]] = hfusion.deinterleave %[[BYTES]] channel<0> : tensor<?x2xi8> -> tensor<?x1xi8>
+// CHECK: %[[B0:.*]] = hfusion.compare {{.*}}<vne>{{.*}} ins(%[[EVEN]], %[[ZERO]] : tensor<?x1xi8>, i8)
+// CHECK: %[[ODD:.*]] = hfusion.deinterleave %{{.*}} channel<1> : tensor<?x2xi8> -> tensor<?x1xi8>
+// CHECK: %[[B1:.*]] = hfusion.compare {{.*}}<vne>{{.*}} ins(%[[ODD]], %[[ZERO]] : tensor<?x1xi8>, i8)
+// CHECK: return %[[B0]], %[[B1]] : tensor<?x1xi1>, tensor<?x1xi1>
+func.func @split_bool(%src: tensor<?x2xi1>) -> (tensor<?x1xi1>, tensor<?x1xi1>) {
+  %even = hfusion.deinterleave %src channel<0> : tensor<?x2xi1> -> tensor<?x1xi1>
+  %odd = hfusion.deinterleave %src channel<1> : tensor<?x2xi1> -> tensor<?x1xi1>
+  return %even, %odd : tensor<?x1xi1>, tensor<?x1xi1>
+}
+
+// CHECK-LABEL: func.func @split_bool_all(
+// CHECK: %[[ZERO:.*]] = arith.constant 0 : i8
+// CHECK: %[[BYTES:.*]] = hfusion.cast {{.*}}<cast_unsigned>{{.*}} -> tensor<?xi8>
+// CHECK: %[[PAIR:.*]]:2 = hfusion.deinterleave %[[BYTES]] channel<all> : tensor<?xi8> -> tensor<?xi8>, tensor<?xi8>
+// CHECK: %[[EVEN:.*]] = hfusion.compare {{.*}}<vne>{{.*}} ins(%[[PAIR]]#0, %[[ZERO]] : tensor<?xi8>, i8)
+// CHECK: %[[ODD:.*]] = hfusion.compare {{.*}}<vne>{{.*}} ins(%[[PAIR]]#1, %[[ZERO]] : tensor<?xi8>, i8)
+// CHECK: return %[[EVEN]], %[[ODD]] : tensor<?xi1>, tensor<?xi1>
+func.func @split_bool_all(%src: tensor<?xi1>) -> (tensor<?xi1>, tensor<?xi1>) {
+  %even, %odd = hfusion.deinterleave %src channel<all> : tensor<?xi1> -> tensor<?xi1>, tensor<?xi1>
+  return %even, %odd : tensor<?xi1>, tensor<?xi1>
+}
+
+// CHECK-LABEL: func.func @split_byte(
+// CHECK-SAME: %[[SRC:.*]]: tensor<8xi8>
+// CHECK-NEXT: %[[ODD:.*]] = hfusion.deinterleave %[[SRC]] channel<1> : tensor<8xi8> -> tensor<4xi8>
+// CHECK-NEXT: return %[[ODD]] : tensor<4xi8>
+func.func @split_byte(%src: tensor<8xi8>) -> tensor<4xi8> {
+  %odd = hfusion.deinterleave %src channel<1> : tensor<8xi8> -> tensor<4xi8>
+  return %odd : tensor<4xi8>
+}
+
+// -----
+
+#one = #sparse_tensor.encoding<{map = (d0) -> (d0 : compressed), explicitVal = true}>
+#compressed = #sparse_tensor.encoding<{map = (d0) -> (d0 : compressed)}>
+// CHECK-LABEL: func.func @split_signedness(
+// CHECK-NEXT: %[[S:.*]] = hfusion.deinterleave %arg0 channel<0> : tensor<8xsi1> -> tensor<4xsi1>
+// CHECK-NEXT: %[[U:.*]] = hfusion.deinterleave %arg1 channel<1> : tensor<8xui1> -> tensor<4xui1>
+// CHECK-NEXT: return %[[S]], %[[U]]
+func.func @split_signedness(%s: tensor<8xsi1>, %u: tensor<8xui1>) -> (tensor<4xsi1>, tensor<4xui1>) {
+  %even = hfusion.deinterleave %s channel<0> : tensor<8xsi1> -> tensor<4xsi1>
+  %odd = hfusion.deinterleave %u channel<1> : tensor<8xui1> -> tensor<4xui1>
+  return %even, %odd : tensor<4xsi1>, tensor<4xui1>
+}
+
+// The explicit sparse value is typed i1. Check both sides independently.
+// CHECK-LABEL: func.func @split_typed_encodings(
+// CHECK-NEXT: %[[E:.*]] = hfusion.deinterleave %arg0 channel<0> : tensor<8xi1, #[[ENC:[a-zA-Z0-9_]+]]> -> tensor<4xi1>
+// CHECK-NEXT: %[[O:.*]] = hfusion.deinterleave %arg1 channel<1> : tensor<8xi1> -> tensor<4xi1, #[[ENC]]>
+// CHECK-NEXT: return %[[E]], %[[O]]
+func.func @split_typed_encodings(%encoded: tensor<8xi1, #one>, %dense: tensor<8xi1>) -> (tensor<4xi1>, tensor<4xi1, #one>) {
+  %even = hfusion.deinterleave %encoded channel<0> : tensor<8xi1, #one> -> tensor<4xi1>
+  %odd = hfusion.deinterleave %dense channel<1> : tensor<8xi1> -> tensor<4xi1, #one>
+  return %even, %odd : tensor<4xi1>, tensor<4xi1, #one>
+}
+
+// CHECK-LABEL: func.func @split_compatible_encoding(
+// CHECK-SAME: tensor<8xi1, #[[LAYOUT:[a-zA-Z0-9_]+]]>
+// CHECK: hfusion.deinterleave %{{.*}} channel<1> : tensor<8xi8, #[[LAYOUT]]> -> tensor<4xi8, #[[LAYOUT]]>
+// CHECK: return %{{.*}} : tensor<4xi1, #[[LAYOUT]]>
+func.func @split_compatible_encoding(%src: tensor<8xi1, #compressed>) -> tensor<4xi1, #compressed> {
+  %odd = hfusion.deinterleave %src channel<1> : tensor<8xi1, #compressed> -> tensor<4xi1, #compressed>
+  return %odd : tensor<4xi1, #compressed>
 }
 
 // -----

@@ -1206,6 +1206,68 @@ template <>
 struct HFusionNormalizeToTargetTypeTraits<int8_t, hfusion::InterleaveOp>
     : public HFusionInterleaveNormalizeToTargetTypeTraits<int8_t> {};
 
+// Deinterleave only moves lanes. Use byte lanes on regbase and keep the
+// boolean result type for consumers of the original op.
+struct NormalizeI1Deinterleave : OpRewritePattern<hfusion::DeinterleaveOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hfusion::DeinterleaveOp op,
+                                PatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Type i8 = rewriter.getI8Type();
+    auto canWiden = [&](Type type) {
+      auto tensor = cast<RankedTensorType>(type);
+      if (!tensor.getElementType().isSignlessInteger(1))
+        return false;
+      if (!tensor.getEncoding())
+        return true;
+
+      // An encoding can require i1 (e.g. a typed sparse explicit value).
+      // Reject this match before creating any IR if it cannot describe i8.
+      auto silentError = [&] {
+        auto diagnostic = emitError(loc);
+        diagnostic.abandon();
+        return diagnostic;
+      };
+      return succeeded(RankedTensorType::verify(silentError, tensor.getShape(),
+                                                i8, tensor.getEncoding()));
+    };
+    if (!canWiden(op.getInput().getType()) ||
+        !llvm::all_of(op.getResultTypes(), canWiden))
+      return failure();
+
+    auto emptyLike = [&](Value value, Type elemType) {
+      auto type = cast<RankedTensorType>(value.getType());
+      return rewriter.create<tensor::EmptyOp>(
+          loc, tensor::getMixedSizes(rewriter, loc, value), elemType,
+          type.getEncoding());
+    };
+    Value src = op.getInput();
+    Value input = castTo(rewriter, src, i8, hfusion::RoundMode::RINT,
+                         emptyLike(src, i8).getResult(),
+                         /*enableOverflow=*/false, TypeFn::cast_unsigned);
+    SmallVector<Type> resultTypes;
+    for (Type type : op.getResultTypes())
+      resultTypes.push_back(cast<RankedTensorType>(type).clone(i8));
+    auto split = rewriter.create<hfusion::DeinterleaveOp>(
+        loc, resultTypes, input, op.getChannelIndexAttr());
+    split->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+
+    Value zero =
+        rewriter.create<arith::ConstantOp>(loc, rewriter.getZeroAttr(i8));
+    auto ne = rewriter.getAttr<CompareFnAttr>(CompareFn::vne);
+    SmallVector<Value> results;
+    for (Value result : split.getResults()) {
+      Value dest = emptyLike(result, rewriter.getI1Type());
+      auto cmp = rewriter.create<hfusion::CompareOp>(
+          loc, dest.getType(), ValueRange{result, zero}, ValueRange{dest}, ne);
+      results.push_back(cmp.getResult(0));
+    }
+    rewriter.replaceOp(op, results);
+    return success();
+  }
+};
+
 template <>
 struct HFusionNormalizeToTargetTypeTraits<int8_t, hfusion::DeinterleaveOp>
     : public NormalizeTraitsBase {
@@ -1548,6 +1610,7 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       linalg::ReduceOp, HFusionNormalizeReduceBoolToLogicalTraits>>(patterns);
   if (NormalizeTraitsBase::isRegbasedArch()) {
+    patterns.add<NormalizeI1Deinterleave>(patterns.getContext());
     addTypeConversionPatterns<
         mlir::NormalizeToTargetTypeI1SelectTemplate<
             hfusion::SelectOp, HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>>,
