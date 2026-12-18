@@ -1006,6 +1006,8 @@ def HIVM_FIXPIPEPREQUANT_F322F16 :
     HIVM_FixpipePreQuantCase<"F322F16", 1, [Sig_F32_F16]>;
 def HIVM_FIXPIPEPREQUANT_S322I8 :
     HIVM_FixpipePreQuantCase<"S322I8", 9, [Sig_I32_I8]>;
+def HIVM_FIXPIPEPREQUANT_DEQF16 :
+    HIVM_FixpipePreQuantCase<"DEQF16", 11, [Sig_I32_F16]>;
 def HIVM_FIXPIPEPREQUANT_QF322F32_PRE :
     HIVM_FixpipePreQuantCase<"QF322F32_PRE", 15, [Sig_F32_F32]>;
 def HIVM_FIXPIPEPREQUANT_F322BF16 :
@@ -1018,6 +1020,7 @@ def HIVM_FIXPIPEPREQUANT_QF322BF16_PRE :
 def HIVM_FixpipePreQuantModeEnum
     : HIVM_I32Enum<"FixpipePreQuantMode", "HIVM fixpipe pre_quant mode",
                    [HIVM_FIXPIPEPREQUANT_NO_QUANT, HIVM_FIXPIPEPREQUANT_S322I8,
+                    HIVM_FIXPIPEPREQUANT_DEQF16,
                     HIVM_FIXPIPEPREQUANT_F322F16,
                     HIVM_FIXPIPEPREQUANT_QF322F32_PRE,
                     HIVM_FIXPIPEPREQUANT_F322BF16,
@@ -1253,6 +1256,25 @@ def HIVM_CacheModifierAttr : HIVM_Attr<"CacheModifier", "cache_modifier"> {
     Cache modification policy.
   }];
 }
+
+// Raw MTE2 and MTE3 cache fields have different encodings.
+def HIVM_LoadL2CacheModeEnum : HIVM_I32Enum<
+  "LoadL2CacheMode", "DMA load L2 cache mode", [
+    I32EnumAttrCase<"NORMAL_FV", 0>,
+    I32EnumAttrCase<"NORMAL_LV", 1>,
+    I32EnumAttrCase<"NORMAL_PERS", 2>,
+    I32EnumAttrCase<"NOTALLOC_KEEP", 4>,
+    I32EnumAttrCase<"NOTALLOC_CLEAN", 5>,
+    I32EnumAttrCase<"NOTALLOC_DROP", 6>
+  ]>;
+def HIVM_StoreL2CacheModeEnum : HIVM_I32Enum<
+  "StoreL2CacheMode", "DMA store L2 cache mode", [
+    I32EnumAttrCase<"NORMAL_FV", 0>,
+    I32EnumAttrCase<"NORMAL_LV", 1>,
+    I32EnumAttrCase<"NORMAL_PERS", 2>,
+    I32EnumAttrCase<"NOTALLOC_CI", 4>,
+    I32EnumAttrCase<"WTS_FV", 12>
+  ]>;
 
 def HIVM_EvictNormal : I32EnumAttrCase<"EvictNormal", 1, "EvictNormal">;
 def HIVM_EvictFirst : I32EnumAttrCase<"EvictFirst", 2, "EvictFirst">;

@@ -58,6 +58,16 @@ class HIVM_DmaOp<string mnemonic, list<Trait> traits = []> :
       return getDstMutable();
     }
   }] # opNameDeclaration;
+
+  // Keep the cache hint in attr-dict. Adding an ODS attribute would change
+  // the positional bytecode properties of existing loads and stores.
+  code DmaL2CacheModeDecl = [{
+    static constexpr llvm::StringLiteral kL2CacheModeAttrName = "l2_cache_mode";
+
+    IntegerAttr getL2CacheModeAttr() {
+      return (*this)->getAttrOfType<IntegerAttr>(kL2CacheModeAttrName);
+    }
+  }];
 }
 
 def LoadOp
@@ -167,6 +177,11 @@ def LoadOp
 
     With lp = 2, rp = 1 and W = 3 the destination row becomes
     `[pad pad a0 a1 a2 pad]`, because `D = 2 + 3 + 1 = 6`.
+
+    For Ascend950 GM-to-UB buffer loads, `l2_cache_mode : i32`
+    explicitly selects the MTE2 descriptor cache field (0, 1, 2, 4, 5 or 6).
+    It takes precedence over `eviction_policy`; without a raw mode, the
+    existing eviction policy applies (default 0).
   }];
   let arguments = (ins TensorOrMemref:$src, TensorOrMemref:$dst,
       OptionalAttr<HIVM_PadModeAttr>:$pad_mode, Optional<AnyType>:$pad_value,
@@ -232,7 +247,13 @@ def LoadOp
   let hasFolder = 1;
   let hasCanonicalizer = 1;
   let hasVerifier = 1; // verify parameter according to hardware version
-  let extraClassDeclaration = DmaOpBaseDecl # [{
+  let extraClassDeclaration = DmaOpBaseDecl # DmaL2CacheModeDecl # [{
+    std::optional<LoadL2CacheMode> getL2CacheMode() {
+      if (auto attr = getL2CacheModeAttr())
+        return symbolizeLoadL2CacheMode(attr.getValue().getZExtValue());
+      return std::nullopt;
+    }
+
     /// True when the load pads inside the destination row, which is what the
     /// A6 templates implement. That form is selected on A6 when
     /// `right_padding_num` is present and not zero; an omitted left count
@@ -272,6 +293,10 @@ def StoreOp : HIVM_DmaOp<"store", [
     Constraints:
     - `src` and `dst` are expected to have the same element type.
     - If `atomic_kind` is set, the kind is one of `add`, `max`, `min`.
+    - The optional attribute `l2_cache_mode : i32` sets the
+      raw MTE3 cache field (0, 1, 2, 4 or 12) on Ascend950 UB-to-GM
+      buffer stores. It applies to DMA instructions, including split bursts,
+      independently of `atomic_kind`.
   }];
   let arguments = (ins TensorOrMemref:$src,
                        TensorOrMemref:$dst,
@@ -291,7 +316,13 @@ def StoreOp : HIVM_DmaOp<"store", [
   }];
   let hasFolder = 1;
   let hasVerifier = 1; // verify parameter according to hardware version
-  let extraClassDeclaration = DmaOpBaseDecl;
+  let extraClassDeclaration = DmaOpBaseDecl # DmaL2CacheModeDecl # [{
+    std::optional<StoreL2CacheMode> getL2CacheMode() {
+      if (auto attr = getL2CacheModeAttr())
+        return symbolizeStoreL2CacheMode(attr.getValue().getZExtValue());
+      return std::nullopt;
+    }
+  }];
 }
 
 def CopyOp : HIVM_DmaOp<"copy", [

@@ -29,6 +29,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: ::bishengir::npu::CubeVectorDataExchange cubeVectorDataExchange;
 // CHECK-NEXT: ::bishengir::npu::CubeVectorMode cubeVectorMode;
 // CHECK-NEXT: ::bishengir::npu::DefaultHIVMPipeline defaultHivmPipeline;
+// CHECK-NEXT: ::bishengir::npu::DmaL2CacheControl
 // CHECK-NEXT: ::bishengir::npu::ExecutionModel executionModel;
 // CHECK-NEXT: ::bishengir::npu::MatmulTransposeFolding matmulTransposeFolding;
 // CHECK-NEXT: ::bishengir::npu::SIMTSupport simtSupport;
@@ -38,6 +39,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: ::bishengir::npu::VectorScan vectorScan;
 // CHECK: kDav920R1Profile{
 // CHECK: DefaultHIVMPipeline::kV1,
+// CHECK-NEXT: DmaL2CacheControl::kUnsupported,
 // CHECK: MatmulTransposeFolding::kDuringNormalization,
 // CHECK-NEXT: SIMTSupport::kSupported
 // CHECK: kDavC220Profile{
@@ -45,6 +47,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: CubeVectorDataExchange::kGlobalMemoryOnly,
 // CHECK-NEXT: CubeVectorMode::kSeparated,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
+// CHECK-NEXT: DmaL2CacheControl::kUnsupported,
 // CHECK-NEXT: ExecutionModel::kMemBased
 // CHECK: MatmulTransposeFolding::kDuringConversion,
 // CHECK-NEXT: SIMTSupport::kUnsupported
@@ -53,6 +56,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: CubeVectorDataExchange::kOnChipSupported,
 // CHECK-NEXT: CubeVectorMode::kSeparated,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
+// CHECK-NEXT: DmaL2CacheControl::kSupported,
 // CHECK-NEXT: ExecutionModel::kRegBased
 // CHECK: MatmulTransposeFolding::kDuringNormalization,
 // CHECK-NEXT: SIMTSupport::kSupported
@@ -61,6 +65,7 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: CubeVectorDataExchange::kOnChipSupported,
 // CHECK-NEXT: CubeVectorMode::kCoupled,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
+// CHECK-NEXT: DmaL2CacheControl::kUnsupported,
 // CHECK-NEXT: ExecutionModel::kRegBased
 // CHECK: MatmulTransposeFolding::kDuringNormalization,
 // CHECK-NEXT: SIMTSupport::kUnsupported

@@ -541,6 +541,8 @@ public:
   using OpRewritePattern<hivm::FixpipeOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(FixpipeOp op,
                                 PatternRewriter &rewriter) const final {
+    if (op.getQuantScale())
+      return op.emitOpError("this Fixpipe ABI does not support quant_scale");
     SmallVector<Value> additionalArgs;
     genAdditionalFunctionArgs(op, additionalArgs, rewriter);
 
@@ -612,8 +614,8 @@ private:
     additionalArgs.push_back(unitFlagMode);
     additionalArgs.push_back(unitFlagGroupId);
 
-    if (auto dualDstAttr = op.getDualDstModeAttr()) {
-      const auto dualDstEnum = dualDstAttr.getDualDstMode();
+    auto dualDstEnum = op.getDualDstMode().getDualDstMode();
+    if (dualDstEnum != FixpipeDualDstMode::NO_DUAL) {
       int8_t dualDstVal = static_cast<int8_t>(dualDstEnum);
       Value dualDstMode =
           rewriter.create<arith::ConstantIntOp>(op->getLoc(), dualDstVal, 8);
@@ -910,6 +912,11 @@ public:
 
   LogicalResult matchAndRewrite(CopyOpType op,
                                 PatternRewriter &rewriter) const final {
+    if constexpr (std::is_same_v<CopyOpType, hivm::LoadOp> ||
+                  std::is_same_v<CopyOpType, hivm::StoreOp>) {
+      if (op.getL2CacheModeAttr())
+        return op.emitOpError("target does not support DMA L2 cache control");
+    }
     auto opWithLibCall = cast<OpWithLibraryFunction>(op.getOperation());
     assert(op.hasPureBufferSemantics() &&
            "Operating on tensor, please bufferize.");

@@ -20,8 +20,8 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMInterfaces.h"
-#include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/NddmaBroadcastUtils.h"
+#include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/MemRef/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Utils/ReshapeOpsUtils.h"
@@ -63,6 +63,16 @@ ENABLE_DEFAULT_COPYOP_INTERFACE_IMPLEMENTATION(LoadMXScaleOp)
 ENABLE_DEFAULT_COPYOP_INTERFACE_IMPLEMENTATION(NCHW2NC1HWC0Op)
 ENABLE_DEFAULT_COPYOP_INTERFACE_IMPLEMENTATION(NCHW2C1HWNC0Op)
 #undef ENABLE_DEFAULT_COPYOP_INTERFACE_IMPLEMENTATION
+
+template <typename OpTy> static LogicalResult verifyL2CacheModeType(OpTy op) {
+  if (auto attr = op->getDiscardableAttr(OpTy::kL2CacheModeAttrName)) {
+    auto raw = dyn_cast<IntegerAttr>(attr);
+    if (!raw || !raw.getType().isSignlessInteger(32))
+      return op.emitOpError("attribute 'l2_cache_mode' failed to satisfy "
+                            "constraint: 32-bit signless integer attribute");
+  }
+  return success();
+}
 
 //===----------------------------------------------------------------------===//
 // LoadOp
@@ -612,6 +622,9 @@ bool LoadOp::isSpanPaddedLoad() {
 }
 
 LogicalResult LoadOp::verify() {
+  if (failed(verifyL2CacheModeType(*this)))
+    return failure();
+
   // check element type of src and dst
   ShapedType srcOperType = getSrcOperandType();
   ShapedType dstOperType = getDstOperandType();
@@ -619,6 +632,15 @@ LogicalResult LoadOp::verify() {
 
   auto moduleOp =
       this->getOperation()->template getParentOfType<mlir::ModuleOp>();
+  if (getL2CacheModeAttr()) {
+    if (!getL2CacheMode())
+      return emitOpError("l2_cache_mode must be 0, 1, 2, 4, 5 or 6");
+    if (!hasPureBufferSemantics() ||
+        getOptionalHIVMAddressSpace(dstOperType) != AddressSpace::UB ||
+        (cast<MemRefType>(srcOperType).getMemorySpace() &&
+         getOptionalHIVMAddressSpace(srcOperType) != AddressSpace::GM))
+      return emitOpError("l2_cache_mode requires a GM-to-UB buffer load");
+  }
   if (hacc::utils::hasTargetAttr(moduleOp) &&
       !(hacc::utils::isAscend910_95(moduleOp) ||
         hacc::utils::isRegBasedArch(moduleOp)) &&
@@ -725,6 +747,9 @@ void StoreOp::build(OpBuilder &odsBuilder, OperationState &odsState,
 }
 
 LogicalResult StoreOp::verify() {
+  if (failed(verifyL2CacheModeType(*this)))
+    return failure();
+
   // check element type of src and dst
   ShapedType srcOperType = getSrcOperandType();
   ShapedType dstOperType = getDstOperandType();
@@ -732,6 +757,15 @@ LogicalResult StoreOp::verify() {
 
   auto moduleOp =
       this->getOperation()->template getParentOfType<mlir::ModuleOp>();
+  if (getL2CacheModeAttr()) {
+    if (!getL2CacheMode())
+      return emitOpError("UB-to-GM cache mode must be 0, 1, 2, 4 or 12");
+    if (!hasPureBufferSemantics() ||
+        getOptionalHIVMAddressSpace(srcOperType) != AddressSpace::UB ||
+        (cast<MemRefType>(dstOperType).getMemorySpace() &&
+         getOptionalHIVMAddressSpace(dstOperType) != AddressSpace::GM))
+      return emitOpError("l2_cache_mode requires a UB-to-GM buffer store");
+  }
   if (hacc::utils::hasTargetAttr(moduleOp) &&
       !(hacc::utils::isAscend910_95(moduleOp) ||
         hacc::utils::isRegBasedArch(moduleOp)) &&
@@ -1690,15 +1724,8 @@ L12UBOp::verifyCapability(llvm::function_ref<InFlightDiagnostic()> emit) {
 }
 
 LogicalResult FixpipeOp::verify() {
-  // Target support for DMA mode, address space, channel_split, quant_scale,
-  // and dual_dst_mode is the Fixpipe capability profile, checked by
-  // hivm-verify-capability. This verifier keeps the target-independent
-  // contracts.
-  Type srcElementType = getElementTypeOrSelf(getSrc().getType());
-  Type dstElementType = getElementTypeOrSelf(getDst().getType());
-  if (failed(verifyFixpipePreQuantSignature(getPreQuant(), srcElementType,
-                                            dstElementType,
-                                            [&] { return emitOpError(); })))
+  // Target support is checked by hivm-verify-capability.
+  if (failed(verifyFixpipePreQuantSignature(*this)))
     return failure();
 
   auto dualDstModeAttr = getDualDstModeAttr();

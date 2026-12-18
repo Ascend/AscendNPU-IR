@@ -32,6 +32,10 @@ namespace hivm {
 // Forward declaration matching the generated HIVM enum header (included via
 // HIVM.h); the definition lives in HIVMEnums.h.inc.
 enum class FixpipePreQuantMode : uint32_t;
+class FixpipeOp;
+
+/// Check the element-type contract together with the optional scale operand.
+LogicalResult verifyFixpipePreQuantSignature(FixpipeOp op);
 } // namespace hivm
 } // namespace mlir
 

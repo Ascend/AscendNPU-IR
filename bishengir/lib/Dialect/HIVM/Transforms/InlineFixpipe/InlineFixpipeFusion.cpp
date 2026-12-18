@@ -102,7 +102,8 @@ Type getInitType(Value v, hivm::FixpipePreQuantMode quant,
   if (quant == FixpipePreQuantMode::NO_QUANT)
     return getElementTypeOrSelf(v);
   if (quant == FixpipePreQuantMode::F322F16 ||
-      quant == FixpipePreQuantMode::QF322F16_PRE)
+      quant == FixpipePreQuantMode::QF322F16_PRE ||
+      quant == FixpipePreQuantMode::DEQF16)
     return rewriter.getF16Type();
   if (quant == FixpipePreQuantMode::F322BF16 ||
       quant == FixpipePreQuantMode::QF322BF16_PRE)
@@ -307,6 +308,11 @@ bool isUserQuantScaleInlinable(hivm::FixpipeOp op, hivm::VMulOp vMulOp) {
   Value dst = vMulOp.getDpsInitOperand(0)->get();
   FixpipePreQuantMode preQuant = candidatePreQuantForQuantScale(op, dst);
   Type dstElementType = getElementTypeOrSelf(dst.getType());
+  // Folding a multiply must not create a scaled NO_QUANT i32-to-f16 op.
+  if (preQuant == FixpipePreQuantMode::NO_QUANT &&
+      op.getSrcOperandType().getElementType().isInteger(32) &&
+      dstElementType.isF16())
+    return false;
   std::optional<FixpipeCapabilityRequestBuilder> builder =
       FixpipeCapabilityRequestBuilder::from(op);
   if (!builder)

@@ -102,6 +102,7 @@ typedef enum {
   NoQuant = 0,
   F322F16 = 1,
   REQ8 = 9,
+  DEQF16 = 11,
   QF322F32_PRE = 15,
   F322BF16 = 16,
   QF322F16_PRE = 32,

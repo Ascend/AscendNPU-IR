@@ -467,14 +467,12 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_intrin_core(
 
 #if BISHENG_TPL_C310
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
-                             __gm__ T *gm_ptr, int64_t gm_offset,
-                             uint16_t burst_cnt, uint32_t burst_len,
-                             uint32_t src_gap, uint64_t dst_gap) {
+__aiv__ __attribute__((always_inline)) void store_ubuf_to_gm_intrin_core(
+    __ubuf__ T *ub_ptr, int64_t ub_offset, __gm__ T *gm_ptr, int64_t gm_offset,
+    uint16_t burst_cnt, uint32_t burst_len, uint32_t src_gap, uint64_t dst_gap,
+    uint8_t l2_cache_ctl = 0) {
   constexpr int32_t bytes = sizeof(T);
   uint32_t src_align_gap = src_gap / UB_ALIGN_BYTES;
-  uint8_t l2_cache_ctl = 0;
   const uint32_t src_stride = src_gap + burst_len;
   const uint64_t dst_stride = dst_gap + burst_len;
   if constexpr (bytes == BYTES_B8 || bytes == BYTES_B16 || bytes == BYTES_B32) {
@@ -496,11 +494,10 @@ store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
 // rsw_ctrl/rsw_packet_ctrl/rsw_buffset_size/non_eod_ctrl; keep them off to
 // preserve the plain 8-param semantics.
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
-                             __gm__ T *gm_ptr, int64_t gm_offset,
-                             uint16_t burst_cnt, uint32_t burst_len,
-                             uint32_t src_gap, uint64_t dst_gap) {
+__aiv__ __attribute__((always_inline)) void store_ubuf_to_gm_intrin_core(
+    __ubuf__ T *ub_ptr, int64_t ub_offset, __gm__ T *gm_ptr, int64_t gm_offset,
+    uint16_t burst_cnt, uint32_t burst_len, uint32_t src_gap, uint64_t dst_gap,
+    [[maybe_unused]] uint8_t cache = 0) {
   constexpr int32_t bytes = sizeof(T);
   uint8_t l2_cache_ctl = 0;
   const uint32_t src_stride = src_gap + burst_len;
@@ -526,11 +523,10 @@ store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
 /// m300 arch
 ///========================================
 template <typename T>
-__aiv__ __attribute__((always_inline)) void
-store_ubuf_to_gm_intrin_core(__ubuf__ T *ub_ptr, int64_t ub_offset,
-                             __gm__ T *gm_ptr, int64_t gm_offset,
-                             uint16_t burst_cnt, uint32_t burst_len,
-                             uint32_t src_gap, uint64_t dst_gap) {
+__aiv__ __attribute__((always_inline)) void store_ubuf_to_gm_intrin_core(
+    __ubuf__ T *ub_ptr, int64_t ub_offset, __gm__ T *gm_ptr, int64_t gm_offset,
+    uint16_t burst_cnt, uint32_t burst_len, uint32_t src_gap, uint64_t dst_gap,
+    [[maybe_unused]] uint8_t cache = 0) {
   constexpr int32_t bytes = sizeof(T);
   uint32_t src_align_gap = src_gap / UB_ALIGN_BYTES;
   if constexpr (bytes == BYTES_B8 || bytes == BYTES_B16 || bytes == BYTES_B32) {
@@ -931,13 +927,15 @@ load_gm_to_ubuf_1d_core_with_ubuf_contiguous_last_dim(
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_1d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 1> *ub,
-                                                  memref_t<__gm__ T, 1> *gm) {
+                                                  memref_t<__gm__ T, 1> *gm,
+                                                  uint8_t l2_cache_ctl = 0) {
   auto src_ptr = ub->aligned + ub->offset;
   auto dst_ptr = gm->aligned + gm->offset;
   const int64_t size0 = ub->sizes[0];
   constexpr int bytes = sizeof(T);
 
-  store_ubuf_to_gm_intrin_core(src_ptr, 0, dst_ptr, 0, 1, size0 * bytes, 0, 0);
+  store_ubuf_to_gm_intrin_core(src_ptr, 0, dst_ptr, 0, 1, size0 * bytes, 0, 0,
+                               l2_cache_ctl);
 }
 
 #if BISHENG_TPL_REGBASE
@@ -1169,7 +1167,8 @@ load_gm_to_ubuf_2d_core_with_contiguous_last_dim(memref_t<__gm__ T, 2> *gm,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_2d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 2> *ub,
-                                                  memref_t<__gm__ T, 2> *gm) {
+                                                  memref_t<__gm__ T, 2> *gm,
+                                                  uint8_t l2_cache_ctl = 0) {
   const int64_t size0 = ub->sizes[0];
   const int64_t size1 = ub->sizes[1];
   const int64_t stride0_ub = ub->strides[0];
@@ -1197,7 +1196,8 @@ store_ubuf_to_gm_2d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 2> *ub,
                                      gm->offset + stride0_gm * i,
                                      {size1},
                                      {1}};
-      store_ubuf_to_gm_1d_core_with_contiguous_last_dim<T>(&ub_1d, &gm_1d);
+      store_ubuf_to_gm_1d_core_with_contiguous_last_dim<T>(&ub_1d, &gm_1d,
+                                                           l2_cache_ctl);
     }
     return;
   }
@@ -1219,7 +1219,7 @@ store_ubuf_to_gm_2d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 2> *ub,
           i * alignd_intrin_max_burst_cnt * stride0_ub;
       store_ubuf_to_gm_intrin_core<T>(
           ub_ptr, main_ub_offset, gm_ptr, main_gm_offset,
-          alignd_intrin_max_burst_cnt, burst_len, ub_gap, gm_gap);
+          alignd_intrin_max_burst_cnt, burst_len, ub_gap, gm_gap, l2_cache_ctl);
     }
   }
 
@@ -1232,7 +1232,7 @@ store_ubuf_to_gm_2d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 2> *ub,
         burst_cnt_main * alignd_intrin_max_burst_cnt * stride0_ub;
     store_ubuf_to_gm_intrin_core<T>(ub_ptr, main_ub_offset, gm_ptr,
                                     main_gm_offset, burst_cnt_tail, burst_len,
-                                    ub_gap, gm_gap);
+                                    ub_gap, gm_gap, l2_cache_ctl);
   }
 }
 #else
@@ -1600,7 +1600,8 @@ load_gm_to_ubuf_3d_core_with_contiguous_last_dim(memref_t<__gm__ T, 3> *gm,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
-                                                  memref_t<__gm__ T, 3> *gm) {
+                                                  memref_t<__gm__ T, 3> *gm,
+                                                  uint8_t l2_cache_ctl = 0) {
   int64_t size0 = ub->sizes[0];
   int64_t size1 = ub->sizes[1];
   int64_t size2 = ub->sizes[2];
@@ -1621,7 +1622,8 @@ store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
                                 gm->offset,
                                 {size0, size1 * size2},
                                 {stride0_gm, 1}};
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                         l2_cache_ctl);
     return;
   }
   // axis 1 is non-contiguous
@@ -1637,7 +1639,8 @@ store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
                                   ub->offset,
                                   {size0 * size1, size2},
                                   {stride1_ub, 1}};
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                         l2_cache_ctl);
     return;
   }
   // axis 0 is non-contiguous
@@ -1663,7 +1666,8 @@ store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
                                       ub->offset + i * stride0_ub,
                                       {size1, size2},
                                       {stride1_ub, 1}};
-        store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+        store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                             l2_cache_ctl);
       }
       return;
     }
@@ -1679,7 +1683,8 @@ store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
                                     ub->offset + i * stride1_ub,
                                     {size0, size2},
                                     {stride0_ub, 1}};
-      store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+      store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                           l2_cache_ctl);
     }
     return;
   }
@@ -1698,7 +1703,8 @@ store_ubuf_to_gm_3d_core_with_contiguous_last_dim(memref_t<__ubuf__ T, 3> *ub,
                                   ub->offset + i * stride0_ub,
                                   {size1, size2},
                                   {stride1_ub, 1}};
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                         l2_cache_ctl);
   }
   return;
 }
@@ -2881,10 +2887,23 @@ apply_padding_b64(memref_t<__ubuf__ T, DIM> *dst, int64_t left_padding_num,
           memref_t<__ubuf__ type, dim> *src, memref_t<__gm__ type, dim> *dst,  \
           AtomicKind atomic_kind)
 
+#if BISHENG_TPL_C310
+#define REGISTE_DMA_STORE_CACHE(dim, type)                                     \
+  __aiv__ __attribute__((always_inline)) void                                  \
+      _mlir_ciface_store_ubuf_to_gm_##dim##d_##type##_with_cache(              \
+          memref_t<__ubuf__ type, dim> *src, memref_t<__gm__ type, dim> *dst,  \
+          AtomicKind atomic_kind, uint32_t l2_cache_ctl) {                     \
+    store_ubuf_to_gm_##dim##d_core<type>(src, dst, atomic_kind, l2_cache_ctl); \
+  }
+#else
+#define REGISTE_DMA_STORE_CACHE(dim, type)
+#endif
+
 #define REGISTE_DMA_STORE(dim, type)                                           \
   DECLARE_DMA_STORE(dim, type) {                                               \
     store_ubuf_to_gm_##dim##d_core<type>(src, dst, atomic_kind);               \
-  }
+  }                                                                            \
+  REGISTE_DMA_STORE_CACHE(dim, type)
 
 #define REGISTE_DMA_CBUF_COPY(src_scope, dst_scope, dim, type)                 \
   DECLARE_DMA_CBUF_COPY(src_scope, dst_scope, dim, type) {                     \

@@ -24,7 +24,7 @@
 // not Unsupported. If src or dst memory scope is absent and the query does
 // not set it, the result is Unknown.
 //
-// NORMAL_RELU pairs with the same confirmed DMA/pre-quant rows as NO_RELU.
+// NORMAL_RELU pairs with the same rows as NO_RELU except for DEQF16.
 // C310 channel_split=true is only f32->f32 NO_QUANT / QF322F32_PRE, and only
 // L0C to L1. GM and UB with channel_split stay Unknown. C220 has no
 // channel_split=true row. C220 dual_dst_mode is NO_DUAL. When dual_dst_mode
@@ -53,7 +53,7 @@ defvar l1Only = [HIVM_AddressSpace_L1];
 defvar dualDstModes = [HIVM_FIXPIPEDUALDST_ROW_SPLIT,
                        HIVM_FIXPIPEDUALDST_COLUMN_SPLIT];
 
-// quant_scale presence is false. C220 uses this class.
+// quant_scale must be absent.
 class FixpipeExecutionRow<TypeSignature signature,
                           list<I32EnumAttrCase> dmaModes,
                           I32EnumAttrCase preQuant,
@@ -84,14 +84,15 @@ class FixpipeExecutionRowAllowQuant<TypeSignature signature,
 // Enabled dual_dst_mode is a split of one L0C tile into UB.
 class FixpipeDualDstRow<TypeSignature signature,
                         list<I32EnumAttrCase> dmaModes,
-                        I32EnumAttrCase preQuant>
+                        I32EnumAttrCase preQuant,
+                        CapabilityConstraint scale = AnyValue<QuantScalePresent>>
     : SupportCase<Fixpipe, [signature, EnumAnyOf<DmaMode, dmaModes>,
                             EnumEquals<PreQuantMode, preQuant>,
                             EnumAnyOf<PreRelu, noReluAndNormalRelu>,
                             BoolValueConstraint<ChannelSplit, 0>,
                             EnumEquals<SrcSpace, HIVM_AddressSpace_L0C>,
                             EnumEquals<DstSpace, HIVM_AddressSpace_UB>,
-                            AnyValue<QuantScalePresent>,
+                            scale,
                             EnumAnyOf<DualDstMode, dualDstModes>]>;
 
 // C310 f32->f32 with channel_split=true. Only L0C to L1, so dual stays off.
@@ -176,10 +177,19 @@ def C310F32U8
 def C310I32U8
     : FixpipeExecutionRowAllowQuant<FixpipeI32ToU8, c310Transformed,
                                     HIVM_FIXPIPEPREQUANT_NO_QUANT, c310DstSpaces>;
+// Scaled i32-to-f16 requires an explicit DEQF16 mode.
 def C310I32F16
-    : FixpipeExecutionRowAllowQuant<FixpipeI32ToF16, c310Transformed,
-                                    HIVM_FIXPIPEPREQUANT_NO_QUANT,
-                                    c310DstSpaces>;
+    : FixpipeExecutionRow<FixpipeI32ToF16, c310Transformed,
+                          HIVM_FIXPIPEPREQUANT_NO_QUANT, c310DstSpaces>;
+def C310I32F16Dequant
+    : SupportCase<Fixpipe, [FixpipeI32ToF16, EnumAnyOf<DmaMode, nz2nd>,
+                            EnumEquals<PreQuantMode, HIVM_FIXPIPEPREQUANT_DEQF16>,
+                            EnumEquals<PreRelu, HIVM_FIXPIPEPRERELU_NO_RELU>,
+                            BoolValueConstraint<ChannelSplit, 0>,
+                            EnumEquals<SrcSpace, HIVM_AddressSpace_L0C>,
+                            EnumEquals<DstSpace, HIVM_AddressSpace_GM>,
+                            BoolValueConstraint<QuantScalePresent, 1>,
+                            EnumEquals<DualDstMode, HIVM_FIXPIPEDUALDST_NO_DUAL>]>;
 def C310F32F32NoQuantSplit
     : FixpipeChannelSplitRow<HIVM_FIXPIPEPREQUANT_NO_QUANT>;
 def C310F32F32PreQuantSplit
@@ -217,7 +227,8 @@ def C310I32U8Dual
                         HIVM_FIXPIPEPREQUANT_NO_QUANT>;
 def C310I32F16Dual
     : FixpipeDualDstRow<FixpipeI32ToF16, c310Transformed,
-                        HIVM_FIXPIPEPREQUANT_NO_QUANT>;
+                        HIVM_FIXPIPEPREQUANT_NO_QUANT,
+                        BoolValueConstraint<QuantScalePresent, 0>>;
 
 def C220FixpipeCoverage
     : ArchitectureCapabilityCoverage<
@@ -232,7 +243,7 @@ def C310FixpipeCoverage
                                       C310F32F16, C310F32F16PreQuant, C310F32BF16,
                                       C310F32BF16PreQuant, C310I32I8,
                                       C310F32F32PreQuant, C310F32I8, C310F32U8,
-                                      C310I32U8, C310I32F16,
+                                      C310I32U8, C310I32F16, C310I32F16Dequant,
                                       C310F32F32NoQuantSplit,
                                       C310F32F32PreQuantSplit,
                                       C310F32F32NoQuantDual, C310I32I32NoQuantDual,

@@ -133,6 +133,13 @@ def HIVMPipelineV1
 def HIVMPipelineV2
     : EnumArchitectureFeatureValue<DefaultHIVMPipelineFeature, "V2">;
 
+// Explicit L2 cache fields on GM-to-UB and UB-to-GM DMA transfers.
+def DmaL2CacheControlFeature : EnumArchitectureFeature<"DmaL2CacheControl">;
+def DmaL2CacheSupported
+    : EnumArchitectureFeatureValue<DmaL2CacheControlFeature, "Supported">;
+def DmaL2CacheUnsupported
+    : EnumArchitectureFeatureValue<DmaL2CacheControlFeature, "Unsupported">;
+
 //===----------------------------------------------------------------------===//
 // Architecture feature profiles
 //===----------------------------------------------------------------------===//
@@ -140,6 +147,7 @@ def HIVMPipelineV2
 def Dav_C220FeatureProfile
     : ArchitectureFeatureProfile<Dav_C220, [MemBased, Separated,
                                             GlobalMemoryOnly, HIVMPipelineV1,
+                                            DmaL2CacheUnsupported,
                                             SIMTUnsupported,
                                             FoldDuringConversion,
                                             VectorIntegerModeSignedOnly,
@@ -149,6 +157,7 @@ def Dav_C220FeatureProfile
 def Dav_M300FeatureProfile
     : ArchitectureFeatureProfile<Dav_M300, [RegBased, Coupled, OnChipSupported,
                                             HIVMPipelineV1,
+                                            DmaL2CacheUnsupported,
                                             SIMTUnsupported,
                                             FoldDuringNormalization,
                                             VectorIntegerModeSignedAndUnsigned,
@@ -158,6 +167,7 @@ def Dav_M300FeatureProfile
 def Dav_C310FeatureProfile
     : ArchitectureFeatureProfile<Dav_C310, [RegBased, Separated,
                                             OnChipSupported, HIVMPipelineV1,
+                                            DmaL2CacheSupported,
                                             SIMTSupported,
                                             FoldDuringNormalization,
                                             VectorIntegerModeSignedAndUnsigned,
@@ -170,6 +180,7 @@ def Dav_C310FeatureProfile
 def Dav_920R1FeatureProfile
     : ArchitectureFeatureProfile<Dav_920R1, [RegBased, Separated,
                                              OnChipSupported, HIVMPipelineV1,
+                                             DmaL2CacheUnsupported,
                                              SIMTSupported,
                                              FoldDuringNormalization,
                                              VectorIntegerModeSignedAndUnsigned,
