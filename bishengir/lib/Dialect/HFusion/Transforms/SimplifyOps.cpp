@@ -1568,11 +1568,49 @@ static bool resultUsedByMmadOrMatmul(Value result) {
   return false;
 }
 
+// Dot lowers to matmul. The value being transposed is that result, often
+// after a cast or a slice, so it is not a user of the transpose. Walk those
+// producers. A packed copy of a cube result drops the L0C transpose that
+// fixpipe would have emitted and stores the untransposed tile.
+static bool producedByMmadOrMatmul(Value value) {
+  SmallVector<Value, 4> worklist{value};
+  SmallPtrSet<Value, 8> seen;
+  while (!worklist.empty()) {
+    Value current = worklist.pop_back_val();
+    if (!seen.insert(current).second)
+      continue;
+    Operation *def = current.getDefiningOp();
+    if (!def)
+      continue;
+    if (isMmadOrMatmul(def))
+      return true;
+    if (auto reshape = dyn_cast<tensor::ReshapeOp>(def)) {
+      worklist.push_back(reshape.getSource());
+      continue;
+    }
+    if (auto cast = dyn_cast<CastOp>(def)) {
+      worklist.push_back(cast.getInputs().front());
+      continue;
+    }
+    if (auto unary = dyn_cast<linalg::ElemwiseUnaryOp>(def)) {
+      if (!unary.getInputs().empty())
+        worklist.push_back(unary.getInputs().front());
+      continue;
+    }
+    if (isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp, tensor::CastOp,
+            tensor::ExtractSliceOp>(def))
+      worklist.push_back(def->getOperand(0));
+  }
+  return false;
+}
+
 // Only these two tensor transposes, and only when the op stands alone:
 //   tensor<1xAxT> -> tensor<Ax1xT>
 //   tensor<Ax1xT> -> tensor<1xAxT>
 // with A > 1, permutation [1, 0], outs defined by tensor.empty, the input
-// used only by this transpose, and the result not feeding a matmul or mmad.
+// used only by this transpose, the result not feeding a matmul or mmad, and
+// the input not produced by a matmul or mmad (including through cast, unary,
+// slice, or reshape).
 // linalg.copy needs equal shapes, so the rewrite is
 // collapse -> copy into a flat tensor.empty -> expand.
 struct CopyUnitAxisTranspose : public OpRewritePattern<linalg::TransposeOp> {
@@ -1590,7 +1628,7 @@ struct CopyUnitAxisTranspose : public OpRewritePattern<linalg::TransposeOp> {
     if (!transOp.getInit().getDefiningOp<tensor::EmptyOp>())
       return failure();
     Value result = transOp.getResult()[0];
-    if (resultUsedByMmadOrMatmul(result))
+    if (resultUsedByMmadOrMatmul(result) || producedByMmadOrMatmul(input))
       return failure();
     if (input.getDefiningOp<linalg::TransposeOp>() ||
         llvm::any_of(result.getUsers(), [](Operation *user) {
