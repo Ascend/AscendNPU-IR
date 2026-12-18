@@ -11,27 +11,29 @@
 // producer sets neither.
 //
 // Both runs compile the same kernel through the TLA affinity pipeline and
-// echo the executed ccec command lines via --save-temps; only the frontend
-// marker differs. BISHENG_BACKEND=process is pinned: the assertions match
+// echo the executed ccec command lines via --save-temps. The Triton run
+// also checks that TLA constraints override conflicting caller options.
+// BISHENG_BACKEND=process is pinned: the assertions match
 // the external ccec command line, which only the Process backend echoes
 // (the Native backend compiles in-process and never executes ccec; on a
 // host where libbisheng-llc.so resolves, the default backend is Native).
 //
 // Triton frontend: the echoed device compile carries both options.
-// RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode --enable-triton-kernel-compile=true --save-temps=%t.triton -o %t.triton.o 2> %t.triton.log
+// RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode --enable-triton-kernel-compile=true --append-bisheng-options="-mllvm --cce-vf-auto-sync=global -mllvm -cce-vf-enable-vf-fusion=true -mllvm -cce-remove-auto-sync=true" --save-temps=%t.triton -o %t.triton.o 2> %t.triton.log
 // RUN: test -s %t.triton.o
-// RUN: FileCheck --check-prefix=TRITON --input-file=%t.triton.log %s
+// RUN: FileCheck --check-prefixes=TRITON,TLA --input-file=%t.triton.log %s
 //
 // Catlass DSL shape (no triton marker): neither option may appear anywhere
 // in the log; --implicit-check-not scans the whole file.
 // RUN: BISHENG_BACKEND=process bishengir-compile %s --target=Ascend950PR_9579 --enable-tla-mode --save-temps=%t.catlass -o %t.catlass.o 2> %t.catlass.log
 // RUN: test -s %t.catlass.o
-// RUN: FileCheck --check-prefix=CATLASS --input-file=%t.catlass.log %s --implicit-check-not=--cce-disable-asc-reserved-ubuf --implicit-check-not=-cce-vf-stack-size=0x2000
+// RUN: FileCheck --check-prefixes=CATLASS,TLA --input-file=%t.catlass.log %s --implicit-check-not=--cce-disable-asc-reserved-ubuf --implicit-check-not=-cce-vf-stack-size=0x2000
 //
 // Both runs must reach the external device compile, otherwise the checks
 // below are vacuous: the matched line is the bisheng/ccec device invocation.
-// TRITON: [save-temps] Executing: {{.*}}--cce-aicore-only{{.*}}--cce-disable-asc-reserved-ubuf{{.*}}-cce-vf-stack-size=0x2000
+// TRITON: [save-temps] Executing: {{.*}}--cce-aicore-only{{.*}}--cce-disable-asc-reserved-ubuf{{.*}}-cce-vf-stack-size=0x2000{{.*}}-cce-remove-auto-sync=true
 // CATLASS: [save-temps] Executing: {{.*}}--cce-aicore-only
+// TLA-SAME: {{.*}}-mllvm --cce-vf-auto-sync=off -mllvm -cce-vf-enable-vf-fusion=false -mllvm -cce-vf-enable-loop-fusion=false -mllvm -cce-vf-enable-vf-ldst-elimination=false -mllvm -cce-vf-enable-ub-dead-st-elimination=false -mllvm -cce-vf-enable-vf-inside-licm=false -mllvm -cce-vf-remove-membar=false -mllvm -cce-vf-prefetch=false -mllvm -cce-sync-inst=off -mllvm -cce-remove-auto-sync=false -mllvm -cce-aicore-enable-sync=false -mllvm -cce-vf-mem-bar-all=false
 
 #b32 = #ave.vector_layout<{mem = #ave.vec_mem_type<b32>}>
 
