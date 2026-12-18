@@ -88,13 +88,14 @@ static void setFastMathContractAttr(Operation *castOp) {
 
 static bool shouldLegalizeBF16Op(Operation *op) {
   if (isRegBasedArch) {
-    bool isExcluded = isa<hfusion::CastOp>(op) || isa<linalg::FillOp>(op) ||
-                      isa<linalg::CopyOp>(op) || isa<linalg::MatmulOp>(op) ||
-                      isa<linalg::BatchMatmulOp>(op) ||
-                      isa<linalg::TransposeOp>(op) || isa<hfusion::LoadOp>(op) ||
-                      isa<hfusion::StoreOp>(op) || isa<hfusion::BitcastOp>(op) ||
-                      isa<hfusion::Conv1DOp>(op) || isa<hfusion::Conv2DOp>(op) ||
-                      isa<hfusion::Conv3DOp>(op) || isCopysignOp(op);
+    bool isExcluded =
+        isa<hfusion::CastOp>(op) || isa<linalg::FillOp>(op) ||
+        isa<linalg::CopyOp>(op) || isa<linalg::MatmulOp>(op) ||
+        isa<linalg::BatchMatmulOp>(op) || isa<linalg::TransposeOp>(op) ||
+        isa<linalg::BroadcastOp>(op) || isa<hfusion::LoadOp>(op) ||
+        isa<hfusion::StoreOp>(op) || isa<hfusion::BitcastOp>(op) ||
+        isa<hfusion::Conv1DOp>(op) || isa<hfusion::Conv2DOp>(op) ||
+        isa<hfusion::Conv3DOp>(op) || isCopysignOp(op);
 
     if (isAscend950Arch) {
       // Ascend 950 supports hardware instructions for BF16 floor operations.
@@ -153,9 +154,8 @@ static bool shouldLegalizeBF16Op(Operation *op) {
            isa<linalg::TransposeOp>(op) || isa<linalg::BroadcastOp>(op) ||
            isa<hfusion::LoadOp>(op) || isa<hfusion::StoreOp>(op) ||
            isa<hfusion::BitcastOp>(op) || isa<hfusion::SelectOp>(op) ||
-           isCopysignOp(op) ||
-           isa<hfusion::Conv1DOp>(op) || isa<hfusion::Conv2DOp>(op) ||
-           isa<hfusion::Conv3DOp>(op));
+           isCopysignOp(op) || isa<hfusion::Conv1DOp>(op) ||
+           isa<hfusion::Conv2DOp>(op) || isa<hfusion::Conv3DOp>(op));
 }
 
 template <typename Op>
@@ -224,9 +224,9 @@ createNewOp(PatternRewriter &rewriter, Op bf16Op,
               isa<arith::AndIOp>(op) || isa<arith::OrIOp>(op) ||
               isa<arith::XOrIOp>(op) ||
               // isBF16ElemTypeSelect checks if op is select [i1, bf16, bf16].
-              // now isBF16ElemTypeSelect returns false. But op may be select with
-              // i32. thus we disable replacing the result because it does not
-              // select bf16.
+              // now isBF16ElemTypeSelect returns false. But op may be select
+              // with i32. thus we disable replacing the result because it does
+              // not select bf16.
               isa<arith::SelectOp>(op));
     };
     for (auto &bodyOp : *block) {
@@ -358,8 +358,7 @@ static LogicalResult legalizeBF16(Op op, PatternRewriter &rewriter) {
   return success();
 }
 
-template <typename Op>
-struct LegalizeBF16 : public OpRewritePattern<Op> {
+template <typename Op> struct LegalizeBF16 : public OpRewritePattern<Op> {
   using OpRewritePattern<Op>::OpRewritePattern;
   LogicalResult matchAndRewrite(Op op,
                                 PatternRewriter &rewriter) const override {
