@@ -65,6 +65,7 @@ namespace {
 void optimizeThroughLayoutAssignment(
     OpPassManager &pm,
     const bishengir::triton::LowerTritonPipelineOptions &tritonOptions) {
+  pm.addPass(bishengir::triton::createOptimizeSIMTCollectivesPass());
   pm.addPass(triton::gpu::createTritonGPUCoalesce());
   pm.addPass(bishengir::triton::createConvertDotInputToLinearLayoutPass());
   pm.addPass(triton::gpu::createTritonGPURemoveLayoutConversions());
