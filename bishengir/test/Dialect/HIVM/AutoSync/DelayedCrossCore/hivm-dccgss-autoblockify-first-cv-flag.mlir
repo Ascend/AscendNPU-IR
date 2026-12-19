@@ -1,5 +1,8 @@
 // RUN: bishengir-opt %s -hivm-delayed-cross-core-gss | FileCheck %s --check-prefixes=CHECK,DISTINCT
 // RUN: sed 's/} {autoblockify.subloop}/}/g' %s | bishengir-opt -hivm-delayed-cross-core-gss | FileCheck %s --check-prefixes=CHECK,REPEAT --implicit-check-not='flag = %'
+// RUN: sed 's/} {hivm.cv_pipelined_loop}/}/g' %s | bishengir-opt -hivm-delayed-cross-core-gss | FileCheck %s --check-prefixes=CHECK,REPEAT --implicit-check-not='flag = %'
+// A third CV loop without anchors still counts even though the mix IR skips it.
+// RUN: sed 's/} {autoblockify.subloop}/scf.for %extra = %c0 to %c2 step %c1 {} {hivm.cv_pipelined_loop} &/' %s | bishengir-opt -hivm-delayed-cross-core-gss | FileCheck %s --check-prefixes=CHECK,REPEAT --implicit-check-not='flag = %'
 
 // The two sibling CV pipeline loops share their two four-buffer flags under
 // the auto-blockify loop. Keep separate slot flags only for the first group.

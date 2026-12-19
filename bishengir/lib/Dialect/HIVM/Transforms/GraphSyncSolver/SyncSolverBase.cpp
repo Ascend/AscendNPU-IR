@@ -3004,8 +3004,7 @@ bool SyncSolverBase::selectCVPreloadGroupsToKeepDistinct() {
       continue;
 
     auto *loop = pair->backwardSyncLoopOp;
-    auto forOp = dyn_cast_or_null<scf::ForOp>(loop ? loop->op : nullptr);
-    if (!forOp || !forOp->hasAttr(hivm::CVPipelinedLoopAttr::name))
+    if (!loop || !loop->isCVPipelinedLoop)
       continue;
     auto *parentLoop = loop->getParentOfType<Loop>();
     if (!parentLoop || !parentLoop->isAutoBlockifyLoop)
@@ -3020,20 +3019,17 @@ bool SyncSolverBase::selectCVPreloadGroupsToKeepDistinct() {
   }
 
   // Compare sibling loops in one auto-blockify branch after flag allocation.
-  llvm::DenseMap<Block *, llvm::SmallVector<Groups *, 2>> groupsByBlock;
+  llvm::DenseMap<Scope *, llvm::SmallVector<Groups *, 2>> groupsByScope;
   for (auto &[loop, groups] : groupsByLoop)
     if (groups.size() == 2)
-      groupsByBlock[loop->op->getBlock()].push_back(&groups);
+      groupsByScope[loop->getParentOfType<Scope>()].push_back(&groups);
 
   auto flagId = [](const ConflictPair *pair) {
     return pair->eventIdNode->getEventIds().front();
   };
   bool finalized = false;
-  for (auto &[block, loops] : groupsByBlock) {
-    if (loops.size() != 2 ||
-        llvm::count_if(block->getOps<scf::ForOp>(), [](scf::ForOp op) {
-          return op->hasAttr(hivm::CVPipelinedLoopAttr::name);
-        }) != 2)
+  for (auto &[scope, loops] : groupsByScope) {
+    if (loops.size() != 2 || scope->numCVPipelinedLoops != 2)
       continue;
 
     if (!finalized) {

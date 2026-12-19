@@ -1014,6 +1014,11 @@ std::unique_ptr<Scope> IRTranslator::funcIrBuilder(Region &region,
     blockBeginPlaceHolderOp->block = &block;
     parScope->body.push_back(std::move(blockBeginPlaceHolderOp));
     for (auto &op : block.getOperations()) {
+      // Count all sibling CV loops, including those omitted from the mix IR.
+      bool isCVPipelinedLoop =
+          isa<scf::ForOp>(op) && op.hasAttr(hivm::CVPipelinedLoopAttr::name);
+      if (isCVPipelinedLoop)
+        ++parScope->numCVPipelinedLoops;
       if (options.ignoreNonAnchorOps) {
         bool hasAnchorOp = false;
         op.walk<WalkOrder::PreOrder>([&](AnchorOp anchorOp) {
@@ -1042,6 +1047,7 @@ std::unique_ptr<Scope> IRTranslator::funcIrBuilder(Region &region,
         auto loopOp = std::make_unique<Loop>(&op, parScope);
         loopOp->isParallel = isParallelLoop(loopOp.get());
         loopOp->isAutoBlockifyLoop = isAutoBlockifyLoop(loopOp.get());
+        loopOp->isCVPipelinedLoop = isCVPipelinedLoop;
         loopOp->isCVUnrolledLoop = isCVUnrolledLoop(loopOp.get());
         loopOp->multibufferUnrollNum =
             getLoopMultibufferUnrollNum(loopOp.get());
