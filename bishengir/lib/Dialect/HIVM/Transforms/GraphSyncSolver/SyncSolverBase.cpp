@@ -2301,6 +2301,11 @@ bool SyncSolverBase::reuseConflictPair(ConflictPair *conflictPair,
   return true;
 }
 
+static auto getCVPreloadGroupKey(const ConflictPair &pair) {
+  return std::make_tuple(pair.backwardSyncLoopOp, pair.op1, pair.op2,
+                         pair.setCorePipeInfo, pair.waitCorePipeInfo);
+}
+
 bool SyncSolverBase::checkRepeatMultiBufferFlagId(ConflictPair *conflictPair) {
   if (!options.enableRepeatFlagIdFeat) {
     return false;
@@ -2496,6 +2501,8 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
         disabledMultiEventIdPairs.contains({corePipeSrc, corePipeDst})))) {
     conflictPair->eventIdInfo = EventIdInfo(1);
   }
+  if (distinctCVPreloadGroups.contains(getCVPreloadGroupKey(*conflictPair)))
+    conflictPair->eventIdInfo.cannotRepeatFlagId = true;
   if (checkRepeatMultiBufferFlagId(conflictPair.get())) {
     conflictPair->eventIdInfo.repeatEventId();
   }
@@ -2983,6 +2990,74 @@ std::vector<ConflictPair *> SyncSolverBase::getAllChosenConflictPairs() {
     conflictPairs.push_back(conflictPair.get());
   }
   return conflictPairs;
+}
+
+bool SyncSolverBase::selectCVPreloadGroupsToKeepDistinct() {
+  constexpr int64_t bufferCount = 4;
+  using Groups = llvm::SmallVector<const ConflictPair *, 2>;
+  llvm::DenseMap<Loop *, Groups> groupsByLoop;
+  for (const auto &pair : chosenConflictedPairs) {
+    if (pair->idKind != SyncIdKind::Flag || pair->isUseless ||
+        !pair->isInnerBackwardPair || !pair->eventIdNode ||
+        !pair->eventIdInfo.cvPreloadingInfo ||
+        pair->eventIdInfo.eventIdRepeatNum != bufferCount)
+      continue;
+
+    auto *loop = pair->backwardSyncLoopOp;
+    if (!loop || !loop->isCVPipelinedLoop)
+      continue;
+    auto *parentLoop = loop->getParentOfType<Loop>();
+    if (!parentLoop || !parentLoop->isAutoBlockifyLoop)
+      continue;
+
+    auto &groups = groupsByLoop[loop];
+    if (groups.size() < 3 &&
+        llvm::none_of(groups, [&](const ConflictPair *other) {
+          return other->eventIdNode == pair->eventIdNode;
+        }))
+      groups.push_back(pair.get());
+  }
+
+  // Compare sibling loops in one auto-blockify branch after flag allocation.
+  llvm::DenseMap<Scope *, llvm::SmallVector<Groups *, 2>> groupsByScope;
+  for (auto &[loop, groups] : groupsByLoop)
+    if (groups.size() == 2)
+      groupsByScope[loop->getParentOfType<Scope>()].push_back(&groups);
+
+  auto flagId = [](const ConflictPair *pair) {
+    return pair->eventIdNode->getEventIds().front();
+  };
+  bool finalized = false;
+  for (auto &[scope, loops] : groupsByScope) {
+    if (loops.size() != 2 || scope->numCVPipelinedLoops != 2)
+      continue;
+
+    if (!finalized) {
+      calcAllEventIds();
+      finalized = true;
+    }
+    for (auto *groups : loops)
+      llvm::sort(*groups, [&](auto *lhs, auto *rhs) {
+        return flagId(lhs) < flagId(rhs);
+      });
+
+    const auto &first = *loops.front();
+    const auto &second = *loops.back();
+    auto sameFlag = [&](const ConflictPair *lhs, const ConflictPair *rhs) {
+      return flagId(lhs) == flagId(rhs) &&
+             lhs->setCorePipeInfo == rhs->setCorePipeInfo &&
+             lhs->waitCorePipeInfo == rhs->waitCorePipeInfo;
+    };
+    if (flagId(first.front()) == flagId(first.back()) ||
+        !std::equal(first.begin(), first.end(), second.begin(), sameFlag) ||
+        first.front()->eventIdNode->initConflictPair->pinnedEventId ||
+        second.front()->eventIdNode->initConflictPair->pinnedEventId)
+      continue;
+
+    distinctCVPreloadGroups.insert(getCVPreloadGroupKey(*first.front()));
+    distinctCVPreloadGroups.insert(getCVPreloadGroupKey(*second.front()));
+  }
+  return !distinctCVPreloadGroups.empty();
 }
 
 void SyncSolverBase::collectBackwardSyncEventIds() {
@@ -3664,6 +3739,7 @@ SyncSolverBase::tryMovingOutBackwardSyncPairsToOuterLoops() {
 
 llvm::LogicalResult SyncSolverBase::runSolver(bool enableOpts1,
                                               bool enableOpts2) {
+  distinctCVPreloadGroups.clear();
   reset(/*resetEventIdRanOutOpts=*/true);
 
   int64_t runNum = 0;
@@ -3715,6 +3791,10 @@ llvm::LogicalResult SyncSolverBase::runSolver(bool enableOpts1,
       reset(/*resetEventIdRanOutOpts=*/true);
       continue;
     }
+    if (options.keepFirstCVPreloadGroupDistinct &&
+        distinctCVPreloadGroups.empty() &&
+        selectCVPreloadGroupsToKeepDistinct())
+      continue;
     break;
   }
 

@@ -191,6 +191,7 @@ class Scope : public OperationBase {
 
 public:
   Body body;
+  unsigned numCVPipelinedLoops{0};
   std::optional<int64_t> preloadNum;
   std::optional<int64_t> maxPreloadNum;
   bool haveCounter = false;
@@ -231,6 +232,7 @@ private:
 public:
   bool isParallel{false};
   bool isAutoBlockifyLoop{false};
+  bool isCVPipelinedLoop{false};
   bool isCVUnrolledLoop{false};
   bool isCVPreloadingLoop{false};
   std::optional<int64_t> loopPreloadNum;
