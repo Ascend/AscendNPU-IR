@@ -31,6 +31,7 @@
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Transforms/InliningUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -55,6 +56,24 @@ generatedTypePrinter(Type def, AsmPrinter &printer);
 
 #include "bishengir/Dialect/HIVMAVE/IR/AVEDialect.cpp.inc"
 
+namespace {
+
+struct AVEInlinerInterface : public DialectInlinerInterface {
+  using DialectInlinerInterface::DialectInlinerInterface;
+
+  // A helper may inherit the caller's SIMD scope or carry its own scope.
+  // Checking only the current nesting would reject valid helper calls.
+  bool isLegalToInline(Operation *, Region *, bool, IRMapping &) const final {
+    return true;
+  }
+
+  bool isLegalToInline(Region *, Region *, bool, IRMapping &) const final {
+    return true;
+  }
+};
+
+} // namespace
+
 //===----------------------------------------------------------------------===//
 // AVEDialect
 //===----------------------------------------------------------------------===//
@@ -74,4 +93,6 @@ void hivmave::AVEDialect::initialize() {
 #define GET_ATTRDEF_LIST
 #include "bishengir/Dialect/HIVMAVE/IR/AVEAttrs.cpp.inc"
       >();
+
+  addInterfaces<AVEInlinerInterface>();
 }
