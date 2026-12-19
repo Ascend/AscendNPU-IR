@@ -384,18 +384,6 @@ ResolvePropagationPattern::matchAndRewrite(UnrealizedConversionCastOp upPropOp,
   auto [upCoreType, upAddressSpace] =
       PropagatorUtil::extractPropagatorInfo(upPropOp);
   rewriter.setInsertionPointAfter(downPropOp);
-  if (llvm::find(downAddressSpace, hivm::AddressSpace::GM) !=
-          downAddressSpace.end() &&
-      upCoreType == TCoreType::CUBE_AND_VECTOR) {
-    LDBG("Resolving GM to Local: " << downPropOp << "\n" << upPropOp << "\n");
-    return resolveGMtoLocal(downPropOp, upPropOp, rewriter);
-  }
-  if (downCoreType == TCoreType::CUBE_AND_VECTOR &&
-      llvm::find(upAddressSpace, hivm::AddressSpace::GM) !=
-          upAddressSpace.end()) {
-    LDBG("Resolving Local to GM: " << downPropOp << "\n" << upPropOp << "\n");
-    return resolveLocaltoGM(downPropOp, upPropOp, rewriter);
-  }
   if (upCoreType == TCoreType::CUBE_AND_VECTOR ||
       downCoreType == TCoreType::CUBE_AND_VECTOR) {
     LDBG("Resolving Local to Local: " << downPropOp << "\n"
