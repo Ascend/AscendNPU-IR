@@ -24,16 +24,21 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Dialect/Vector/Utils/VectorUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/TypeUtilities.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/LogicalResult.h"
 #include <algorithm>
+#include <limits>
 #include <sstream>
+#include <utility>
 
 using namespace mlir;
 using namespace mlir::hivm;
@@ -905,6 +910,169 @@ bool VReduceOp::useVectorCrossIntr(bool lastAxis, int rank) {
 //===----------------------------------------------------------------------===//
 // VSortOp
 //===----------------------------------------------------------------------===//
+
+static LogicalResult verifyUBSortPlacement(Operation *op) {
+  for (Operation *parent = op->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (parent->hasAttr(VectorFunctionAttr::name) || util::isSIMTVF(parent))
+      return op->emitOpError("must execute outside a register vector function");
+  }
+  return success();
+}
+
+// Memref offsets count elements. A 32-byte block holds 16 f16 or 8 f32/i32
+// elements. The caller guarantees base alignment.
+static bool
+isUBSortBuffer(Type type, Type element, int64_t minSize,
+               int64_t alignment = mlir::utils::INTR_BYTES_PER_BLOCK) {
+  auto ty = dyn_cast<MemRefType>(type);
+  if (!ty || ty.getRank() != 1 || !ty.hasStaticShape() ||
+      ty.getDimSize(0) < minSize || ty.getElementType() != element)
+    return false;
+  int64_t alignmentInElements = alignment * mlir::utils::INTR_BITS_PER_BYTE /
+                                element.getIntOrFloatBitWidth();
+  auto space = dyn_cast_or_null<hivm::AddressSpaceAttr>(ty.getMemorySpace());
+  SmallVector<int64_t> strides;
+  int64_t offset;
+  return space && space.getAddressSpace() == hivm::AddressSpace::UB &&
+         succeeded(utils::getStridesAndOffsetCompat(ty, strides, offset)) &&
+         strides.front() == 1 && !ShapedType::isDynamic(offset) &&
+         offset >= 0 && offset % alignmentInElements == 0;
+}
+
+// An eight-byte pair spans four f16 elements or two f32 elements.
+static int64_t getSortPairElements(Type score) { return score.isF16() ? 4 : 2; }
+
+static bool hasValidSortBuffers(MemRefType scores, Type indices, Type dst) {
+  Type score = scores.getElementType();
+  if (!score.isF16() && !score.isF32())
+    return false;
+  Type i32 = IntegerType::get(score.getContext(), 32);
+  int64_t width = scores.getDimSize(0);
+  // Compare capacity in pairs to avoid overflow for large vbs32 inputs.
+  return isUBSortBuffer(scores, score, width) &&
+         isUBSortBuffer(indices, i32, width) &&
+         isUBSortBuffer(dst, score, /*minSize=*/0) &&
+         cast<MemRefType>(dst).getDimSize(0) / getSortPairElements(score) >=
+             width;
+}
+
+// Compare contiguous buffers in bytes because their element types can differ.
+// Only reject overlap when both views can be traced to the same storage.
+static LogicalResult verifyDisjointUBSortBuffers(Operation *op) {
+  struct Range {
+    Value base;
+    llvm::APInt begin, end;
+  };
+  SmallVector<Range, 4> ranges;
+  for (Value buffer : op->getOperands()) {
+    auto type = cast<MemRefType>(buffer.getType());
+    // Widen before scaling i64 offsets and adding the buffer size.
+    auto bytes = [&](int64_t elements) {
+      return llvm::APInt(128, elements) *
+             (type.getElementTypeBitWidth() / mlir::utils::INTR_BITS_PER_BYTE);
+    };
+    auto begin = bytes(utils::getStridesAndOffsetCompat(type).second);
+    // The final layout includes subview offsets. A memref.view additionally
+    // shifts the aligned pointer by a byte count.
+    while (Operation *def = buffer.getDefiningOp()) {
+      if (auto view = dyn_cast<memref::ViewOp>(def)) {
+        auto shift = getConstantIntValue(view.getByteShift());
+        if (!shift || *shift < 0)
+          break;
+        begin += *shift;
+      } else if (!isa<memref::SubViewOp, memref::CastOp,
+                      memref::ReinterpretCastOp, memref::ExpandShapeOp,
+                      memref::CollapseShapeOp>(def)) {
+        break;
+      }
+      buffer = def->getOperand(0);
+    }
+
+    auto end = begin + bytes(type.getDimSize(0));
+    for (auto [i, other] : llvm::enumerate(ranges)) {
+      if (buffer == other.base && begin.ult(other.end) && other.begin.ult(end))
+        return op->emitOpError(
+                   "requires non-overlapping UB buffers for operands #")
+               << i << " and #" << ranges.size();
+    }
+    ranges.push_back({buffer, std::move(begin), std::move(end)});
+  }
+  return success();
+}
+
+LogicalResult VBS32Op::verify() {
+  if (failed(verifyUBSortPlacement(getOperation())))
+    return failure();
+  auto scores = cast<MemRefType>(getScores().getType());
+  if (scores.getRank() != 1 || !scores.hasStaticShape())
+    return emitOpError("requires static rank-1 sort buffers");
+  int64_t width = scores.getDimSize(0);
+  // block_sort batches at most 255 repeats per instruction.
+  if (width <= 0 || width % VBITSORT_NUM_PER_REPEAT)
+    return emitOpError(
+        "requires score count divisible by 32 and greater than zero");
+  if (!hasValidSortBuffers(scores, getIndices().getType(), getDst().getType()))
+    return emitOpError(
+        "requires contiguous UB f16 or f32 scores, i32 indices "
+        "and matching pair output with static 32-byte-aligned offsets");
+  return verifyDisjointUBSortBuffers(getOperation());
+}
+
+LogicalResult MergeSortOp::verify() {
+  if (failed(verifyUBSortPlacement(getOperation())))
+    return failure();
+  auto src = cast<MemRefType>(getSrc().getType());
+  if (src.getRank() != 1 || !src.hasStaticShape())
+    return emitOpError("requires static rank-1 merge buffers");
+  Type storage = src.getElementType();
+  if (!storage.isF16() && !storage.isF32())
+    return emitOpError("requires f16 or f32 pair storage");
+  int64_t size = src.getDimSize(0);
+  int64_t slots = getSortPairElements(storage);
+  int64_t pairs = size / slots;
+  int64_t run = getRunSize();
+  // vmrgsort4 limits each input list to 4095 pairs. The input must
+  // contain at least two complete runs, independent of the VBS32 block size.
+  if (size % slots || run < 1 || run > 4095 || pairs < 2 * run || pairs % run)
+    return emitOpError("invalid merge size or run_size");
+  // Repeat mode requires complete groups of four equal-length runs.
+  int64_t runs = pairs / run;
+  if (runs != 2 && runs != 3 && runs % 4 != 0)
+    return emitOpError("requires two or three runs or a multiple of four runs");
+  // The input may start at any eight-byte pair boundary. The output
+  // still requires a full 32-byte UB block boundary.
+  if (!isUBSortBuffer(src, storage, size, /*alignment=*/8) ||
+      !isUBSortBuffer(getDst().getType(), storage, size))
+    return emitOpError("requires matching contiguous UB pair buffers with "
+                       "8-byte input and 32-byte output alignment and "
+                       "sufficient output capacity");
+  return verifyDisjointUBSortBuffers(getOperation());
+}
+
+LogicalResult VSortPairsOp::verify() {
+  if (failed(verifyUBSortPlacement(getOperation())))
+    return failure();
+  auto scores = cast<MemRefType>(getScores().getType());
+  if (scores.getRank() != 1 || !scores.hasStaticShape())
+    return emitOpError("requires statically sized one-dimensional scores");
+  int64_t width = scores.getDimSize(0);
+  // The four-way merge tree grows from 32 to 128, 512 and 2048 pairs
+  // per run. Merging four 2048-pair runs produces 8192 pairs. A further
+  // stage would exceed the 4095-pair limit of an input list.
+  if (width <= 0 || width > 8192 || width % VBITSORT_NUM_PER_REPEAT)
+    return emitOpError("requires a multiple of 32 scores in [32, 8192]");
+
+  // Scratch stores two i32 words per pair for both precisions.
+  auto i32 = IntegerType::get(getContext(), 32);
+  if (!hasValidSortBuffers(scores, getIndices().getType(),
+                           getDst().getType()) ||
+      !isUBSortBuffer(getScratch().getType(), i32, 2 * width))
+    return emitOpError(
+        "requires aligned contiguous UB f16 or f32 scores, i32 indices, "
+        "matching pair output and i32 scratch with nonnegative static offsets");
+  return verifyDisjointUBSortBuffers(getOperation());
+}
 
 void VSortOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                     TypeRange result, Value src, ValueRange dst,

@@ -2131,6 +2131,9 @@ void ConvertHIVMToStandardPass::runOnOperation() {
                       hivm::SyncBlockLockOp,
                       hivm::SyncBlockUnlockOp,
                       hivm::FreeLockVarOp,
+                      hivm::VBS32Op,
+                      hivm::MergeSortOp,
+                      hivm::VSortPairsOp,
                       hivm::VSortOp
                       >();
 
