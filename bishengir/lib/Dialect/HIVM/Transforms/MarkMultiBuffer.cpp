@@ -361,6 +361,34 @@ struct MarkScopeTightlyMultiBuffer : public OpRewritePattern<memref::AllocOp> {
   }
 };
 
+static Value unwrapUnnumberedNestedScope(Value value, scope::ScopeOp stage) {
+  while (auto result = dyn_cast<OpResult>(value)) {
+    auto inner = dyn_cast<scope::ScopeOp>(result.getOwner());
+    if (!inner || inner->hasAttr(hivm::PreloadNumAttr::name) ||
+        !stage->isProperAncestor(inner))
+      break;
+    Region &region = inner.getRegion();
+    if (region.empty())
+      break;
+    auto innerRet = dyn_cast<scope::ReturnOp>(region.front().getTerminator());
+    unsigned idx = result.getResultNumber();
+    if (!innerRet || idx >= innerRet.getNumOperands())
+      break;
+    value = innerRet.getOperand(idx);
+  }
+  return value;
+}
+
+static std::optional<memref::AllocOp>
+traceScopeReturnToAlloc(Value returnOperand, scope::ScopeOp stage) {
+  Value value = unwrapUnnumberedNestedScope(returnOperand, stage);
+  if (auto toTensor = value.getDefiningOp<bufferization::ToTensorOp>())
+    return utils::tracebackMemRefToAlloc(toTensor.getMemref());
+  if (isa<BaseMemRefType>(value.getType()))
+    return utils::tracebackMemRefToAlloc(value);
+  return std::nullopt;
+}
+
 struct MarkScopeMultiBuffer : public OpRewritePattern<scope::ScopeOp> {
   using OpRewritePattern<scope::ScopeOp>::OpRewritePattern;
 
@@ -387,13 +415,8 @@ struct MarkScopeMultiBuffer : public OpRewritePattern<scope::ScopeOp> {
       if (!maybeConsumerPreloadNum)
         continue;
 
-      std::optional<memref::AllocOp> maybeAllocOp;
-      if (auto toTensor =
-              returnOperand.getDefiningOp<bufferization::ToTensorOp>()) {
-        maybeAllocOp = utils::tracebackMemRefToAlloc(toTensor.getMemref());
-      } else if (isa<BaseMemRefType>(returnOperand.getType())) {
-        maybeAllocOp = utils::tracebackMemRefToAlloc(returnOperand);
-      }
+      std::optional<memref::AllocOp> maybeAllocOp =
+          traceScopeReturnToAlloc(returnOperand, scopeOp);
 
       if (!maybeAllocOp)
         continue;
