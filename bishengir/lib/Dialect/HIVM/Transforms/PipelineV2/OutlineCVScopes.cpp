@@ -21,6 +21,7 @@
 
 #include "Util.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -3216,7 +3217,8 @@ void OutlineCVScopesPass::runOnOperation() {
       if (curr->hasAttr(LegacyCVPipelineAttr::name))
         return;
     }
-    loopQueue.push_back(forOp);
+    if (!containsBlockingShmemOp(forOp))
+      loopQueue.push_back(forOp);
   });
 
   for (Operation *loopOp : loopQueue) {

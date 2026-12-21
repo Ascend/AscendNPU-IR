@@ -41,6 +41,31 @@ inline bool isDistributedTypeCustomOp(Operation *op) {
          (llvm::isa<hivm::CustomOp>(op) || llvm::isa<hivm::CustomMacroOp>(op));
 }
 
+// Preload cannot model dependencies through a remote peer. Hoisting a
+// blocking wait ahead of the notification that lets the peer respond can
+// deadlock. Hoisting a load across a barrier can read stale data.
+inline bool containsBlockingShmemOp(Operation *loop) {
+  return loop
+      ->walk([](CustomOp op) {
+        if (!isDistributedTypeCustomOp(op))
+          return WalkResult::advance();
+        auto symbol = op.getSymbol();
+        // Covers dl.wait and the typed wait_until wrappers.
+        if (StringRef(symbol).starts_with("aclshmem_wait_") ||
+            symbol == "aclshmem_signal_wait_until")
+          return WalkResult::interrupt();
+        return symbol == "aclshmem_barrier" ||
+                       symbol == "aclshmem_barrier_all" ||
+                       symbol == "aclshmem_barrier_mix_1_2" ||
+                       symbol == "aclshmem_barrier_all_mix_1_2" ||
+                       symbol == "aclshmemx_barrier_vec" ||
+                       symbol == "aclshmemx_barrier_all_vec"
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 /// Returns true when `op` is a shmem notify custom op.
 inline bool isShmemNotifyCustomOp(CustomOp op) {
   return shmemCoreTypeInferFromPreOp.contains(op.getSymbol());
