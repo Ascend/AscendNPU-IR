@@ -94,13 +94,15 @@ func.func @peel_epilogue_canon_test(
 // -----
 
 // This loop contains only complete data iterations, so the pre-peel stage does
-// not change it. The short load-to-store chain remains unchanged when the cost
-// model rejects the merge.
+// not change it. The combined plan is rejected, but its narrowing-store
+// subset is profitable; the last iteration remains as a scalar tail.
 // CHECK-LABEL: func.func @factor_tail_full_chain
-// CHECK: scf.for {{.*}} = %c0 to %c320 step %c64
+// CHECK: scf.for {{.*}} = %c0 to %c256 step %c128
 // CHECK: ave.hir.vload <NORM> {{.*}} into vector<64xf16>
 // CHECK-NOT: ave.hir.vintlv
-// CHECK-NOT: ave.hir.vdintlv
+// CHECK: ave.hir.vdintlv {{.*}} : vector<64xf16>, vector<128xf16>
+// CHECK: ave.hir.masked_store <NORM_B16> {{.*}} vector<128xi1>, vector<128xf16>
+// CHECK: ave.hir.vload <NORM> {{.*}}[%c256] {{.*}} into vector<64xf16>
 // CHECK: ave.hir.masked_store <NORM_B16> {{.*}} vector<64xi1>, vector<64xf16>
 func.func @factor_tail_full_chain(
     %src: memref<320xf16, #hivm.address_space<ub>>,
@@ -204,6 +206,65 @@ func.func @fallback_unroll_after_prepeel(
     ave.hir.masked_store <NORM_B32> %dst[%iv], %mask, %wide
         : memref<320xf32, #hivm.address_space<ub>>,
           vector<64xi1>, vector<64xf32>
+  }
+  return
+}
+
+// The carried narrow operand makes the maximal load -> add region ineligible.
+// A load-only proper prefix is not a candidate. This two-iteration loop is too
+// short for the legacy widening fallback, so it remains completely unchanged.
+// CHECK-LABEL: func.func @reject_proper_load_prefix
+// CHECK: scf.for {{.*}} step %c64
+// CHECK-COUNT-1: ave.hir.vload <NORM> {{.*}} into vector<64xf16>
+// CHECK-COUNT-1: ave.hir.vadd {{.*}} : vector<64xf16>, vector<64xi1>
+// CHECK-NOT: ave.hir.vintlv
+// CHECK-NOT: ave.hir.vload <NORM> {{.*}} into vector<128xf16>
+func.func @reject_proper_load_prefix(
+    %src: memref<128xf16, #hivm.address_space<ub>>,
+    %init: vector<64xf16>,
+    %aux0: memref<128xf32, #hivm.address_space<ub>>,
+    %aux1: memref<128xf32, #hivm.address_space<ub>>,
+    %aux2: memref<128xf32, #hivm.address_space<ub>>,
+    %aux3: memref<128xf32, #hivm.address_space<ub>>,
+    %dst0: memref<128xf32, #hivm.address_space<ub>>,
+    %dst1: memref<128xf32, #hivm.address_space<ub>>,
+    %dst2: memref<128xf32, #hivm.address_space<ub>>,
+    %dst3: memref<128xf32, #hivm.address_space<ub>>)
+    attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %result = scf.for %iv = %c0 to %c128 step %c64
+      iter_args(%carry = %init) -> vector<64xf16> {
+    %loaded = ave.hir.vload <NORM> %src[%iv]
+        : memref<128xf16, #hivm.address_space<ub>> into vector<64xf16>
+    %mask = ave.hir.pge <ALL> : vector<64xi1>
+    %added = ave.hir.vadd %loaded, %carry, %mask
+        : vector<64xf16>, vector<64xi1>
+    %wide = ave.hir.vextf %added, <part_even>, %mask
+        : vector<64xf16>, vector<64xf32>, vector<64xi1>
+    %x0 = ave.hir.vload <NORM> %aux0[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %x1 = ave.hir.vload <NORM> %aux1[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %x2 = ave.hir.vload <NORM> %aux2[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %x3 = ave.hir.vload <NORM> %aux3[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %sum = ave.hir.vadd %wide, %x0, %mask : vector<64xf32>, vector<64xi1>
+    ave.hir.masked_store <NORM_B32> %dst0[%iv], %mask, %sum
+        : memref<128xf32, #hivm.address_space<ub>>,
+          vector<64xi1>, vector<64xf32>
+    ave.hir.masked_store <NORM_B32> %dst1[%iv], %mask, %x1
+        : memref<128xf32, #hivm.address_space<ub>>,
+          vector<64xi1>, vector<64xf32>
+    ave.hir.masked_store <NORM_B32> %dst2[%iv], %mask, %x2
+        : memref<128xf32, #hivm.address_space<ub>>,
+          vector<64xi1>, vector<64xf32>
+    ave.hir.masked_store <NORM_B32> %dst3[%iv], %mask, %x3
+        : memref<128xf32, #hivm.address_space<ub>>,
+          vector<64xi1>, vector<64xf32>
+    scf.yield %carry : vector<64xf16>
   }
   return
 }
