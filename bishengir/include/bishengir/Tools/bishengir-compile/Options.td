@@ -1486,7 +1486,7 @@ def FoldScalarSub : HIVMOptimizationControlOptions<
   "Fold a vector-vector subtract of a broadcast scalar into a vector-scalar "
   "add of the negated scalar.",
   "bool",
-  "true"
+  "false"
 > {
   let passGroup = ["HIVM"];
 }

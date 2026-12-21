@@ -2,6 +2,7 @@
 // this test only checks the IR the pass emits before that stage.
 // RUN: (bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true \
 // RUN:   --enable-triton-kernel-compile=true --enable-lir-compile=false \
+// RUN:   --fold-scalar-sub=true \
 // RUN:   --mlir-print-ir-after=ave-replace-with-vector-scalar \
 // RUN:   -o %t.on.ll 2>&1 || true) > %t.on.log
 // RUN: (bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true \
@@ -9,15 +10,20 @@
 // RUN:   --fold-scalar-sub=false \
 // RUN:   --mlir-print-ir-after=ave-replace-with-vector-scalar \
 // RUN:   -o %t.off.ll 2>&1 || true) > %t.off.log
+// RUN: (bishengir-compile %s --target=Ascend950PR_9579 --enable-hfusion-compile=true \
+// RUN:   --enable-triton-kernel-compile=true --enable-lir-compile=false \
+// RUN:   --mlir-print-ir-after=ave-replace-with-vector-scalar \
+// RUN:   -o %t.default.ll 2>&1 || true) > %t.default.log
 // RUN: FileCheck %s --check-prefix=ON --input-file=%t.on.log
 // RUN: FileCheck %s --check-prefix=OFF --input-file=%t.off.log
+// RUN: FileCheck %s --check-prefix=OFF --input-file=%t.default.log
 //
 // `out = x - c` with a run-time scalar, in the shape Triton hands to the
 // compiler. The block of 1024 elements is a loop over chunks of 64 and the
 // broadcast of the scalar sits before that loop.
 //
-// On by default: the negation is built where the broadcast is, outside the
-// loop, and the loop body adds the negated scalar.
+// Off by default. With --fold-scalar-sub=true the negation is built where the
+// broadcast is, outside the loop, and the loop body adds the negated scalar.
 //
 // ON-LABEL: func.func @sub_scalar_outlined_vf_1(
 // ON: %[[NEG:.*]] = arith.subi %{{.*}}, %{{.*}} : i32
@@ -25,7 +31,8 @@
 // ON: ave.hir.vadds %{{.*}}, %[[NEG]], %{{.*}} : vector<64xi32>, i32, vector<64xi1>
 // ON-NOT: ave.hir.vsub
 //
-// --fold-scalar-sub=false keeps the broadcast and the vector-vector subtract.
+// With --fold-scalar-sub=false, and without the option, the broadcast and the
+// vector-vector subtract stay.
 //
 // OFF-LABEL: func.func @sub_scalar_outlined_vf_1(
 // OFF: ave.hir.scalar_broadcast %{{.*}} : i32 -> vector<64xi32>
