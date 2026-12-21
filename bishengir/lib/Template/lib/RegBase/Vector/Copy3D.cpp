@@ -100,42 +100,6 @@ __aiv__ __attribute__((always_inline)) bool isBroadcastLayout3dValid(
 
 #if BISHENG_TPL_920R1
 template <typename T>
-__aiv__ __attribute__((always_inline)) bool canUseNddmaForOrdinaryLoad3d(
-    const memref_t<__gm__ T, 3> *src, const memref_t<__ubuf__ T, 3> *dst,
-    PadMode pad_mode, bool has_padding, EvictionPolicy eviction_policy,
-    AtomicKind atomic_kind) {
-  const int64_t planes = src->sizes[0];
-  const int64_t rows = src->sizes[1];
-  const int64_t width = src->sizes[2];
-  const int64_t stride0_gm = src->strides[0];
-  const int64_t stride0_ub = dst->strides[0];
-  const int64_t stride1_gm = src->strides[1];
-  const int64_t stride1_ub = dst->strides[1];
-  const int64_t stride2_gm = src->strides[2];
-  const int64_t stride2_ub = dst->strides[2];
-  // Products below are evaluated only after the field bounds, and are
-  // at most 20-by-32 bits. This is not an allocation-capacity proof:
-  // ordinary load retains the original memref access domain.
-  return pad_mode == PadMode::Null && !has_padding &&
-         atomic_kind == AtomicKind::None &&
-         eviction_policy == EvictionPolicy::EvictFirst && planes > 0 &&
-         planes <= 0xfffff && rows > 0 && rows <= 0xfffff && width > 0 &&
-         width <= 0xfffff && width % (128 / sizeof(T)) == 0 &&
-         planes == dst->sizes[0] && rows == dst->sizes[1] &&
-         width == dst->sizes[2] && stride2_gm == 1 && stride2_ub == 1 &&
-         stride0_gm <= 0xffffffffLL && stride1_gm <= 0xffffffffLL &&
-         stride0_ub <= 0xfffff && stride1_ub <= 0xfffff &&
-         stride1_gm >= width && stride1_ub >= width &&
-         stride0_gm >= rows * stride1_gm && stride0_ub >= rows * stride1_ub &&
-         isStrideAligned<T>(stride0_ub) && isStrideAligned<T>(stride1_ub) &&
-         src->offset >= 0 && dst->offset >= 0 &&
-         src->offset <= INT64_MAX / sizeof(T) - (planes - 1) * stride0_gm -
-                            (rows - 1) * stride1_gm - width &&
-         dst->offset <= INT64_MAX / sizeof(T) - (planes - 1) * stride0_ub -
-                            (rows - 1) * stride1_ub - width;
-}
-
-template <typename T>
 __aiv__ __attribute__((always_inline)) bool
 isBroadcastLoad3dValid(const memref_t<__gm__ T, 3> *src,
                        const memref_t<__ubuf__ T, 3> *dst,
@@ -260,17 +224,6 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
-#if BISHENG_TPL_920R1
-  if constexpr (sizeof(T) <= 4) {
-    // The existing 3D emitter has the default cache policy. Leave other
-    // policies on the original path instead of silently dropping them.
-    if (canUseNddmaForOrdinaryLoad3d<T>(src, dst, pad_mode, has_padding,
-                                        eviction_policy, atomic_kind)) {
-      load_gm_to_ubuf_3d_by_nddma<T>(src, dst);
-      return;
-    }
-  }
-#endif
 
   if (((stride0_gm < stride1_gm || stride1_gm < stride2_gm) ||
        (stride0_ub < stride1_ub || stride1_ub < stride2_ub))) {
