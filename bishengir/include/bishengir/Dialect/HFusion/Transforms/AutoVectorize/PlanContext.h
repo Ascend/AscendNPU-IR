@@ -25,6 +25,7 @@
 
 #include "bishengir/Dialect/Analysis/VFFusion/VFStackInfo.h"
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/FusedNode.h"
+#include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/FusionLogger.h"
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/FusionUnit.h"
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/FusionUtils.h"
 #include "bishengir/Dialect/HFusion/Transforms/AutoVectorize/Ordering/OrderingConstraint.h"
@@ -37,7 +38,6 @@
 namespace mlir {
 namespace hfusion {
 
-// The kind of fusion being attempted, including sibling fusion in fallback.
 enum class FusionType {
   Sibling,
   ProducerConsumer,
@@ -84,6 +84,7 @@ class PlanContext {
   SmallVector<std::shared_ptr<FusedNode>> fusedNodesInBlock;
 
   OrderingConstraint orderingConstraint;
+  FusionLogger fusionLogger{*this};
 
 public:
   PlanContext(const RetriedOptions &options,
@@ -92,6 +93,10 @@ public:
         enableMultipleConsumerFusion(options.enableMultipleConsumerFusion),
         enableCrossIfFusion(options.enableCrossIfFusion),
         vectorLength(options.vectorLength), vfStack(vfStack) {}
+
+  FusionLogger &logger() { return fusionLogger; }
+
+  const analysis::VFStackInfoBuilder &stackInfo() const { return vfStack; }
 
   bool canFitStack(ArrayRef<Operation *> ops) const {
     return vfStack.fitsStack(ops);
@@ -108,6 +113,7 @@ public:
     return llvm::make_range(fusedNodesInBlock.begin(), fusedNodesInBlock.end());
   }
   std::shared_ptr<FusedNode> add(Operation *op) {
+    logger().dump("Planned: create a new group for {0}", op);
     auto fusedNode = std::make_shared<FusedNode>(*this, nextLoopLabel());
     fusedNodesInBlock.push_back(fusedNode);
     fusedNode->addLeaf(op);

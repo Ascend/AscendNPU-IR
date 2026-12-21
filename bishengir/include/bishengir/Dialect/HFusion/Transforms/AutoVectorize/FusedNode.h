@@ -36,7 +36,37 @@ namespace hfusion {
 
 class PlanContext;
 enum class FusionType;
-struct FusableOpInfo;
+
+enum class FusionRejectReason {
+  // Checks that compare the candidate with a specific group.
+  GroupSizeLimit,
+  MemrefGroup,
+  StackLimit,
+  RankReducingWithVsstb,
+  VsstbWithRankReducing,
+  ShapeMismatch,
+  OrderingBarrier,
+  OrderingCycle,
+  TreeReductionLoop,
+  SiblingDependency,
+
+  // Reasons that apply to the producer regardless of the group.
+  VsstbProducer,
+  MultipleUsers,
+
+  // Checks for fusing a producer into a consumer group.
+  DpsInit,
+  NestedUse,
+  ReductionDomain,
+  TransposeConsumer,
+  IndexingMapMismatch,
+  ReductionBroadcast,
+};
+
+struct FusionRejection {
+  FusionRejectReason reason;
+  Operation *relatedOp = nullptr;
+};
 
 /// A fusion group that simulates the fused result as a single operator.
 /// Members are kept contiguous and block-ordered, so later planning sees the
@@ -81,8 +111,9 @@ public:
   void addProducer(Operation *op);
   void addLeaf(Operation *op);
 
-  // Producer-consumer fusion skips the memref-node check.
-  bool canAccept(Operation *candidate, FusionType type) const;
+  /// On failure, `rejection` identifies the first check that failed.
+  bool canAccept(Operation *candidate, FusionType type,
+                 FusionRejection &rejection) const;
 
   bool hasVsstb() const {
     return llvm::any_of(ops(), analysis::isVsstbPatternTransposeOp);
@@ -94,9 +125,9 @@ public:
                              SmallVectorImpl<int64_t> &tileSize,
                              SmallVectorImpl<int64_t> &tileInterchange) const;
 
-  // Whether `producer` can be legally fused into this node (tile-local +
-  // reduction-domain checks).
-  bool canFuseProducer(Operation *producer) const;
+  /// Call this after canAccept succeeds to check for conflicts with the
+  /// producer's uses and tiling requirements.
+  bool canFuseProducer(Operation *producer, FusionRejection &rejection) const;
 
 private:
   // Whether `producer` would become tile-local if fused into this node.
@@ -109,7 +140,7 @@ private:
   reductionConsumerNeedsFullDomain(Operation *producer,
                                    ArrayRef<int64_t> estimatedTileSize) const;
 
-  bool hasCommonAxis(Operation *op) const;
+  bool hasCommonAxis(Operation *op, FusionRejection &rejection) const;
   bool canFitStack(Operation *candidate) const;
   bool hasRankReducing() const;
 
