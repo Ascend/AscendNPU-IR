@@ -147,6 +147,9 @@ protected:
   template <typename OP>
   std::unique_ptr<OperationBase> getLoadStoreOp(OP op, OperationBase *parentOp);
 
+  std::unique_ptr<OperationBase> getScalarAtomicOp(Operation *op,
+                                                   OperationBase *parentOp);
+
   std::unique_ptr<OperationBase> getDebugOp(DebugOp debugOp,
                                             OperationBase *parentOp);
 

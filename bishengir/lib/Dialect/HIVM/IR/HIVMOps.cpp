@@ -255,7 +255,80 @@ LogicalResult PointerCastOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// LoadScalarOp
+// Scalar atomic operations
+//===----------------------------------------------------------------------===//
+
+static std::optional<TCoreType> inferScalarAtomicCoreType(Operation *op) {
+  for (Operation *parent = op; parent; parent = parent->getParentOp()) {
+    if (auto attr = parent->getAttrOfType<TCoreTypeAttr>(TCoreTypeAttr::name))
+      if (attr.getTcoretype() == TCoreType::CUBE ||
+          attr.getTcoretype() == TCoreType::VECTOR)
+        return attr.getTcoretype();
+    if (auto attr =
+            parent->getAttrOfType<TFuncCoreTypeAttr>(TFuncCoreTypeAttr::name)) {
+      if (attr.getFuncCoreType() == TFuncCoreType::AIV)
+        return TCoreType::VECTOR;
+      if (attr.getFuncCoreType() == TFuncCoreType::AIC)
+        return TCoreType::CUBE;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<TCoreType> ScalarAtomicCasOp::inferCoreType() {
+  return inferScalarAtomicCoreType(getOperation());
+}
+
+std::optional<TCoreType> ScalarAtomicXchgOp::inferCoreType() {
+  return inferScalarAtomicCoreType(getOperation());
+}
+
+std::optional<TCoreType> ScalarAtomicAddOp::inferCoreType() {
+  return inferScalarAtomicCoreType(getOperation());
+}
+
+std::optional<TCoreType> ScalarAtomicMaxOp::inferCoreType() {
+  return inferScalarAtomicCoreType(getOperation());
+}
+
+std::optional<TCoreType> ScalarAtomicMinOp::inferCoreType() {
+  return inferScalarAtomicCoreType(getOperation());
+}
+
+template <typename Op> static LogicalResult verifyScalarAtomic(Op op) {
+  for (Operation *parent = op->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (parent->hasAttr(kVFScopeAttrName) ||
+        parent->hasAttr(VectorFunctionAttr::name))
+      return op.emitOpError("cannot execute inside a vector function");
+  }
+  auto attr = op->template getAttrOfType<TCoreTypeAttr>(TCoreTypeAttr::name);
+  if (attr || queryFuncCoreType(op->template getParentOfType<func::FuncOp>()) ==
+                  TFuncCoreType::MIX) {
+    auto core = attr ? attr.getTcoretype() : inferScalarAtomicCoreType(op);
+    if (core != TCoreType::CUBE && core != TCoreType::VECTOR)
+      return op.emitOpError(
+          "scalar atomic requires one concrete execution core");
+  }
+  auto memref = cast<MemRefType>(op.getDst().getType());
+  auto space = getOptionalHIVMAddressSpace(memref);
+  if (space && *space != AddressSpace::GM)
+    return op.emitOpError("requires a GM memref");
+  if (memref.getElementType() != op.getOld().getType())
+    return op.emitOpError("destination element and scalar types must match");
+  if (memref.getRank() != static_cast<int64_t>(op.getIndices().size()))
+    return op.emitOpError("requires one index per destination dimension");
+  return success();
+}
+
+LogicalResult ScalarAtomicCasOp::verify() { return verifyScalarAtomic(*this); }
+LogicalResult ScalarAtomicXchgOp::verify() { return verifyScalarAtomic(*this); }
+LogicalResult ScalarAtomicAddOp::verify() { return verifyScalarAtomic(*this); }
+LogicalResult ScalarAtomicMaxOp::verify() { return verifyScalarAtomic(*this); }
+LogicalResult ScalarAtomicMinOp::verify() { return verifyScalarAtomic(*this); }
+
+//===----------------------------------------------------------------------===//
+// Scalar DCache bypass
 //===----------------------------------------------------------------------===//
 
 LogicalResult LoadScalarOp::verify() {

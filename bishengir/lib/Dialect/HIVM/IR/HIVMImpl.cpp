@@ -33,6 +33,7 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include <algorithm>
 
@@ -456,6 +457,14 @@ FailureOr<TCoreType> getCoreType(Operation *op) {
   }
 
   return TCoreType::CUBE_OR_VECTOR;
+}
+
+Value getScalarAtomicDst(Operation *op) {
+  return llvm::TypeSwitch<Operation *, Value>(op)
+      .Case<ScalarAtomicCasOp, ScalarAtomicXchgOp, ScalarAtomicAddOp,
+            ScalarAtomicMaxOp, ScalarAtomicMinOp>(
+          [](auto atomic) { return atomic.getDst(); })
+      .Default(Value{});
 }
 
 bool isScalarLike(Type type) {
