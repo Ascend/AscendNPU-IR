@@ -74,6 +74,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   ComposeCollapseExpand.cpp
   ComposeMemRefViews.cpp
   ConstantizeBufferSize.cpp
+  ConvertAndVerifyCopy.cpp
   DecomposeAllocTensorCopy.cpp
   ConvertNonContiguousReshapeToCopy.cpp
   ConvertToHIVMOp.cpp

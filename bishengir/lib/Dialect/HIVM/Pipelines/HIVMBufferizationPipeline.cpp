@@ -144,9 +144,7 @@ void bufferizationPipeline(OpPassManager &pm,
   }
   canonicalizationHIVMPipeline(pm);
   pm.addPass(bufferization::createDropEquivalentBufferResultsPass());
-  pm.addPass(createConvertToHIVMOpPass());
-  canonicalizationHIVMPipeline(pm);
-  pm.addPass(createDropEquivalentBufferResultsPass());
+  pm.nest<func::FuncOp>().addPass(createConvertAndVerifyCopyPass());
 }
 
 } // namespace hivm

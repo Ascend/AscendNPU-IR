@@ -838,6 +838,19 @@ def NormalizeTmpBufferInVf
                            "tensor::TensorDialect"];
 }
 
+def ConvertAndVerifyCopy
+    : HIVMPass<"hivm-convert-and-verify-copy", "func::FuncOp"> {
+  let summary = "Convert memref.copy and reject copies in AIC and vector functions";
+  let description = [{
+    After bufferization, convert `memref.copy` operations to `hivm.hir.copy`.
+    The pass fails with an error diagnostic if a `hivm.hir.copy` appears in an
+    AIC function. If a `hivm.hir.copy` appears in a function marked with
+    `hivm.vector_function`, the pass currently only emits an error diagnostic.
+  }];
+  let constructor = "mlir::hivm::createConvertAndVerifyCopyPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "memref::MemRefDialect"];
+}
+
 def ConstantizeBufferSize
     : HIVMPass<"hivm-constantize-buffer-size", "func::FuncOp"> {
   let summary = "Constantize dynamic shape buffers from index bounds";
