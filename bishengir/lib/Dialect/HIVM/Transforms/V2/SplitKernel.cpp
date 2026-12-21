@@ -37,6 +37,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -136,15 +137,45 @@ struct FilterCoreOps : public RewritePattern {
 
   LogicalResult matchAndRewrite(Operation *op,
                                 PatternRewriter &rewriter) const override {
-    if (isa<func::FuncOp>(op) || op->hasTrait<OpTrait::IsTerminator>())
+    if (isa<func::FuncOp>(op) || op->hasTrait<OpTrait::IsTerminator>() ||
+        !op->use_empty())
       return failure();
 
-    auto filtered = isFiltered(op, filteredCore);
-    if (failed(filtered) || !*filtered || !op->use_empty() ||
-        isSharedRegion(op))
-      return failure();
+    if (isSharedRegion(op)) {
+      auto loop = dyn_cast<LoopLikeOpInterface>(op);
+      if (!loop || !isFilteredLoop(loop))
+        return failure();
+    } else {
+      auto filtered = isFiltered(op, filteredCore);
+      if (failed(filtered) || !*filtered)
+        return failure();
+    }
     rewriter.eraseOp(op);
     return success();
+  }
+
+private:
+  /// A loop-carried value (e.g. a CAS retry) can keep its producer live even
+  /// after all external uses disappear. Preserve anchors and unknown effects.
+  bool isFilteredLoop(LoopLikeOpInterface loop) const {
+    bool hasFilteredEffect = false;
+    WalkResult result = loop->walk([&](Operation *op) {
+      if (isa<hivm::AnchorOp>(op))
+        return WalkResult::interrupt();
+      auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+      if (!effects)
+        return op->hasTrait<OpTrait::HasRecursiveMemoryEffects>()
+                   ? WalkResult::advance()
+                   : WalkResult::interrupt();
+      if (effects.hasNoEffect())
+        return WalkResult::advance();
+      auto filtered = isFiltered(op, filteredCore);
+      if (failed(filtered) || !*filtered)
+        return WalkResult::interrupt();
+      hasFilteredEffect = true;
+      return WalkResult::advance();
+    });
+    return hasFilteredEffect && !result.wasInterrupted();
   }
 
   hivm::TCoreType filteredCore;

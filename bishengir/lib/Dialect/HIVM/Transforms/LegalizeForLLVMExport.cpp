@@ -699,6 +699,73 @@ struct HIVMDCCIDstOpLowering : public ConvertOpToLLVMPattern<DCCIOp> {
   }
 };
 
+template <typename Op>
+struct ScalarAtomicLowering : public ConvertOpToLLVMPattern<Op> {
+  using ConvertOpToLLVMPattern<Op>::ConvertOpToLLVMPattern;
+  LogicalResult
+  matchAndRewrite(Op op, typename Op::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!hacc::utils::isAscend950(op->template getParentOfType<ModuleOp>()))
+      return op.emitOpError(
+          "scalar atomic currently requires an Ascend950 target");
+    auto loc = op.getLoc();
+    auto memref = cast<MemRefType>(op.getDst().getType());
+    if (getOptionalHIVMAddressSpace(memref) != AddressSpace::GM)
+      return op.emitOpError("requires a GM memref at LLVM lowering");
+    Value ptr = this->getStridedElementPtr(loc, memref, adaptor.getDst(),
+                                           adaptor.getIndices(), rewriter);
+    Type type = op.getOld().getType();
+    constexpr bool cas = std::is_same_v<Op, ScalarAtomicCasOp>;
+    constexpr bool exchange = std::is_same_v<Op, ScalarAtomicXchgOp>;
+    constexpr bool bitwise = cas || exchange;
+    Type intrinsicType =
+        bitwise ? rewriter.getIntegerType(type.getIntOrFloatBitWidth()) : type;
+    auto bits = [&](Value value) -> Value {
+      if (value.getType() == intrinsicType)
+        return value;
+      return rewriter.create<LLVM::BitcastOp>(loc, intrinsicType, value);
+    };
+    std::string operation;
+    if constexpr (cas)
+      operation = "CAS";
+    else if constexpr (exchange)
+      operation = "EXCH";
+    else if constexpr (std::is_same_v<Op, ScalarAtomicAddOp>)
+      operation = "ADD";
+    else if constexpr (std::is_same_v<Op, ScalarAtomicMaxOp>)
+      operation = "MAX";
+    else
+      operation = "MIN";
+    bool isUnsigned = bitwise;
+    if constexpr (!cas)
+      isUnsigned |= op.getIsUnsigned();
+    std::string dtype = type.isF32() && !bitwise
+                            ? "fp32"
+                            : (isUnsigned ? "u" : "s") +
+                                  std::to_string(type.getIntOrFloatBitWidth());
+    SmallVector<Value> args{ptr};
+    if constexpr (cas) {
+      args.push_back(bits(adaptor.getExpected()));
+      args.push_back(bits(adaptor.getDesired()));
+    } else {
+      args.push_back(bits(adaptor.getValue()));
+    }
+    args.push_back(rewriter.create<LLVM::ConstantOp>(
+        loc, rewriter.getI32Type(), rewriter.getI32IntegerAttr(0)));
+    Value old = rewriter
+                    .create<LLVM::CallIntrinsicOp>(
+                        loc, TypeRange{intrinsicType},
+                        rewriter.getStringAttr("llvm.hivm.atom." + operation +
+                                               ".G." + dtype),
+                        args)
+                    .getResult(0);
+    if (old.getType() != type)
+      old = rewriter.create<LLVM::BitcastOp>(loc, type, old);
+    rewriter.replaceOp(op, old);
+    return success();
+  }
+};
+
 struct LoadScalarOpLowering : public ConvertOpToLLVMPattern<LLVM::LoadOp> {
   explicit LoadScalarOpLowering(LLVMTypeConverter &converter)
       : ConvertOpToLLVMPattern<LLVM::LoadOp>(converter) {}
@@ -753,6 +820,10 @@ struct StoreScalarOpLowering : ConvertOpToLLVMPattern<LLVM::StoreOp> {
     auto fn = LLVM::lookupOrCreateFn(
         store->getParentOfType<ModuleOp>(), name, {i64, addr.getType(), i64},
         LLVM::LLVMVoidType::get(rewriter.getContext()));
+    // Intrinsic declarations are shared by both halves of a MIX module.
+    fn->setAttr(TFuncCoreTypeAttr::name,
+                TFuncCoreTypeAttr::get(rewriter.getContext(),
+                                       TFuncCoreType::AIC_OR_AIV));
     rewriter.replaceOpWithNewOp<LLVM::CallOp>(store, fn,
                                               ValueRange{value, addr, zero});
     return success();
@@ -792,8 +863,12 @@ void mlir::populateHIVMLegalizeForLLVMExportPatterns(
                HIVMSetMaskNormOpLowering,
                HIVMSetCtrlOpLowering,
                HIVMDCCIDstOpLowering,
-               LoadScalarOpLowering,
-               StoreScalarOpLowering
+               ScalarAtomicLowering<ScalarAtomicCasOp>,
+               ScalarAtomicLowering<ScalarAtomicXchgOp>,
+               ScalarAtomicLowering<ScalarAtomicAddOp>,
+               ScalarAtomicLowering<ScalarAtomicMaxOp>,
+               ScalarAtomicLowering<ScalarAtomicMinOp>,
+               LoadScalarOpLowering, StoreScalarOpLowering
   >(converter);
   patterns.add<HIVMSetBlockSyncOpLowering>(converter, isRegBased);
   // clang-format on

@@ -192,6 +192,53 @@ def LoadScalarOp : HIVM_Op<"load_scalar"> {
   let hasVerifier = 1;
 }
 
+// Scalar GM read-modify-write operations. Keep the memref visible until LLVM
+// conversion so alias, cache and synchronization analysis see both effects.
+class HIVM_ScalarAtomicOp<string mnemonic, list<Trait> traits = []>
+    : HIVM_Op<mnemonic, !listconcat([
+        DeclareOpInterfaceMethods<HIVMInferCoreTypeInterface, ["inferCoreType"]>,
+        OpPipeInterface, SinglePipeOpTrait, OpPipeTrait<"PIPE::PIPE_S">], traits)> {
+  let results = (outs AnyTypeOf<[I32, I64, F32]>:$old);
+  let hasVerifier = 1;
+  let description = [{
+    Performs one atomic read-modify-write at a naturally aligned GM element,
+    returning the previous value. The operation executes once per participating
+    scalar execution context and bypasses the scalar data cache. This is a
+    relaxed atomic operation; it does not publish unrelated memory accesses.
+    Ordinary accesses to potentially overlapping cache lines must also bypass
+    the data cache. Dirty cache lines from earlier execution must be cleaned
+    and invalidated before entering this access regime.
+  }];
+}
+class HIVM_ScalarAtomicRMWOp<string mnemonic>
+    : HIVM_ScalarAtomicOp<mnemonic, [AllTypesMatch<["value", "old"]>]> {
+  let arguments = (ins Arg<AnyMemRef, "GM destination",
+                           [MemRead, MemWrite]>:$dst,
+                       AnyTypeOf<[I32, I64, F32]>:$value,
+                       Variadic<Index>:$indices,
+                       DefaultValuedAttr<BoolAttr, "false">:$is_unsigned);
+  let assemblyFormat = [{
+    $dst `[` $indices `]` `,` $value attr-dict
+    `:` type($dst) `,` type($value)
+  }];
+}
+def ScalarAtomicAddOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_add">;
+def ScalarAtomicMaxOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_max">;
+def ScalarAtomicMinOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_min">;
+def ScalarAtomicXchgOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_xchg">;
+def ScalarAtomicCasOp : HIVM_ScalarAtomicOp<"scalar_atomic_cas",
+    [AllTypesMatch<["expected", "desired", "old"]>]> {
+  let arguments = (ins Arg<AnyMemRef, "GM destination",
+                           [MemRead, MemWrite]>:$dst,
+                       AnyTypeOf<[I32, I64, F32]>:$expected,
+                       AnyTypeOf<[I32, I64, F32]>:$desired,
+                       Variadic<Index>:$indices);
+  let assemblyFormat = [{
+    $dst `[` $indices `]` `,` $expected `,` $desired attr-dict
+    `:` type($dst) `,` type($expected)
+  }];
+}
+
 def SetAtomicOp : HIVM_Op<"set_atomic"> {
   let summary = "HIVM Set Atomic Operation";
   let description = [{
