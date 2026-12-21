@@ -62,6 +62,9 @@ jobs:
         #   ref: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
         with:
           ref: ${{ atomgit.event.pull_request.head.sha }}
+          # 平台默认禁止 pull_request_target 检出 fork PR 代码（防 pwn request）。
+          # 本门禁只读取 git log 提交信息，不执行 PR 中的任何代码，故显式放行。
+          allow-unsafe-pr-checkout: true
 
       - name: Resolve commit range
         id: range
