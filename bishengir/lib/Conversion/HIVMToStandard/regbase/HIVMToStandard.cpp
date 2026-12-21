@@ -401,26 +401,28 @@ public:
 
   LogicalResult matchAndRewrite(L12L0Op op,
                                 PatternRewriter &rewriter) const final {
-    // RegBase also includes later architectures. This wrapper is built only
-    // into the A5/c310 library and must not fall back to a membase symbol.
     if (!hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
-      return op.emitOpError("RegBase l12l0 currently supports only A5 targets");
+      return op.emitOpError("requires an Ascend950 target");
     if (op->hasAttr("actual_batch"))
-      return op.emitOpError("A5 l12l0 does not support actual_batch");
+      return op.emitOpError("does not support 'actual_batch'");
 
     auto src = dyn_cast<MemRefType>(op.getSrc().getType());
     auto dst = dyn_cast<MemRefType>(op.getDst().getType());
     if (!src || !dst || src.getRank() != 4 || dst.getRank() != 4 ||
         !src.hasStaticShape() || !dst.hasStaticShape())
-      return op.emitOpError("A5 l12l0 requires static rank-4 physical memrefs");
+      return op.emitOpError(
+          "requires static rank-4 source and destination memrefs");
     if (getOptionalHIVMAddressSpace(src) != AddressSpace::L1 ||
         (!op.isToL0A() && !op.isToL0B()))
-      return op.emitOpError("A5 l12l0 requires cbuf to ca/cb address spaces");
-    Type elem = src.getElementType();
-    if (elem != dst.getElementType() ||
-        !(elem.isF16() || elem.isBF16() || elem.isF32()))
       return op.emitOpError(
-          "A5 l12l0 requires matching f16, bf16 or f32 types");
+          "requires a cbuf source and a ca or cb destination");
+    Type elem = src.getElementType();
+    const bool isInt8 = elem.isSignlessInteger(8);
+    if (elem != dst.getElementType() ||
+        !(elem.isF16() || elem.isBF16() || elem.isF32() || isInt8))
+      return op.emitOpError("requires matching f16, bf16, f32 or i8 element "
+                            "types, got ")
+             << elem << " and " << dst.getElementType();
 
     const int64_t elemBytes = elem.getIntOrFloatBitWidth() / 8;
     const int64_t c0 = 32 / elemBytes;
@@ -448,22 +450,37 @@ public:
     if (idx < 0 || loops <= idx || part <= 0 || part > 512 * 1024 / elemBytes ||
         loops > (srcK + part - 1) / part || part % 16 != 0 || actual <= 0 ||
         actual > part || ceil != (actual + 15) / 16 * 16 ||
-        (idx != loops - 1 && actual != part) || mn <= 0 || mn % 16 != 0 ||
-        mn > srcMN || idx > srcK / part || ceil > srcK - idx * part)
-      return op.emitOpError("invalid A5 l12l0 K partition or M/N extent");
-    // A5 L0A=zN and L0B=nZ both have K as physical dimension zero.
+        (idx != loops - 1 && actual != part) || idx > srcK / part ||
+        ceil > srcK - idx * part)
+      return op.emitOpError("invalid K partition for source K extent ") << srcK;
+    if (mn <= 0 || mn % 16 != 0 || mn > srcMN)
+      return op.emitOpError("requires 'm' to be a positive multiple of 16 "
+                            "within the source extent, got ")
+             << mn;
+    if (isInt8) {
+      if (loops != 1 || part % c0 || actual != part)
+        return op.emitOpError(
+            "requires one full K tile with K divisible by 32 for i8 elements");
+      // A byte transpose writes two 16x32 fractals per 32x32 source block.
+      // Rounding M or N up would write past the requested destination tile.
+      if (op.isToL0A() && transposed && mn % c0)
+        return op.emitOpError(
+            "requires M to be a multiple of 32 for transposed i8 copies to ca");
+      if (op.isToL0B() && !transposed && mn % c0)
+        return op.emitOpError("requires N to be a multiple of 32 for "
+                              "non-transposed i8 copies to cb");
+    }
+    // Both L0A (zN) and L0B (nZ) store K along the first physical dimension.
     if (ceil > dst.getDimSize(0) * c0 || mn > dst.getDimSize(1) * 16)
-      return op.emitOpError("A5 l12l0 destination is too small for the tile");
+      return op.emitOpError("destination is too small for the requested tile");
 
     SmallVector<Value> libParams = {op.getSrc(), op.getDst()};
     for (int64_t value : {idx, part, ceil, loops, actual, mn})
       libParams.push_back(rewriter.create<arith::ConstantIntOp>(
           op.getLoc(), value, /*width=*/64));
-    // L12L0Op has no OpWithLibraryFunction model. Match the A5 template
-    // exports using the destination space and element type validated above.
     std::string libName = "l12l0_cbuf_to_";
     libName += op.isToL0A() ? "ca_" : "cb_";
-    libName += elem.isF16() ? "half" : (elem.isBF16() ? "bfloat16_t" : "float");
+    libName += hivm::util::getTypeName(op.getLoc(), elem);
     if (transposed)
       libName += "_transpose";
     replaceWithLibCall(rewriter, op, libName, libParams, {});
@@ -476,7 +493,9 @@ private:
     if (type.getDimSize(0) <= 0 || type.getDimSize(1) <= 0 ||
         type.getDimSize(0) > capacity || type.getDimSize(1) > capacity ||
         type.getDimSize(2) != 16 || type.getDimSize(3) != c0)
-      return op.emitOpError("A5 l12l0 expects physical [outer, inner, 16, C0]");
+      return op.emitOpError(
+                 "expected a physical tile of shape [outer, inner, 16, ")
+             << c0 << "] within the memory space, got " << type;
     SmallVector<int64_t> strides;
     int64_t offset;
 #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
@@ -484,7 +503,7 @@ private:
 #else
     if (failed(type.getStridesAndOffset(strides, offset)))
 #endif
-      return op.emitOpError("A5 l12l0 requires strided physical memrefs");
+      return op.emitOpError("requires a strided memref, got ") << type;
     const int64_t fractal = 16 * c0;
     // Only the outer stride can contain a parent-view gap. Inner fractals
     // must be dense; the CATLASS LoadData2D specialization cannot encode
@@ -494,13 +513,16 @@ private:
         strides[0] % fractal != 0 ||
         type.getDimSize(0) - 1 >
             (capacity - type.getDimSize(1) * fractal) / strides[0])
-      return op.emitOpError("unsupported A5 l12l0 physical strides or span");
+      return op.emitOpError("requires contiguous inner fractals and an aligned "
+                            "outer stride within the memory space, got ")
+             << type;
     int64_t span =
         (type.getDimSize(0) - 1) * strides[0] + type.getDimSize(1) * fractal;
     if (!ShapedType::isDynamic(offset) &&
         (offset < 0 || offset % fractal != 0 || offset > capacity - span))
-      return op.emitOpError("A5 l12l0 offset must be 512-byte aligned and fit "
-                            "the memory space");
+      return op.emitOpError("requires a 512-byte aligned offset and a tile "
+                            "that fits in the memory space, got ")
+             << type;
     // Dynamic offsets are checked against the effective hardware address
     // by the template, before narrowing it to LocalTensor's uint32_t address.
     return success();
@@ -514,29 +536,22 @@ public:
   LogicalResult matchAndRewrite(L12BTOp op,
                                 PatternRewriter &rewriter) const final {
     if (!hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
-      return op.emitOpError("RegBase l12bt currently supports only A5 targets");
+      return op.emitOpError("requires an Ascend950 target");
     auto src = dyn_cast<MemRefType>(op.getSrc().getType());
     auto dst = dyn_cast<MemRefType>(op.getDst().getType());
     if (!src || !dst || getOptionalHIVMAddressSpace(src) != AddressSpace::L1 ||
         getOptionalHIVMAddressSpace(dst) != AddressSpace::BiasBUF)
-      return op.emitOpError("A5 l12bt requires cbuf and biasbuf memrefs");
+      return op.emitOpError("requires a cbuf source and a biasbuf destination");
 
     Type srcElem = src.getElementType();
     Type dstElem = dst.getElementType();
-    std::string types;
-    // BT holds accumulator elements. Do not select the same-type half/bf16
-    // DataCopy overload: its footprint is not this 32-bit BT contract.
-    if (dstElem.isF32() && srcElem.isF16())
-      types = "half_to_float";
-    else if (dstElem.isF32() && srcElem.isBF16())
-      types = "bfloat16_t_to_float";
-    else if (dstElem.isF32() && srcElem.isF32())
-      types = "float_to_float";
-    else if (dstElem.isSignlessInteger(32) && srcElem.isSignlessInteger(32))
-      types = "int32_t_to_int32_t";
-    else
+    bool copiesToF32 = dstElem.isF32() &&
+                       (srcElem.isF16() || srcElem.isBF16() || srcElem.isF32());
+    bool copiesI32 = srcElem.isSignlessInteger(32) && dstElem == srcElem;
+    if (!copiesToF32 && !copiesI32)
       return op.emitOpError(
-          "A5 l12bt supports only f16/bf16/f32 to f32, or i32 to i32");
+                 "requires f16, bf16 or f32 to f32, or i32 to i32, got ")
+             << srcElem << " to " << dstElem;
 
     // The frontend can emit index_cast of an integer constant for n.
     Value nValue = op.getN();
@@ -544,10 +559,10 @@ public:
       nValue = cast.getIn();
     APInt nBits;
     if (!matchPattern(nValue, m_ConstantInt(&nBits)))
-      return op.emitOpError("A5 l12bt requires a constant n");
+      return op.emitOpError("requires 'n' to be constant");
     if (nBits.isNegative() || nBits.getLimitedValue() == 0 ||
         nBits.getLimitedValue() > 1024)
-      return op.emitOpError("A5 l12bt requires n in [1, 1024] elements");
+      return op.emitOpError("requires 'n' to be in [1, 1024] elements");
     int64_t n = static_cast<int64_t>(nBits.getZExtValue());
     // CATLASS uses 32-byte source blocks, with an even blockLen for B32.
     // All four supported pairs therefore transfer roundUp(n, 16) elements.
@@ -572,9 +587,8 @@ public:
                                                            srcVector, groups);
     }
 
-    // BiasBUF is annotation-only (LLVM address space 12), not a CCE pointer
-    // qualifier. Pass its effective BYTE address instead of inventing __bt__.
-    // extract_aligned_pointer excludes the element offset; add it exactly once.
+    // The RegBase ABI takes the effective BiasBUF byte address. The aligned
+    // pointer excludes the memref offset.
     Value baseIndex = rewriter.create<memref::ExtractAlignedPointerAsIndexOp>(
         loc, op.getDst());
     Value base = rewriter.create<arith::IndexCastUIOp>(
@@ -591,9 +605,9 @@ public:
     Value address = rewriter.create<arith::AddIOp>(loc, base, i64(offsetBytes));
     Value checkedAddress =
         rewriter.create<arith::SelectOp>(loc, inRange, address, i64(-1));
-    // A5 uses a different ABI from the existing membase descriptor/descriptor/
-    // index call. Explicitly choose a different symbol here; leave A3 intact.
-    replaceWithLibCall(rewriter, op, "l12bt_a5_" + types,
+    std::string libName = "l12bt_" + hivm::util::getTypeName(loc, srcElem) +
+                          "_to_" + hivm::util::getTypeName(loc, dstElem);
+    replaceWithLibCall(rewriter, op, libName,
                        {srcVector, checkedAddress, i64(n)}, {});
     return success();
   }
@@ -603,38 +617,41 @@ private:
                                     int64_t paddedN, int64_t alignmentBytes,
                                     int64_t capacityBytes, int64_t &offset) {
     if (!type.hasStaticShape() || type.getRank() < 1 || type.getRank() > 4)
-      return op.emitOpError(
-          "A5 l12bt requires static rank-1 to rank-4 vectors");
+      return op.emitOpError("requires static memrefs of rank 1 to 4, got ")
+             << type;
     for (int64_t i = 0; i < type.getRank() - 1; ++i)
       if (type.getDimSize(i) != 1)
-        return op.emitOpError("A5 l12bt requires singleton leading dimensions");
+        return op.emitOpError("requires singleton leading dimensions, got ")
+               << type;
     SmallVector<int64_t> strides;
 #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
     if (failed(getStridesAndOffset(type, strides, offset)))
 #else
     if (failed(type.getStridesAndOffset(strides, offset)))
 #endif
-      return op.emitOpError("A5 l12bt requires strided memrefs");
+      return op.emitOpError("requires a strided memref, got ") << type;
     // Parent strides on singleton dimensions never participate in the copy.
     // VectorLayout itself has unit stride and cannot gather a strided vector.
     if (strides.back() != 1 || llvm::any_of(strides, [](int64_t stride) {
           return ShapedType::isDynamic(stride) || stride <= 0;
         }))
-      return op.emitOpError("A5 l12bt requires static positive strides and "
-                            "unit innermost stride");
+      return op.emitOpError("requires positive static strides and unit "
+                            "innermost stride, got ")
+             << type;
     if (ShapedType::isDynamic(offset))
-      return op.emitOpError("A5 l12bt requires a static memref offset");
+      return op.emitOpError("requires a static memref offset, got ") << type;
     int64_t elemBytes = type.getElementType().getIntOrFloatBitWidth() / 8;
     int64_t size = type.getDimSize(type.getRank() - 1);
     int64_t capacity = capacityBytes / elemBytes;
     if (size < paddedN)
-      return op.emitOpError("A5 l12bt requires source and destination storage "
-                            "for roundUp(n, 16) elements");
-    if (size > capacity || offset < 0 || offset > capacity - size ||
-        offset % (alignmentBytes / elemBytes) != 0)
-      return op.emitOpError(
-          "A5 l12bt offset/extent exceeds the memory space or "
-          "violates L1 32-byte / BT 64-byte alignment");
+      return op.emitOpError("requires storage for at least ")
+             << paddedN << " elements after padding, got " << type;
+    if (size > capacity || offset < 0 || offset > capacity - size)
+      return op.emitOpError("requires the memref to fit in ")
+             << capacityBytes << " bytes, got " << type;
+    if (offset % (alignmentBytes / elemBytes) != 0)
+      return op.emitOpError("requires a ")
+             << alignmentBytes << "-byte aligned offset, got " << type;
     return success();
   }
 };
@@ -646,52 +663,82 @@ public:
 
   LogicalResult matchAndRewrite(MmadL0Op op,
                                 PatternRewriter &rewriter) const final {
+    if (!hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
+      return op.emitOpError("requires an Ascend950 target");
     if (op->hasAttr("actual_batch") || op.getEnable_HF32() || op.getEnable_I4())
-      return op.emitOpError("A5 mmadL0 does not support batch, HF32 or I4");
+      return op.emitOpError(
+          "does not support 'actual_batch', 'enable_HF32' or 'enable_I4'");
     if (!op.getDisableGemv() ||
         !matchPattern(op.getKDirectionAlign(), m_Zero()))
-      return op.emitOpError("A5 mmadL0 requires disable_gemv = true and "
-                            "constant k_direction_align = false");
+      return op.emitOpError("requires 'disable_gemv' to be true and "
+                            "'k_direction_align' to be constant false");
     if ((!op.getBias() && !matchPattern(op.getIsWithBias(), m_Zero())) ||
         (op.getBias() && !matchPattern(op.getIsWithBias(), m_One())))
-      return op.emitOpError("A5 mmadL0 requires constant is_with_bias "
-                            "matching the explicit bias operand");
+      return op.emitOpError("requires 'is_with_bias' to be constant and "
+                            "match the presence of the bias operand");
     if (!op.getUnitFlagCond().empty() || op.getUnitFlagGroupIdAttr())
-      return op.emitOpError("A5 mmadL0 supports only unconditional DISABLED "
-                            "unit flag without a group");
-    if (auto modes = op.getUnitFlagModeAttr())
-      for (Attribute mode : modes)
-        if (cast<UnitFlagAttr>(mode).getUnitFlag() != UNIT_FLAG::DISABLED)
-          return op.emitOpError("A5 mmadL0 supports only DISABLED unit flag");
+      return op.emitOpError("does not support 'unit_flag_cond' or "
+                            "'unit_flag_group_id'");
+    UNIT_FLAG unitFlag = UNIT_FLAG::DISABLED;
+    if (auto modes = op.getUnitFlagModeAttr(); modes && !modes.empty()) {
+      if (modes.size() != 1)
+        return op.emitOpError(
+                   "expected a single mode in 'unit_flag_mode', got ")
+               << modes.size();
+      unitFlag = cast<UnitFlagAttr>(modes[0]).getUnitFlag();
+      if (unitFlag == UNIT_FLAG::RESERVED)
+        return op.emitOpError("does not support the RESERVED unit flag mode");
+    }
 
     int64_t m, k, n;
-    if (failed(getExtent(op, op.getRealM(), m)) ||
-        failed(getExtent(op, op.getRealK(), k)) ||
-        failed(getExtent(op, op.getRealN(), n)))
+    if (failed(getExtent(op, op.getRealM(), "real_m", m)) ||
+        failed(getExtent(op, op.getRealK(), "real_k", k)) ||
+        failed(getExtent(op, op.getRealN(), "real_n", n)))
       return failure();
     auto a = dyn_cast<MemRefType>(op.getA().getType());
     auto b = dyn_cast<MemRefType>(op.getB().getType());
     auto c = dyn_cast<MemRefType>(op.getC().getType());
     if (!a || !b || !c || op->getNumResults() != 0)
-      return op.emitOpError("A5 mmadL0 requires buffer semantics");
+      return op.emitOpError("requires buffer semantics");
     if (getOptionalHIVMAddressSpace(a) != AddressSpace::L0A ||
         getOptionalHIVMAddressSpace(b) != AddressSpace::L0B ||
         getOptionalHIVMAddressSpace(c) != AddressSpace::L0C)
-      return op.emitOpError("A5 mmadL0 requires ca/cb/cc address spaces");
+      return op.emitOpError("requires A in ca, B in cb and C in cc");
     Type operandType = a.getElementType();
-    if (!(operandType.isF16() || operandType.isBF16()) ||
-        operandType != b.getElementType() || !c.getElementType().isF32())
+    if (operandType != b.getElementType())
       return op.emitOpError(
-          "A5 mmadL0 requires matching f16 or bf16 inputs and "
-          "an f32 accumulator");
-
+                 "requires A and B to have the same element type, got ")
+             << operandType << " and " << b.getElementType();
+    const bool isInt8 = operandType.isSignlessInteger(8);
+    if (isInt8) {
+      if (!c.getElementType().isSignlessInteger(32))
+        return op.emitOpError("requires an i32 accumulator for i8 inputs, got ")
+               << c.getElementType();
+      if (k % 32)
+        return op.emitOpError(
+                   "requires K to be a multiple of 32 for i8 inputs, got ")
+               << k;
+      if (op.getBias())
+        return op.emitOpError("does not support bias with i8 inputs");
+    } else {
+      if (!operandType.isF16() && !operandType.isBF16())
+        return op.emitOpError("requires f16, bf16 or i8 inputs, got ")
+               << operandType;
+      if (!c.getElementType().isF32())
+        return op.emitOpError(
+                   "requires an f32 accumulator for f16 or bf16 inputs, got ")
+               << c.getElementType();
+      if (unitFlag != UNIT_FLAG::DISABLED)
+        return op.emitOpError("requires i8 inputs to enable the unit flag");
+    }
+    const int64_t c0 = isInt8 ? 32 : 16;
     int64_t offset;
     // TileMmadTla uses .data() and M/N/K, not layout strides. Require exact
     // compact physical tiles; a capacity-sized or parent-strided view cannot
     // be made correct by merely attaching a different CATLASS layout.
-    if (failed(verifyStorage(op, a, {k / 16, m / 16, 16, 16}, 64 * 1024, 512,
+    if (failed(verifyStorage(op, a, {k / c0, m / 16, 16, c0}, 64 * 1024, 512,
                              offset)) ||
-        failed(verifyStorage(op, b, {k / 16, n / 16, 16, 16}, 64 * 1024, 512,
+        failed(verifyStorage(op, b, {k / c0, n / 16, 16, c0}, 64 * 1024, 512,
                              offset)) ||
         failed(verifyStorage(op, c, {n / 16, m / 16, 16, 16}, 256 * 1024, 1024,
                              offset)))
@@ -701,13 +748,13 @@ public:
       auto bias = dyn_cast<MemRefType>(op.getBias().getType());
       if (!bias || !bias.getElementType().isF32() ||
           getOptionalHIVMAddressSpace(bias) != AddressSpace::BiasBUF)
-        return op.emitOpError("A5 mmadL0 bias requires an f32 biasbuf memref");
+        return op.emitOpError("requires an f32 memref in biasbuf for the bias");
       if (failed(verifyStorage(op, bias, {n}, 4096, 64, biasOffset)))
         return failure();
       // Unlike L0 descriptors, BT crosses the library boundary as a byte
       // address, using its statically verified offset exactly once.
       if (ShapedType::isDynamic(biasOffset))
-        return op.emitOpError("A5 mmadL0 requires a static BT offset");
+        return op.emitOpError("requires a static bias memref offset");
     }
 
     Location loc = op.getLoc();
@@ -715,8 +762,9 @@ public:
       return rewriter.create<arith::ConstantIntOp>(loc, value, 64);
     };
     SmallVector<Value> params{op.getA(), op.getB(), op.getC()};
-    std::string name = operandType.isBF16() ? "mmadl0_a5_bfloat16_t_to_float"
-                                            : "mmadl0_a5_half_to_float";
+    std::string name = "mmadl0_" + hivm::util::getTypeName(loc, operandType) +
+                       "_to_" +
+                       hivm::util::getTypeName(loc, c.getElementType());
     if (op.getBias()) {
       Value baseIndex = rewriter.create<memref::ExtractAlignedPointerAsIndexOp>(
           loc, op.getBias());
@@ -732,28 +780,30 @@ public:
       name += "_bias";
     }
     // Explicit i64 scalars avoid dependence on the index width and C++ bool
-    // extension conventions. ABI order is A, B, C, [BT], M, K, N, [clear].
+    // extension conventions. ABI order is A, B, C, [BT], M, K, N, [clear],
+    // [unit flag].
     llvm::append_range(params, SmallVector<Value>{i64(m), i64(k), i64(n)});
     if (!op.getBias())
       params.push_back(rewriter.create<arith::ExtUIOp>(
           loc, rewriter.getI64Type(), op.getInitCondition()));
+    if (isInt8)
+      params.push_back(i64(static_cast<int64_t>(unitFlag)));
     replaceWithLibCall(rewriter, op, name, params, {});
     return success();
   }
 
 private:
-  static LogicalResult getExtent(MmadL0Op op, Value value, int64_t &extent) {
+  static LogicalResult getExtent(MmadL0Op op, Value value, StringRef name,
+                                 int64_t &extent) {
     if (auto cast = value.getDefiningOp<arith::IndexCastOp>())
       value = cast.getIn();
     APInt bits;
     if (!matchPattern(value, m_ConstantInt(&bits)))
-      return op.emitOpError("A5 mmadL0 requires constant M/K/N");
-    // With f16 and all dimensions >= 16, a 64 KiB L0A/B bounds each
-    // dimension by 2048, before checking the full product below.
+      return op.emitOpError("requires '") << name << "' to be constant";
     if (bits.isNegative() || bits.getLimitedValue() == 0 ||
         bits.getLimitedValue() > 2048 || bits.getLimitedValue() % 16 != 0)
-      return op.emitOpError("A5 mmadL0 requires M/K/N in [16, 2048] "
-                            "and divisible by 16");
+      return op.emitOpError("requires '")
+             << name << "' to be a multiple of 16 in [16, 2048]";
     extent = bits.getZExtValue();
     return success();
   }
@@ -763,20 +813,20 @@ private:
                                      int64_t capacityBytes,
                                      int64_t alignmentBytes, int64_t &offset) {
     if (type.getShape() != shape)
-      return op.emitOpError("A5 mmadL0 requires exact static physical tile "
-                            "shapes: A=[K/16,M/16,16,16], "
-                            "B=[K/16,N/16,16,16], C=[N/16,M/16,16,16], BT=[N]");
+      return op.emitOpError("expected a physical tile of shape [")
+             << shape << "], got " << type;
     SmallVector<int64_t> strides;
 #ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
     if (failed(getStridesAndOffset(type, strides, offset)))
 #else
     if (failed(type.getStridesAndOffset(strides, offset)))
 #endif
-      return op.emitOpError("A5 mmadL0 requires strided physical memrefs");
+      return op.emitOpError("requires a strided memref, got ") << type;
     int64_t size = 1;
     for (int64_t i = type.getRank() - 1; i >= 0; --i) {
       if (strides[i] != size)
-        return op.emitOpError("A5 mmadL0 requires compact physical strides");
+        return op.emitOpError("expected stride ")
+               << size << " in dimension " << i << ", got " << strides[i];
       size *= shape[i];
     }
     int64_t bytes = type.getElementType().getIntOrFloatBitWidth() / 8;
@@ -784,9 +834,10 @@ private:
         (!ShapedType::isDynamic(offset) &&
          (offset < 0 || offset > capacityBytes / bytes - size ||
           offset % (alignmentBytes / bytes) != 0)))
-      return op.emitOpError("A5 mmadL0 offset/extent exceeds capacity or "
-                            "violates L0A/B 512-byte, L0C 1024-byte, "
-                            "BT 64-byte alignment");
+      return op.emitOpError("requires a ")
+             << alignmentBytes
+             << "-byte aligned offset and a tile that fits in " << capacityBytes
+             << " bytes, got " << type;
     return success();
   }
 };
@@ -2476,6 +2527,29 @@ public:
   }
 };
 
+template <typename OpTy>
+struct UBSortOpToLibraryCallPattern : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    SmallVector<Value> operands(op->getOperands());
+    bool isHalf = getElementTypeOrSelf(operands.front().getType()).isF16();
+    const char *name;
+    if constexpr (std::is_same_v<OpTy, hivm::MergeSortOp>) {
+      name = isHalf ? "mergesort_1d_half" : "mergesort_1d_float";
+      operands.push_back(rewriter.create<arith::ConstantIntOp>(
+          op.getLoc(), op.getRunSize(), 64));
+    } else if constexpr (std::is_same_v<OpTy, hivm::VBS32Op>) {
+      name = isHalf ? "vbs_1d_half" : "vbs_1d_float";
+    } else {
+      name = isHalf ? "sort_pairs_1d_half" : "sort_pairs_1d_float";
+    }
+    replaceWithLibCall(rewriter, op, name, operands, {});
+    return success();
+  }
+};
+
 class SortOpToLibraryCallPattern
     : public MultiDimOpToLibraryCallPattern<hivm::VSortOp> {
 public:
@@ -2809,6 +2883,7 @@ void populateHIVMToStandardConversionPatternsRegBase(
   // clang-format off
   patterns.add<L12L0OpToLibraryCallPattern,
                L12BTOpToLibraryCallPattern,
+               MmadL0OpToLibraryCallPattern,
                MmadL1OpToLibraryCallPattern,
                Conv1DL1OpToLibraryCallPattern,
                Conv2DL1OpToLibraryCallPattern,
@@ -2974,6 +3049,9 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
                       hivm::PBarrierArriveOp,
                       hivm::PBarrierWaitOp,
                       hivm::PBarrierTryWaitOp,
+                      hivm::VBS32Op,
+                      hivm::MergeSortOp,
+                      hivm::VSortPairsOp,
                       hivm::VSortOp,
                       hivm::IndirectLoadOp,
                       hivm::StrideLoadOp,
@@ -2989,10 +3067,11 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
 
   RewritePatternSet patterns(module->getContext());
   populateHIVMToStandardConversionPatternsRegBase(patterns, isOpsAligned);
-  // The standalone MMAD wrapper is exported only by the A5 template library.
-  // Keep the op illegal on other RegBase targets without selecting that ABI.
-  if (hacc::utils::isAscend950(module))
-    patterns.add<MmadL0OpToLibraryCallPattern>(patterns.getContext());
+  if (hacc::utils::supportsRegBaseVectorLowering(module))
+    patterns.add<UBSortOpToLibraryCallPattern<hivm::VBS32Op>,
+                 UBSortOpToLibraryCallPattern<hivm::MergeSortOp>,
+                 UBSortOpToLibraryCallPattern<hivm::VSortPairsOp>>(
+        patterns.getContext());
   if (failed(applyPartialConversion(module, target, std::move(patterns)))) {
     return failure();
   }

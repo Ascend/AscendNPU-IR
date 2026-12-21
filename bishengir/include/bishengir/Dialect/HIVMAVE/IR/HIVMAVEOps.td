@@ -1271,6 +1271,7 @@ def AVE_PregNotOp : AVE_PregUnaryOp<"not">;
 def AVE_PregAndOp : AVE_PregBinaryOp<"and">;
 def AVE_PregOrOp : AVE_PregBinaryOp<"or">;
 def AVE_PregXorOp : AVE_PregBinaryOp<"xor">;
+def AVE_PregSelOp : AVE_PregBinaryOp<"psel">;
 
 def AVE_VFSlideOp : AVE_Op<"vslide", [Pure, AllTypesMatch<["src1", "src2", "result"]>,DeclareOpInterfaceMethods<AVELibraryFunctionOpInterface,["getOpLibraryCallName"]>]> {
   let summary = "Vector slide operation";
@@ -1300,6 +1301,60 @@ def AVE_VectorLayoutCastOp : AVE_Op<"vector.layout_cast", [Pure]> {
   let arguments = (ins Builtin_Vector: $src);
   let results = (outs Builtin_Vector: $res);
   let assemblyFormat = "$src attr-dict `:` type($src) `->` type($res)";
+}
+
+//===----------------------------------------------------------------------===//
+// Vector histogram ops (A5 DHISTV2 / CHISTV2)
+//===----------------------------------------------------------------------===//
+
+class AVE_HistV2Vector<int lanes, Type elementType, string description> :
+    AllOfType<[FixedVectorOfLengthAndType<[lanes], [elementType]>,
+               VectorOfRank<[1]>], description>;
+
+def AVE_HistV2Accumulator : AVE_HistV2Vector<128, I16, "fixed vector<128xi16>">;
+def AVE_HistV2Source : AVE_HistV2Vector<256, I8, "fixed vector<256xi8>">;
+def AVE_HistV2Mask : AVE_HistV2Vector<256, I1, "fixed vector<256xi1>">;
+
+class AVE_HistV2Op<string mnemonic>
+    : AVE_Op<mnemonic, [Pure, AllTypesMatch<["acc", "res"]>]> {
+  let arguments = (ins AVE_HistV2Accumulator:$acc,
+                       AVE_HistV2Source:$src,
+                       AVE_HistV2Mask:$mask,
+                       ConfinedAttr<I32Attr, [IntMinValue<0>, IntMaxValue<1>]>:$bin);
+  let results = (outs AVE_HistV2Accumulator:$res);
+  let assemblyFormat = [{
+    $acc `,` $src `,` $mask `,` $bin attr-dict
+    `:` type($acc) `,` type($src) `,` type($mask)
+  }];
+}
+
+def AVE_VFDHistV2Op : AVE_HistV2Op<"dhistv2"> {
+  let summary = "Count a masked byte frequency histogram";
+  let description = [{
+    Each lane j adds the number of active unsigned bytes equal to
+    `j + 128 * bin` to `acc[j]` and returns the updated 16-bit count.
+    Use `bin = 0` for values 0 through 127 and `bin = 1` for 128 through 255.
+    A full histogram needs one call per half with separate accumulators.
+
+    ```mlir
+    %0 = ave.hir.dhistv2 %acc, %src, %mask, 0
+        : vector<128xi16>, vector<256xi8>, vector<256xi1>
+    ```
+  }];
+}
+
+def AVE_VFCHistV2Op : AVE_HistV2Op<"chistv2"> {
+  let summary = "Accumulate a masked byte cumulative histogram";
+  let description = [{
+    Each lane j adds the number of active unsigned bytes less than or equal
+    to `j + 128 * bin` to `acc[j]` and returns the updated 16-bit count.
+    For `bin = 1`, every active byte below 128 contributes to all lanes.
+
+    ```mlir
+    %0 = ave.hir.chistv2 %acc, %src, %mask, 1
+        : vector<128xi16>, vector<256xi8>, vector<256xi1>
+    ```
+  }];
 }
 
 #endif // AVE_VF_OPS

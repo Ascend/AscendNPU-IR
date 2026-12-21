@@ -725,18 +725,17 @@ func.func @test_reinterpret_cast_dynamic_i1_root_singleton_i1(%arg0: memref<?xi1
 // CHECK: %[[VALUE:.*]] = ave.hir.vcmp <EQ>
 // CHECK: memref.extract_strided_metadata
 // CHECK: memref.reinterpret_cast
-// CHECK: ave.hir.vload
+// CHECK: %[[OLD_BLOCK:.*]] = ave.hir.vload
 // CHECK: ave.hir.plt
 // CHECK: ave.hir.plt
-// CHECK: ave.hir.preg.xor
+// CHECK: %[[ONE_HOT:.*]] = ave.hir.preg.xor
 // CHECK: ave.hir.preg.cast %[[VALUE]] <PK4_B32>
 // CHECK: ave.hir.vsel
 // CHECK: ave.hir.vector_broadcast
 // CHECK: ave.hir.vcmp
-// CHECK: ave.hir.preg.xor
-// CHECK: ave.hir.preg.and
-// CHECK: ave.hir.preg.xor
-// CHECK: ave.hir.masked_store
+// CHECK: %[[NEW_VALUE:.*]] = builtin.unrealized_conversion_cast {{.*}} : vector<64xi1> to vector<256xi1>
+// CHECK-NEXT: %[[NEW_BLOCK:.*]] = ave.hir.preg.psel <b8> %[[NEW_VALUE]], %[[OLD_BLOCK]], %[[ONE_HOT]] : vector<256xi1>
+// CHECK-NEXT: ave.hir.masked_store <NORM_B8> {{.*}}, %[[NEW_BLOCK]] {"1xi1 processed"}
 func.func @test_singleton_i1_store(%input: memref<3x16xf32, #hivm.address_space<ub>>, %output: memref<3x16xi1, strided<[256, 1]>, #hivm.address_space<ub>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
   %cst = arith.constant 0.000000e+00 : f32
   %all = ave.hir.pge <ALL> : vector<64xi1>

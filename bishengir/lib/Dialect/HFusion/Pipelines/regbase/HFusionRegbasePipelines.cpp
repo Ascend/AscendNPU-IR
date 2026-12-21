@@ -186,10 +186,11 @@ static void preProcess(OpPassManager &pm,
     }
   }
 
-  if (options.enableOptimizeScalarTransfers)
-    pm.nest<func::FuncOp>().addPass(createOptimizeScalarTransfersPass());
-  pm.addPass(createCSEPass());
-  pm.addPass(createSymbolDCEPass());
+  if (options.enableScalarPromotion) {
+    pm.nest<func::FuncOp>().addPass(createScalarPromotionPass());
+    pm.addPass(createCSEPass());
+    pm.addPass(createSymbolDCEPass());
+  }
   convertAllToHFusion(pm, options);
   LegalizeBF16PassOptions legalizeBF16Options;
   legalizeBF16Options.enableBf16 = options.enableBf16;

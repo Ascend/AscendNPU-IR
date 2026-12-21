@@ -155,6 +155,8 @@ lower_vms_remainder(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
   auto base_offset = quotient_repeat * factor * MERGE_SORT_MAX_PROPOSALS_LIST *
                      num_per_proposal;
 
+  // vmrgsort4 needs a valid address even for each masked-off list.
+  auto *unused_list = merge_times % 2 ? src_ptr : dst_ptr;
   if (cur_remainder == 0 && merge_remainder->merge_remainder_flag) {
     memref_t<__ubuf__ T, 1> src_tmp{
         src->aligned,
@@ -177,10 +179,12 @@ lower_vms_remainder(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
     if (merge_remainder->merge_remainder_num > 0) {
       // Perform a 2-way sort, list1 is the tail block left over from the
       // previous round(merge_remainder_num)
-      __ubuf__ T *xn[2] = {
+      __ubuf__ T *xn[4] = {
           merge_times % 2 ? src_ptr + base_offset : dst_ptr + base_offset,
           merge_times % 2 ? src_ptr + base_offset + factor * num_per_proposal
                           : dst_ptr + base_offset + factor * num_per_proposal,
+          unused_list,
+          unused_list,
       };
       // 0011(proposal list) + 000000001(repeat)
       uint64_t config = WAY2_CONFIG_MODE | 1;
@@ -216,13 +220,14 @@ lower_vms_remainder(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
     if (merge_remainder->merge_remainder_num > 0) {
       // Perform a 3-way sort, list2 is the tail block left over from the
       // previous round(merge_remainder_num)
-      __ubuf__ T *xn[3] = {
+      __ubuf__ T *xn[4] = {
           merge_times % 2 ? src_ptr + base_offset : dst_ptr + base_offset,
           merge_times % 2 ? src_ptr + base_offset + factor * num_per_proposal
                           : dst_ptr + base_offset + factor * num_per_proposal,
           merge_times % 2
               ? src_ptr + base_offset + factor * num_per_proposal * 2
               : dst_ptr + base_offset + factor * num_per_proposal * 2,
+          unused_list,
       };
       // 0111(proposal list) + 000000001(repeat)
       uint64_t config = WAY3_CONFIG_MODE | 1;
@@ -235,10 +240,12 @@ lower_vms_remainder(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
                 config); // config
     } else {
       // Perform a 2-way sort
-      __ubuf__ T *xn[2] = {
+      __ubuf__ T *xn[4] = {
           merge_times % 2 ? src_ptr + base_offset : dst_ptr + base_offset,
           merge_times % 2 ? src_ptr + base_offset + factor * num_per_proposal
                           : dst_ptr + base_offset + factor * num_per_proposal,
+          unused_list,
+          unused_list,
       };
       // 0011(proposal list) + 000000001(repeat)
       uint64_t config = WAY2_CONFIG_MODE | 1;
@@ -279,13 +286,14 @@ lower_vms_remainder(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
                 config); // config
     } else {
       // Perform a 3-way sort
-      __ubuf__ T *xn[3] = {
+      __ubuf__ T *xn[4] = {
           merge_times % 2 ? src_ptr + base_offset : dst_ptr + base_offset,
           merge_times % 2 ? src_ptr + base_offset + factor * num_per_proposal
                           : dst_ptr + base_offset + factor * num_per_proposal,
           merge_times % 2
               ? src_ptr + base_offset + factor * num_per_proposal * 2
               : dst_ptr + base_offset + factor * num_per_proposal * 2,
+          unused_list,
       };
       // 0111(proposal list) + 000000001(repeat)
       uint64_t config = WAY3_CONFIG_MODE | 1;
@@ -804,5 +812,96 @@ REGISTE_SORT(1, half);
 REGISTE_SORT(1, float);
 REGISTE_SORT(1, int32_t);
 REGISTE_SORT(1, int64_t);
+}
+
+// UB pair sorting with independent block and merge stages.
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void
+vbs_1d(memref_t<__ubuf__ T, 1> *scores, memref_t<__ubuf__ int32_t, 1> *indices,
+       memref_t<__ubuf__ T, 1> *dst) {
+  int64_t pairs = scores->sizes[0];
+  block_sort(scores, indices, dst, pairs, pairs);
+}
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void
+mergesort_1d(memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,
+             int64_t runSize) {
+  constexpr int64_t slots = PROPOSALS_BYTES / sizeof(T);
+  int64_t pairs = src->sizes[0] / slots;
+
+  // An odd round tells both merge helpers to write from input to output.
+  int64_t round = 1;
+  if (pairs == 2 * runSize || pairs == 3 * runSize) {
+    merge_remainder_info remainder{};
+    lower_vms_remainder(src, dst, round, runSize, pairs, &remainder);
+    return;
+  }
+
+  // Batch complete four-way groups within the eight-bit repeat limit.
+  auto input = *src;
+  auto output = *dst;
+  int64_t groupSize = MERGE_SORT_MAX_PROPOSALS_LIST * runSize;
+  while (pairs > 0) {
+    int64_t batch = MIN(pairs, groupSize * INTR_MAX_REPEAT_CNTS);
+    lower_vms_quotient(&input, &output, round, runSize, batch);
+    input.offset += batch * slots;
+    output.offset += batch * slots;
+    pairs -= batch;
+  }
+}
+
+template <typename T>
+__aiv__ __attribute__((always_inline)) void sort_pairs_1d(
+    memref_t<__ubuf__ T, 1> *scores, memref_t<__ubuf__ int32_t, 1> *indices,
+    memref_t<__ubuf__ T, 1> *dst, memref_t<__ubuf__ int32_t, 1> *scratch) {
+  int64_t width = scores->sizes[0];
+  auto output = *dst;
+  memref_t<__ubuf__ T, 1> workspace;
+  view_as<int32_t, T, 1>(scratch, &workspace);
+
+  // The merge helper also uses the allocated pointer for lone-run copies.
+  // Keep those copies relative to the aligned base of each local view.
+  output.allocated = output.aligned;
+  workspace.allocated = workspace.aligned;
+
+  // Each stage swaps buffers. Pick the initial buffer so the last stage
+  // writes to the destination without an extra copy.
+  bool start_in_scratch = false;
+  for (int64_t run = BIT_SORT_NUM_PER_REPEAT; run < width;
+       run *= MERGE_SORT_MAX_PROPOSALS_LIST)
+    start_in_scratch = !start_in_scratch;
+  auto *first = start_in_scratch ? &workspace : &output;
+  auto *second = start_in_scratch ? &output : &workspace;
+  block_sort(scores, indices, first, width, width);
+  if (width == BIT_SORT_NUM_PER_REPEAT)
+    return;
+
+  int64_t merge_times = 0;
+  merge_sort(first, second, width, width, merge_times);
+}
+
+#define REGISTER_UB_SORT(T)                                                    \
+  __aiv__ __attribute__((always_inline)) void _mlir_ciface_vbs_1d_##T(         \
+      memref_t<__ubuf__ T, 1> *scores, memref_t<__ubuf__ int32_t, 1> *indices, \
+      memref_t<__ubuf__ T, 1> *dst) {                                          \
+    vbs_1d(scores, indices, dst);                                              \
+  }                                                                            \
+  __aiv__ __attribute__((always_inline)) void _mlir_ciface_mergesort_1d_##T(   \
+      memref_t<__ubuf__ T, 1> *src, memref_t<__ubuf__ T, 1> *dst,              \
+      int64_t runSize) {                                                       \
+    mergesort_1d(src, dst, runSize);                                           \
+  }                                                                            \
+  __aiv__ __attribute__((always_inline)) void _mlir_ciface_sort_pairs_1d_##T(  \
+      memref_t<__ubuf__ T, 1> *scores, memref_t<__ubuf__ int32_t, 1> *indices, \
+      memref_t<__ubuf__ T, 1> *dst, memref_t<__ubuf__ int32_t, 1> *scratch) {  \
+    sort_pairs_1d(scores, indices, dst, scratch);                              \
+  }
+
+extern "C" {
+REGISTER_UB_SORT(half);
+REGISTER_UB_SORT(float);
+#undef REGISTER_UB_SORT
 }
 #endif

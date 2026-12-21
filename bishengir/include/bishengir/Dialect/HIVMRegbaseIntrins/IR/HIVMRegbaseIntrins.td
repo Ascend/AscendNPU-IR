@@ -1953,6 +1953,24 @@ def VcpaddInstrOp : ReductionInstrOp<"hivm.vcpadd.x"> {
   }];
 }
 
+class HistV2VectorRegister<int lanes, Type elementType, string description> :
+    AllOfType<[FixedVectorOfLengthAndType<[lanes], [elementType]>,
+               VectorOfRank<[1]>], description>;
+
+def HistV2Accumulator : HistV2VectorRegister<128, I16, "fixed vector<128xi16>">;
+def HistV2Source : HistV2VectorRegister<256, I8, "fixed vector<256xi8>">;
+def HistV2Predicate : HistV2VectorRegister<256, I1, "fixed vector<256xi1>">;
+
+class HistV2InstrOp<string mnemonic>
+    : HIVMRegbaseIntrins_Op<"hivm." # mnemonic # ".m", [], [], [Pure]> {
+  let arguments = (ins HistV2Accumulator:$acc, HistV2Source:$src,
+                       HistV2Predicate:$mask, I32:$bin);
+  let results = (outs HistV2Accumulator:$res);
+}
+
+def DhistV2InstrOp : HistV2InstrOp<"dhistv2">;
+def ChistV2InstrOp : HistV2InstrOp<"chistv2">;
+
 // SQZ: squeeze/compact selected lanes.
 def VsqzXInstrOp
     : HIVMRegbaseIntrins_Op<"hivm.vsqz.x", /*overloadedResults=*/[0],
@@ -3160,6 +3178,7 @@ class BinaryPredicateLogicInstrOp<string mnemonic,
 def PorB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.por.z">;
 def PandB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.pand.z">;
 def PxorB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.pxor.z">;
+def PselB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.psel">;
 
 class UnaryPredicateLogicInstrOp<string mnemonic,
   list<Trait> traits = [AllTypesMatch<["src", "res"]>]> :

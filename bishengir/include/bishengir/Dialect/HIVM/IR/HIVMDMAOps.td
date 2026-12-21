@@ -599,10 +599,9 @@ def L12L0Op: HIVM_DmaOp<"l12l0",
   let summary = "HIVM data copy operation from L1 to L0A or L0B Buffer";
   let description = [{
     Copy data from L1 to L0A or L0B buffer.
-    The partition attributes retain their existing meaning. A frontend that
-    exposes only src/dst views can use the buffer builder to encode a single
-    aligned copy: k_part_idx=0, k_part_loop=1, k_part=k_part_ceil=k_part_actual=K,
-    and m=M for L0A or N for L0B. The views already carry the copy origin.
+    The buffer builder copies the whole destination view in one K partition.
+    It sets k_part_idx=0, k_part_loop=1, k_part=k_part_ceil=k_part_actual=K,
+    and m=M for L0A or N for L0B. The views carry the copy origin.
     This buffer builder requires non-null memrefs with positive static rank-2
     or rank-4 shapes, src in L1 and dst in L0A or L0B. Violations of these
     preconditions or overflowing copy extents produce a fatal error in all
@@ -640,10 +639,9 @@ def L12L0Op: HIVM_DmaOp<"l12l0",
     (`->` type($result_tensor)^)?
   }];
   let builders = [
-    // Convenience builder for frontend-validated, static buffer views.
-    // The existing builders accepting explicit partition attributes remain.
+    // Copy the whole destination view in one K partition.
     OpBuilder<(ins "Value":$src, "Value":$dst,
-                   CArg<"bool", "false">:$is_transposed)>
+                   CArg<"bool", "false">:$isTransposed)>
   ];
   let hasFolder = 1;
   let hasVerifier = 1;

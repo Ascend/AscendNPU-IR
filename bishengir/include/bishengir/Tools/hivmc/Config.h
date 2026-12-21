@@ -129,6 +129,13 @@ public:
   }
   bool shouldCompileTriton() const { return enableTritonKernelCompileFlag; }
 
+  /// TLA compilation mode, independent of the frontend provenance markers.
+  HIVMCMainConfig &setTlaMode(bool enable) {
+    enableTlaModeFlag = enable;
+    return *this;
+  }
+  bool isTlaMode() const { return enableTlaModeFlag; }
+
   /// True when the kernel originates from the Triton frontend, either through
   /// the triton-adaptor flow (--enable-triton-kernel-compile) or the
   /// pure-SIMT triton-dialect flow (--enable-triton-ir-compile). Catlass DSL
@@ -555,13 +562,6 @@ public:
     return enableHIVMInjectBarrierAllSyncFlag;
   }
 
-  /// Control bisheng's automatic synchronization inside SIMD VFs.
-  HIVMCMainConfig &enableVFAutoSync(bool enable) {
-    enableVFAutoSyncFlag = enable;
-    return *this;
-  }
-  bool shouldEnableVFAutoSync() const { return enableVFAutoSyncFlag; }
-
   HIVMCMainConfig &unitFlagSync(bool enable) {
     enableUnitFlagSyncFlag = enable;
     return *this;
@@ -843,6 +843,9 @@ protected:
   /// Force enable FMA for simt kernels
   bool disableFMAFlag{false};
 
+  /// Preserve explicit TLA scheduling in the device backend.
+  bool enableTlaModeFlag{false};
+
   /// Enable Triton kernel compile.
   bool enableTritonKernelCompileFlag{false};
 
@@ -1030,9 +1033,6 @@ protected:
 
   /// Enable barrier all mode for HIVM inject sync.
   bool enableHIVMInjectBarrierAllSyncFlag{false};
-
-  /// Enable bisheng SIMD VF auto-sync independently of HIVM PIPE sync.
-  bool enableVFAutoSyncFlag{true};
 
   /// Enable inject all block sync for HIVM inject block sync
   bool enableInjectBlockAllSyncFlag{false};

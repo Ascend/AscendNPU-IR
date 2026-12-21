@@ -27,7 +27,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // SYNC: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[F_a:EVENT_ID[0-9]+]]>]
     // SYNC: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[F_a]]>]
     // SYNC: hivm.hir.mmadL0
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -57,7 +57,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // SYNC: hivm.hir.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[F_b:EVENT_ID[0-9]+]]>]
     // SYNC: hivm.hir.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[F_b]]>]
     // SYNC: hivm.hir.mmadL0
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -71,8 +71,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     return
   }
 
-  // Even with UnitFlag optimization enabled, standalone MMAD must retain
-  // ordinary M/FIX events and remain legal for its DISABLED-only lowering.
+  // The solver uses M/FIX events for this f16 MMAD with UnitFlag enabled.
   // SYNC-LABEL: func.func @mmad_fixpipe
   // LOWER-LABEL: func.func @mmad_fixpipe
   func.func @mmad_fixpipe(%a: memref<2x2x16x16xf16, #hivm.address_space<ca>>, %b: memref<2x4x16x16xf16, #hivm.address_space<cb>>, %c: memref<4x2x16x16xf32, #hivm.address_space<cc>>, %out: memref<32x64xf32, #hivm.address_space<gm>>) attributes {hivm.func_core_type = #hivm.func_core_type<AIC>} {
@@ -82,7 +81,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     %false = arith.constant false
     %true = arith.constant true
     // SYNC: hivm.hir.mmadL0
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %true :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)
@@ -94,7 +93,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // SYNC: hivm.hir.set_flag[<PIPE_FIX>, <PIPE_M>, <[[REUSE:EVENT_ID[0-9]+]]>]
     // SYNC: hivm.hir.wait_flag[<PIPE_FIX>, <PIPE_M>, <[[REUSE]]>]
     // SYNC: hivm.hir.mmadL0
-    // LOWER: call @mmadl0_a5_half_to_float(
+    // LOWER: call @mmadl0_half_to_float(
     hivm.hir.mmadL0 ins(%a, %b, %m, %k, %n, %false, %false, %false :
       memref<2x2x16x16xf16, #hivm.address_space<ca>>, memref<2x4x16x16xf16, #hivm.address_space<cb>>, index, index, index, i1, i1, i1)
       outs(%c : memref<4x2x16x16xf32, #hivm.address_space<cc>>)

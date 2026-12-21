@@ -1441,9 +1441,8 @@ def HfusionMaxFusedElementwiseOps : HFusionOptimizationControlOptions<
   let passGroup = ["HFUSION"];
 }
 
-def EnableOptimizeScalarTransfers : HFusionOptimizationControlOptions<
-  "Lift intermediate scalar chains onto tensor<1xelem>. "
-  "Turned off for one retry after a UB overflow or an autovectorize failure.",
+def EnableScalarPromotion : HFusionOptimizationControlOptions<
+  "Lift intermediate scalar chains onto tensor<1xelem>.",
   "bool",
   "true"
 >;
@@ -1477,6 +1476,15 @@ def EnableFusedMultiplyAdd : HIVMOptimizationControlOptions<
 
 def EnableAveLoopOptimize : HIVMOptimizationControlOptions<
   "Enable AVE small-width loop optimization.",
+  "bool",
+  "true"
+> {
+  let passGroup = ["HIVM"];
+}
+
+def FoldScalarSub : HIVMOptimizationControlOptions<
+  "Fold a vector-vector subtract of a broadcast scalar into a vector-scalar "
+  "add of the negated scalar.",
   "bool",
   "true"
 > {

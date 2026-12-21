@@ -217,20 +217,25 @@ func.func @factor2_store_with_stride(
 // -----
 
 // CHECK-LABEL: func.func @mixed_narrowing_types
-// CHECK: scf.for {{.*}} step %c64
-// CHECK-NOT: ave.hir.vdintlv
+// CHECK: scf.for {{.*}} step %c128
+// CHECK: ave.hir.vdintlv {{.*}} : vector<64xbf16>, vector<128xbf16>
+// CHECK: ave.hir.vdintlv {{.*}} : vector<128xi8>, vector<256xi8>
+// CHECK: ave.hir.vdintlv {{.*}} : vector<64xi16>, vector<128xi16>
+// CHECK: ave.hir.masked_store <NORM_B8> {{.*}} vector<64xi1>, vector<64xf8E4M3FN>
 // CHECK: return
 // CHECK-NOT: __ave_small_width
 // TARGET-LABEL: func.func @mixed_narrowing_types
 // TARGET-DAG: ave.hir.vdintlv {{.*}} : vector<64xbf16>, vector<128xbf16>
 // TARGET-DAG: ave.hir.vdintlv {{.*}} : vector<128xi8>, vector<256xi8>
 // TARGET-DAG: ave.hir.vdintlv {{.*}} : vector<64xi16>, vector<128xi16>
-// TARGET-DAG: ave.hir.vdintlv {{.*}} : vector<128xf8E4M3FN>, vector<256xf8E4M3FN>
+// The f8 region is profitable in the old first-match plan, but the best
+// per-iteration plan unrolls by two and leaves that region at its original
+// width. Explicit factor-4 coverage remains in factor4_narrow_i32_to_i8.
+// TARGET-DAG: ave.hir.masked_store <NORM_B8> {{.*}} vector<64xi1>, vector<64xf8E4M3FN>
 // TARGET-DAG: ave.hir.vadds {{.*}} : vector<256xi8>, i8, vector<256xi1>
 // TARGET-DAG: ave.hir.masked_store <NORM_B16> {{.*}} vector<128xi1>, vector<128xbf16>
 // TARGET-DAG: ave.hir.masked_store <NORM_B8> {{.*}} vector<256xi1>, vector<256xi8>
 // TARGET-DAG: ave.hir.masked_store <NORM_B16> {{.*}} vector<128xi1>, vector<128xi16>
-// TARGET-DAG: ave.hir.masked_store <NORM_B8> {{.*}} vector<256xi1>, vector<256xf8E4M3FN>
 func.func @mixed_narrowing_types(
     %f32Src0: memref<256xf32, #hivm.address_space<ub>>,
     %i16Src: memref<512xi16, #hivm.address_space<ub>>,
@@ -478,6 +483,37 @@ func.func @reject_continuous_onepoint_store(
         {hivm.is_continuous}
         : memref<4xf32, #hivm.address_space<ub>>,
           vector<1xi1>, vector<1xf32>
+  }
+  return
+}
+
+// -----
+
+// Unlike the continuous case above, an unmarked ONEPT store reaches candidate
+// discovery. Its addressing semantics cannot be replaced by a packed normal
+// store, so only NORM_B8 and NORM_B16 stores are eligible.
+// CHECK-LABEL: func.func @reject_unmarked_onepoint_narrow_store
+// CHECK-NOT: ave.hir.vdintlv
+// CHECK: ave.hir.masked_store <ONEPT_B16> {{.*}} vector<64xi1>, vector<64xf16>
+// CHECK-NOT: ave.hir.masked_store <NORM_B16> {{.*}} vector<128xi1>, vector<128xf16>
+func.func @reject_unmarked_onepoint_narrow_store(
+    %src: memref<128xf32, #hivm.address_space<ub>>,
+    %dst: memref<128xf16, #hivm.address_space<ub>>)
+    attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  scf.for %iv = %c0 to %c128 step %c64 {
+    %loaded = ave.hir.vload <NORM> %src[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %mask = ave.hir.pge <ALL> : vector<64xi1>
+    %narrow = ave.hir.vtruncf %loaded, <rint>, false, <part_even>, %mask
+        : vector<64xf32>, vector<64xf16>, vector<64xi1>
+    %abs0 = ave.hir.vabs %narrow, %mask : vector<64xf16>, vector<64xi1>
+    %abs1 = ave.hir.vabs %abs0, %mask : vector<64xf16>, vector<64xi1>
+    ave.hir.masked_store <ONEPT_B16> %dst[%iv], %mask, %abs1
+        : memref<128xf16, #hivm.address_space<ub>>,
+          vector<64xi1>, vector<64xf16>
   }
   return
 }
@@ -736,6 +772,63 @@ func.func @reject_overlapping_narrow_roots(
     ave.hir.masked_store <NORM_B8> %dst[%iv], %mask, %difference
         : memref<256xi8, #hivm.address_space<ub>>,
           vector<64xi1>, vector<64xi8>
+  }
+  return
+}
+
+// -----
+
+// The factor-four group cannot be unrolled in this two-iteration loop. The
+// independent factor-two load and narrowing-store groups can still be merged.
+// CHECK-LABEL: func.func @select_legal_factor2_subset
+// CHECK: ave.hir.vload <NORM> {{.*}} into vector<128xf16>
+// CHECK: ave.hir.vintlv
+// CHECK: ave.hir.vload <NORM> {{.*}} into vector<64xi8>
+// CHECK: ave.hir.vdintlv {{.*}} : vector<64xf16>, vector<128xf16>
+// CHECK: ave.hir.masked_store <NORM_B16> {{.*}} vector<128xi1>, vector<128xf16>
+// CHECK-NOT: ave.hir.vload <NORM> {{.*}} into vector<256xi8>
+// CHECK: return
+// TARGET-LABEL: func.func @select_legal_factor2_subset
+// TARGET: ave.hir.vload <NORM> {{.*}} into vector<128xf16>
+func.func @select_legal_factor2_subset(
+    %src16: memref<128xf16, #hivm.address_space<ub>>,
+    %src8: memref<128xi8, #hivm.address_space<ub>>,
+    %aux0: memref<128xf32, #hivm.address_space<ub>>,
+    %aux1: memref<128xf32, #hivm.address_space<ub>>,
+    %dst0: memref<128xf16, #hivm.address_space<ub>>,
+    %dst1: memref<128xi32, #hivm.address_space<ub>>,
+    %dst2: memref<128xf32, #hivm.address_space<ub>>,
+    %dst3: memref<128xf32, #hivm.address_space<ub>>)
+    attributes {hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  scf.for %iv = %c0 to %c128 step %c64 {
+    %mask = ave.hir.pge <ALL> : vector<64xi1>
+    %a = ave.hir.vload <NORM> %src16[%iv]
+        : memref<128xf16, #hivm.address_space<ub>> into vector<64xf16>
+    %wide = ave.hir.vextf %a, <part_even>, %mask
+        : vector<64xf16>, vector<64xf32>, vector<64xi1>
+    %narrow = ave.hir.vtruncf %wide, <rint>, false, <part_even>, %mask
+        : vector<64xf32>, vector<64xf16>, vector<64xi1>
+    %abs0 = ave.hir.vabs %narrow, %mask : vector<64xf16>, vector<64xi1>
+    %abs1 = ave.hir.vabs %abs0, %mask : vector<64xf16>, vector<64xi1>
+    ave.hir.masked_store <NORM_B16> %dst0[%iv], %mask, %abs1
+        : memref<128xf16, #hivm.address_space<ub>>, vector<64xi1>, vector<64xf16>
+    %b = ave.hir.vload <NORM> %src8[%iv]
+        : memref<128xi8, #hivm.address_space<ub>> into vector<64xi8>
+    %wide8 = ave.hir.vextsi %b, %mask {pp = #ave.vcvt_pp_type<pp0>}
+        : vector<64xi8>, vector<64xi32>, vector<64xi1>
+    ave.hir.masked_store <NORM_B32> %dst1[%iv], %mask, %wide8
+        : memref<128xi32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi32>
+    %x = ave.hir.vload <NORM> %aux0[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    %y = ave.hir.vload <NORM> %aux1[%iv]
+        : memref<128xf32, #hivm.address_space<ub>> into vector<64xf32>
+    ave.hir.masked_store <NORM_B32> %dst2[%iv], %mask, %x
+        : memref<128xf32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xf32>
+    ave.hir.masked_store <NORM_B32> %dst3[%iv], %mask, %y
+        : memref<128xf32, #hivm.address_space<ub>>, vector<64xi1>, vector<64xf32>
   }
   return
 }

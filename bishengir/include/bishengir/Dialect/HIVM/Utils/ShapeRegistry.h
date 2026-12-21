@@ -41,6 +41,10 @@ bool shouldSkipBindSubBlock(llvm::StringRef name);
 /// `--use-pipelinev2` is set. Decorated symbols still match.
 bool shouldKeepLegacyCVPipeline(llvm::StringRef name);
 
+/// Select PipelineV2 directly for preload. Match the full kernel name,
+/// ignoring a single optional leading underscore.
+bool shouldUseDirectV2Preload(llvm::StringRef name);
+
 /// Allow-list for DedupInsertedL1StagingPattern. It is
 /// `isLoopShapeRegistered` excluding kernels that regress when two private
 /// L1 stagings of the same tensor are merged. The exclusion is currently

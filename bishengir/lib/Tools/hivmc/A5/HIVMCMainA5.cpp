@@ -242,6 +242,27 @@ computeFinalDeltaAuxA5(const SmallVector<ModuleOp, 2> &modules,
   return result;
 }
 
+// Apply these LLVM options after caller options in both backends. TLA owns
+// VF boundaries, explicit memory operations and synchronization. Frontend
+// provenance does not imply TLA; ordinary instruction selection stays enabled.
+SmallVector<StringRef, 12> getTlaBackendOptions(const HIVMCMainConfig &config) {
+  if (!config.isTlaMode())
+    return {};
+  // All synchronization is supplied by the frontend or NPUIR.
+  return {"--cce-vf-auto-sync=off",
+          "-cce-vf-enable-vf-fusion=false",
+          "-cce-vf-enable-loop-fusion=false",
+          "-cce-vf-enable-vf-ldst-elimination=false",
+          "-cce-vf-enable-ub-dead-st-elimination=false",
+          "-cce-vf-enable-vf-inside-licm=false",
+          "-cce-vf-remove-membar=false",
+          "-cce-vf-prefetch=false",
+          "-cce-sync-inst=off",
+          "-cce-remove-auto-sync=false",
+          "-cce-aicore-enable-sync=false",
+          "-cce-vf-mem-bar-all=false"};
+}
+
 llvm::Expected<std::string>
 compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
                     const std::string &llvmirFilepath,
@@ -325,12 +346,9 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
     bitcodePathList.push_back(metaOpFilePath);
   }
 
-  StringRef vfAutoSyncArg = config.shouldEnableVFAutoSync()
-                                ? "--cce-vf-auto-sync=global"
-                                : "--cce-vf-auto-sync=off";
   if (regbaseCompile) {
     arguments.push_back("-mllvm");
-    arguments.push_back(vfAutoSyncArg);
+    arguments.push_back("--cce-vf-auto-sync=global");
   }
   if (config.shouldInjectBarrierAllSync()) {
     arguments.push_back("--cce-auto-sync=bar-all");
@@ -422,6 +440,12 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
       std::to_string(config.deviceMaxInputParamSizeInBytes());
   arguments.push_back(paramSizeArg);
 
+  const auto tlaBackendOptions = getTlaBackendOptions(config);
+  for (StringRef option : tlaBackendOptions) {
+    arguments.push_back("-mllvm");
+    arguments.push_back(option);
+  }
+
   StringRef bishengBin = getBiShengCompilerName();
 
 #if BISHENGIR_HAVE_BISHENG_LLC
@@ -490,7 +514,7 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
       extraOpts.push_back("-enable-mix=true");
     // 2. VF auto-sync (manual -mllvm, regbase only), matching process mode.
     if (regbaseCompile)
-      extraOpts.push_back(vfAutoSyncArg.str());
+      extraOpts.push_back("--cce-vf-auto-sync=global");
     // 3. --cce-auto-sync=bar-all translation.  dav-c310-vec: 5 -mllvm;
     //    dav-c310-cube: driver does not translate (skip); dav-c220-vec: 4
     //    (no -api-deps-filter, already in baseline table).
@@ -579,6 +603,9 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
     // 13. -cce-simt-fpmath-combine=false (manual -mllvm, shouldDisableFMA)
     if (config.shouldDisableFMA())
       extraOpts.push_back("-cce-simt-fpmath-combine=false");
+
+    for (StringRef option : tlaBackendOptions)
+      extraOpts.push_back(option.str());
 
     // Target CPU.  A5 uses dav-c310 (950), dav-920r1 (960), or dav-c220.
     // Vendor v2 currently supports dav-c220-vec/cube and dav-c310-vec/cube.
@@ -730,7 +757,9 @@ compileDeviceKernel(StringRef bishengPath, const llvm::Module *llvmModule,
         << " -O2 --cce-aicore-only --cce-generic-addrspace=off "
            "-cce-bitcode-is-aicore -Wno-override-module";
     if (regbaseCompile)
-      llvm::errs() << " -mllvm " << vfAutoSyncArg << " ";
+      llvm::errs() << " -mllvm --cce-vf-auto-sync=global ";
+    for (StringRef option : tlaBackendOptions)
+      llvm::errs() << " -mllvm " << option;
     llvm::errs() << " -o " << tryReplaceExtension(outputBin, ".o") << "\n";
   }
   return outputBin;

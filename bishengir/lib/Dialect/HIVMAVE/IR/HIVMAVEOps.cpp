@@ -20,6 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/FormatVariadic.h"
 #include <numeric>
@@ -544,13 +545,7 @@ void hivmave::VFPregTypeCastOp::getCanonicalizationPatterns(
   results.add<SimplifyPregTypeCastPattern>(context);
 }
 
-//===----------------------------------------------------------------------===//
-// VFAddsOp canonicalization
-//===----------------------------------------------------------------------===//
-
-// Return true when the predicate is provably all-true, so a zero-scalar
-// vadds can be folded to its vector operand without changing masked lanes.
-static bool isAllTrueMask(Value mask) {
+bool hivmave::isAllTrueMask(Value mask) {
   if (auto pge = mask.getDefiningOp<VFPgeOp>()) {
     auto maskTy = dyn_cast<VectorType>(pge.getType());
     if (!maskTy)
@@ -570,6 +565,10 @@ static bool isAllTrueMask(Value mask) {
   }
   return false;
 }
+
+//===----------------------------------------------------------------------===//
+// VFAddsOp canonicalization
+//===----------------------------------------------------------------------===//
 
 // Fold identity vadds where scalar is 0 and the mask is all-true:
 //   ave.hir.vadds %vec, %cst_0, %all_true_mask -> %vec

@@ -39,7 +39,7 @@ using namespace mlir::LLVM;
 
 bool hivm_regbaseintrins::needsScatterMemoryWorkaround(Operation *op) {
   if (!isa<VScatterV128S16InstrOp>(op))
-    return isa<VScatterV64S32InstrOp>(op);
+    return isa<VScatterV64S32InstrOp, VScatterV128U16InstrOp>(op);
   // hivmc replaces hacc.target with its toolchain marker on device modules.
   auto module = op->getParentOfType<ModuleOp>();
   return module && (module->hasAttr(kDavinciV2IntrinsicsModuleAttrName) ||

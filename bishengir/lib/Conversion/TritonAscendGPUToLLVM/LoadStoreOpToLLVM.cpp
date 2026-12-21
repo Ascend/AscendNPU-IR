@@ -164,6 +164,10 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
     // Determine the vectorization size
     Type valueElemTy =
         typeConverter->convertType(getElementTypeOrSelf(op.getType()));
+    // BiSheng cannot select FP8 constants in the masked load's PHI.
+    Type loadElemTy = mask && ascend::needsFP8ByteStorage(valueElemTy)
+                          ? rewriter.getI8Type()
+                          : valueElemTy;
     unsigned vec = getVectorSize(ptr);
     unsigned numElems = getTotalElemsPerThread(ptr.getType());
     unsigned vecOrig = vec;
@@ -246,7 +250,7 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
         continue;
       }
 
-      Type retVecTy = LLVM::getVectorType(valueElemTy, vec);
+      Type retVecTy = LLVM::getVectorType(loadElemTy, vec);
 
       Value falseVal;
       if (other) {
@@ -255,7 +259,7 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
           Value elem = otherIsSplatConstInt
                            ? b.int_val(valueElemNBits, splatVal)
                            : otherElems[vecStart + s];
-          elem = b.bitcast(elem, valueElemTy);
+          elem = rewriter.createOrFold<LLVM::BitcastOp>(loc, loadElemTy, elem);
           Value sVal = createIndexAttrConstant(
               rewriter, loc, typeConverter->getIndexType(), s);
           v = b.insert_element(retVecTy, v, elem, sVal);
@@ -274,7 +278,8 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
         for (unsigned i = 0; i < vec; i++) {
           auto idx = b.i32_val(i);
           auto elem = b.extract_element(loadResult, idx);
-          loadedVals.push_back(elem);
+          loadedVals.push_back(
+              rewriter.createOrFold<LLVM::BitcastOp>(loc, valueElemTy, elem));
         }
       }
     } // end vec

@@ -26,8 +26,20 @@ __simt_callee__ __attribute__((always_inline)) void
 simt_sincos_callee(TYPE src, const __ubuf__ uint32_t *tbl, TYPE *s, TYPE *c) {
   float x = src;
   x = __fma(x, 0.0f, x);
-  const float originalX = x;
-  const bool useDirectSin = __fabsf(x) <= 1.0f;
+  // Evaluate both polynomials directly for small inputs.
+  if (__fabsf(x) <= 1.0f) {
+    float x2 = x * x;
+    float sinZ = __fma(x2, ONE_OVER_9_FACT, NEG_ONE_OVER_7_FACT);
+    sinZ = __fma(x2, sinZ, ONE_OVER_5_FACT);
+    sinZ = __fma(x2, sinZ, NEG_ONE_OVER_3_FACT);
+    *s = static_cast<TYPE>(__fma(x * x2, sinZ, x));
+
+    float cosT = __fma(x2, ONE_OVER_8_FACT, NEG_ONE_OVER_6_FACT);
+    cosT = __fma(x2, cosT, ONE_OVER_4_FACT);
+    cosT = __fma(x2, cosT, NEG_ONE_OVER_2_FACT);
+    *c = static_cast<TYPE>(__fma(x2, cosT, ONE));
+    return;
+  }
   int quadrant = 0;
 
   if (__fabsf(x) > SIN_COS_THRESHOLD) {
@@ -132,16 +144,6 @@ simt_sincos_callee(TYPE src, const __ubuf__ uint32_t *tbl, TYPE *s, TYPE *c) {
     float swap = -sinR;
     sinR = cosR;
     cosR = swap;
-  }
-
-  // Keep sincos bit-identical to the independent sin template for the direct
-  // small-input path. Cosine still uses the shared reduction above.
-  if (useDirectSin) {
-    float x2 = originalX * originalX;
-    float sinZ = __fma(x2, ONE_OVER_9_FACT, NEG_ONE_OVER_7_FACT);
-    sinZ = __fma(x2, sinZ, ONE_OVER_5_FACT);
-    sinZ = __fma(x2, sinZ, NEG_ONE_OVER_3_FACT);
-    sinR = __fma(originalX * x2, sinZ, originalX);
   }
 
   *s = static_cast<TYPE>(sinR);

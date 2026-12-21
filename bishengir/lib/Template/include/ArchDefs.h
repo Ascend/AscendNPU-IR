@@ -115,6 +115,15 @@
 #define BISHENG_TPL_HAS_FIXPIPE_EXPANDED_OVERLOAD 0
 #endif
 
+// mad_mx uses the 13-arg overload with explicit bias and L0A_MX/L0B_MX scale
+// buffer addresses instead of the 10-arg A5 overload that derives L0*_MX
+// implicitly from L0* and packs bias into Xd[63:32].
+#if BISHENG_TPL_920R1
+#define BISHENG_TPL_HAS_MAD_MX_EXPLICIT_ADDRS 1
+#else
+#define BISHENG_TPL_HAS_MAD_MX_EXPLICIT_ADDRS 0
+#endif
+
 // The GM atomic read-modify-write builtins
 // (`__builtin_cce_atom_{add,max,min}_G_*`, the ATOM/RED facility that backs
 // `atomicAdd`/`atomicMin`/`atomicMax` in CANN's `__clang_cce_simt_atomic.h`).

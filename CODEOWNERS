@@ -10,9 +10,6 @@
 /AGENTS.md @huangyujun123 @hid90099092 @tanshengshun @cxtjjcz
 /CLAUDE.md @huangyujun123 @hid90099092 @tanshengshun @cxtjjcz
 
-# Pass pipeline V2.
-/bishengir/**/PassPipelineV2.* @cxtjjcz @liupengcheng2012 @Zackc @kang-ingu @hocky @hid90099092 @tanshengshun
-
 # Memory management.
 /bishengir/**/Dialect/HIVM/Transforms/PlanMemory/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/test/**/*plan-memory* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
@@ -22,7 +19,6 @@
 # Bufferization.
 /bishengir/**/Dialect/Bufferization/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/**/BufferizableOpInterfaceImpl.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/HIVMBufferizationPipeline.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/**/DecomposeAllocTensorCopy.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Infer buffer size from slice.
@@ -55,7 +51,6 @@
 # Inline Fixpipe.
 /bishengir/**/InlineFixpipe/ @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
 /bishengir/test/**/*inline-fixpipe* @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
-/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/**/*move-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # Submodule:llvm-project (ensure synchronization with hivmc)
@@ -99,6 +94,8 @@
 /bishengir/test/**/split-mix-kernel* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # CV Data Movement.
+/bishengir/**/InsertFixpipe.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV/* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForScalar.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
@@ -310,3 +307,17 @@
 # TensorView.
 /bishengir/**/TensorView/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
 /bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
+
+# Compiler pass pipelines.
+/bishengir/include/bishengir/Tools/bishengir-compile/**/PassPipeline*.h @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/Tools/bishengir-compile/**/PassPipeline*.cpp @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/Tools/hivmc/**/PassPipeline*.h @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/Tools/hivmc/**/PassPipeline*.cpp @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/Dialect/*/Pipelines/**/*.h @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/*/Pipelines/**/*.cpp @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+
+# Pass pipeline V2.
+/bishengir/**/PassPipelineV2.* @cxtjjcz @liupengcheng2012 @Zackc @kang-ingu @hocky @hid90099092 @tanshengshun @lingfei_wu @HaiLijuan
+
+# HIVM bufferization pipeline.
+/bishengir/**/HIVMBufferizationPipeline.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1 @cxtjjcz @lingfei_wu @HaiLijuan

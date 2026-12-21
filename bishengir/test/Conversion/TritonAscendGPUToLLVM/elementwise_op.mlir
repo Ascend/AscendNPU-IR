@@ -1408,4 +1408,26 @@ module attributes {"ttg.simt-optimization-mode" = 900101 : i32, "ttg.num-warps" 
     tt.store %unsigned_ptrs, %unsigned : tensor<1x!tt.ptr<i32>, #blocked>
     tt.return
   }
+
+  // Use precise sqrt instruction
+  // CHECK-LABEL: @test_precise_sqrt
+  // CHECK-NOT: ascend_dpx.sqrt %{{.*}}
+  // CHECK: ascend_dpx.sqrt_rn
+  // CHECK-NOT: ascend_dpx.sqrt %{{.*}}
+  tt.func public @test_precise_sqrt(%val: f32, %out: !tt.ptr<f32>) attributes {noinline = false} {
+    %res = tt.precise_sqrt %val : f32
+    tt.store %out, %res : !tt.ptr<f32>
+    tt.return
+  }
+
+  // Use precise divf instruction
+  // CHECK-LABEL: @test_precise_divf
+  // CHECK-NOT: ascend_dpx.divf %{{.*}}
+  // CHECK: ascend_dpx.div_rn
+  // CHECK-NOT: ascend_dpx.divf %{{.*}}
+  tt.func public @test_precise_divf(%left: f32, %right: f32, %out: !tt.ptr<f32>) attributes {noinline = false} {
+    %res = tt.precise_divf %left, %right : f32
+    tt.store %out, %res : !tt.ptr<f32>
+    tt.return
+  }
 }
