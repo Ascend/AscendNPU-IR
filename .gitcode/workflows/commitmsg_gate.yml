@@ -33,9 +33,6 @@ on:
     comments:
       - '/commitmsg-check'
 
-permissions:
-  repository: read
-
 env:
   # MR 目标分支取不到时的兜底基线
   TARGET_BRANCH: master
