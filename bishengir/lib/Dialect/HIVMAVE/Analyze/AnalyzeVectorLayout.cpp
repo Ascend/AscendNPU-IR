@@ -515,6 +515,8 @@ struct TreeSolve : public std::enable_shared_from_this<TreeSolve> {
                   hivmave::VFUIntToFpOp, hivmave::VFFpToSIntOp>(
                 [&](auto op) { return solveTypeConvertProblem(op); })
             .Case<func::CallOp>([&](auto op) { return solveProblem(op); })
+            .Case<hivmave::VFDHistV2Op, hivmave::VFCHistV2Op>(
+                [&](auto op) { return solveHistV2Problem(op); })
             .Case<hivmave::VFGatherOp>(
                 [&](auto op) { return solveProblem(op); })
             .Case<hivmave::VFVpackOp>([&](auto op) { return solveProblem(op); })
@@ -1012,6 +1014,14 @@ struct TreeSolve : public std::enable_shared_from_this<TreeSolve> {
       solves.push_back(wrapThis(FunctionType::NONE, insCombine));
     }
     return solves;
+  }
+
+  template <typename HistOp> TreeSolves solveHistV2Problem(HistOp op) {
+    if (getState(op.getRes()) != State::B16)
+      return {};
+    return {wrapThis(FunctionType::NONE, {{op.getAcc(), State::B16},
+                                          {op.getSrc(), State::B8},
+                                          {op.getMask(), State::B8}})};
   }
 
   TreeSolves solveProblem(hivmave::VFGatherOp op) {

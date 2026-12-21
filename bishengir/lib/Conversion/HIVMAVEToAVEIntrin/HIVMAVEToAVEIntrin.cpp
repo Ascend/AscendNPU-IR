@@ -4720,6 +4720,22 @@ using BinaryVectorScalarRegistry = BinaryVectorScalarRegistryImpl<
         /*F32*/ VlreluXInstrOp, /*S32*/ VunsupportedBinaryInstrOp,
         /*U32*/ VunsupportedBinaryInstrOp>>;
 
+template <typename AVEOp, typename InstrOp>
+struct HistV2OpLowering : public ConvertOpToLLVMPattern<AVEOp> {
+  using ConvertOpToLLVMPattern<AVEOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(AVEOp op, typename AVEOp::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value bin = rewriter.create<LLVM::ConstantOp>(
+        op.getLoc(), rewriter.getI32Type(), op.getBinAttr());
+    rewriter.replaceOpWithNewOp<InstrOp>(op, adaptor.getAcc().getType(),
+                                         adaptor.getAcc(), adaptor.getSrc(),
+                                         adaptor.getMask(), bin);
+    return success();
+  }
+};
+
 /// Populate the given list with patterns that convert from HIVM to LLVM.
 void populateHIVMAVEToAVEIntrinPatterns(LLVMTypeConverter &converter,
                                         RewritePatternSet &patterns) {
@@ -4775,7 +4791,9 @@ void populateHIVMAVEToAVEIntrinPatterns(LLVMTypeConverter &converter,
                HIVMCarryOpLowering<hivmave::VaddcsOp, VaddcsV64S32InstrOp,
                                    VaddcsV64U32InstrOp, true>,
                HIVMCarryOpLowering<hivmave::VsubcsOp, VsubcsV64S32InstrOp,
-                                   VsubcsV64U32InstrOp, true>
+                                   VsubcsV64U32InstrOp, true>,
+               HistV2OpLowering<VFDHistV2Op, DhistV2InstrOp>,
+               HistV2OpLowering<VFCHistV2Op, ChistV2InstrOp>
   >(converter);
   BinaryRegistry::registerPatterns(converter, patterns);
   UnaryRegistry::registerPatterns(converter, patterns);
@@ -5803,6 +5821,7 @@ struct HIVMAVEToAVEIntrinPass
     target.addIllegalOp<PregPackOp, PregUnpackOp, PregInterleaveOp,
                         PregDeinterleaveOp, VFRegisterGatherOp,
                         GroupReductionOp, VFBlockGatherOp, VFScatterOp>();
+    target.addIllegalOp<VFDHistV2Op, VFCHistV2Op>();
 
     RewritePatternSet patterns(&getContext());
     LLVMTypeConverter converter(&getContext());
