@@ -28,6 +28,17 @@ namespace mlir {
 namespace tensor {
 namespace reshape_utils {
 
+bool hasUnitConcatPrefix(ArrayRef<int64_t> expandedShape,
+                         ArrayRef<int64_t> group, int64_t axis) {
+  for (int64_t dim : group) {
+    if (dim == axis)
+      return true;
+    if (expandedShape[dim] != 1)
+      return false;
+  }
+  return false;
+}
+
 /// Computes the expansion of a concatenation operation.
 ///
 /// This class analyzes a tensor concatenation operation and computes how it
@@ -38,15 +49,14 @@ class ConcatExpansionComputer {
 public:
   /// Construct a ConcatExpansionComputer with the necessary context.
   ///
-  /// @param rewriter The pattern rewriter used for creating new operations
   /// @param concatOp The concatenation operation to be expanded
   /// @param reassociation The reassociation indices defining how dimensions are
   /// grouped
   /// @param mixedExpandedDimSizeOpr Mixed representation of expanded dimensions
-  ConcatExpansionComputer(PatternRewriter &rewriter, tensor::ConcatOp &concatOp,
+  ConcatExpansionComputer(tensor::ConcatOp concatOp,
                           ArrayRef<ReassociationIndices> reassociation,
                           ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr)
-      : rewriter(rewriter), concatOp(concatOp), reassociation(reassociation),
+      : concatOp(concatOp), reassociation(reassociation),
         mixedExpandedDimSizeOpr(mixedExpandedDimSizeOpr),
         staticExpandedDimSizeOpr(
             decomposeMixedValues(llvm::to_vector(mixedExpandedDimSizeOpr))
@@ -62,7 +72,7 @@ public:
   /// Compute the expansion of the concatenation operation.
   ///
   /// Example transformations:
-  /// - [6] + [16] -> [22] expanded to [2, 3] + [2, 8] -> [2, 11]
+  /// - [6] + [16] -> [22] expanded to [3, 2] + [8, 2] -> [11, 2]
   /// - [A] + [B] -> [?] cannot be expanded if divisibility cannot be determined
   ///
   /// @param[out] newConcatDim The new concatenation dimension after expansion
@@ -77,7 +87,6 @@ public:
                         SmallVector<OpFoldResult> &operandsNewDimSize) {
     auto dim = concatOp.getDim();
     uint32_t accumulator = 0;
-    rewriter.setInsertionPointAfter(concatOp);
 
     // Process each reassociation group
     for (size_t i = 0; i < reassociation.size(); i++) {
@@ -88,8 +97,7 @@ public:
         SmallVector<int64_t> candidateDimension =
             findCandidateDimensions(reassociation[i]);
         if (candidateDimension.empty()) {
-          return rewriter.notifyMatchFailure(concatOp,
-                                             "No candidate dimension");
+          return failure();
         }
         // Process the leftmost candidate dimension
         processSelectedCandidateDimension(
@@ -172,8 +180,11 @@ private:
       return candidateDimension; // empty
     }
 
-    // Check each dimension for divisibility
+    // A unit prefix preserves operand order; divisibility then aligns operand
+    // boundaries with the product of the trailing dimensions.
     for (auto idx : reassocIndices) {
+      if (!hasUnitConcatPrefix(staticExpandedDimSizeOpr, reassocIndices, idx))
+        break;
       LDBG("Checking reassociation i, j " << idx);
       int64_t currentMultiplier =
           totalMultiplication / staticExpandedDimSizeOpr[idx];
@@ -243,11 +254,10 @@ private:
           } else {
             hasDynamic = true;
           }
-          operandsNewDimSize.push_back(
-              rewriter.getI64IntegerAttr(currentShapeContribution));
+          operandsNewDimSize.push_back(getExtentAttr(currentShapeContribution));
         }
 
-        newExpandOutputShape.push_back(rewriter.getI64IntegerAttr(
+        newExpandOutputShape.push_back(getExtentAttr(
             hasDynamic ? ShapedType::kDynamic : totalledNewDimension));
       } else {
         newExpandOutputShape.push_back(mixedExpandedDimSizeOpr[idx]);
@@ -256,44 +266,30 @@ private:
     }
   }
 
+  IntegerAttr getExtentAttr(int64_t extent) {
+    return IntegerAttr::get(IntegerType::get(concatOp.getContext(), 64),
+                            extent);
+  }
+
   // Member variables
-  PatternRewriter &rewriter;
-  tensor::ConcatOp &concatOp;
+  tensor::ConcatOp concatOp;
   ArrayRef<ReassociationIndices> reassociation;
   ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr;
   SmallVector<int64_t> staticExpandedDimSizeOpr;
   SmallVector<int64_t> srcShapesAtDim;
 };
 
-/// Public API function that creates a ConcatExpansionComputer and runs the
-/// computation.
-///
-/// This function serves as the main entry point for computing the expansion of
-/// a concatenation operation. It creates an instance of ConcatExpansionComputer
-/// and delegates the actual computation to it.
-///
-/// @param rewriter The pattern rewriter used for creating new operations
-/// @param concatOp The concatenation operation to be expanded
-/// @param reassociation The reassociation indices defining how dimensions are
-/// grouped
-/// @param mixedExpandedDimSizeOpr Mixed representation of expanded dimensions
-/// @param[out] newConcatDim The new concatenation dimension after expansion
-/// @param[out] newExpandOutputShape The computed output shape for the expansion
-/// @param[out] operandsNewDimSize New dimensions for each operand after
-/// expansion
-/// @return success() if the expansion is valid and computed successfully,
-///         failure with appropriate message otherwise
-LogicalResult
-computeExpandConcat(PatternRewriter &rewriter, tensor::ConcatOp &concatOp,
+FailureOr<ConcatExpansionPlan>
+computeExpandConcat(tensor::ConcatOp concatOp,
                     ArrayRef<ReassociationIndices> reassociation,
-                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr,
-                    uint64_t &newConcatDim,
-                    SmallVector<OpFoldResult> &newExpandOutputShape,
-                    SmallVector<OpFoldResult> &operandsNewDimSize) {
-  ConcatExpansionComputer computer(rewriter, concatOp, reassociation,
+                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr) {
+  ConcatExpansionComputer computer(concatOp, reassociation,
                                    mixedExpandedDimSizeOpr);
-  return computer.compute(newConcatDim, newExpandOutputShape,
-                          operandsNewDimSize);
+  ConcatExpansionPlan plan;
+  if (failed(
+          computer.compute(plan.axis, plan.outputShape, plan.operandExtents)))
+    return failure();
+  return plan;
 }
 
 } // namespace reshape_utils

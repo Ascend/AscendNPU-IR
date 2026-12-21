@@ -26,9 +26,11 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Tensor/Transforms/Passes.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/PropagatableOp.h"
+#include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/RankGrowthAnalysis.h"
 #include "bishengir/Dialect/Tensor/Transforms/PropagateReshape/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
+#include "mlir/IR/Dominance.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -215,8 +217,8 @@ LogicalResult handleTransposeOp(tensor::ExpandShapeOp expandOp,
     llvm::report_fatal_error("Transpose op unrecognized");
   }
 
-  // Add new collapse operation (old transpose replaced by collapse)
-  rewriter.setInsertionPointAfter(expandOp);
+  // The old transpose may have users before the matched expand.
+  rewriter.setInsertionPointAfter(newTransposeOp);
   resTy = RankedTensorType::get(expandInShape, getElementTypeOrSelf(expandOp));
   auto collapseOp = rewriter.create<tensor::CollapseShapeOp>(
       transposeOp.getLoc(), resTy, newTransposeOp->getResult(0), reassociation);
@@ -813,13 +815,6 @@ LogicalResult handleReduceLikeOp(tensor::ExpandShapeOp expandOp,
   SmallVector<ReassociationIndices> newReassociation;
   SmallVector<int64_t> newOutputShape; // output: the expanded input of reduce
   SmallVector<int64_t> newDimensions;
-  // On RegBase this rewrite can alternate with collapse propagation and fail
-  // to reach a fixed point. Other pipelines rely on this propagation.
-  if (options.forRegbased && expandOp.getSrcType().getRank() == 0 &&
-      isUnitDimReshape(expandOp.getResultType().getShape(),
-                       reassociationIndices))
-    return failure();
-
   // Step 2: obtains dimensions and reassociations
   auto opResult = cast<OpResult>(expandOp.getSrc());
   auto oldReplaceIndex = opResult.getResultNumber();
@@ -982,29 +977,27 @@ LogicalResult handleExtractOp(tensor::ExpandShapeOp expandOp,
 }
 
 LogicalResult handleConcatOp(tensor::ExpandShapeOp expandOp,
-                             PatternRewriter &rewriter, Operation *definingOp) {
+                             PatternRewriter &rewriter, Operation *definingOp,
+                             std::optional<ConcatExpansionPlan> plan) {
   auto reassociation = expandOp.getReassociationIndices();
-  auto dimensionResult = utils::getShape(expandOp.getResultType());
-  auto concatOp = dyn_cast<tensor::ConcatOp>(definingOp);
-  auto mixedDimensionResult =
-      getMixedValues(dimensionResult, expandOp.getOutputShape(), rewriter);
-  uint64_t newConcatDim = 0;
-  assert(mixedDimensionResult.size() ==
-         static_cast<size_t>(reassociation.back().back() + 1));
-  assert(reassociation.size() ==
-         static_cast<size_t>(concatOp.getType().getRank()));
-  SmallVector<OpFoldResult> newExpandOutputShape;
-  SmallVector<OpFoldResult> operandsNewDimSize;
-  auto res = computeExpandConcat(rewriter, concatOp, reassociation,
-                                 mixedDimensionResult, newConcatDim,
-                                 newExpandOutputShape, operandsNewDimSize);
-  if (res.failed())
-    return failure();
+  auto concatOp = cast<tensor::ConcatOp>(definingOp);
   rewriter.setInsertionPointAfter(concatOp);
-  // Need to expand all of the operands
+  if (!plan) {
+    auto mixedShape =
+        getMixedValues(expandOp.getResultType().getShape(),
+                       expandOp.getOutputShape(), expandOp.getContext());
+    assert(mixedShape.size() ==
+           static_cast<size_t>(reassociation.back().back() + 1));
+    assert(reassociation.size() ==
+           static_cast<size_t>(concatOp.getType().getRank()));
+    auto computed = computeExpandConcat(concatOp, reassociation, mixedShape);
+    if (failed(computed))
+      return failure();
+    plan = std::move(*computed);
+  }
   auto newConcatOp =
-      buildNewConcat(rewriter, concatOp, reassociation, newConcatDim,
-                     newExpandOutputShape, operandsNewDimSize);
+      buildNewConcat(rewriter, concatOp, reassociation, plan->axis,
+                     plan->outputShape, plan->operandExtents);
   // oldA = concatOp(%arg0)
   // oldB = expand(oldA)
   // now oldA might be used elsse where
@@ -1076,12 +1069,11 @@ LogicalResult handleExtractSliceOp(tensor::ExpandShapeOp expandOp,
                                    PatternRewriter &rewriter,
                                    Operation *definingOp,
                                    const PropagateReshapeOptions &options) {
+  // A scalar slice has no reassociation groups to carry the expanded axes.
+  if (options.forRegbased && expandOp.getSrcType().getRank() == 0)
+    return failure();
   auto reassociation = expandOp.getReassociationIndices();
   auto extractSliceOp = dyn_cast<tensor::ExtractSliceOp>(definingOp);
-  // Avoid a RegBase-only rewrite cycle for reshapes that just add unit dims.
-  if (options.forRegbased &&
-      isUnitDimReshape(expandOp.getResultType().getShape(), reassociation))
-    return failure();
   if (!options.forRegbased && extractSliceOp.getDroppedDims().any())
     return failure();
   SmallVector<OpFoldResult> newMixedOffsets;
@@ -1193,6 +1185,16 @@ handleBufferizationToTensor(tensor::ExpandShapeOp expandOp,
         toTensorOp,
         "non-identity memref layout cannot cross bufferization boundary");
 
+  // Moving the expand before to_tensor also moves its dynamic size uses.
+  // A size computed from the tensor result would create a cycle.
+  if (!expandOp.getOutputShape().empty()) {
+    DominanceInfo dominance;
+    for (Value size : expandOp.getOutputShape())
+      if (!dominance.properlyDominates(size, toTensorOp))
+        return rewriter.notifyMatchFailure(
+            expandOp, "dynamic output size does not dominate to_tensor");
+  }
+
   PatternRewriter::InsertionGuard guard(rewriter);
   rewriter.setInsertionPoint(toTensorOp);
   auto expandOutputShape = getMixedValues(expandOp.getStaticOutputShape(),
@@ -1276,17 +1278,175 @@ LogicalResult handleArangeOp(tensor::ExpandShapeOp expandOp,
   return success();
 }
 
+// Pure type planning: do not materialize dynamic sizes or adapters here.
+static bool
+exceedsProducerEntryRank(tensor::ExpandShapeOp expandOp, Operation *producer,
+                         unsigned entryMaxRank,
+                         std::optional<ConcatExpansionPlan> &concatPlan) {
+  auto outputShape = expandOp.getResultType().getShape();
+  auto reassociation = expandOp.getReassociationIndices();
+  for (Value result : producer->getResults()) {
+    if (isa<scf::ForOp>(producer) && result != expandOp.getSrc())
+      continue;
+    if (exceedsEntryRankWithUnitDims(result, outputShape, entryMaxRank))
+      return true;
+  }
+  if (isa<tensor::ExtractSliceOp, tensor::InsertSliceOp>(producer)) {
+    auto dropped = isa<tensor::ExtractSliceOp>(producer)
+                       ? cast<tensor::ExtractSliceOp>(producer).getDroppedDims()
+                       : cast<tensor::InsertSliceOp>(producer).getDroppedDims();
+    bool isSubview = isa<tensor::ExtractSliceOp>(producer);
+    auto reference =
+        isSubview
+            ? getUndroppedExpandedShape(outputShape, reassociation, dropped)
+            : llvm::to_vector(outputShape);
+    auto plan = getSliceRankGrowthPlan(producer, reassociation, reference,
+                                       isSubview ? SliceReference::Subview
+                                                 : SliceReference::Superview);
+    if (!plan)
+      return false; // Preserve the rewrite eligibility for unknown plans.
+    if (auto slice = dyn_cast<tensor::ExtractSliceOp>(producer))
+      return exceedsEntryRankWithUnitDims(slice.getSource(),
+                                          plan->superviewShape, entryMaxRank);
+    auto reduced = getRankReducingShape(plan->subviewShape,
+                                        plan->fullReassociation, dropped);
+    auto slice = cast<tensor::InsertSliceOp>(producer);
+    return exceedsEntryRankWithUnitDims(slice.getSource(), reduced,
+                                        entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(slice.getDest(), plan->superviewShape,
+                                        entryMaxRank);
+  }
+  if (auto concat = dyn_cast<tensor::ConcatOp>(producer)) {
+    auto mixedShape =
+        getMixedValues(expandOp.getStaticOutputShape(),
+                       expandOp.getOutputShape(), expandOp.getContext());
+    auto plan = computeExpandConcat(concat, reassociation, mixedShape);
+    if (failed(plan))
+      return false;
+    auto candidate = convertToConstantValues(plan->outputShape);
+    for (auto [index, operand] : llvm::enumerate(concat.getInputs())) {
+      candidate[plan->axis] = getConstantIntValue(plan->operandExtents[index])
+                                  .value_or(ShapedType::kDynamic);
+      if (exceedsEntryRankWithUnitDims(operand, candidate, entryMaxRank))
+        return true;
+    }
+    // The handler uses the result type's shape. Reuse only when both shape
+    // descriptions agree, preserving its existing behavior otherwise.
+    if (expandOp.getStaticOutputShape() == expandOp.getResultType().getShape())
+      concatPlan = std::move(*plan);
+    return false;
+  }
+  if (auto pad = dyn_cast<tensor::PadOp>(producer)) {
+    auto candidate = llvm::to_vector(outputShape);
+    auto oldSourceShape = pad.getSource().getType().getShape();
+    auto low = pad.getStaticLow();
+    auto high = pad.getStaticHigh();
+    for (auto [index, group] : llvm::enumerate(reassociation)) {
+      if (low[index] == 0 && high[index] == 0)
+        continue;
+      int64_t coordinate = group.back();
+      unsigned nonUnits = 0;
+      for (int64_t dim : group)
+        if (outputShape[dim] != 1) {
+          coordinate = dim;
+          ++nonUnits;
+        }
+      if (nonUnits > 1)
+        return false;
+      candidate[coordinate] = oldSourceShape[index];
+    }
+    return exceedsEntryRankWithUnitDims(pad.getSource(), candidate,
+                                        entryMaxRank);
+  }
+  SmallVector<int64_t> inputShape(outputShape.begin(), outputShape.end());
+  SmallVector<ReassociationIndices> inputReassociation;
+  SmallVector<int64_t> newDimensions;
+  bool dimensional = false;
+  if (auto op = dyn_cast<linalg::BroadcastOp>(producer)) {
+    auto dimensions = op.getDimensions();
+    auto bits = createBitVector(op->getResult(0), dimensions);
+    inputShape.clear();
+    obtainUpDimIncReassocs(bits, reassociation, outputShape, dimensions,
+                           inputReassociation, inputShape, newDimensions);
+    dimensional = true;
+  } else if (isa<linalg::ReduceOp, hfusion::ReduceWithIndexOp>(producer)) {
+    SmallVector<int64_t> dimensions;
+    if (auto op = dyn_cast<linalg::ReduceOp>(producer))
+      dimensions = llvm::to_vector(op.getDimensions());
+    else
+      dimensions = llvm::to_vector(
+          cast<hfusion::ReduceWithIndexOp>(producer).getDimensions());
+    Value input =
+        cast<DestinationStyleOpInterface>(producer).getDpsInputs().front();
+    auto bits = createBitVector(input, dimensions);
+    inputShape.clear();
+    obtainUpDimDecReassocs(
+        bits, reassociation, utils::getShape(input.getType()), outputShape,
+        dimensions, inputReassociation, inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<hivm::VBrcOp>(producer)) {
+    auto dimensions = op.getBroadcastDims();
+    auto bits = createBitVector(op->getResult(0), dimensions);
+    inputShape.clear();
+    obtainHIVMUpDimIncReassocs(bits, reassociation, outputShape, dimensions,
+                               inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<hivm::VReduceOp>(producer)) {
+    auto dimensions = op.getReduceDims();
+    Value input = op.getDpsInputs().front();
+    auto bits = createBitVector(input, dimensions);
+    inputShape.clear();
+    obtainHIVMUpDimDecReassocs(bits, reassociation,
+                               utils::getShape(input.getType()), outputShape,
+                               inputShape, newDimensions);
+    dimensional = true;
+  } else if (auto op = dyn_cast<linalg::TransposeOp>(producer)) {
+    SmallVector<int64_t, 4> transposedShape;
+    SmallVector<ReassociationIndices, 4> transposedReassociation;
+    createTransposedReassoc(reassociation, outputShape,
+                            getInversePermutation(op.getPermutation()),
+                            transposedShape, transposedReassociation);
+    return exceedsEntryRankWithUnitDims(op.getDpsInputOperand(0)->get(),
+                                        transposedShape, entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getDpsInitOperand(0)->get(),
+                                        outputShape, entryMaxRank);
+  } else if (auto op = dyn_cast<hfusion::DeinterleaveOp>(producer)) {
+    if (!inputShape.empty() && !ShapedType::isDynamic(inputShape.back()))
+      inputShape.back() *= op.getDeInterLeaveChannelNum();
+  } else if (auto op = dyn_cast<hfusion::InterleaveOp>(producer)) {
+    if (!inputShape.empty() && !ShapedType::isDynamic(inputShape.back()))
+      inputShape.back() /= op.getInterLeaveChannelNums();
+  }
+  if (auto op = dyn_cast<scf::ForOp>(producer)) {
+    auto index = cast<OpResult>(expandOp.getSrc()).getResultNumber();
+    Value yielded =
+        cast<scf::YieldOp>(op.getBody()->getTerminator())->getOperand(index);
+    return exceedsEntryRankWithUnitDims(yielded, outputShape, entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getRegionIterArg(index), outputShape,
+                                        entryMaxRank) ||
+           exceedsEntryRankWithUnitDims(op.getInits()[index], outputShape,
+                                        entryMaxRank);
+  }
+  auto dps = dyn_cast<DestinationStyleOpInterface>(producer);
+  for (OpOperand &operand : producer->getOpOperands()) {
+    auto type = dyn_cast<RankedTensorType>(operand.get().getType());
+    if (!type)
+      continue;
+    auto candidate = dimensional && dps && dps.isDpsInit(&operand)
+                         ? outputShape
+                         : ArrayRef<int64_t>(inputShape);
+    if (dimensional || type.getRank() == expandOp.getSrcType().getRank())
+      if (exceedsEntryRankWithUnitDims(operand.get(), candidate, entryMaxRank))
+        return true;
+  }
+  return false;
+}
+
 } // namespace
 
 LogicalResult
 PropagateExpandUp::matchAndRewrite(tensor::ExpandShapeOp expandOp,
                                    PatternRewriter &rewriter) const {
-  if (options.forRegbased &&
-      exceedsUnitDimPropagationLimit(expandOp.getResultType().getShape(),
-                                     options.maxUnitDimsForPropagation)) {
-    return rewriter.notifyMatchFailure(
-        expandOp, "expanded shape exceeds the unit-dimension threshold");
-  }
   Value source = expandOp.getSrc();
   Operation *definingOp = source.getDefiningOp();
   if (!definingOp)
@@ -1312,6 +1472,19 @@ PropagateExpandUp::matchAndRewrite(tensor::ExpandShapeOp expandOp,
     if (!liftNonUnitExpand)
       return rewriter.notifyMatchFailure(expandOp, "All user of expand is out");
   }
+  // Expanding a scalar reduction result only introduces unit parallel axes.
+  // Keep that reshape on the result: lifting it to the inputs can leave a
+  // reshape barrier when subsequent propagation reaches the entry-rank limit,
+  // preventing the reduction from fusing with its elementwise producers.
+  if (options.forRegbased && expandOp.getSrcType().getRank() == 0 &&
+      isa<linalg::ReduceOp, hfusion::ReduceWithIndexOp>(definingOp))
+    return rewriter.notifyMatchFailure(
+        expandOp, "keep scalar reduction result expansion after reduction");
+  std::optional<ConcatExpansionPlan> concatPlan;
+  if (options.forRegbased &&
+      exceedsProducerEntryRank(expandOp, definingOp, entryMaxRank, concatPlan))
+    return rewriter.notifyMatchFailure(
+        expandOp, "unit-only rank growth exceeds pass-entry rank");
   if (isa<bufferization::ToTensorOp>(definingOp)) {
     return handleBufferizationToTensor(expandOp, rewriter, definingOp, options);
   }
@@ -1334,7 +1507,8 @@ PropagateExpandUp::matchAndRewrite(tensor::ExpandShapeOp expandOp,
     return propagater.matchAndRewriteExpand(rewriter, definingOp, expandOp);
   }
   if (isa<tensor::ConcatOp>(definingOp)) {
-    return handleConcatOp(expandOp, rewriter, definingOp);
+    return handleConcatOp(expandOp, rewriter, definingOp,
+                          std::move(concatPlan));
   }
   if (isa<tensor::PadOp>(definingOp)) {
     return handlePadOp(expandOp, rewriter, definingOp);
