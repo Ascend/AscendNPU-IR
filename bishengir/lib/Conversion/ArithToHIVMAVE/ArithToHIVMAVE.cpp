@@ -2504,6 +2504,7 @@ void mlir::hivmave::populateArithToHIVMAVEConversionPatterns(
       CmpOpPattern<arith::CmpFOp, hivmave::VFCmpOp>,
       CmpOpPattern<arith::CmpIOp, hivmave::VFCmpOp>,
       UnaryOpPattern<math::SqrtOp, hivmave::VFSqrtOp>,
+      UnaryOpPattern<mathExt::SqrtFHPOp, hivmave::VFSqrtFHPOp>,
       UnaryOpPattern<math::RsqrtOp, hivmave::VFRsqrtOp>,
       UnaryOpPattern<arith::NegFOp, hivmave::VFNegOp>,
       UnaryOpPattern<math::ExpOp, hivmave::VFExpOp>,

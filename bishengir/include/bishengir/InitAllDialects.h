@@ -25,6 +25,7 @@
 
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/ArithExt/IR/ArithExt.h"
 #include "bishengir/Dialect/BMU/IR/BMU.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
@@ -83,6 +84,7 @@ inline void registerAllDialects(mlir::DialectRegistry &registry) {
                   mlir::hivm::HIVMDialect,
                   mlir::hivmave::AVEDialect,
                   mlir::mathExt::MathExtDialect,
+                  mlir::arithExt::ArithExtDialect,
                   mlir::sched::ScheduleDialect,
                   mlir::scope::ScopeDialect,
                   mlir::symbol::SymbolDialect,

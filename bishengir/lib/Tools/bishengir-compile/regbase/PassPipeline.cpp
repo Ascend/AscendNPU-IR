@@ -55,6 +55,7 @@
 #include "bishengir/ExecutionEngine/Passes.h"
 #include "bishengir/Tools/bishengir-compile/BiShengIRCompile.h"
 // #include "bishengir/Transforms/InjectIRInstrumentation.h"
+#include "bishengir/Transforms/LowerPreciseMath.h"
 #include "bishengir/Transforms/Passes.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ArithToEmitC/ArithToEmitCPass.h"
@@ -666,6 +667,8 @@ static void buildSimdSimtMixPassPipeline(mlir::OpPassManager &pm) {
 
 void buildBiShengHIRPipeline(OpPassManager &pm,
                              const BiShengIRCompileMainConfig &config) {
+  // Lower explicit precise div/sqrt before HFusion/HIVM legalization.
+  pm.nest<func::FuncOp>().addPass(bishengir::createLowerPreciseMathPass());
   if (config.getForceExplicitLoadTranspose() &&
       config.getEnableTritonKernelCompile() &&
       config.getEnableHfusionCompile() &&

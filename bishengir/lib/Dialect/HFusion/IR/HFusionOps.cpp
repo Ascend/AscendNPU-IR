@@ -651,6 +651,8 @@ public:
       return buildUnaryVNot(builder, arg);
     case UnaryFn::lgamma:
       return builder.create<mathExt::LgammaOp>(arg.getLoc(), arg);
+    case UnaryFn::sqrtfhp:
+      return builder.create<mathExt::SqrtFHPOp>(arg.getLoc(), arg);
     }
     llvm::report_fatal_error("unsupported unary function");
   }

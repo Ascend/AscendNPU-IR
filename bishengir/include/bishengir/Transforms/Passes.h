@@ -38,6 +38,9 @@ enum class FuseReductionIntoLoopMode { ZeroOnly, Late };
 /// Create a pass to canonicalize modules.
 std::unique_ptr<mlir::Pass> createCanonicalizeModulePass();
 
+/// Create a pass to lower precise div/sqrt to the correctly rounded ops.
+std::unique_ptr<mlir::Pass> createLowerPreciseMathPass();
+
 /// Create a pass to lower bishengir to cpu backend.
 std::unique_ptr<mlir::Pass>
 createLowerToCPUBackendPass(const LowerToCPUBackendOptions &options = {});
