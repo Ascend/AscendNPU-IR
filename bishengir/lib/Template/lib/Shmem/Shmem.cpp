@@ -93,6 +93,21 @@ _mlir_ciface_aclshmem_barrier_all(void) {
   aclshmem_barrier_all();
 }
 
+// TD selects these wrappers only for 1:2 mixed kernels. Both Cube and
+// Vector must participate. The CANN 9.2 mixed SyncAll path expects two
+// Vector workers per Cube and cannot safely run at 1:1.
+#ifdef __CCE_AICORE_ENABLE_MIX__
+__aicore__ __attribute__((always_inline)) void
+_mlir_ciface_aclshmem_barrier_mix_1_2(aclshmem_team_t team) {
+  aclshmemi_barrier<false>(team);
+}
+
+__aicore__ __attribute__((always_inline)) void
+_mlir_ciface_aclshmem_barrier_all_mix_1_2(void) {
+  aclshmemi_barrier<false>(ACLSHMEM_TEAM_WORLD);
+}
+#endif
+
 // Wrapper for aclshmemx_barrier_vec
 __aicore__ __attribute__((always_inline)) void
 _mlir_ciface_aclshmemx_barrier_vec(aclshmem_team_t team) {
