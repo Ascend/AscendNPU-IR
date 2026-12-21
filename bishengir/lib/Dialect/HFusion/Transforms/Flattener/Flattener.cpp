@@ -221,14 +221,6 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
     return false;
   };
 
-  auto crossesBoundary = [](Value v) -> bool {
-    if (isa<BlockArgument>(v))
-      return isa<func::FuncOp>(
-          cast<BlockArgument>(v).getOwner()->getParentOp());
-    Operation *def = v.getDefiningOp();
-    return def && isa<func::CallOp>(def);
-  };
-
   auto isCallOrReturnOperand = [](Value v) -> bool {
     return llvm::any_of(v.getUsers(), [](Operation *user) {
       return isa<func::CallOp, func::ReturnOp>(user);
@@ -242,13 +234,6 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
         !shapedTy.getElementType().isInteger(1))
       continue;
 
-    if (!isCallOrReturnOperand(val)) {
-      if (!isSelectMask(val))
-        continue;
-      if (!crossesBoundary(val))
-        continue;
-    }
-
     const auto args = getValueDimIndices(val);
     ArrayRef<int64_t> shape = shapedTy.getShape();
     if (args.size() < 2 || shape.size() != args.size())
@@ -258,6 +243,17 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
     if (!ShapedType::isDynamic(innerAxis) &&
         innerAxis % utils::kBitsToByte == 0)
       continue;
+
+    if (!isCallOrReturnOperand(val)) {
+      // Only prevent a local select mask from collapsing entirely to 1D.
+      // A partial collapse (e.g. 2x...x2 -> 64x2) is still allowed.
+      if (!isSelectMask(val) || !hasCollapseGroup(val) ||
+          getCollapseGroup(val).size() != 1)
+        continue;
+      disconnect(args[args.size() - 2], args[args.size() - 1]);
+      continue;
+    }
+
     for (size_t j = 1; j < args.size(); ++j)
       disconnect(args[j - 1], args[j]);
   }
