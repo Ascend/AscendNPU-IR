@@ -103,7 +103,6 @@ struct SyncSolverOptions {
 
   // Repeat the same flag-id for multi-id pairs.
   bool enableRepeatFlagIdFeat{false};
-  bool keepFirstCVPreloadGroupDistinct{false};
 
   // Ignore workspace function arguments.
   bool intraCoreIgnoreWorkSpaceFunctionArguments{false};
