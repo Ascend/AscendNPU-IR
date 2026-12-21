@@ -1,9 +1,12 @@
-// RUN: bishengir-opt -ave-replace-with-vector-scalar %s -split-input-file | FileCheck %s
-// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9579 -convert-vector-to-hivmave -convert-arith-to-hivmave -canonicalize -legalize-opt-hivmave -ave-replace-with-vector-scalar -convert-hivmave-to-ave-intrin %s -split-input-file | FileCheck %s --check-prefix=INTR
+// RUN: bishengir-opt -ave-replace-with-vector-scalar=fold-scalar-sub=true %s -split-input-file | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9579 -convert-vector-to-hivmave -convert-arith-to-hivmave -canonicalize -legalize-opt-hivmave -ave-replace-with-vector-scalar=fold-scalar-sub=true -convert-hivmave-to-ave-intrin %s -split-input-file | FileCheck %s --check-prefix=INTR
 // RUN: bishengir-opt -ave-replace-with-vector-scalar=fold-scalar-sub=false %s -split-input-file | FileCheck %s --check-prefix=OFF
+// RUN: bishengir-opt -ave-replace-with-vector-scalar %s -split-input-file | FileCheck %s --check-prefix=OFF
 
 // Test that a vector-vector op with a broadcast scalar operand is folded into
-// its vector-scalar variant for the supported element types.
+// its vector-scalar variant for the supported element types. The fold of a
+// subtract is off by default: the first two runs switch it on, the last run
+// checks that without the option the subtract stays.
 
 // -----
 
@@ -497,13 +500,21 @@ func.func @no_fold_vsub_i16_wider_scalar(%vec : vector<64xi16>, %scalar : i32, %
 // The conversion passes build a separate all-true mask for the broadcast and
 // for the subtract, so identity of masks cannot be required. This is the shape
 // `x - 3` arrives in.
-// RUN: bishengir-opt -hacc-append-device-spec -convert-vector-to-hivmave -convert-arith-to-hivmave -canonicalize -legalize-opt-hivmave -ave-replace-with-vector-scalar %s -split-input-file | FileCheck %s --check-prefix=PIPE
+// RUN: bishengir-opt -hacc-append-device-spec -convert-vector-to-hivmave -convert-arith-to-hivmave -canonicalize -legalize-opt-hivmave -ave-replace-with-vector-scalar=fold-scalar-sub=true %s -split-input-file | FileCheck %s --check-prefix=PIPE
+// With the default the fold is off: the broadcast and the subtract stay.
+// RUN: bishengir-opt -hacc-append-device-spec -convert-vector-to-hivmave -convert-arith-to-hivmave -canonicalize -legalize-opt-hivmave -ave-replace-with-vector-scalar %s -split-input-file | FileCheck %s --check-prefix=PIPE-OFF
 // PIPE-LABEL: @pipeline_sub_splat_i32
 // PIPE-NOT: ave.hir.broadcast
 // PIPE-NOT: ave.hir.vsub
 // PIPE: %[[NEG:.*]] = arith.constant -3 : i32
 // PIPE: %[[RESULT:.*]] = ave.hir.vadds %arg0, %[[NEG]], %{{.*}} : vector<64xi32>, i32, vector<64xi1>
 // PIPE: return %[[RESULT]] : vector<64xi32>
+// PIPE-OFF-LABEL: @pipeline_sub_splat_i32
+// PIPE-OFF: %[[BCAST:.*]] = ave.hir.broadcast %c3_i32, %{{.*}} : i32, vector<64xi1> -> vector<64xi32>
+// PIPE-OFF: %[[RESULT:.*]] = ave.hir.vsub %arg0, %[[BCAST]], %{{.*}} : vector<64xi32>, vector<64xi1>
+// PIPE-OFF-NOT: arith.constant -3
+// PIPE-OFF-NOT: ave.hir.vadds
+// PIPE-OFF: return %[[RESULT]] : vector<64xi32>
 // INTR-LABEL: func.func @pipeline_sub_splat_i32
 // INTR-NOT: "hivm_regbaseintrins.intr.hivm.vbr"
 // INTR-NOT: "hivm_regbaseintrins.intr.hivm.vsub.s.x"
