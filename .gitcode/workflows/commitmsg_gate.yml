@@ -71,9 +71,22 @@ jobs:
         shell: bash
         env:
           PR_BASE_REF: ${{ atomgit.event.pull_request.base.ref }}
+          EXPECTED_HEAD: ${{ atomgit.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory '*'
+
+          # fail-closed：checkout 若回落到基线分支，HEAD 会与事件头提交不一致，
+          # 此时范围为空会静默 PASS，必须先拦截。
+          if [ -n "${EXPECTED_HEAD:-}" ]; then
+            ACTUAL_HEAD="$(git rev-parse HEAD)"
+            if [ "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]; then
+              echo "ERROR: HEAD ${ACTUAL_HEAD} 与事件头提交 ${EXPECTED_HEAD} 不一致，疑似 checkout 未落到 MR 头" >&2
+              exit 1
+            fi
+          else
+            echo "WARNING: 事件未提供 head SHA，跳过 HEAD 一致性校验" >&2
+          fi
 
           TARGET_BRANCH="${PR_BASE_REF:-${TARGET_BRANCH}}"
           echo "INFO: target branch = ${TARGET_BRANCH}"
@@ -104,6 +117,11 @@ jobs:
           # 比 merge-base..HEAD 更精确，不会重复校验分支里 merge 进来的目标分支提交。
           COMMITS="$(git rev-list "origin/${TARGET_BRANCH}..HEAD")"
           COUNT="$(printf '%s\n' "$COMMITS" | sed '/^$/d' | wc -l)"
+          # fail-closed：MR 正常应有新增提交；为 0 说明范围失配或空 PR，不能静默放行
+          if [ "$COUNT" -eq 0 ]; then
+            echo "ERROR: MR 范围内没有提交（HEAD 与 ${TARGET_BRANCH} 一致或范围失配）" >&2
+            exit 1
+          fi
           # ATOMGIT_OUTPUT 未注入时（本地调试）降级为 /dev/null，避免 set -u 直接崩
           OUT="${ATOMGIT_OUTPUT:-/dev/null}"
           echo "target_branch=${TARGET_BRANCH}" >> "$OUT"
@@ -190,7 +208,7 @@ jobs:
 
             # 5) 模板占位符必须删除（AGENTS.md: Delete all placeholders before committing）
             #    只匹配"整段值仍是占位符"的情况，避免误伤正文里合法的尖括号内容
-            if printf '%s' "$BODY" | grep -qE '^[[:space:]]*(Motivation|Design|Risks)[[:space:]]*:[[:space:]]*<[^>]*>[[:space:]]*$'; then
+            if printf '%s' "$BODY" | grep -qiE '^[[:space:]]*(Motivation|Design|Risks)[[:space:]]*:[[:space:]]*<[^>]*>[[:space:]]*$'; then
               err "template placeholder '<...>' remains in body; replace it with real content"
             fi
 
