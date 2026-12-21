@@ -35,7 +35,7 @@ from ._types import (
     uint64,
 )
 from ._values import Scalar, Buffer, Vector, BufferAccess
-from .memory import AddressSpace, alloc, reshape, subview, view
+from .memory import AddressSpace, alloc, reinterpret, reshape, subview, view
 
 __all__ = [
     "memory",
@@ -65,6 +65,7 @@ __all__ = [
     "BufferAccess",
     "AddressSpace",
     "alloc",
+    "reinterpret",
     "reshape",
     "subview",
     "view",

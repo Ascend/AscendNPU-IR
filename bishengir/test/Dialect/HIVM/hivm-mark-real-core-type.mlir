@@ -86,3 +86,16 @@ func.func @explicit_cube_broadcast(%value: f32, %out: memref<16xf32>)
       ins(%value : f32) outs(%out : memref<16xf32>)
   return
 }
+
+// MARK-LABEL: func.func @vector_control(
+func.func @vector_control(%ub: memref<1xf32, #hivm.address_space<ub>>)
+    attributes {hivm.func_core_type = #hivm.func_core_type<MIX>} {
+  scope.scope : () -> () {
+    // MARK: hivm.hir.set_ctrl true at ctrl[49] {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+    hivm.hir.set_ctrl true at ctrl[49]
+    // MARK: hivm.hir.dcci {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+    hivm.hir.dcci(<single_cache_line>, <ub>, %ub : memref<1xf32, #hivm.address_space<ub>>)
+    scope.return
+  } {hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+  return
+}

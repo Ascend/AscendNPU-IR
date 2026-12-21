@@ -23,6 +23,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/TcbPoolPlan.h"
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "bishengir/Dialect/MemRefExt/IR/MemRefExtImpl.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -727,7 +728,9 @@ MemLivenessAnalysis::CheckLocalBufferAllocOp(Operation *op) const {
 
 bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
   // TODO: Remove this after plan mem support SSBUF alloc
-  if (llvm::isa<PointerCastOp>(op) && isOpTouchSsbufferOnly(op)) {
+  if (isa<PointerCastOp, bishengir::memref_ext::LoadOp,
+          bishengir::memref_ext::StoreOp>(op) &&
+      isOpTouchSsbufferOnly(op)) {
     return true;
   }
 

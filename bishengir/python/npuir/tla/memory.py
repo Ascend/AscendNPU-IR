@@ -16,11 +16,20 @@
 from math import prod
 
 from .. import ir
-from ..dialects import memref
-from ._types import AddressSpace, _row_major, _space_attr, buffer_type
-from ._values import _memref, Buffer, _Pointer, _add, _dimensions, _mixed, _mul
+from ..dialects import hivm, memref
+from ._language import _grid
+from ._scope import _outside_simd
+from ._types import (
+    AddressSpace,
+    _row_major,
+    _space_attr,
+    _ssbuf_width,
+    buffer_type,
+    dtype as _dtype,
+)
+from ._values import _cast, _memref, Buffer, _Pointer, _add, _dimensions, _mixed, _mul
 
-__all__ = ["AddressSpace", "alloc", "reshape", "subview", "view"]
+__all__ = ["AddressSpace", "alloc", "reinterpret", "reshape", "subview", "view"]
 
 
 def alloc(shape, dtype, space=None) -> Buffer:
@@ -36,8 +45,45 @@ def alloc(shape, dtype, space=None) -> Buffer:
         raise ValueError("GM buffers must be supplied as kernel arguments")
     if not isinstance(space, AddressSpace):
         raise TypeError("space must be a TLA AddressSpace, string or None")
-    ty = buffer_type(shape, dtype, space).to_ir()
-    return Buffer(memref.AllocOp(ty, [], []).result, dtype)
+    ty = buffer_type(shape, dtype, space)
+    if space is not AddressSpace.SSBUF:
+        return Buffer(memref.AllocOp(ty.to_ir(), [], []).result, ty.dtype)
+
+    _outside_simd("alloc")
+    width = _ssbuf_width(ty.dtype)
+    grid = _grid.get()
+    if grid is None:
+        raise RuntimeError("SSBUF allocation requires an active TLA kernel")
+    # Align each independent communication region to 32 bytes on Ascend 950.
+    start = (grid.ssbuf_offset + 31) // 32 * 32
+    end = start + prod(shape) * width
+    if end > 3072:
+        raise ValueError("SSBUF allocation exceeds 3072 bytes")
+    result = _ssbuf_buffer(grid, ty, _cast(start, "i64").handle)
+    grid.ssbuf_offset = end
+    return result
+
+
+def _ssbuf_buffer(grid, ty, address):
+    value = hivm.PointerCastOp(ty.to_ir(), [address], []).result
+    grid.ssbuf_addresses[value] = address
+    return Buffer(value, ty.dtype)
+
+
+def reinterpret(src, dtype) -> Buffer:
+    """Return a same-address SSBUF view with a rescaled last dimension."""
+    _outside_simd("reinterpret")
+    _memref(src)
+    grid = _grid.get()
+    if grid is None or src.handle not in grid.ssbuf_addresses:
+        raise TypeError("tla.reinterpret expects a whole SSBUF allocation")
+    kind = _dtype(dtype)
+    row_bytes = src.shape[-1] * _ssbuf_width(src.dtype)
+    extent, remainder = divmod(row_bytes, _ssbuf_width(kind))
+    if remainder:
+        raise ValueError("last dimension must contain whole destination elements")
+    ty = buffer_type((*src.shape[:-1], extent), kind, AddressSpace.SSBUF)
+    return _ssbuf_buffer(grid, ty, grid.ssbuf_addresses[src.handle])
 
 
 def view(src, shape, strides=None, offsets=None) -> Buffer:

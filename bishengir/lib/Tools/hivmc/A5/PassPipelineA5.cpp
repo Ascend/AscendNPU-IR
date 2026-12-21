@@ -200,6 +200,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   hivm2llvmOptions.useBarePtrCallConv =
       config.tryBarePtrCallConvForStaticShape();
   pm.addPass(createConvertHIVMToLLVMPass(hivm2llvmOptions));
+  pm.addPass(createConvertMemRefExtToLLVMPass());
   pm.addPass(createLowerAffinePass());
   pm.addPass(createConvertIndexToLLVMPass());
   pm.addPass(createArithToLLVMConversionPass());
