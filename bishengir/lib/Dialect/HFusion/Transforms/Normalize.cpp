@@ -10543,7 +10543,7 @@ public:
 
   void runOnOperation() final {
     ModuleOp moduleOp = getOperation()->getParentOfType<ModuleOp>();
-    if (hacc::utils::isRegBasedArch(moduleOp) || useRegBase) {
+    if (hacc::utils::isRegBasedArch(moduleOp)) {
       if (failed(runNormalizeRegBase(getOperation(), enableHighPrecision,
                                      enableFastDiv, enableDivRemPow2,
                                      enableFma)))

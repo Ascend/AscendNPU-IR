@@ -1,5 +1,5 @@
-// RUN: bishengir-opt %s -convert-arith-to-hfusion -hfusion-normalize-ops=use-regbase=true | FileCheck %s
-module attributes {hacc.target = #hacc.target<"Ascend950">} {
+// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend950PR_9589 -convert-arith-to-hfusion -hfusion-normalize-ops | FileCheck %s
+module {
   // CHECK-LABEL: func.func @bool_ge_scalar
   // CHECK: arith.extui {{.*}} : i1 to i8
   // CHECK-NOT: arith.extsi {{.*}} : i1 to i8

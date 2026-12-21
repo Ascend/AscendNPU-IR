@@ -344,9 +344,7 @@ def Normalize : Pass<"hfusion-normalize-ops", "func::FuncOp"> {
                            "bufferization::BufferizationDialect",
                            "scope::ScopeDialect"];
   let options =
-      [Option<"useRegBase", "use-regbase", "bool", /*default=*/"false",
-              "Forcefully use RegBase normalize implementation.">,
-       Option<"enableHighPrecision", "enable-high-precision", "bool",
+      [Option<"enableHighPrecision", "enable-high-precision", "bool",
               /*default=*/"true",
               "Enable high precision calculation for sin/cos in HFusion.">,
        Option<"enableFastDiv", "enable-fast-div", "bool",

@@ -1,5 +1,5 @@
 // RUN: bishengir-opt %s --hfusion-normalize-ops | FileCheck %s
-// RUN: bishengir-opt %s --hfusion-normalize-ops="use-regbase=true" | FileCheck %s
+// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend950PR_9589 --hfusion-normalize-ops | FileCheck %s
 
 // CHECK-LABEL: func.func @powf_nonsplat_exponent
 // CHECK: arith.constant dense<[2.000000e+00, 3.000000e+00, 4.000000e+00, 5.000000e+00]>
