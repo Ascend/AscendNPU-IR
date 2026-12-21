@@ -3160,6 +3160,7 @@ class BinaryPredicateLogicInstrOp<string mnemonic,
 def PorB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.por.z">;
 def PandB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.pand.z">;
 def PxorB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.pxor.z">;
+def PselB8InstrOp : BinaryPredicateLogicInstrOp<"hivm.psel">;
 
 class UnaryPredicateLogicInstrOp<string mnemonic,
   list<Trait> traits = [AllTypesMatch<["src", "res"]>]> :

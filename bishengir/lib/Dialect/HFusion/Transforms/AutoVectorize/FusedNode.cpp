@@ -171,6 +171,8 @@ void FusedNode::estimateTileSizeForOp(
   bool shouldMultiAxisVectorize = hasVsstb();
 
   FusableOpInfo &opInfo = ctx.getInfo(fusedOp);
+  maxElemBitWidthInFusedNode =
+      std::max(maxElemBitWidthInFusedNode, opInfo.maxElemBitWidth);
   assert(opInfo.numLoops > 0);
   tileSize.assign(opInfo.numLoops, 1);
   if (shouldMultiAxisVectorize && opInfo.numLoops > 2) {

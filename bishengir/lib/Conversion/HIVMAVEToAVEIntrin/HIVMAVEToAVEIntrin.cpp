@@ -2110,11 +2110,12 @@ struct HIVMScatterOpLowering : public ConvertOpToLLVMPattern<VFScatterOp> {
     auto loc = scatter.getLoc();
     auto type = cast<VectorType>(scatter.getVal().getType());
     Type element = type.getElementType();
+    auto module = scatter->getParentOfType<ModuleOp>();
     bool halfword =
         element.isInteger(16) || element.isF16() || element.isBF16();
-    if (halfword
-            ? !hacc::utils::isAscend960(scatter->getParentOfType<ModuleOp>())
-            : !(element.isInteger(32) || element.isF32()))
+    bool useU16 = halfword && hacc::utils::isAscend950(module);
+    bool useS16 = halfword && hacc::utils::isAscend960(module);
+    if (!useU16 && !useS16 && !element.isInteger(32) && !element.isF32())
       return rewriter.notifyMatchFailure(
           scatter, "unsupported scatter element type for the target");
     auto indexType = createVLVectorType(
@@ -2136,7 +2137,10 @@ struct HIVMScatterOpLowering : public ConvertOpToLLVMPattern<VFScatterOp> {
     if (value.getType() != indexType)
       value = rewriter.create<LLVM::BitcastOp>(loc, indexType, value);
     Value mask = getFullRegisterMask(adaptor.getMask(), type, rewriter);
-    if (halfword)
+    if (useU16)
+      rewriter.create<VScatterV128U16InstrOp>(loc, value, ptr,
+                                              adaptor.getIndexVec(), mask);
+    else if (useS16)
       rewriter.create<VScatterV128S16InstrOp>(loc, value, ptr,
                                               adaptor.getIndexVec(), mask);
     else
@@ -4483,10 +4487,11 @@ struct HIVMPredicateBinaryLogicOpLowering
     Value lhs = getVLRegValueOrSelf(adaptLhs, rewriter);
     Value rhs = getVLRegValueOrSelf(adaptRhs, rewriter);
     auto newOpResTy = createVLVectorType(rewriter.getI1Type());
-    // Handle VFPAndOp, VFPOrOp, VFPXorOp
+    // Handle VFPAndOp, VFPOrOp, VFPXorOp, VFPSelOp
     if constexpr (std::is_same_v<OpToBeConverted, PregAndOp> ||
                   std::is_same_v<OpToBeConverted, PregOrOp> ||
-                  std::is_same_v<OpToBeConverted, PregXorOp>) {
+                  std::is_same_v<OpToBeConverted, PregXorOp> ||
+                  std::is_same_v<OpToBeConverted, PregSelOp>) {
 
       if constexpr (std::is_same_v<OpToBeConverted, PregAndOp>)
         newOp = rewriter.create<PandB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
@@ -4494,6 +4499,8 @@ struct HIVMPredicateBinaryLogicOpLowering
         newOp = rewriter.create<PorB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
       else if constexpr (std::is_same_v<OpToBeConverted, PregXorOp>)
         newOp = rewriter.create<PxorB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
+      else if constexpr (std::is_same_v<OpToBeConverted, PregSelOp>)
+        newOp = rewriter.create<PselB8InstrOp>(loc, newOpResTy, lhs, rhs, mask);
     } else {
       llvm::report_fatal_error("Unsupported operation type.");
       return failure();
@@ -4748,6 +4755,7 @@ void populateHIVMAVEToAVEIntrinPatterns(LLVMTypeConverter &converter,
                HIVMPredicateBinaryLogicOpLowering<PregAndOp>,
                HIVMPredicateBinaryLogicOpLowering<PregOrOp>,
                HIVMPredicateBinaryLogicOpLowering<PregXorOp>,
+               HIVMPredicateBinaryLogicOpLowering<PregSelOp>,
                HIVMInterleaveOpLowering,HIVMDeInterleaveOpLowering,
                HIVMExpdifOpLowering, HIVMMemBarOpLowering,
                HIVMVmullOpLowering,

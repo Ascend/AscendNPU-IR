@@ -22,9 +22,8 @@
 
 namespace {
 
-// This is the A5 ABI, not the membase descriptor/descriptor/index ABI:
-// src is a rank-1 cbuf descriptor; dstByteAddress is the effective BT byte
-// address (including dst's element offset); n is an explicit signed i64.
+// The RegBase ABI passes the source as a rank-1 cbuf descriptor and the
+// destination as a BiasBUF byte address that includes the memref offset.
 template <typename SrcT, typename DstT>
 __aicore__ __attribute__((always_inline)) void
 copyL12BT(memref_t<__cbuf__ SrcT, 1> *src, uint64_t dstByteAddress, int64_t n) {
@@ -90,7 +89,7 @@ copyL12BT(memref_t<__cbuf__ SrcT, 1> *src, uint64_t dstByteAddress, int64_t n) {
 
 #define REGISTER_L12BT(srcType, dstType)                                       \
   __aicore__ __attribute__((always_inline)) void                               \
-      _mlir_ciface_l12bt_a5_##srcType##_to_##dstType(                          \
+      _mlir_ciface_l12bt_##srcType##_to_##dstType(                             \
           memref_t<__cbuf__ srcType, 1> *src, uint64_t dstByteAddress,         \
           int64_t n) {                                                         \
     copyL12BT<srcType, dstType>(src, dstByteAddress, n);                       \

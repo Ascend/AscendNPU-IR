@@ -1,5 +1,5 @@
 // RUN: bishengir-opt %s -convert-hivm-to-std -cse | FileCheck %s --implicit-check-not=hivm.hir.l12bt
-// A5 standalone copies: n is elements, padded storage is explicit.
+// On Ascend950, n counts elements and both buffers include the padding.
 // No allocation or synchronization is supplied by the library wrapper.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @half_to_float
@@ -16,7 +16,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // CHECK-DAG: %[[VALID:.*]] = arith.cmpi ule, %[[BASE]], %[[LIMIT]] : i64
     // CHECK-DAG: %[[ADDR:.*]] = arith.select %[[VALID]], %[[BASE]], %[[INVALID]] : i64
     // CHECK-DAG: %[[S:.*]] = memref.cast %[[SRC]]
-    // CHECK: call @l12bt_a5_half_to_float(%[[S]], %[[ADDR]], %[[N]]) : (memref<?xf16, strided<[?], offset: ?>, #hivm.address_space<cbuf>>, i64, i64) -> ()
+    // CHECK: call @l12bt_half_to_float(%[[S]], %[[ADDR]], %[[N]]) : (memref<?xf16, strided<[?], offset: ?>, #hivm.address_space<cbuf>>, i64, i64) -> ()
     hivm.hir.l12bt ins(%src : memref<32xf16, #hivm.address_space<cbuf>>)
       outs(%dst : memref<32xf32, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -42,7 +42,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     // CHECK-DAG: %[[WITHOFF:.*]] = arith.addi %[[DBASE]], %[[OFF]] : i64
     // CHECK-DAG: %[[BT:.*]] = arith.select %[[OK]], %[[WITHOFF]], %[[NEG]] : i64
     // CHECK-DAG: %[[FLAT:.*]] = memref.cast %[[COLLAPSED]]
-    // CHECK: call @l12bt_a5_bfloat16_t_to_float(%[[FLAT]], %[[BT]], %[[COUNT]])
+    // CHECK: call @l12bt_bfloat16_t_to_float(%[[FLAT]], %[[BT]], %[[COUNT]])
     hivm.hir.l12bt ins(%s : memref<1x32xbf16, strided<[64, 1], offset: 16>, #hivm.address_space<cbuf>>)
       outs(%dst : memref<1x32xf32, strided<[128, 1], offset: 16>, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -52,7 +52,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @float_minimum(%src: memref<1x1x1x16xf32, #hivm.address_space<cbuf>>, %dst: memref<16xf32, #hivm.address_space<biasbuf>>) {
     // CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : i64
     %n = arith.constant 1 : index
-    // CHECK: call @l12bt_a5_float_to_float({{.*}}, {{.*}}, %[[ONE]])
+    // CHECK: call @l12bt_float_to_float({{.*}}, {{.*}}, %[[ONE]])
     hivm.hir.l12bt ins(%src : memref<1x1x1x16xf32, #hivm.address_space<cbuf>>)
       outs(%dst : memref<16xf32, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -62,7 +62,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @int32_even_burst
   func.func @int32_even_burst(%src: memref<1x1x16xi32, strided<[128, 64, 1]>, #hivm.address_space<cbuf>>, %dst: memref<1x1x1x16xi32, #hivm.address_space<biasbuf>>) {
     %n = arith.constant 8 : index
-    // CHECK: call @l12bt_a5_int32_t_to_int32_t
+    // CHECK: call @l12bt_int32_t_to_int32_t
     hivm.hir.l12bt ins(%src : memref<1x1x16xi32, strided<[128, 64, 1]>, #hivm.address_space<cbuf>>)
       outs(%dst : memref<1x1x1x16xi32, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -71,7 +71,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @maximum
   func.func @maximum(%src: memref<1024xf32, #hivm.address_space<cbuf>>, %dst: memref<1024xf32, #hivm.address_space<biasbuf>>) {
     %n = arith.constant 1024 : index
-    // CHECK: call @l12bt_a5_float_to_float
+    // CHECK: call @l12bt_float_to_float
     hivm.hir.l12bt ins(%src : memref<1024xf32, #hivm.address_space<cbuf>>)
       outs(%dst : memref<1024xf32, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -81,7 +81,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @maximum_tail
   func.func @maximum_tail(%src: memref<1024xf16, #hivm.address_space<cbuf>>, %dst: memref<1024xf32, #hivm.address_space<biasbuf>>) {
     %n = arith.constant 1009 : index
-    // CHECK: call @l12bt_a5_half_to_float
+    // CHECK: call @l12bt_half_to_float
     hivm.hir.l12bt ins(%src : memref<1024xf16, #hivm.address_space<cbuf>>)
       outs(%dst : memref<1024xf32, #hivm.address_space<biasbuf>>) n = %n
     return
@@ -91,7 +91,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   // CHECK-LABEL: func.func @end_offsets
   func.func @end_offsets(%src: memref<16xf32, strided<[1], offset: 131056>, #hivm.address_space<cbuf>>, %dst: memref<16xf32, strided<[1], offset: 1008>, #hivm.address_space<biasbuf>>) {
     %n = arith.constant 16 : index
-    // CHECK: call @l12bt_a5_float_to_float
+    // CHECK: call @l12bt_float_to_float
     hivm.hir.l12bt ins(%src : memref<16xf32, strided<[1], offset: 131056>, #hivm.address_space<cbuf>>)
       outs(%dst : memref<16xf32, strided<[1], offset: 1008>, #hivm.address_space<biasbuf>>) n = %n
     return

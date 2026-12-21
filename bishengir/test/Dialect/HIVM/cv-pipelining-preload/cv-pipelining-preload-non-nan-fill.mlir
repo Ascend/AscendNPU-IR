@@ -1,5 +1,5 @@
-// RUN: bishengir-opt --hfusion-normalize-ops="use-regbase=true" \
-// RUN:   --convert-hfusion-to-hivm --cv-pipelining="pipeline-mode=skew" \
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9579 \
+// RUN:   --hfusion-normalize-ops --convert-hfusion-to-hivm --cv-pipelining="pipeline-mode=skew" \
 // RUN:   -allow-unregistered-dialect %s | FileCheck %s
 
 // CHECK-LABEL: func.func @preload_non_nan_fill

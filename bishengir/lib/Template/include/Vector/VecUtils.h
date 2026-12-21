@@ -1211,6 +1211,22 @@ __aiv__ __attribute__((always_inline)) T scalar_exp(T x) {
   T z = x * LOG2E + MAGIC;
   uint32_t vi = *(uint32_t*)&z;
   int n = (int)(vi & 0x7FFFFF) - 0x400000;
+  // NaN compares false against the cutoffs above, so it reaches here.
+  // A non-canonical payload makes n fall outside a normal exponent and the
+  // clamps below would turn exp(NaN) into 0 or +inf.
+  if (x != x) {
+    return std::numeric_limits<T>::quiet_NaN();
+  }
+  // (n + 127) is the IEEE biased exponent and must stay in 1..254.
+  // The cutoff above does not match this rounding: x just above -88.7 can
+  // already round to n <= -128. Casting that negative bias to uint32_t and
+  // shifting it produces the bits of -inf, and res_r * -inf is NaN.
+  if (n < -126) {
+    return (T)0.0;
+  }
+  if (n > 127) {
+    return std::numeric_limits<T>::infinity();
+  }
   T fn = z - MAGIC;
 
   // r = x - n * ln2

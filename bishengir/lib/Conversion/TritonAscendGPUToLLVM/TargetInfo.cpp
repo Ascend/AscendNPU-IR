@@ -147,6 +147,10 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
   return true;
 }
 
+bool needsFP8ByteStorage(Type type) {
+  return isa<Float8E4M3FNType, Float8E5M2Type>(type);
+}
+
 template <typename ShflOpType>
 static Value shuffleCommonImpl(Location loc, RewriterBase &rewriter, Value val,
                                Value i, Value clamp) {
@@ -239,9 +243,17 @@ void TargetInfo::storeDShared(RewriterBase &rewriter, Location loc, Value ptr,
   }
 
   if (!elemTy.isInteger()) {
-    Type intVecTy = vec_ty(int_ty(elemBitwidth), vec);
-    Value asInt = b.bitcast(val, intVecTy);
-    storeDShared(rewriter, loc, ptr, ctaId, asInt, pred);
+    Type intTy = int_ty(elemBitwidth);
+    if (needsFP8ByteStorage(elemTy)) {
+      // Packing FP8 before the bitcast can retype a masked-load PHI as FP8.
+      SmallVector<Value> lanes = unpackLLVector(loc, val, rewriter);
+      for (Value &lane : lanes)
+        lane = rewriter.createOrFold<LLVM::BitcastOp>(loc, intTy, lane);
+      val = packLLVector(loc, lanes, rewriter);
+    } else {
+      val = b.bitcast(val, vec_ty(intTy, vec));
+    }
+    storeDShared(rewriter, loc, ptr, ctaId, val, pred);
     return;
   }
 

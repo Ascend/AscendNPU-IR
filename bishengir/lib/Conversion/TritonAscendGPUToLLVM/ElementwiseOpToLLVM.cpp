@@ -1866,13 +1866,18 @@ struct TritonFpToFpConversion
     for (int i = 0; i < numElemsPerThread; i += packedElement) {
       SmallVector<Value> block;
       for (auto &operands : unpackedOperands) {
-        Type elemTy = getElementType(operands[i]);
-        Type t = vec_ty(typeConverter->convertType(elemTy), packedElement);
-        Value packed = b.undef(t);
+        Type elemTy = typeConverter->convertType(getElementType(operands[i]));
+        // Pack FP8 as bytes so masked loads keep integer constants in PHIs.
+        Type storageTy =
+            needsFP8ByteStorage(elemTy) ? rewriter.getI8Type() : elemTy;
+        Value packed = b.undef(vec_ty(storageTy, packedElement));
         for (int k = 0; k < packedElement; ++k) {
-          packed = b.insert_element(packed, operands[i + k], b.i32_val(k));
+          Value lane = rewriter.createOrFold<LLVM::BitcastOp>(loc, storageTy,
+                                                              operands[i + k]);
+          packed = b.insert_element(packed, lane, b.i32_val(k));
         }
-        block.push_back(packed);
+        block.push_back(rewriter.createOrFold<LLVM::BitcastOp>(
+            loc, vec_ty(elemTy, packedElement), packed));
       }
 
       auto res = rewriter
@@ -1939,7 +1944,7 @@ void mlir::triton::ascend::populateAscendElementwiseOpToLLVMPatterns(
   POPULATE_UNARY_OP(triton::BitcastOp, LLVM::BitcastOp)
   POPULATE_UNARY_OP(triton::IntToPtrOp, LLVM::IntToPtrOp)
   POPULATE_UNARY_OP(triton::PtrToIntOp, LLVM::PtrToIntOp)
-  POPULATE_UNARY_OP(triton::PreciseSqrtOp, ascend_dpx::SqrtOp)
+  POPULATE_UNARY_OP(triton::PreciseSqrtOp, ascend_dpx::SqrtRnOp)
 #undef POPULATE_UNARY_OP
 
 #define POPULATE_BINARY_OP(SRC_OP, DST_OP)                                     \
@@ -1973,7 +1978,7 @@ void mlir::triton::ascend::populateAscendElementwiseOpToLLVMPatterns(
   POPULATE_BINARY_OP(arith::MinUIOp, LLVM::UMinOp) // umin
   POPULATE_BINARY_OP(arith::MaxUIOp, LLVM::UMaxOp) // umax
   POPULATE_BINARY_OP(triton::MulhiUIOp, ascend_dpx::UmulhiOp)
-  POPULATE_BINARY_OP(triton::PreciseDivFOp, ascend_dpx::DivOp)
+  POPULATE_BINARY_OP(triton::PreciseDivFOp, ascend_dpx::DivRnOp)
 #undef POPULATE_BINARY_OP
 
   mlir::triton::populateMinMaxFOpToLLVMPattern(

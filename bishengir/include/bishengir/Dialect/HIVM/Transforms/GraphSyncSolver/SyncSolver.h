@@ -556,6 +556,10 @@ protected:
   // Whether conflictPair should raise eventIdRepeatNum so the same flag id is
   // set/waited repeatedly (multibuffer backward case).
   bool checkRepeatMultiBufferFlagId(ConflictPair *conflictPair);
+  bool selectCVPreloadGroupsToKeepDistinct();
+  llvm::DenseSet<std::tuple<Loop *, RWOperation *, RWOperation *, CorePipeInfo,
+                            CorePipeInfo>>
+      distinctCVPreloadGroups;
 
   // Whether a CV-preloading occurrence pair should skip ConflictPair insertion.
   bool checkSkipCVPreloadingPair(Occurrence *occ1, Occurrence *occ2);

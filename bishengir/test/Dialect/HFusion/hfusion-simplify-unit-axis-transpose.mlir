@@ -51,6 +51,49 @@ func.func @unit_axis_transpose_of_matmul_input(
 
 // -----
 
+// The transposed value is the matmul result. resultUsedByMmadOrMatmul only
+// looks at users of the transpose, so this used to match and become a copy.
+// CHECK-LABEL: func @unit_axis_transpose_of_matmul_result
+// CHECK: linalg.matmul
+// CHECK: linalg.transpose
+// CHECK-NOT: linalg.copy
+func.func @unit_axis_transpose_of_matmul_result(
+    %arg0: tensor<1x16xf16>, %arg1: tensor<16x16xf16>) -> tensor<16x1xf32> {
+  %0 = tensor.empty() : tensor<1x16xf32>
+  %1 = linalg.matmul ins(%arg0, %arg1 : tensor<1x16xf16>, tensor<16x16xf16>)
+                    outs(%0 : tensor<1x16xf32>) -> tensor<1x16xf32>
+  %2 = tensor.empty() : tensor<16x1xf32>
+  %3 = linalg.transpose ins(%1 : tensor<1x16xf32>)
+                       outs(%2 : tensor<16x1xf32>) permutation = [1, 0]
+  return %3 : tensor<16x1xf32>
+}
+
+// -----
+
+// Same case after the cast that `tl.dot` + `.to()` inserts before transpose.
+// CHECK-LABEL: func @unit_axis_transpose_of_cast_matmul_result
+// CHECK: linalg.matmul
+// CHECK: hfusion.cast
+// CHECK: linalg.transpose
+// CHECK-NOT: linalg.copy
+func.func @unit_axis_transpose_of_cast_matmul_result(
+    %arg0: tensor<16x1xf16>, %arg1: tensor<1x32xf16>) -> tensor<1x16xf16> {
+  %0 = tensor.empty() : tensor<16x32xf32>
+  %1 = linalg.matmul ins(%arg0, %arg1 : tensor<16x1xf16>, tensor<1x32xf16>)
+                    outs(%0 : tensor<16x32xf32>) -> tensor<16x32xf32>
+  %slice = tensor.extract_slice %1[0, 0] [16, 1] [1, 1]
+      : tensor<16x32xf32> to tensor<16x1xf32>
+  %castEmpty = tensor.empty() : tensor<16x1xf16>
+  %cast = hfusion.cast ins(%slice : tensor<16x1xf32>)
+                      outs(%castEmpty : tensor<16x1xf16>) -> tensor<16x1xf16>
+  %2 = tensor.empty() : tensor<1x16xf16>
+  %3 = linalg.transpose ins(%cast : tensor<16x1xf16>)
+                       outs(%2 : tensor<1x16xf16>) permutation = [1, 0]
+  return %3 : tensor<1x16xf16>
+}
+
+// -----
+
 // The transpose result feeds matmul. The input itself has one use.
 // CHECK-LABEL: func @unit_axis_transpose_result_used_by_matmul
 // CHECK: linalg.transpose

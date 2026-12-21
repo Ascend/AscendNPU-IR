@@ -175,6 +175,11 @@ std::unique_ptr<mlir::Pass> createOptimizeAtomicReductionPass();
 std::unique_ptr<mlir::Pass> createHoistAndFuseDotChainsPass(
     const HoistAndFuseDotChainsOptions &options = {});
 
+/// Optimize closed wide 1D `#ttg.blocked` scan+reduction slices in TTGIR into
+/// register-resident tile loops when `ttg.num-warps == 1`.
+std::unique_ptr<mlir::Pass> createOptimizeSIMTCollectivesPass(
+    const OptimizeSIMTCollectivesOptions &options = {});
+
 #define GEN_PASS_REGISTRATION
 #include "bishengir/Dialect/Triton/Transforms/Passes.h.inc"
 

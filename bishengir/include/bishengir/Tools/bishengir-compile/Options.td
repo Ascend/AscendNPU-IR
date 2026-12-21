@@ -1483,6 +1483,15 @@ def EnableAveLoopOptimize : HIVMOptimizationControlOptions<
   let passGroup = ["HIVM"];
 }
 
+def FoldScalarSub : HIVMOptimizationControlOptions<
+  "Fold a vector-vector subtract of a broadcast scalar into a vector-scalar "
+  "add of the negated scalar.",
+  "bool",
+  "false"
+> {
+  let passGroup = ["HIVM"];
+}
+
 def MaxReductionSplit : HIVMOptimizationControlOptions<
   "Max split times for reductionLoop.",
   "int",

@@ -7,7 +7,10 @@ module attributes {"ttg.simt-optimization-mode" = 900101 : i32, "ttg.num-ctas" =
         // CHECK: ascend_dpx.cast {{%[0-9]+}} kind <fp_to_fp> : vector<2xbf16> to vector<2xf8E5M2>
         %0 = tt.fp_to_fp %arg0, rounding = rtne : tensor<32x64xbf16, #blocked> -> tensor<32x64xf8E5M2, #blocked>
 
-        // CHECK: ascend_dpx.cast {{%[0-9]+}} kind <fp_to_fp> : vector<2xf8E4M3FN> to vector<2xf32>
+        // CHECK: %[[LO:.*]] = llvm.insertelement {{.*}} : vector<2xi8>
+        // CHECK: %[[BYTES:.*]] = llvm.insertelement {{.*}}%[[LO]]{{.*}} : vector<2xi8>
+        // CHECK: %[[FP8:.*]] = llvm.bitcast %[[BYTES]] : vector<2xi8> to vector<2xf8E4M3FN>
+        // CHECK: ascend_dpx.cast %[[FP8]] kind <fp_to_fp> : vector<2xf8E4M3FN> to vector<2xf32>
         %1 = tt.fp_to_fp %arg1, rounding = rtne : tensor<32x64xf8E4M3FN, #blocked> -> tensor<32x64xf32, #blocked>
         tt.return
     }

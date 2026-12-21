@@ -330,7 +330,8 @@ def MmadL0Op
     The optional bias is an explicit BT input, not an implicit address-zero
     source. is_with_bias must be a constant matching its presence. With bias,
     init_condition must be false: the bias replaces the old accumulator.
-    A5 consumes physical L0A zN, L0B nZ and L0C layouts and disables GEMV.
+    On Ascend950, A uses the zN layout in L0A, B uses nZ in L0B, and C
+    resides in L0C. This lowering requires GEMV to be disabled.
   }];
   let assemblyFormat = [{
     attr-dict `ins` `(`

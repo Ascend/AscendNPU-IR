@@ -55,7 +55,6 @@
 # Inline Fixpipe.
 /bishengir/**/InlineFixpipe/ @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
 /bishengir/test/**/*inline-fixpipe* @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
-/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/**/*move-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # Submodule:llvm-project (ensure synchronization with hivmc)
@@ -99,6 +98,8 @@
 /bishengir/test/**/split-mix-kernel* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # CV Data Movement.
+/bishengir/**/InsertFixpipe.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV/* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForScalar.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
