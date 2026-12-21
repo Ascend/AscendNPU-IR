@@ -772,7 +772,6 @@ void DelayedCrossCoreGSSPass::crossCoreGssRunOnOperation(
 
   SyncSolverOptions options(SyncMode::CROSS_CORE_SYNC, isMemBasedArch,
                             isRegBasedArch);
-  options.keepFirstCVPreloadGroupDistinct = isRegBasedArch;
   if (this->alwaysUsePipeSAsWaitingPipe) {
     options.alwaysUsePipeSAsWaitingPipe = true;
   }
