@@ -436,7 +436,9 @@ struct SelectCVPipelinePass
     // Listed kernels stay on the legacy CV pipeline and never run PipelineV2
     // preload, even when --use-pipelinev2 is set.
     bool keepLegacy = shouldKeepLegacyCVPipeline(func.getName());
-    bool useLegacy = !usePipelineV2 || keepLegacy;
+    bool directV2 = usePipelineV2 ||
+                    (enablePreload && shouldUseDirectV2Preload(func.getName()));
+    bool useLegacy = !directV2 || keepLegacy;
     if (useLegacy && (!enableMixedCV || pipelineMode == CVPipelineMode::Off))
       return;
 
@@ -454,15 +456,15 @@ struct SelectCVPipelinePass
       options.smsFailOnFallback = smsFailOnFallback;
       nested.addPass(createCVPipeliningPass(options));
     }
-    // Explicit v2 takes precedence over the registry. Otherwise registered
+    // Direct v2 takes precedence over the registry. Otherwise registered
     // kernels keep v1 even when it declines a loop, while unregistered kernels
     // retain the legacy-then-v2 fallback. Kernels that stay on the legacy CV
     // pipeline never take that fallback.
-    if (!keepLegacy && (usePipelineV2 || (!registered && enablePreload))) {
-      if (usePipelineV2)
+    if (!keepLegacy && (directV2 || (!registered && enablePreload))) {
+      if (directV2)
         nested.addPass(createSetBufferSizePass());
       buildCVPipelineV2(nested, maxPipelineMultibuffer, simtVFDynamicSize);
-      if (usePipelineV2)
+      if (directV2)
         nested.addPass(createMarkTightlyCoupledBufferPass());
     }
     if (failed(runPipeline(nested, func)))

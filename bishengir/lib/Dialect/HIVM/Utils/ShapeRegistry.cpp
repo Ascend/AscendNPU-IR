@@ -34,7 +34,10 @@ constexpr uint64_t advanceSpanSalt(uint64_t s) {
   return s * 6364136223846793005ULL + 1442695040888963407ULL;
 }
 
-bool nameMatchesKeys(StringRef name, const uint64_t *keys, unsigned count) {
+enum class MatchMode { Substring, Exact };
+
+bool nameMatchesKeys(StringRef name, const uint64_t *keys, unsigned count,
+                     MatchMode mode = MatchMode::Substring) {
   if (name.empty() || count == 0)
     return false;
   llvm::SmallVector<uint64_t, 16> salt(count);
@@ -43,12 +46,15 @@ bool nameMatchesKeys(StringRef name, const uint64_t *keys, unsigned count) {
     s = advanceSpanSalt(s);
     salt[k] = s;
   }
-  // Fingerprint every substring so decorated symbols resolve to the same key.
-  for (size_t i = 0, n = name.size(); i < n; ++i) {
+  // Only substring matching accepts arbitrary symbol decorations.
+  size_t starts = mode == MatchMode::Exact ? 1 : name.size();
+  for (size_t i = 0, n = name.size(); i < starts; ++i) {
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t j = i; j < n; ++j) {
       h ^= static_cast<unsigned char>(name[j]);
       h *= 0x100000001b3ULL;
+      if (mode == MatchMode::Exact && j + 1 != n)
+        continue;
       for (unsigned k = 0; k < count; ++k)
         if ((h ^ salt[k]) == keys[k])
           return true;
@@ -74,4 +80,10 @@ bool mlir::hivm::shouldSkipBindSubBlock(StringRef name) {
 bool mlir::hivm::shouldKeepLegacyCVPipeline(StringRef name) {
   return nameMatchesKeys(name, kLegacyCVPipelineKeys,
                          kLegacyCVPipelineKeyCount);
+}
+
+bool mlir::hivm::shouldUseDirectV2Preload(StringRef name) {
+  name.consume_front("_");
+  return nameMatchesKeys(name, kDirectV2PreloadKeys, kDirectV2PreloadKeyCount,
+                         MatchMode::Exact);
 }

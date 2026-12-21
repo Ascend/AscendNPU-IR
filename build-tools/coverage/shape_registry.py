@@ -49,6 +49,9 @@ _DEDUP_L1_SKIP_PAYLOAD = "PstihynUBKVVwUqgFVSdNi/NcoUd4gG1Rv8itBl+mDgCyHOIHe0YpW
 # matching names do not run PipelineV2 preload.
 _LEGACY_CV_PIPELINE_PAYLOAD = "LcJliC7nCq1r8Fu2Lm2BNwLIcpss7gPLWfxB50E8qTEy1nmNI/kWngD1St0Ve5oyM5MjtjHvH6Br9U2lH26a"
 
+# Direct V2 preload selection must not enable the skew loop-shape heuristics.
+_DIRECT_V2_PRELOAD_PAYLOAD = "PstihynUBKVVwUqgFVSdNi/NcoUd/BaeUO9DsC5tgyA4xw=="
+
 _KEY = bytes((0x5d, 0xa3, 0x17, 0xe9, 0x42, 0x8b, 0x6f, 0xc1,
               0x34, 0x9e, 0x28, 0xd7, 0x71, 0x0b, 0xf6, 0x53))
 
@@ -106,6 +109,8 @@ def emit_cxx(path):
                      _keys(_DEDUP_L1_SKIP_PAYLOAD))
         _write_table(f, "kLegacyCVPipelineKeyCount", "kLegacyCVPipelineKeys",
                      _keys(_LEGACY_CV_PIPELINE_PAYLOAD))
+        _write_table(f, "kDirectV2PreloadKeyCount", "kDirectV2PreloadKeys",
+                     _keys(_DIRECT_V2_PRELOAD_PAYLOAD))
         f.write("} // namespace\n")
     return 0
 
@@ -121,6 +126,8 @@ def main():
                     help="print kernels excluded from inserted-L1 dedup")
     ap.add_argument("--list-legacy-cv", action="store_true",
                     help="print kernels that stay on the legacy CV pipeline")
+    ap.add_argument("--list-direct-v2-preload", action="store_true",
+                    help="print kernels that use PipelineV2 directly for preload")
     args = ap.parse_args()
     if args.list:
         print("\n".join(_decode(_PAYLOAD)))
@@ -133,6 +140,9 @@ def main():
         return 0
     if args.list_legacy_cv:
         print("\n".join(_decode(_LEGACY_CV_PIPELINE_PAYLOAD)))
+        return 0
+    if args.list_direct_v2_preload:
+        print("\n".join(_decode(_DIRECT_V2_PRELOAD_PAYLOAD)))
         return 0
     if args.emit_cxx:
         return emit_cxx(args.emit_cxx)
