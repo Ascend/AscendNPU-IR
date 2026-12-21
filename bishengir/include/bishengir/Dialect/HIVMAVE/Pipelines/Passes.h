@@ -169,7 +169,7 @@ struct HIVMAVEPipelineOptions
       *this, "fold-scalar-sub",
       llvm::cl::desc("Fold a vector-vector subtract of a broadcast scalar "
                      "into a vector-scalar add of the negated scalar"),
-      llvm::cl::init(true)};
+      llvm::cl::init(false)};
 
   PassOptions::Option<bool> enableND2NZOnVector{
       *this, "enable-hivm-nd2nz-on-vector",

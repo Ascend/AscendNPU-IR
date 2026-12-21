@@ -22,7 +22,7 @@ def ReplaceWithVectorScalar : Pass<"ave-replace-with-vector-scalar", "func::Func
   let constructor = "mlir::hivmave::createReplaceWithVectorScalarPass()";
   let dependentDialects = ["arith::ArithDialect", "vector::VectorDialect","hivmave::AVEDialect"];
   let options = [
-    Option<"foldScalarSub", "fold-scalar-sub", "bool", /*default=*/"true",
+    Option<"foldScalarSub", "fold-scalar-sub", "bool", /*default=*/"false",
            "Fold a vector-vector subtract of a broadcast scalar into a "
            "vector-scalar add of the negated scalar.">
   ];
