@@ -579,6 +579,12 @@ static VectorType getLegalizedVectorType(VectorType source) {
   if constexpr (DropUnitDimOnly) {
     return trimNonScalableUnitDims(source);
   } else {
+    // Predicate registers have VL bits; the data-register helper uses bytes.
+    if (elemTy.isInteger(1)) {
+      if (source.getRank() == 1 && source.getNumElements() == hivm::util::VL)
+        return source;
+      return VectorType::get({hivm::util::VL}, elemTy);
+    }
     return VectorType::get(
         SmallVector<int64_t>{
             hivm_regbaseintrins::getVectorSizeByElementType(elemTy)},

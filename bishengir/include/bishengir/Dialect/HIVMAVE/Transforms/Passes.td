@@ -80,6 +80,20 @@ def AveLoopOptimize : Pass<"ave-loop-optimize", "func::FuncOp"> {
   ];
 }
 
+def PromoteI1Blocks : Pass<"ave-promote-i1-blocks", "func::FuncOp"> {
+  let summary = "Promote loop-invariant i1 blocks to registers";
+  let description = [{
+    Carry invariant predicate blocks through nonempty loop nests. Run before
+    I1 software implementation while singleton accesses remain visible.
+    Unsupported candidates are left unchanged for per-access lowering.
+  }];
+  let constructor = "mlir::hivmave::createPromoteI1BlocksPass()";
+  let dependentDialects = [
+    "hivmave::AVEDialect", "arith::ArithDialect", "memref::MemRefDialect",
+    "scf::SCFDialect"
+  ];
+}
+
 def I1opSoftImpl : Pass<"ave-i1op-soft-impl", "func::FuncOp"> {
   let summary = "Implement I1 op";
   let description = [{

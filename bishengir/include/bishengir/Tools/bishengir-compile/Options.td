@@ -1488,6 +1488,14 @@ def EnableFusedMultiplyAdd : HIVMOptimizationControlOptions<
   let passGroup = ["HIVM"];
 }
 
+def EnableI1BlockPromotion : HIVMOptimizationControlOptions<
+  "Promote loop-invariant predicate blocks to registers.",
+  "bool",
+  "true"
+> {
+  let passGroup = ["HIVM"];
+}
+
 def EnableAveLoopOptimize : HIVMOptimizationControlOptions<
   "Enable AVE small-width loop optimization.",
   "bool",
