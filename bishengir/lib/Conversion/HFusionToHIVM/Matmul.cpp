@@ -222,15 +222,18 @@ public:
     } else {
       enableHF32_ =
           getMatmulInputPrecision(op_) == hfusion::InputPrecision::HF32;
+      bool hasI4Inputs = false;
       if (!config.isRegBased) {
+        hasI4Inputs = getElementTypeOrSelf(mmadL1A_).isInteger(4) &&
+                      getElementTypeOrSelf(mmadL1B_).isInteger(4);
         // On reg-based arches, input transposes are left as hivm.hir.vtranspose
         // for NormalizeMatmul (FoldVtransposePattern /
         // FoldFractalVtransposePattern) to absorb later.
         foldLastAxisTranspose(mmadL1A_, transposeA_);
         foldLastAxisTranspose(mmadL1B_, transposeB_);
       }
-      wasI4ToI8Conversion_ =
-          hasEnableI4Mark(op_.getResult(0)) && supportsMmadI4(op_);
+      enableI4_ = (hasI4Inputs || hasEnableI4Mark(op_.getResult(0))) &&
+                  supportsMmadI4(op_);
     }
   }
 
@@ -253,19 +256,19 @@ public:
         getSourceMatmulOp().getLoc(), 0);
     auto newOp = rewriter.template create<ReplaceOpTy>(
         getSourceMatmulOp().getLoc(),
-        getMmadL1OpResultTypes(),                  // result types
-        mmadL1A_,                                  // Matrix A on L1
-        mmadL1B_,                                  // Matrix B on L1
-        initCondition_,                            // L0C init condition
-        constZero,                                 // MMAD Real M
-        constZero,                                 // MMAD Real K
-        constZero,                                 // MMAD Real N
-        mmadL0C_,                                  // init operand
-        Value{},                                   // per channel bias
-        getMmadL1TransposeAFlag(rewriter),         // transpose A
-        getMmadL1TransposeBFlag(rewriter),         // transpose B
-        getMmadL1EnableHF32Flag(rewriter),         // enable hf32 mode
-        getMmadL1WasI4ToI8ConversionFlag(rewriter) // was i4 -> i8 conversion
+        getMmadL1OpResultTypes(),          // result types
+        mmadL1A_,                          // Matrix A on L1
+        mmadL1B_,                          // Matrix B on L1
+        initCondition_,                    // L0C init condition
+        constZero,                         // MMAD Real M
+        constZero,                         // MMAD Real K
+        constZero,                         // MMAD Real N
+        mmadL0C_,                          // init operand
+        Value{},                           // per channel bias
+        getMmadL1TransposeAFlag(rewriter), // transpose A
+        getMmadL1TransposeBFlag(rewriter), // transpose B
+        getMmadL1EnableHF32Flag(rewriter), // enable hf32 mode
+        getMmadL1EnableI4Flag(rewriter)    // enable packed i4 mode
     );
     return newOp.getOperation();
   }
@@ -366,7 +369,7 @@ private:
   UnitAttr getMmadL1TransposeAFlag(OpBuilder &rewriter) const;
   UnitAttr getMmadL1TransposeBFlag(OpBuilder &rewriter) const;
   UnitAttr getMmadL1EnableHF32Flag(OpBuilder &rewriter) const;
-  UnitAttr getMmadL1WasI4ToI8ConversionFlag(OpBuilder &rewriter) const;
+  UnitAttr getMmadL1EnableI4Flag(OpBuilder &rewriter) const;
 
   /// Original Op
   T op_;
@@ -374,7 +377,7 @@ private:
   bool transposeA_{false};
   bool transposeB_{false};
   bool enableHF32_{false};
-  bool wasI4ToI8Conversion_{false};
+  bool enableI4_{false};
 
   /// Operands for MmadL1Op
   Value mmadL1A_;
@@ -407,9 +410,9 @@ MmadL1InfoCollector<T, U>::getMmadL1EnableHF32Flag(OpBuilder &rewriter) const {
 }
 
 template <typename T, typename U>
-UnitAttr MmadL1InfoCollector<T, U>::getMmadL1WasI4ToI8ConversionFlag(
-    OpBuilder &rewriter) const {
-  return wasI4ToI8Conversion_ ? rewriter.getUnitAttr() : UnitAttr();
+UnitAttr
+MmadL1InfoCollector<T, U>::getMmadL1EnableI4Flag(OpBuilder &rewriter) const {
+  return enableI4_ ? rewriter.getUnitAttr() : UnitAttr();
 }
 
 template <typename T, typename U>
