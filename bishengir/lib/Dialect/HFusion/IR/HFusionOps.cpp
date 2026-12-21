@@ -2725,7 +2725,7 @@ LogicalResult DeinterleaveOp::reifyResultShapes(
       {outputShape.back(), b.getIndexAttr(chanNum)});
   outputShape[deinterleaveAxis] = reifySize;
 
-  reifiedReturnShapes.push_back(outputShape);
+  reifiedReturnShapes.append(getNumResults(), outputShape);
   return success();
 }
 

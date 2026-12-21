@@ -446,6 +446,22 @@ func.func @deinterleave_trailing_unit_dim(%arg0: tensor<64x2xf32>) -> tensor<64x
 
 // -----
 
+// CHECK: {{#[a-zA-Z0-9_]+}} = affine_map<()[s0] -> (s0 floordiv 2)>
+// CHECK-LABEL: func.func @deinterleave_both_result_sizes(
+// CHECK-SAME: %[[SRC:.*]]: tensor<?xi1>
+// CHECK: %[[SIZE:.*]] = tensor.dim %[[SRC]],
+// CHECK: %[[HALF:.*]] = affine.apply {{#[a-zA-Z0-9_]+}}()[%[[SIZE]]]
+// CHECK: return %[[HALF]], %[[HALF]] : index, index
+func.func @deinterleave_both_result_sizes(%src: tensor<?xi1>) -> (index, index) {
+  %even, %odd = hfusion.deinterleave %src channel<all> : tensor<?xi1> -> tensor<?xi1>, tensor<?xi1>
+  %c0 = arith.constant 0 : index
+  %even_size = tensor.dim %even, %c0 : tensor<?xi1>
+  %odd_size = tensor.dim %odd, %c0 : tensor<?xi1>
+  return %even_size, %odd_size : index, index
+}
+
+// -----
+
 // CHECK-LABEL: func.func @rank_reduce_insert_slice
 // CHECK: tensor.insert_slice %{{.*}} into %{{.*}}[0, 0, 0] [1, 2, 1] [1, 1, 1] : tensor<2xf32> into tensor<3x2x4xf32>
 func.func @rank_reduce_insert_slice(%arg0: tensor<1x2x1xf32>, %arg1: tensor<3x2x4xf32>) -> tensor<3x2x4xf32> {
