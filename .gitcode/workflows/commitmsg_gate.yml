@@ -1,0 +1,232 @@
+# ============================================================================
+# Commit Message Gate（提交信息门禁）— GitCode 原生实现
+#
+# 触发：
+#   - MR 创建 / 更新（push）时自动执行
+#   - MR 评论 /commitmsg-check 手动重跑
+#   - 使用 pull_request_target，工作流取目标分支版本（防止提交者改本文件绕过门禁）
+#
+# 校验（对齐 AGENTS.md）：
+#   1. Subject: [<Module>] <type>: <desc>  或  [<Module>][<Sub>] <type>: <desc>
+#   2. Module 必须在白名单内（大小写敏感）
+#   3. type ∈ {feat, fix, doc, refactor, chore}，冒号后必须有空格
+#   4. Subject 与 Body 之间必须有空行
+#   5. Body 必须包含非空 Motivation:、Design:，以及 Risks:
+#   6. AI 辅助提交若写了 Assisted-by，必须精确为 'Assisted-by: AI'
+#   7. Merge / Revert 提交自动跳过
+#   建议项（仅告警）：Subject ≤ 50 字符；body 行宽 ~72
+#
+# 说明：
+#   - 不依赖外部脚本，校验逻辑全部在本文件内
+#   - 结果以 job 状态展示（PASS=成功，FAIL=失败），失败日志逐条列出违规项
+# ============================================================================
+name: Commit Message Gate
+
+on:
+  # MR 打开 / 更新时自动触发（GitCode 内部事件名 MR）
+  pull_request_target:
+    branches: ['*', '**']
+  # MR 评论关键词手动重跑（GitCode 内部事件名 Note）
+  pull_request_comment:
+    branches: ['*', '**']
+    types: [created, edited, deleted]
+    comments:
+      - '/commitmsg-check'
+
+permissions:
+  repository: read
+
+env:
+  # MR 目标分支取不到时的兜底基线
+  TARGET_BRANCH: master
+  # 允许的模块名（与 .githooks/pre-push、AGENTS.md 保持一致）
+  MODULES: Analysis Annotation Arith AscendDPX Bufferization Config Conversion ExecutionEngine HACC HFusion HIVM HIVMAVE HIVMRegbaseIntrins Interfaces LLVMIR Linalg MathExt MemRef MemRefExt Pass SCF Schedule Scope Symbol Template Target Tensor Tools Torch Transform Transforms Triton TritonExt Utils Vector Version
+
+jobs:
+  commitmsg:
+    name: commit message gate
+    runs-on: ["ubuntu-latest", "x64", "small"]
+    steps:
+      - name: Show trigger info
+        shell: bash
+        env:
+          PR_BASE_REF: ${{ atomgit.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          echo "event_name    : ${{ atomgit.event_name }}"
+          echo "MR number     : ${{ atomgit.event.pull_request.number }}"
+          echo "MR head sha   : ${{ atomgit.event.pull_request.head.sha }}"
+          echo "target branch : ${PR_BASE_REF:-${TARGET_BRANCH}}"
+
+      - name: Checkout MR head
+        uses: checkout
+        # 同仓库分支的 MR：直接检出头提交 SHA。
+        # 若允许 fork 仓库提 MR 且此处取不到提交，改为：
+        #   ref: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+        with:
+          ref: ${{ atomgit.event.pull_request.head.sha }}
+
+      - name: Resolve commit range
+        id: range
+        shell: bash
+        env:
+          PR_BASE_REF: ${{ atomgit.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+
+          TARGET_BRANCH="${PR_BASE_REF:-${TARGET_BRANCH}}"
+          echo "INFO: target branch = ${TARGET_BRANCH}"
+
+          # 目标分支必须拉取成功：拉不到就无法确定范围，直接失败，避免误放行
+          git fetch --no-tags origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          if ! git rev-parse --verify --quiet "origin/${TARGET_BRANCH}" >/dev/null; then
+            echo "ERROR: 目标分支 origin/${TARGET_BRANCH} 不可用" >&2
+            exit 1
+          fi
+
+          # 浅克隆时补历史：边界会截断可达性，导致算出的范围包含本不属于 MR 的提交
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+            git fetch --deepen=200 origin || true
+          fi
+          if ! git merge-base "origin/${TARGET_BRANCH}" HEAD >/dev/null 2>&1; then
+            git fetch --deepen=1000 origin || true
+          fi
+          if ! git merge-base "origin/${TARGET_BRANCH}" HEAD >/dev/null 2>&1; then
+            git fetch --unshallow origin || true
+          fi
+          if ! git merge-base "origin/${TARGET_BRANCH}" HEAD >/dev/null 2>&1; then
+            echo "ERROR: 无法计算与 ${TARGET_BRANCH} 的 merge-base（历史不足）" >&2
+            exit 1
+          fi
+
+          # 用 origin/<base>..HEAD 圈定 MR 新增提交：
+          # 比 merge-base..HEAD 更精确，不会重复校验分支里 merge 进来的目标分支提交。
+          COMMITS="$(git rev-list "origin/${TARGET_BRANCH}..HEAD")"
+          COUNT="$(printf '%s\n' "$COMMITS" | sed '/^$/d' | wc -l)"
+          # ATOMGIT_OUTPUT 未注入时（本地调试）降级为 /dev/null，避免 set -u 直接崩
+          OUT="${ATOMGIT_OUTPUT:-/dev/null}"
+          echo "target_branch=${TARGET_BRANCH}" >> "$OUT"
+          echo "commit_count=${COUNT}" >> "$OUT"
+          echo "INFO: target=${TARGET_BRANCH}, commits=${COUNT}"
+          printf '%s\n' "$COMMITS" > commits.txt
+
+      - name: Validate commit messages
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODULES="${{ env.MODULES }}"
+          MODULES_ALT="$(printf '%s' "$MODULES" | tr ' ' '|')"
+          SUBJ_RE="^\[(${MODULES_ALT})\](\[[[:alnum:]_][[:alnum:]_-]*\])? (feat|fix|doc|refactor|chore): [^[:space:]].*$"
+
+          HAS_ERR=0
+          MISSING_AB=0
+          BUF="$(mktemp)"
+          trap 'rm -f "$BUF"' EXIT
+          # 先缓存到 BUF，只有该 commit 有问题时才连同标题一起打印
+          err(){ echo "ERROR: commit ${SHA:0:8}: $1" >> "$BUF"; HAS_ERR=1; }
+          warn(){ echo "WARNING: commit ${SHA:0:8}: $1" >> "$BUF"; }
+          flush(){
+            if [ -s "$BUF" ]; then
+              echo "---- ${SHA:0:8} : ${SUBJ:-<empty>}"
+              cat "$BUF"
+              : > "$BUF"
+            fi
+          }
+
+          while IFS= read -r SHA; do
+            [ -n "$SHA" ] || continue
+            MSG="$(git log -1 --format=%B "$SHA")"
+            SUBJ="$(printf '%s' "$MSG" | sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p}')"
+            BODY="$(printf '%s' "$MSG" | tail -n +2)"
+
+            # 跳过 Merge / Revert / GitCode 自动合并提交（静默）
+            if printf '%s' "$SUBJ" | grep -qiE '^(Merge|Revert)[[:space:]]|^![0-9]+[[:space:]]+merge[[:space:]]'; then
+              continue
+            fi
+
+            if [ -z "$SUBJ" ]; then
+              err "commit message is empty; add '[<Module>] <type>: <desc>'"
+              flush
+              continue
+            fi
+
+            # 1) Subject 格式 + Module 白名单 + type
+            #    先给具体原因（模块/type），具体原因都没有时才报通用格式错误，避免同一问题刷两条 ERROR
+            if ! printf '%s' "$SUBJ" | grep -Eq "$SUBJ_RE"; then
+              SUBJ_ERR=0
+              M="$(printf '%s' "$SUBJ" | sed -n 's/^\[\([^]]*\)\].*/\1/p')"
+              if [ -z "$M" ]; then
+                err "subject must start with '[<Module>]'. Actual: $SUBJ"; SUBJ_ERR=1
+              elif ! printf '%s\n' $MODULES | grep -qx "$M"; then
+                err "Module '$M' not in allowed list (case-sensitive). Actual: $SUBJ"; SUBJ_ERR=1
+              fi
+              T="$(printf '%s' "$SUBJ" | sed -n 's/^\[[^]]*\][[:space:]]*\([^:]*\):.*/\1/p' | sed 's/\[[^]]*\]//g; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+              case "$T" in
+                feat|fix|doc|refactor|chore|'') : ;;
+                *) err "type '$T' not in {feat,fix,doc,refactor,chore}. Actual: $SUBJ"; SUBJ_ERR=1 ;;
+              esac
+              if [ "$SUBJ_ERR" = 0 ]; then
+                err "subject must match '[<Module>] <type>: <desc>' (check space after ':' and non-empty description). Actual: $SUBJ"
+              fi
+            fi
+
+            # 2) 建议项：长度
+            [ "${#SUBJ}" -gt 50 ] && warn "subject is ${#SUBJ} chars, recommend ~50"
+
+            # 3) Subject 与 Body 之间必须空行
+            C2="$(printf '%s' "$MSG" | sed -n '2p')"
+            if [ -n "$(printf '%s' "$C2" | sed '/^[[:space:]]*$/d')" ]; then
+              err "line 2 must be blank (separate Subject and body). Subject: $SUBJ"
+            fi
+
+            # 4) Body 必填段落
+            printf '%s' "$BODY" | grep -qiE '^Motivation[[:space:]]*:[[:space:]]*[^[:space:]]' \
+              || err "body missing non-empty 'Motivation: <why>'"
+            printf '%s' "$BODY" | grep -qiE '^Design[[:space:]]*:[[:space:]]*[^[:space:]]' \
+              || err "body missing non-empty 'Design: <approach>'"
+            printf '%s' "$BODY" | grep -qiE '^Risks[[:space:]]*:' \
+              || err "body missing 'Risks:' (write None if no risk)"
+
+            # 5) 模板占位符必须删除（AGENTS.md: Delete all placeholders before committing）
+            #    只匹配"整段值仍是占位符"的情况，避免误伤正文里合法的尖括号内容
+            if printf '%s' "$BODY" | grep -qE '^[[:space:]]*(Motivation|Design|Risks)[[:space:]]*:[[:space:]]*<[^>]*>[[:space:]]*$'; then
+              err "template placeholder '<...>' remains in body; replace it with real content"
+            fi
+
+            # 6) Assisted-by 精确匹配
+            AB="$(printf '%s' "$BODY" | grep -iE '^Assisted-by[[:space:]]*:' | head -1 || true)"
+            if [ -n "$AB" ]; then
+              printf '%s' "$AB" | grep -Eq '^Assisted-by[[:space:]]*:[[:space:]]*AI[[:space:]]*$' \
+                || err "Assisted-by must be exactly 'Assisted-by: AI'. Got: $AB"
+            else
+              # 缺失不拦截（无法判定是否 AI 辅助）；累计后末尾汇总一行，避免每条提交刷屏
+              MISSING_AB=$((MISSING_AB + 1))
+            fi
+
+            # 7) 建议项：body 行宽（${#LINE} 不含换行符，避免 wc -m 的 +1 误差）
+            while IFS= read -r N; do
+              LINE="$(printf '%s\n' "$BODY" | sed -n "${N}p")"
+              warn "body line $N is ${#LINE} chars, wrap at ~72"
+            done < <(printf '%s\n' "$BODY" | grep -nE '.{73,}' | cut -d: -f1 | head -3)
+
+            flush
+          done < commits.txt
+
+          if [ "$MISSING_AB" -gt 0 ]; then
+            echo "WARNING: ${MISSING_AB} commit(s) have no 'Assisted-by: AI' trailer (required when AI assisted)"
+          fi
+
+          if [ "$HAS_ERR" = 1 ]; then
+            echo "==== GATE RESULT: FAIL - 请修正提交信息（git commit --amend + force-push） ===="
+            exit 1
+          fi
+          echo "==== GATE RESULT: PASS ===="
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "target_branch: ${{ steps.range.outputs.target_branch }}"
+          echo "commit_count: ${{ steps.range.outputs.commit_count }}"
+          echo "结果以本 job 状态为准：绿色=PASS，红色=FAIL（日志中有逐条原因）"
