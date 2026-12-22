@@ -2011,6 +2011,13 @@ def TileCubeVectorLoop : HIVMPass<"tile-cube-vector-loop", "ModuleOp"> {
        Option<"tiledMixCubeLoopNumber", "tile-mix-cube-loop", "unsigned",
               /*default=*/"1",
               "The trip count of the tiled cube loop for mix kernels">,
+       Option<"adaptiveTileMixLoop", "adaptive-tile-mix-loop", "bool",
+              /*default=*/"false",
+              "Adaptively select the mix loop trip count so that local buffer "
+              "usage stays within capacity">,
+       Option<"tileMixMaxLoop", "tile-mix-max-loop", "unsigned",
+              /*default=*/"16",
+              "Upper bound of the adaptive mix loop trip count">,
   ];
   let dependentDialects = ["transform::TransformDialect"];
 }
