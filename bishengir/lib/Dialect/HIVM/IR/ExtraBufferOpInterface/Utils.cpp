@@ -206,6 +206,60 @@ int64_t getAARAdim(ShapedType srcType, ShapedType dstType) {
       (dstStride1 == 1) || (dstStride0 != 1 && a0 <= a1);
   return loopOverA0 ? a1 : a0;
 }
+
+/// Return true if a 2D AR or 3D AAR last-axis reduction is statically
+/// guaranteed to avoid vector reduce_ar_core (either entering reduce_ar_scalar
+/// in ReduceARImpl.h:208-237 / ReduceAAR.cpp:76-131, or the scalar i8/ui8
+/// r <= 2 path in ReduceARImpl.h:691-698 which uses no temp buffer).
+bool isKnownUnalignedARorAAR(ShapedType srcType, ShapedType dstType,
+                             int64_t reductionDim, int64_t numPerBlock) {
+  auto srcMemref = dyn_cast<MemRefType>(srcType);
+  int64_t rank = srcType.getRank();
+  if (!srcMemref || reductionDim != rank - 1 || (rank != 2 && rank != 3))
+    return false;
+
+  auto getStaticStrides = [](MemRefType memref,
+                             SmallVectorImpl<int64_t> &strides,
+                             int64_t &offset) {
+    return memref &&
+           succeeded(
+               utils::getStridesAndOffsetCompat(memref, strides, offset)) &&
+           llvm::none_of(strides, ShapedType::isDynamic);
+  };
+
+  SmallVector<int64_t> srcStrides;
+  int64_t srcOffset = ShapedType::kDynamic;
+  if (!getStaticStrides(srcMemref, srcStrides, srcOffset))
+    return false;
+
+  int64_t effectiveStride = srcStrides[rank - 2];
+  int64_t loopStride = 0;
+  if (rank == 3) {
+    SmallVector<int64_t> dstStrides;
+    int64_t dstOffset = ShapedType::kDynamic;
+    if (!getStaticStrides(dyn_cast<MemRefType>(dstType), dstStrides, dstOffset))
+      return false;
+
+    bool srcFusable = srcStrides[1] != 0 &&
+                      srcStrides[0] % srcStrides[1] == 0 && srcStrides[2] == 1;
+    bool dstFusable = dstStrides[1] != 0 &&
+                      dstStrides[0] % dstStrides[1] == 0 && dstStrides[2] == 1;
+    bool fused =
+        srcFusable && dstFusable &&
+        (srcStrides[0] / srcStrides[1] == dstStrides[0] / dstStrides[1]);
+    if (!fused) {
+      bool loopOverA0 = (dstStrides[1] == 1) ||
+                        (dstStrides[0] != 1 &&
+                         srcType.getShape()[0] <= srcType.getShape()[1]);
+      effectiveStride = loopOverA0 ? srcStrides[1] : srcStrides[0];
+      loopStride = loopOverA0 ? srcStrides[0] : srcStrides[1];
+    }
+  }
+
+  return (effectiveStride % numPerBlock != 0) ||
+         (!ShapedType::isDynamic(srcOffset) && (srcOffset % numPerBlock != 0) &&
+          (loopStride % numPerBlock == 0));
+}
 } // namespace
 static std::optional<int64_t>
 refineBroadcastExtraBufferSize(ShapedType dstType, int64_t srcMaxSizeMaybe,
@@ -438,6 +492,11 @@ refineReduceExtraBufferSize(ShapedType srcType, int64_t srcAllocTotalSize,
   if (eleType.isInteger() || arithOp == hivm::ReduceOperation::prod ||
       arithOp == hivm::ReduceOperation::ori ||
       arithOp == hivm::ReduceOperation::xori) {
+    if (isKnownUnalignedARorAAR(srcType, dstType, reductionDim, numPerBlock)) {
+      if (rDim < numPerRepeat)
+        return std::nullopt;
+      return numPerRepeat;
+    }
     if (rDim > numPerRepeat) {
       if (arithOp == hivm::ReduceOperation::xori) {
         extraBufferSize = aDim * numPerRepeat * 2 + aDim * numPerBlock;
