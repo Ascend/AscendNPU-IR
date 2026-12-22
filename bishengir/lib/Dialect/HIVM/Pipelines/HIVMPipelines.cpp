@@ -554,6 +554,9 @@ void buildOptimizeHIVMPipeline(OpPassManager &pm,
   ConvertHIVMToStandardOptions hivmToStdOptions;
   hivmToStdOptions.isOpsAligned = options.enableHIVMAutoStorageAlign;
   hivmToStdOptions.markLibCallNoInline = options.enableLibCallNoInline;
+  // mssanitizer/msprof require lib calls to be inlined into the kernel.
+  hivmToStdOptions.forceLibCallInline =
+      options.enableSanitizer || options.enableDebugInfo;
   pm.addPass(createConvertHIVMToStandardPass(hivmToStdOptions));
   // DIScopeForLLVMFuncOpPass attaches a DISubprogram to every function, so
   // calls must carry a location even when the input IR has none at all. Keep

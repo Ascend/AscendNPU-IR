@@ -57,6 +57,7 @@ using namespace mlir::hivm;
 
 namespace {
 llvm::ManagedStatic<bool> markLibCallNoInline;
+llvm::ManagedStatic<bool> forceInlineLibCalls;
 } // namespace
 
 bool mlir::hivm::detail::getMarkLibCallNoInline() {
@@ -65,6 +66,14 @@ bool mlir::hivm::detail::getMarkLibCallNoInline() {
 
 void mlir::hivm::detail::setMarkLibCallNoInline(bool value) {
   *markLibCallNoInline = value;
+}
+
+bool mlir::hivm::detail::getForceInlineLibCalls() {
+  return *forceInlineLibCalls;
+}
+
+void mlir::hivm::detail::setForceInlineLibCalls(bool value) {
+  *forceInlineLibCalls = value;
 }
 
 static MemRefType makeStridedLayoutAndShapeDynamic(MemRefType type) {
@@ -197,6 +206,11 @@ static func::CallOp createLibCall(PatternRewriter &rewriter, Operation *op,
         break;
       }
     }
+
+    // Final override: mssanitizer/msprof need device lib calls inlined even
+    // when the policy above says otherwise.
+    if (hivm::detail::getForceInlineLibCalls())
+      markNoInline = false;
 
     auto haccInlineAttr = hacc::stringifyHACCToLLVMIRTranslateAttr(
         markNoInline ? hacc::HACCToLLVMIRTranslateAttr::NOINLINE
@@ -2086,12 +2100,14 @@ void ConvertHIVMToStandardPass::runOnOperation() {
     effectiveMarkLibCallNoInline = hacc::utils::isRegBasedArch(module);
   }
   if (hacc::utils::isRegBasedArch(module)) {
+    hivm::detail::setForceInlineLibCalls(forceLibCallInline);
     if (failed(ConvertHIVMToStandardRegBasePass::runOnOperation(
             module, isOpsAligned, effectiveMarkLibCallNoInline)))
       signalPassFailure();
     return;
   }
   hivm::detail::setMarkLibCallNoInline(effectiveMarkLibCallNoInline);
+  hivm::detail::setForceInlineLibCalls(forceLibCallInline);
   ConversionTarget target(getContext());
   target.addLegalDialect<func::FuncDialect, memref::MemRefDialect,
                          arith::ArithDialect, scf::SCFDialect,
