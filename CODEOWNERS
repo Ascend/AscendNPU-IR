@@ -192,16 +192,16 @@
 /bishengir/test/Dialect/HIVMAVE/duplicate-unit-mask-broadcast* @zzhengxiang @Mark-chen @lingfei_wu @Jiangjiji0527 @hid90099092 @tanshengshun
 
 # nddma.
-/bishengir/test/**/nddma-*.mlir @xiechenye
+/bishengir/test/**/nddma-*.mlir @xiechenye @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/**/NDDMA/ @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/**/HIVM/Utils/Nddma*.h @xiechenye
+/bishengir/**/HIVM/Utils/Nddma*.h @xiechenye @lingfei_wu @hid90099092 @tanshengshun
 
 # VV DMA templates.
-/bishengir/lib/Template/include/DMA/DMAUtils.h @xiechenye
-/bishengir/lib/Template/include/RegBase/DMAUtils.h @xiechenye
-/bishengir/lib/Template/lib/DMA/Ubuf/ @xiechenye
-/bishengir/lib/Template/lib/RegBase/Vector/Copy*D.cpp @xiechenye
-/bishengir/test/Template/DMA/ @xiechenye
+/bishengir/lib/Template/include/DMA/DMAUtils.h @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/include/RegBase/DMAUtils.h @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/DMA/Ubuf/ @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/RegBase/Vector/Copy*D.cpp @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Template/DMA/ @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
 
 # pre-vectorize.
 /bishengir/**/InlineBrc.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
