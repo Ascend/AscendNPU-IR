@@ -163,6 +163,26 @@ AscendNPU-IR-specific behavior isolated from community LLVM/MLIR behavior.
   ninja -C build check-bishengir
   ```
 
+## CODEOWNERS Organization
+
+- Group rules by dialect at the top level. Give shared components such as
+  `Analysis`, `Conversion`, and `Pipelines` their own top-level groups.
+- Within each dialect, group rules by area, such as `IR`, `Pass`, and
+  `Interfaces`. Keep related tests with the rules they exercise.
+- Use matching lines of `#####` above and below each heading. Use the wider
+  blocks for top-level groups and the shorter ones for subsections. End each
+  dashboard heading with a period, as in `# HIVM / Pass / Vectorization.`
+  Omit the final period on explanatory comments so the dashboard keeps the
+  current heading.
+- The last matching rule wins. Preserve the relative order of overlapping
+  rules with different owners, including globs that could match the same
+  future path. If a group must be split, keep the separate blocks in order
+  and explain the exception in a comment.
+- Use the local checker below to compare effective owners before and after
+  an edit on the same tracked paths, including unmatched paths. For a
+  reorganization, also verify that every pattern and owner list is unchanged
+  and check reordered patterns for possible overlaps beyond the current tree.
+
 ## CODEOWNERS Local Check Tool
 
 `tools/codeowners-check/` is a local CODEOWNERS impact checker. Use it when a
