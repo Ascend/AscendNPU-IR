@@ -159,18 +159,20 @@ llvm.func @c310_vector_helper() attributes {hivm.func_core_type = #hivm.func_cor
   llvm.return
 }
 
-// An AIC MIX half without an explicit ratio must also remain unmarked.
+// An AIC MIX half without an explicit ratio must also remain unmarked, but
+// its core suffix differs from the AIV helper above.
 // CHECK-LABEL: define dso_local void @c310_default_mix_aic()
-// CHECK-SAME: #[[$HELPER_ATTR]] {
+// CHECK-SAME: #[[$MIX_AIC_ATTR:[0-9]+]] {
 llvm.func @c310_default_mix_aic() attributes {hacc.entry, hivm.func_core_type = #hivm.func_core_type<AIC>, hivm.part_of_mix, hivm_regbaseintrins.target = #hivm_regbaseintrins.target<"dav-c310">} {
   llvm.return
 }
 
 // CHECK-DAG: attributes #[[$AIV_ATTR]] = { {{.*}}"vec-only-kernel"{{.*}} }
 // CHECK-DAG: attributes #[[$AIC_ATTR]] = { {{.*}}"cube-only-kernel"{{.*}} }
-// CHECK-DAG: attributes #[[$C220_AIV_ATTR]] = { "target-cpu"="dav-c220" "target-features"="+dav-c220" "vec-only-kernel" }
-// CHECK-DAG: attributes #[[$C220_MIX_ATTR]] = { "mix-kernel-core-ratio" "target-cpu"="dav-c220" "target-features"="+dav-c220" }
-// CHECK-DAG: attributes #[[$HELPER_ATTR]] = { "target-cpu"="dav-c310" "target-features"="+dav-c310" }
+// CHECK-DAG: attributes #[[$C220_AIV_ATTR]] = { "target-cpu"="dav-c220-vec" "target-features"="+dav-c220-vec" "vec-only-kernel" }
+// CHECK-DAG: attributes #[[$C220_MIX_ATTR]] = { "mix-kernel-core-ratio" "target-cpu"="dav-c220-vec" "target-features"="+dav-c220-vec" }
+// CHECK-DAG: attributes #[[$HELPER_ATTR]] = { "target-cpu"="dav-c310-vec" "target-features"="+dav-c310-vec" }
+// CHECK-DAG: attributes #[[$MIX_AIC_ATTR]] = { "target-cpu"="dav-c310-cube" "target-features"="+dav-c310-cube" }
 // CHECK-DAG: !{ptr @c220_mix_aiv, !"mix-kernel-core-ratio-M", i32 0}
 // CHECK-DAG: !{ptr @c220_mix_aiv, !"mix-kernel-core-ratio-N", i32 1}
 

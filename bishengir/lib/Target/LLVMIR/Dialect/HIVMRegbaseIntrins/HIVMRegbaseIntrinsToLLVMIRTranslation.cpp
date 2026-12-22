@@ -26,6 +26,7 @@
 
 #include "bishengir/Target/LLVMIR/Dialect/HIVMRegbaseIntrins/HIVMRegbaseIntrinsToLLVMIRTranslation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Operation.h"
@@ -33,6 +34,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicsHIVM.h"
 #include "llvm/Support/Compiler.h"
+#include <string>
 
 using namespace mlir;
 using namespace mlir::LLVM;
@@ -47,6 +49,32 @@ bool hivm_regbaseintrins::needsScatterMemoryWorkaround(Operation *op) {
 }
 
 namespace {
+
+/// Return the target-cpu string with the `-cube` / `-vec` core suffix
+/// derived from the authoritative hivm.func_core_type attribute (set by
+/// SplitMixKernel when splitting the MIX kernel). Functions without the
+/// attribute keep the bare target unchanged.
+std::string getTargetCpuWithCoreSuffix(LLVM::LLVMFuncOp func,
+                                       llvm::StringRef targetCpu) {
+  auto attr = func->getAttrOfType<hivm::TFuncCoreTypeAttr>(
+      hivm::TFuncCoreTypeAttr::name);
+  if (!attr)
+    return targetCpu.str();
+  llvm::StringRef suffix;
+  switch (attr.getFuncCoreType()) {
+  case hivm::TFuncCoreType::AIC:
+    suffix = "-cube";
+    break;
+  case hivm::TFuncCoreType::AIV:
+    suffix = "-vec";
+    break;
+  default:
+    return targetCpu.str();
+  }
+  if (targetCpu.ends_with(suffix))
+    return targetCpu.str();
+  return (targetCpu + suffix).str();
+}
 
 LLVM_ATTRIBUTE_NOINLINE void
 convertHIVMRegbaseIntrinsic(Operation &opInst, llvm::IRBuilderBase &builder,
@@ -430,9 +458,10 @@ public:
         mlir::hivm_regbaseintrins::kDavinciTargetAttrName) {
       if (auto target =
               mlir::dyn_cast<hivm_regbaseintrins::SIMT_TargetAttr>(baseAttr)) {
-        llvmFunc->addFnAttr("target-cpu", target.getValue());
-        llvmFunc->addFnAttr("target-features",
-                            StringRef("+" + target.getValue().str()));
+        std::string targetCpu =
+            getTargetCpuWithCoreSuffix(func, target.getValue());
+        llvmFunc->addFnAttr("target-cpu", targetCpu);
+        llvmFunc->addFnAttr("target-features", StringRef("+" + targetCpu));
       } else
         op->emitError("Unexpected 'target'");
     } else if (attribute.getName() ==
