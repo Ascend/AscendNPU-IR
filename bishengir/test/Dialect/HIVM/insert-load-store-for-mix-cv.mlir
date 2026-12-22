@@ -1736,3 +1736,33 @@ func.func @convert_layout_loop_iter_arg_is_not_op_result(
   return
 }
 }
+
+// -----
+
+// A5 fixpipe can write directly to GM. Its destination is a GM argument,
+// and the following load can read the fixpipe result directly from GM.
+// CHECK-LABEL: func.func @fixpipe_gm_destination_and_load(
+// CHECK-SAME:    %{{[^:]+}}: tensor<16x16xf32>, %[[GM:[^:]+]]: tensor<16x16xf32>, %[[OUT:[^:]+]]: memref<16x16xf32>
+// CHECK:         %[[FIX:.*]] = hivm.hir.fixpipe {{.*}} outs(%[[GM]] : tensor<16x16xf32>)
+// CHECK:         %[[LOADED:.*]] = hivm.hir.load ins(%[[FIX]] : tensor<16x16xf32>)
+// CHECK:         %[[SQUARED:.*]] = hivm.hir.vmul ins(%[[LOADED]], %[[LOADED]] :
+// CHECK:         hivm.hir.store ins(%[[SQUARED]] : tensor<16x16xf32>) outs(%[[OUT]] : memref<16x16xf32>)
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @fixpipe_gm_destination_and_load(%matrix: tensor<16x16xf32>, %gm: tensor<16x16xf32>, %out: memref<16x16xf32>)
+      attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %acc = tensor.empty() : tensor<1x1x16x16xf32>
+    %product = hivm.hir.mmadL1
+        ins(%matrix, %matrix, %true, %c16, %c16, %c16 : tensor<16x16xf32>, tensor<16x16xf32>, i1, index, index, index)
+        outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%product : tensor<1x1x16x16xf32>) outs(%gm : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %dst = tensor.empty() : tensor<16x16xf32>
+    %loaded = hivm.hir.load ins(%fix : tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %squared = hivm.hir.vmul ins(%loaded, %loaded : tensor<16x16xf32>, tensor<16x16xf32>)
+        outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    hivm.hir.store ins(%squared : tensor<16x16xf32>) outs(%out : memref<16x16xf32>)
+    return
+  }
+}
