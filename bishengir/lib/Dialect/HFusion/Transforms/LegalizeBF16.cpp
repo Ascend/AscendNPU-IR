@@ -117,9 +117,17 @@ static bool shouldLegalizeBF16Op(Operation *op) {
         }
         if (auto linalgBinaryOp = dyn_cast<linalg::ElemwiseBinaryOp>(op)) {
           auto fun = linalgBinaryOp.getFun();
+          // A5 has no native BF16 vector-scalar multiply. To reach the best
+          // performance, we use F32 casts plus native F32 vmuls path.
+          auto inputs = linalgBinaryOp.getDpsInputs();
+          bool hasScalarOperand =
+              std::any_of(inputs.begin(), inputs.end(), [](Value input) {
+                return !isa<ShapedType>(input.getType());
+              });
+          bool isNativeMul = fun == linalg::BinaryFn::mul && !hasScalarOperand;
           isExcluded |= fun == linalg::BinaryFn::add;
           isExcluded |= fun == linalg::BinaryFn::sub;
-          isExcluded |= fun == linalg::BinaryFn::mul;
+          isExcluded |= isNativeMul;
           isExcluded |= fun == linalg::BinaryFn::max_signed;
           isExcluded |= fun == linalg::BinaryFn::min_signed;
           isExcluded |= fun == linalg::BinaryFn::max_unsigned;

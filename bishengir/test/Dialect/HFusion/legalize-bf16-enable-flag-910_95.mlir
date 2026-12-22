@@ -195,6 +195,31 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
 
 // -----
 
+// BF16 vector-scalar multiply has no native instruction: it would lower to a
+// broadcast plus a vector-vector vmul, which is slower than the F32 path with
+// native F32 vmuls. Keep scalar mul on the F32 legalization path even when
+// native BF16 is enabled; vector-vector BF16 mul above stays native.
+// DISABLED-LABEL: func.func @test_elemwise_mul_scalar_bf16
+// DISABLED: hfusion.cast
+// DISABLED: linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+// DISABLED-SAME: tensor<8xf32>, f32
+// ENABLED-LABEL: func.func @test_elemwise_mul_scalar_bf16
+// ENABLED: hfusion.cast
+// ENABLED: linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+// ENABLED-SAME: tensor<8xf32>, f32
+module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
+  func.func @test_elemwise_mul_scalar_bf16(
+      %lhs: tensor<8xbf16>, %scalar: bf16,
+      %init: tensor<8xbf16>) -> tensor<8xbf16> {
+    %result = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
+        ins(%lhs, %scalar : tensor<8xbf16>, bf16)
+        outs(%init : tensor<8xbf16>) -> tensor<8xbf16>
+    return %result : tensor<8xbf16>
+  }
+}
+
+// -----
+
 // Ascend 950 lowers fused multiply-add to the native vmula instruction for
 // BF16 operands; the ternary op must keep its BF16 element type.
 // DISABLED-LABEL: func.func @test_elemwise_ternary_fma_bf16
