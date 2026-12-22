@@ -165,23 +165,12 @@ AscendNPU-IR-specific behavior isolated from community LLVM/MLIR behavior.
 
 ## CODEOWNERS Organization
 
-- Give each dialect, including `Schedule`, one contiguous top-level block.
-  Give shared components such as `Analysis`, `Conversion`, and `Pipelines`
-  their own top-level blocks. Group related rules and tests by area, such
-  as `IR`, `Pass`, and `Interfaces`, within each dialect.
-- Frame headings with matching rows of `#` characters. Use the wider frame
-  and a final period for top-level titles such as `# HIVM.`. Use the shorter
-  frame for areas such as `# Pass`. Omit final periods on area titles and
-  notes so the dashboard keeps the current group.
-- List each pattern once. The last matching rule wins across all blocks.
-  Headings do not scope globs. Keep specific exceptions after the general
-  rules they override, as with `HIVMBufferizationPipeline.*` in `Pipelines`.
-- For a reorganization, verify that every pattern and owner list is intact.
-  Use the local checker below to compare effective owners on the same
-  tracked tree, including unmatched paths. Check the dashboard groups too.
-- Check reordered globs for overlap on future paths. Unchanged owners on
-  tracked files alone do not establish equivalence. Report priority changes
-  with example paths and the reviewers gained or lost for each example.
+- Give each dialect and each shared component (such as `Analysis`) its own
+  contiguous top-level block.
+- Within each dialect, group rules by area, such as `IR` and `Pass`.
+  Use consistent `#####` block comments to separate blocks and areas.
+- Place new rules in the appropriate group. When rules overlap, the last
+  matching rule wins.
 
 ## CODEOWNERS Local Check Tool
 
