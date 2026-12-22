@@ -46,7 +46,9 @@
 /bishengir/**/Template/**/Macro/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
 /bishengir/**/Template/**/Host/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
 /bishengir/**/Template/**/Fixpipe/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
-/bishengir/**/Template/**/DMA/Cbuf/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
+/bishengir/**/Template/**/DMA/Cbuf/ @xiechenye @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/RegBase/Cube/include/DMA/ @xiechenye @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/RegBase/Cube/Copy*D.cpp @xiechenye @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
 
 # Inline Fixpipe.
 /bishengir/**/InlineFixpipe/ @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
@@ -192,8 +194,18 @@
 /bishengir/test/Dialect/HIVMAVE/duplicate-unit-mask-broadcast* @zzhengxiang @Mark-chen @lingfei_wu @Jiangjiji0527 @hid90099092 @tanshengshun
 
 # nddma.
+/bishengir/test/**/nddma-*.mlir @xiechenye
 /bishengir/**/NDDMA/ @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/**/SinkOpToConsumerInLoop.* @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/HIVM/Utils/Nddma*.h @xiechenye
+
+# DMA templates.
+/bishengir/lib/Template/include/DMA/ @xiechenye
+/bishengir/lib/Template/include/RegBase/DMAUtils.h @xiechenye
+/bishengir/lib/Template/lib/DMA/CMakeLists.txt @xiechenye
+/bishengir/lib/Template/lib/DMA/Ubuf/ @xiechenye
+/bishengir/lib/Template/lib/RegBase/Vector/include/DMA/ @xiechenye
+/bishengir/lib/Template/lib/RegBase/Vector/Copy*D.cpp @xiechenye
+/bishengir/test/Template/DMA/ @xiechenye
 
 # pre-vectorize.
 /bishengir/**/InlineBrc.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
