@@ -20,6 +20,9 @@ window.codeownersCoverage = function (snapshot) {
     }
     const parts = pattern.slice(1).split("/");
     const last = parts.pop();
+    // Unlike /**, a directory-only /**/ needs at least one path separator.
+    if (last === "" && parts.every((part) => part === "**")) return /\//;
+
     const segment = (s) => s === "*" ? "[^/]+" :
       s.replaceAll(".", "\\.").replaceAll("*", "[^/]*").replaceAll("?", "[^/]");
     let regex = "^";

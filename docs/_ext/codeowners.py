@@ -46,8 +46,9 @@ def coverage_snapshot(root: Path, source: Path) -> str:
             return ""
         sha = git("rev-parse", "HEAD").decode().strip()
         rules = git("show", f"{sha}:CODEOWNERS")
-        # Keep local rule previews working without labelling edits as committed.
-        if rules != source.read_bytes():
+        # Ignore checkout line-ending conversions, but never label edits as committed.
+        checkout = source.read_bytes().replace(b"\r\n", b"\n")
+        if rules.replace(b"\r\n", b"\n") != checkout:
             return ""
         entries = git("ls-tree", "-rtz", "--full-tree", sha)
     except (OSError, subprocess.CalledProcessError):

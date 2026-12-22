@@ -13,7 +13,7 @@
 
 // Read one immutable master revision. Publish nothing until the root rules
 // and the full set of paths (including submodule pointers) agree.
-window.refreshCodeowners = async function (snapshot, signal) {
+window.refreshCodeowners = async function (snapshot, signal, build = snapshot) {
   const api = "https://api.gitcode.com/api/v5/repos/Ascend/AscendNPU-IR";
   const validId = (id) => typeof id === "string" && /^[a-f0-9]{40}$/.test(id);
 
@@ -27,6 +27,7 @@ window.refreshCodeowners = async function (snapshot, signal) {
 
   const sha = (await get("/branches/master")).commit?.id;
   if (!validId(sha)) throw new Error("Invalid GitCode master revision");
+  if (sha === build.sha) return build;
   if (sha === snapshot.sha) return snapshot;
 
   const dirs = Object.create(null);

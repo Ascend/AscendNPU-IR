@@ -41,7 +41,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   const en = !document.documentElement.lang.toLowerCase().startsWith("zh");
   const t = (zh, english) => en ? english : zh;
   const seed = document.querySelector("#co-snapshot");
@@ -56,7 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const n = (value) => value.toLocaleString(en ? "en-US" : "zh-CN");
   const percent = (a, b) => (b ? (100 * a / b).toFixed(2) : "0.00") + "%";
   const repo = "https://gitcode.com/Ascend/AscendNPU-IR";
-  const cacheKey = "Ascend/AscendNPU-IR:master:coverage-v1";
+  const cacheKey = "Ascend/AscendNPU-IR:master:coverage-v2";
   const interval = 5 * 60 * 1000;
   const pageSize = 12;
   const build = JSON.parse(seed.textContent);
@@ -77,25 +77,28 @@ document.addEventListener("DOMContentLoaded", () => {
     <div class="co-sync">
       <div><b id="co-version"></b> <a id="co-commit" target="_blank" rel="noopener"></a>
         <span id="co-status" role="status"></span></div>
-      <button id="co-refresh" type="button">↻ ${t("刷新", "Refresh")}</button>
+      <button id="co-refresh" type="button" disabled>↻ ${t("刷新", "Refresh")}</button>
     </div>
-    <div id="co-metrics"></div>
-    <p id="co-scope"></p>
-    <div class="co-views">
-      <button data-view="groups">${group}</button>
-      <button data-view="paths">${t("逐文件", "Files")}</button>
-      <button data-view="rules">${t("规则明细", "Rules")}</button>
-      <button id="co-export" title="${t("导出所有筛选结果", "Export all filtered results")}">↓ CSV</button>
-    </div>
-    <div class="co-filters">
-      <input id="co-query" type="search" autocomplete="off">
-      <select id="co-filter" aria-label="${t("筛选", "Filter")}"></select>
-    </div>
-    <button id="co-clear" hidden></button>
-    <div class="co-table-wrap"><table id="co-list"></table></div>
-    <div class="co-pages"><span id="co-count" aria-live="polite"></span>
-      <button id="co-prev">${t("上一页", "Previous")}</button>
-      <button id="co-next">${t("下一页", "Next")}</button>
+    <div id="co-error" role="alert" hidden></div>
+    <div id="co-results" hidden>
+      <div id="co-metrics"></div>
+      <p id="co-scope"></p>
+      <div class="co-views">
+        <button data-view="groups">${group}</button>
+        <button data-view="paths">${t("逐文件", "Files")}</button>
+        <button data-view="rules">${t("规则明细", "Rules")}</button>
+        <button id="co-export" title="${t("导出所有筛选结果", "Export all filtered results")}">↓ CSV</button>
+      </div>
+      <div class="co-filters">
+        <input id="co-query" type="search" autocomplete="off">
+        <select id="co-filter" aria-label="${t("筛选", "Filter")}"></select>
+      </div>
+      <button id="co-clear" hidden></button>
+      <div class="co-table-wrap"><table id="co-list"></table></div>
+      <div class="co-pages"><span id="co-count" aria-live="polite"></span>
+        <button id="co-prev">${t("上一页", "Previous")}</button>
+        <button id="co-next">${t("下一页", "Next")}</button>
+      </div>
     </div>`;
   seed.after(panel);
   const el = (id) => panel.querySelector("#co-" + id);
@@ -122,7 +125,7 @@ document.addEventListener("DOMContentLoaded", () => {
     commit.title = snapshot.sha;
   }
 
-  function selectView(name, filter = "all", selection = null) {
+  function selectView(name, filter = "all", selection = null, query = "") {
     view = name;
     drill = selection;
     page = 0;
@@ -137,13 +140,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const filters = { paths: pathFilters, groups: groupFilters, rules: ruleFilters }[view];
     el("filter").replaceChildren(...Object.entries(filters).map(([key, text]) => new Option(text, key)));
     el("filter").value = filter;
-    el("query").value = "";
+    el("query").value = query;
     const label = view === "groups" ? t("搜索分组，如 HIVM", "Search components, e.g. HIVM")
       : t("搜索路径、规则或 @负责人", "Search path, rule or @owner");
     el("query").placeholder = label;
     el("query").setAttribute("aria-label", label);
     el("clear").hidden = !drill;
-    el("clear").textContent = drill ? (drill.name || "L" + drill.line + " " + drill.pattern) + "  ×" : "";
+    const removed = drill?.missing ? t("已移除 · ", "Removed · ") : "";
+    el("clear").textContent = drill
+      ? removed + (drill.name || "L" + drill.line + " " + drill.pattern) + "  ×" : "";
     render();
   }
 
@@ -157,7 +162,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const ruleRef = (rule) => open(fileURL("CODEOWNERS") + "#L" + rule.line, "L" + rule.line);
     const ownerText = (rule) => rule ? rule.owners.join(" ") : "";
     const bare = (row) => !row.winner;
-    const ruleKeys = (r) => ["L" + r.line, r.section, r.pattern, ownerText(r)];
+    const lineQuery = /^l\d+$/.test(query);
+    const matchesRule = (r) => lineQuery ? query === "l" + r.line : found([r.section, r.pattern]);
     let items, columns, cells, values;
     if (view === "groups") {
       const missing = (g) => g.total - g.covered;
@@ -172,7 +178,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ];
       values = (g) => [g.name, g.total, g.covered, missing(g), percent(g.covered, g.total)];
     } else if (view === "rules") {
-      items = audit.rules.filter((r) => found(ruleKeys(r)) && ({
+      items = audit.rules.filter((r) => (matchesRule(r) || (!lineQuery && found(r.owners))) && ({
         all: true, active: r.effective > 0, empty: !r.matched, shadowed: r.matched && !r.effective,
       })[filter]);
       columns = [pattern, t("负责人", "Owners"), t("命中", "Matches"), t("生效", "Effective")];
@@ -183,9 +189,13 @@ document.addEventListener("DOMContentLoaded", () => {
       values = (r) => ["L" + r.line, r.section, r.pattern, ownerText(r), r.matched, r.effective];
     } else {
       items = audit.rows.filter((r) => {
+        if (drill?.missing) return false;
         if (drill && (drill.name ? drill.name !== r.group : !r.matches.includes(drill))) return false;
         if (!({ all: true, gaps: bare(r), covered: !!r.winner, links: r.link, multi: r.matches.length > 1 })[filter]) return false;
-        return !query || found([r.path, r.group, ...(r.winner ? ruleKeys(r.winner) : [])]);
+        // Rule searches include overridden matches. Owners describe the winner only.
+        if (lineQuery) return r.matches.some(matchesRule);
+        if (query.startsWith("@")) return found([ownerText(r.winner)]);
+        return found([r.path, r.group, ownerText(r.winner)]) || r.matches.some(matchesRule);
       });
       columns = [t("路径", "Path"), owners, t("命中顺序", "Match order")];
       cells = (r) => [
@@ -257,11 +267,18 @@ document.addEventListener("DOMContentLoaded", () => {
     snapshot = data;
     audit = next;
     summary();
-    selectView(view, filter, selection);
-    if (query) {
-      el("query").value = query;
-      render();
-    }
+    // Never widen a removed drill-down to the whole repository on refresh.
+    selectView(view, filter, selection || (drill && { ...drill, missing: true }), query);
+    el("error").hidden = true;
+    el("results").hidden = false;
+  }
+
+  // Detect storage corruption before reusing cached directory IDs or paths.
+  // Browsers without Web Crypto can still use the build and live updates.
+  async function checksum(payload) {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   }
 
   async function sync() {
@@ -273,14 +290,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const request = new AbortController();
     const timer = setTimeout(() => request.abort(), 90000);
     try {
-      const data = await window.refreshCodeowners(snapshot, request.signal);
-      if (data.sha !== snapshot.sha) show(data);
+      const data = await window.refreshCodeowners(snapshot, request.signal, build);
+      if (!audit || data.sha !== snapshot.sha) show(data);
       checked = Date.now();
       version.textContent = "master";
       status.textContent = t("已核验 ", "Checked ") + time() + t(" · 每 5 分钟检查", " · Every 5 min");
       panel.dataset.state = "verified";
       try {
-        localStorage.setItem(cacheKey, JSON.stringify({ snapshot, checked }));
+        const payload = { build: build.sha, checked, snapshot: snapshot === build ? null : snapshot };
+        localStorage.setItem(cacheKey, JSON.stringify({ payload, digest: await checksum(payload) }));
       } catch { /* Quota limits and private browsing do not block updates. */ }
     } catch (error) {
       request.abort();
@@ -297,9 +315,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   try {
     const cache = JSON.parse(localStorage.getItem(cacheKey));
-    if (cache?.checked && /^[0-9a-f]{40}$/.test(cache.snapshot.sha)) {
-      show(cache.snapshot);
-      checked = cache.checked;
+    const payload = cache?.payload;
+    if (payload?.build === build.sha && Number.isFinite(payload.checked) &&
+        (payload.snapshot === null || /^[0-9a-f]{40}$/.test(payload.snapshot?.sha)) &&
+        cache.digest === await checksum(payload)) {
+      show(payload.snapshot ?? build);
+      checked = payload.checked;
     }
   } catch { /* Start from the documentation build if storage is unavailable. */ }
   version.textContent = checked ? t("历史快照", "Cached") : t("文档快照", "Build");
@@ -307,15 +328,17 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       show(build);
     } catch (error) {
-      panel.textContent = t("未计算覆盖率 · ", "Coverage unavailable · ") + error.message;
-      return;
+      el("error").textContent = t("未计算覆盖率 · ", "Coverage unavailable · ") + error.message;
+      el("error").hidden = false;
+      el("results").hidden = true;
     }
   }
+  refresh.disabled = false;
   refresh.onclick = sync;
   const checkVisible = () => {
     if (!document.hidden && Date.now() - lastAttempt >= interval) sync();
   };
   document.addEventListener("visibilitychange", checkVisible);
   window.addEventListener("online", sync);
-  sync();
+  return sync();
 });

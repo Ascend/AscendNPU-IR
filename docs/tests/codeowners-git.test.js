@@ -46,7 +46,7 @@ const responses = {
   ] },
 };
 
-function refresh(routes) {
+function refresh(routes, build) {
   const window = {};
   const { signal } = new AbortController();
   const fetch = async (url, options) => {
@@ -59,11 +59,16 @@ function refresh(routes) {
     return data === 429 ? { ok: false, status: 429 } : { ok: true, json: () => data };
   };
   runInNewContext(script, { window, fetch, atob, TextDecoder });
-  return window.refreshCodeowners(snapshot, signal);
+  return window.refreshCodeowners(snapshot, signal, build);
 }
 
 test("same commit only checks master", async () => {
   assert.equal(await refresh({ [branch]: { commit: { id: snapshot.sha } } }), snapshot);
+});
+
+test("master matching the build needs no tree fetch even with a different cache", async () => {
+  const build = { ...snapshot, sha };
+  assert.equal(await refresh({ [branch]: responses[branch], [tree(sha)]: 429 }, build), build);
 });
 
 test("one pinned revision, cached subtrees, deleted paths, file modes and UTF-8", async () => {

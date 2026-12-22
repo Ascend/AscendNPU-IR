@@ -48,6 +48,28 @@ test("distinguish direct children, directory prefixes, and rooted patterns", () 
   ]);
 });
 
+test("directory-only globstars do not claim files or gitlinks at the root", () => {
+  for (const pattern of ["/**/", "/**/**/", "/*/"]) {
+    const data = coverage({
+      source: "/AGENTS.md @repo\n" + pattern + " @nested",
+      files: ["AGENTS.md", "README.md", "docs/index.rst", "src/IR/ops.cpp"],
+      links: ["vendor", "third-party/llvm"],
+    });
+    assert.deepEqual(data.rows.map((r) => r.winner?.line),
+      [1, undefined, 2, 2, undefined, 2], pattern);
+    assert.equal(data.rules[1].matched, 3, pattern);
+  }
+});
+
+test("globstars may still match zero directories under a prefix or before a file", () => {
+  const data = coverage({
+    source: "/** @all\n/src/**/ @src\n/**/README.md @docs",
+    files: ["LICENSE", "src/index.cpp", "src/IR/ops.cpp", "README.md", "src/README.md"],
+    links: [],
+  });
+  assert.deepEqual(data.rows.map((r) => r.winner?.line), [1, 2, 2, 3, 3]);
+});
+
 test("do not silently skip a rule that needs an unsupported pattern", () => {
   assert.throws(() => coverage({ source: "/src/ @a\n/src/[ab].td @b", files: [], links: [] }), /L2/);
 });
