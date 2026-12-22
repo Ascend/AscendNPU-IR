@@ -69,3 +69,32 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     return %0 : tensor<16xi8>
   }
 }
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // COMMON-LABEL: func.func @vsub_zero_minuend_scalar
+  func.func @vsub_zero_minuend_scalar(%src: tensor<16xf32>, %dst: tensor<16xf32>) -> tensor<16xf32> {
+    // COMMON-NOT: linalg.fill
+    // COMMON: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+    %z = arith.constant 0.000000e+00 : f32
+    // COMMON: %[[SUB:.*]] = linalg.sub ins(%[[ZERO]], %arg0 : f32, tensor<16xf32>) outs(%arg1 : tensor<16xf32>) -> tensor<16xf32>
+    %0 = hivm.hir.vsub ins(%z, %src : f32, tensor<16xf32>) outs(%dst : tensor<16xf32>) -> tensor<16xf32>
+    return %0 : tensor<16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
+  // COMMON-LABEL: func.func @vsub_zero_minuend_broadcast_910b
+  func.func @vsub_zero_minuend_broadcast_910b(%src: tensor<16xf32>, %dst: tensor<16xf32>) -> tensor<16xf32> {
+    // COMMON: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+    %z = arith.constant 0.000000e+00 : f32
+    // COMMON: %[[EMPTY:.*]] = tensor.empty() : tensor<16xf32>
+    // COMMON: %[[FILL:.*]] = linalg.fill ins(%[[ZERO]] : f32) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
+    // COMMON: linalg.sub ins(%[[FILL]], %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%arg1 : tensor<16xf32>) -> tensor<16xf32>
+    %0 = hivm.hir.vsub ins(%z, %src : f32, tensor<16xf32>) outs(%dst : tensor<16xf32>) -> tensor<16xf32>
+    return %0 : tensor<16xf32>
+  }
+}
