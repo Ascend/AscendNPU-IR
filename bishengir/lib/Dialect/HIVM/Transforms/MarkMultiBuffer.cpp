@@ -18,6 +18,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+#include "PipelineV2/Util.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -301,10 +302,7 @@ getMinConsumerPreloadNum(SmallVector<scope::ScopeOp> &consumerScopes) {
 static std::optional<int32_t>
 getConsumerPreloadNum(Value scopeResult, int32_t producerPreloadNum) {
   SmallVector<scope::ScopeOp> consumerScopes;
-  DenseSet<Operation *> visited;
-  for (Operation *user : scopeResult.getUsers()) {
-    traceToScopes(user, consumerScopes, visited);
-  }
+  collectPreloadConsumerScopes(scopeResult, consumerScopes);
 
   std::optional<int32_t> consumerPreloadNum =
       getMinConsumerPreloadNum(consumerScopes);
