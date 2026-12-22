@@ -41,7 +41,7 @@ def NormalizeToTensorOp : Pass<"normalize-to-tensor", "mlir::func::FuncOp"> {
                            "mlir::memref::MemRefDialect"];
 }
 
-defvar copyInsertionOptions =
+defvar oneshotAnalysisOption =
     [Option<"allowReturnAllocsFromLoops", "allow-return-allocs-from-loops",
             "bool", /*default=*/"false",
             "Allows returning/yielding new allocations from a loop.">,
@@ -104,7 +104,7 @@ def InsertLoopInitCopies : Pass<"insert-loop-init-copies", "mlir::ModuleOp"> {
                            "mlir::memref::MemRefDialect",
                            "mlir::tensor::TensorDialect",
                            "mlir::func::FuncDialect", "mlir::scf::SCFDialect"];
-  let options = copyInsertionOptions;
+  let options = oneshotAnalysisOption;
 }
 
 def EmptyTensorElimination
@@ -128,24 +128,7 @@ def EmptyTensorElimination
       "bishengir::bufferization::createEmptyTensorEliminationPass()";
   let dependentDialects = ["mlir::bufferization::BufferizationDialect",
                            "mlir::tensor::TensorDialect"];
-  let options = [
-    Option<"bufferizeFunctionBoundaries", "bufferize-function-boundaries",
-           "bool", /*default=*/"true",
-           "Analyze function boundaries, including function calls.">,
-    Option<"analysisHeuristic", "analysis-heuristic", "std::string",
-           /*default=*/"\"bottom-up\"",
-           "Analysis traversal: bottom-up, top-down, "
-           "bottom-up-from-terminators, or fuzzer.">,
-    Option<"analysisFuzzerSeed", "analysis-fuzzer-seed", "unsigned",
-           /*default=*/"0", "Seed for the fuzzer analysis heuristic.">,
-    Option<"allowReturnAllocsFromLoops", "allow-return-allocs-from-loops",
-           "bool", /*default=*/"true",
-           "Allows returning/yielding new allocations from a loop.">,
-    Option<"allowUnknownOps", "allow-unknown-ops", "bool", /*default=*/"false",
-           "Allows unknown (not bufferizable) ops in the input IR.">,
-    Option<"checkParallelRegions", "check-parallel-regions", "bool",
-           /*default=*/"true", "Account for parallel regions in RaW analysis.">
-  ];
+  let options = oneshotAnalysisOption;
 }
 
 def TensorCopyInsertion : Pass<"tensor-copy-insertion", "mlir::ModuleOp"> {
@@ -172,7 +155,7 @@ def TensorCopyInsertion : Pass<"tensor-copy-insertion", "mlir::ModuleOp"> {
                            "mlir::memref::MemRefDialect",
                            "mlir::tensor::TensorDialect",
                            "mlir::func::FuncDialect"];
-  let options = copyInsertionOptions;
+  let options = oneshotAnalysisOption;
 
   let statistics = [Statistic<"numTensorInPlace", "num-tensor-in-place",
                               "Number of in-place tensor OpOperands">,

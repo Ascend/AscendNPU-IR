@@ -1,4 +1,4 @@
-//===- CopyInsertionUtils.h - Shared tensor-copy option helpers -*- C++ -*-===//
+//===- OneShotAnalysisOptionUtils.h - One-Shot options ----------*- C++ -*-===//
 //
 // Copyright 2025 Huawei Technologies Co., Ltd.
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -19,13 +19,13 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Option parsing shared by insert-loop-init-copies and tensor-copy-insertion.
+// Option parsing shared by the bufferization passes.
 // Each pass records its own analysis; these helpers do not.
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_COPYINSERTIONUTILS_H
-#define BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_COPYINSERTIONUTILS_H
+#ifndef BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_ONESHOTANALYSISOPTIONUTILS_H
+#define BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_ONESHOTANALYSISOPTIONUTILS_H
 
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -133,4 +133,4 @@ void fillCopyInsertionOptions(
 } // namespace bufferization
 } // namespace bishengir
 
-#endif // BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_COPYINSERTIONUTILS_H
+#endif // BISHENGIR_DIALECT_BUFFERIZATION_TRANSFORMS_ONESHOTANALYSISOPTIONUTILS_H

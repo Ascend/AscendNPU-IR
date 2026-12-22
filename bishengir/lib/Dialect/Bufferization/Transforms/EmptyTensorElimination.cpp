@@ -34,14 +34,13 @@
 // https://github.com/llvm/llvm-project/blob/main/mlir/lib/Dialect/Bufferization/Transforms/EmptyTensorElimination.cpp
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/Bufferization/Transforms/OneShotAnalysisOptionUtils.h"
 #include "bishengir/Dialect/Bufferization/Transforms/Passes.h"
 
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotModuleBufferize.h"
 #include "mlir/Dialect/Bufferization/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-
-#include "llvm/ADT/StringSwitch.h"
 
 namespace bishengir::bufferization {
 using namespace mlir;
@@ -58,6 +57,10 @@ namespace {
 struct EliminateEmptyTensorsPass
     : public bishengir::bufferization::impl::EmptyTensorEliminationBase<
           EliminateEmptyTensorsPass> {
+  template <typename PassT>
+  friend void bishengir::bufferization::fillCopyInsertionOptions(
+      PassT &pass, OneShotBufferizationOptions &opt);
+
   EliminateEmptyTensorsPass() = default;
 
   explicit EliminateEmptyTensorsPass(const OneShotBufferizationOptions &options)
@@ -66,30 +69,18 @@ struct EliminateEmptyTensorsPass
   void runOnOperation() override {
     // Prefer pipeline-provided options; otherwise use the command-line options.
     OneShotBufferizationOptions opt;
-    if (options) {
+    if (options)
       opt = *options;
-    } else {
-      opt.bufferizeFunctionBoundaries = bufferizeFunctionBoundaries;
-      opt.allowReturnAllocsFromLoops = allowReturnAllocsFromLoops;
-      opt.allowUnknownOps = allowUnknownOps;
-      opt.checkParallelRegions = checkParallelRegions;
-      opt.analysisFuzzerSeed = analysisFuzzerSeed;
-      using Heuristic = OneShotBufferizationOptions::AnalysisHeuristic;
-      auto heuristic =
-          llvm::StringSwitch<std::optional<Heuristic>>(analysisHeuristic)
-              .Case("bottom-up", Heuristic::BottomUp)
-              .Case("top-down", Heuristic::TopDown)
-              .Case("bottom-up-from-terminators",
-                    Heuristic::BottomUpFromTerminators)
-              .Case("fuzzer", Heuristic::Fuzzer)
-              .Default(std::nullopt);
-      if (!heuristic) {
-        getOperation().emitError("invalid analysis-heuristic: ")
-            << analysisHeuristic;
-        return signalPassFailure();
-      }
-      opt.analysisHeuristic = *heuristic;
-    }
+    else
+      bishengir::bufferization::fillCopyInsertionOptions(*this, opt);
+    if (failed(bishengir::bufferization::validateCopyInsertionOptions(
+            &getContext(), opt)))
+      return signalPassFailure();
+    if (opt.copyBeforeWrite || opt.testAnalysisOnly)
+      return;
+    if (!opt.noAnalysisFuncFilter.empty())
+      opt = bishengir::bufferization::denyUnanalyzedFuncs(opt);
+
     OneShotAnalysisState state(getOperation(), opt);
     LogicalResult result = opt.bufferizeFunctionBoundaries
                                ? analyzeModuleOp(getOperation(), state)

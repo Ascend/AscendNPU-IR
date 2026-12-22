@@ -1,5 +1,6 @@
 // RUN: bishengir-opt -fold-slice-into-scf-for -merge-consecutive-insert-extract-slice -fold-extract-insert-pair --split-input-file %s | FileCheck %s
-// RUN: bishengir-opt -fold-slice-into-scf-for -merge-consecutive-insert-extract-slice -cse -fold-extract-insert-pair -tensor-copy-insertion="allow-return-allocs-from-loops bufferize-function-boundaries analysis-heuristic=top-down" --split-input-file %s | FileCheck %s --check-prefix=CHECK-RAW
+// RUN: bishengir-opt -fold-slice-into-scf-for -merge-consecutive-insert-extract-slice -cse -fold-extract-insert-pair \
+// RUN:     -tensor-copy-insertion="allow-return-allocs-from-loops bufferize-function-boundaries analysis-heuristic=top-down" --split-input-file %s | FileCheck %s --check-prefix=CHECK-RAW
 
 module {
   // CHECK-LABEL: func.func @fold_slice_into_for(
