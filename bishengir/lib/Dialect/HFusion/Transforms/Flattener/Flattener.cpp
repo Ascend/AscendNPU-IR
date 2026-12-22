@@ -17,6 +17,7 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/Flattener/Flattener.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HFusion/Transforms/FlattenAttributes.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/TensorView/IR/TensorViewDialect.h"
@@ -178,7 +179,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
     propagateBroken();
     dumpIsConnected();
   }
-  breakSubByteI1CollapseBoundaries();
+  breakI1CollapseBoundaries();
   propagateBroken();
   dumpIsConnected();
   // Other users can introduce source boundaries after a slice was visited.
@@ -208,7 +209,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
   return success();
 }
 
-void Flattener::breakSubByteI1CollapseBoundaries() {
+void Flattener::breakI1CollapseBoundaries() {
   if (!options.registerBased)
     return;
 
@@ -240,11 +241,28 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
       continue;
 
     int64_t innerAxis = shape.back();
-    if (!ShapedType::isDynamic(innerAxis) &&
-        innerAxis % utils::kBitsToByte == 0)
+    bool subByte =
+        ShapedType::isDynamic(innerAxis) || innerAxis % utils::kBitsToByte != 0;
+    bool preventFullCollapse =
+        llvm::any_of(val.getUsers(), [val](Operation *user) {
+          auto castOp = dyn_cast<hfusion::CastOp>(user);
+          return castOp &&
+                 castOp->hasAttrOfType<UnitAttr>(kPreventFullI1CollapseAttr) &&
+                 castOp.getCast() == TypeFn::cast_unsigned &&
+                 castOp->getOperand(0) == val && castOp->getNumResults() == 1 &&
+                 getElementTypeOrSelf(castOp->getResult(0))
+                     .isSignlessInteger(8);
+        });
+    if (!subByte && !preventFullCollapse)
       continue;
 
-    if (!isCallOrReturnOperand(val)) {
+    if (!subByte || !isCallOrReturnOperand(val)) {
+      if (preventFullCollapse) {
+        if (hasCollapseGroup(val) && getCollapseGroup(val).size() == 1)
+          disconnect(args[args.size() - 2], args.back());
+        continue;
+      }
+
       // Only prevent a local select mask from collapsing entirely to 1D.
       // A partial collapse (e.g. 2x...x2 -> 64x2) is still allowed.
       if (!isSelectMask(val) || !hasCollapseGroup(val) ||
