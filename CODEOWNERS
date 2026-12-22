@@ -41,52 +41,10 @@
 /bishengir/**/AutoBlockify* @Alae-eddine @jy834507063 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/**/*auto-blockify-* @Alae-eddine @jy834507063 @hid90099092 @tanshengshun
 
-# VV NDDMA.
-# List VV files explicitly because CV tests can also use the nddma- prefix.
-/bishengir/include/bishengir/Dialect/HIVM/Transforms/NDDMA/ComposeUnitStrideSubview.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/include/bishengir/Dialect/HIVM/Transforms/NDDMA/TileView.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/include/bishengir/Dialect/HIVM/Transforms/NDDMA/ViewPermutator.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/include/bishengir/Dialect/HIVM/Utils/NddmaBroadcastUtils.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/BroadcastLoadPattern.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/ComposeUnitStrideSubview.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/FuseOpIntoLoad.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/FuseOpIntoLoadPatterns.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/FuseTransposeIntoLoad.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/TileView.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/lib/Dialect/HIVM/Transforms/NDDMA/ViewPermutator.cpp @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-broadcast-legacy-pad.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-broadcast-load.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-explicit-zero-right-pad.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-fp8-pad-value.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-legacy-fp8-pad.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-non-a6-pad.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-span-fp8.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-span-load.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-span-pointer-abi.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Conversion/HIVMToStandard/RegBase/nddma-span-unsupported.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-dtype.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-into-load.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-memory-space.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-no-match.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-scope-preserve.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-target-preserve.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-broadcast-ub-capacity.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-load-copy-preserve.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-load-flatten.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/fuse-transpose-into-load.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/nddma-broadcast-axes-decompose-guard.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/NDDMA/nddma-broadcast-axes-ee-unsupported.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-affine-suffix-invalid.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-affine-suffix.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-dynamic.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-load-verify.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-planned-view.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-broadcast-rank3.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-legacy-pad-invalid.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-span-load-invalid.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Dialect/HIVM/nddma-span-load.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/bishengir-compile/triton/nddma-load-left-padding-2d-transpose.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/bishengir-compile/triton/nddma-load-left-padding-2d-ub-transpose.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+# nddma.
+/bishengir/test/**/nddma-*.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/NDDMA/ @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/HIVM/Utils/Nddma*.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
 
 # Cube Op Template.
 /bishengir/**/Template/**/Cube/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
@@ -243,10 +201,7 @@
 /bishengir/lib/Template/include/RegBase/DMAUtils.h @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/lib/Template/lib/DMA/Ubuf/ @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/lib/Template/lib/RegBase/Vector/Copy*D.cpp @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Template/DMA/hifloat8-nddma.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Template/DMA/load2d-unaligned-nddma-rescue.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Template/DMA/load3d-i64-pad-tail.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/test/Template/DMA/nddma-span-fp8.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Template/DMA/*.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
 
 # pre-vectorize.
 /bishengir/**/InlineBrc.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
