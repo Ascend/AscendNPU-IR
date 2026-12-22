@@ -36,6 +36,41 @@ include "bishengir/Dialect/MemRefExt/IR/MemRefExtBase.td"
 class MemRefExt_Op<string mnemonic, list<Trait> traits = []>
     : Op<MemRefExt_Dialect, mnemonic, traits>;
 
+class MemRefExt_AccessOp<string mnemonic, string element>
+    : MemRefExt_Op<mnemonic, [
+        TypesMatchWith<"value type matches memref element type", "memref",
+                       element, "::llvm::cast<::mlir::MemRefType>($_self).getElementType()">,
+        DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
+  let description = [{
+    Access one element using one index per dimension. Loads and stores are
+    non-volatile by default. Marking an access `volatile` makes the access
+    itself observable. A volatile load must be preserved even if its result
+    is unused.
+
+    LLVM lowering supports strided memrefs with i32 or i64 elements.
+  }];
+  let hasVerifier = 1;
+}
+
+def MemRefExt_LoadOp : MemRefExt_AccessOp<"load", "result"> {
+  let summary = "Load a scalar memref element with optional volatile semantics";
+  let arguments = (ins MemRefOf<[I32, I64]>:$memref, Variadic<Index>:$indices,
+                       UnitAttr:$volatile_);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    (`volatile` $volatile_^)? $memref `[` $indices `]` attr-dict `:` type($memref)
+  }];
+}
+
+def MemRefExt_StoreOp : MemRefExt_AccessOp<"store", "value"> {
+  let summary = "Store a scalar memref element with optional volatile semantics";
+  let arguments = (ins AnyType:$value, MemRefOf<[I32, I64]>:$memref,
+                       Variadic<Index>:$indices, UnitAttr:$volatile_);
+  let assemblyFormat = [{
+    (`volatile` $volatile_^)? $value `,` $memref `[` $indices `]` attr-dict `:` type($memref)
+  }];
+}
+
 def MemRefExt_AllocWorkspaceOp
     : MemRefExt_Op<"alloc_workspace",
                    !listconcat([AttrSizedOperandSegments], [])> {

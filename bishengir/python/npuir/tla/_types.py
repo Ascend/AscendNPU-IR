@@ -194,6 +194,12 @@ def _space_attr(space):
     return hivm.AddressSpaceAttr.get(hivm.AddressSpace[native_name])
 
 
+def _ssbuf_width(kind):
+    if not kind.is_int() or kind.primitive_bitwidth not in (32, 64):
+        raise TypeError("SSBUF requires 32/64-bit integer elements")
+    return kind.primitive_bitwidth // 8
+
+
 def _row_major(shape, multiply=mul):
     if not shape:
         return ()

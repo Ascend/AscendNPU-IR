@@ -16,7 +16,7 @@
 from enum import Enum
 
 from .. import ir
-from ..dialects import arith, hivm, math, memref
+from ..dialects import arith, hivm, math, memref, memref_ext
 from ._common import _bool
 from ._scope import _outside_simd
 from ._types import (
@@ -25,6 +25,7 @@ from ._types import (
     _integer_range,
     _row_major,
     _space_attr,
+    _ssbuf_width,
     dtype as _dtype,
 )
 from ._values import (
@@ -80,11 +81,14 @@ def _scalar_buffer(buf, bypass_dcache):
         None,
         _space_attr(AddressSpace.GM),
         _space_attr(AddressSpace.UB),
+        _space_attr(AddressSpace.SSBUF),
     ):
-        raise TypeError("scalar memory access expects a GM or UB buffer")
+        raise TypeError("scalar memory access expects a GM, UB or SSBUF buffer")
     if any(dim != 1 for dim in type_.shape):
         raise ValueError("scalar memory access requires every extent to be 1")
     element = buf.dtype
+    if buf.space == "ssbuf":
+        _ssbuf_width(element)
     if element.primitive_bitwidth % 8 or element.is_fp8():
         raise TypeError("scalar memory access requires a byte-addressable scalar dtype")
     return type_
@@ -100,8 +104,12 @@ def _scalar_dcache(op, buf, bypass_dcache):
 def load_scalar(buf, *, bypass_dcache=True) -> Scalar:
     _outside_simd("load_scalar")
     type_ = _scalar_buffer(buf, bypass_dcache)
-    op = memref.LoadOp(_handle(buf), [_index(0)] * type_.rank)
-    _scalar_dcache(op, buf, bypass_dcache)
+    indices = [_index(0)] * type_.rank
+    if buf.space == "ssbuf":
+        op = memref_ext.LoadOp(_handle(buf), indices, volatile_=True)
+    else:
+        op = memref.LoadOp(_handle(buf), indices)
+        _scalar_dcache(op, buf, bypass_dcache)
     return Scalar(op.result, buf.dtype)
 
 
@@ -132,8 +140,12 @@ def store_scalar(buf, value, *, bypass_dcache=True):
         if _scalar_dtype(value) != buf.dtype
         else _cast(value, buf.dtype)
     )
-    op = memref.StoreOp(value.handle, _handle(buf), [_index(0)] * type_.rank)
-    _scalar_dcache(op, buf, bypass_dcache)
+    indices = [_index(0)] * type_.rank
+    if buf.space == "ssbuf":
+        memref_ext.StoreOp(value.handle, _handle(buf), indices, volatile_=True)
+    else:
+        op = memref.StoreOp(value.handle, _handle(buf), indices)
+        _scalar_dcache(op, buf, bypass_dcache)
 
 
 def fill(dst, value):

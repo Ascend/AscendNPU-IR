@@ -518,6 +518,12 @@ def ConvertHIVMToLLVM : Pass<"convert-hivm-to-llvm"> {
   ];
 }
 
+def ConvertMemRefExtToLLVM : Pass<"convert-memref-ext-to-llvm", "ModuleOp"> {
+  let summary = "Lower explicit MemRefExt scalar accesses to LLVM";
+  let constructor = "mlir::createConvertMemRefExtToLLVMPass()";
+  let dependentDialects = ["LLVM::LLVMDialect"];
+}
+
 def ConvertMemRefToBarePtr : Pass<"convert-memref-to-bare-ptr"> {
   let summary = "Convert memref to base ptr";
   let constructor = "mlir::createConvertMemRefToBarePtrPass()";

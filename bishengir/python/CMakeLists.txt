@@ -188,6 +188,9 @@ add_bishengir_dialect_python_bindings(ave hivmave
   OPS_TDS bishengir/Dialect/HIVMAVE/IR/HIVMAVEOps.td
   ATTR_TD bishengir/Dialect/HIVMAVE/IR/HIVMAVEAttrs.td
 )
+add_bishengir_dialect_python_bindings(memref_ext memref_ext
+  OPS_TDS bishengir/Dialect/MemRefExt/IR/MemRefExtOps.td
+)
 add_bishengir_dialect_python_bindings(scope scope
   OPS_TDS bishengir/Dialect/Scope/IR/ScopeOps.td
 )
