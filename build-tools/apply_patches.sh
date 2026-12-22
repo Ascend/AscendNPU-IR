@@ -1,5 +1,5 @@
 #!/bin/bash
-# This script is used to apply or clean-up patches to submodules.
+# Legacy helper for applying or cleaning up torch-mlir patches.
 #
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -28,15 +28,9 @@ init_variables() {
   readonly PATCH_FOLDER="$GIT_ROOT/build-tools/patches"
   OPTION="${1:-}"
 
-  # will be inside third-party folder with basename as the submodule folder name
+  # LLVM uses the pinned Ascend fork. Leave its checkout untouched.
   readonly SUBMODULES=(
     "torch-mlir"
-    "llvm-project"
-  )
-
-  readonly SUBMODULE_INCLUDES=(
-    ""
-    "--include=mlir/* --include=llvm/*"
   )
 
   export PATCH_CMD
@@ -45,7 +39,7 @@ init_variables() {
 usage_and_exit() {
   echo "Usage:"
   echo "  apply_patches.sh [--clean-up]"
-  echo "     --clean-up  Reset the applied patches. This will also reset changes you made to the submodule."
+  echo "     --clean-up  Reset the applied patches and local changes in torch-mlir."
   exit 1
 }
 
@@ -73,6 +67,11 @@ clean_up_patches() {
 
   for (( i=0; i<${#SUBMODULES[@]}; i++ )); do
     folder_name=${SUBMODULES[i]}
+    # An uninitialized submodule would resolve Git commands in the parent.
+    if [[ ! -e "$THIRD_PARTY_FOLDER/$folder_name/.git" ]]; then
+      echo "Submodule $folder_name is not initialized" >&2
+      exit 1
+    fi
     echo "Resetting" "${folder_name}" "submodule patches."
     echo "[Warning] This will also reset changes you made to the submodule!"
     cd "$THIRD_PARTY_FOLDER/$folder_name" || exit 1
