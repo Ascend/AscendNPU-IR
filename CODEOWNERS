@@ -31,13 +31,16 @@
 /bishengir/**/Dialect/Bufferization/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/**/BufferizableOpInterfaceImpl.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
+###############################################################################
+# Arith.
+###############################################################################
+
 ###########################################################
-# Adapter passes
+# Pass
 ###########################################################
+
+# Bufferization helper
 /bishengir/**/ConvertTensorSelectToIf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/InlineFuncToScope.* @ssy_5825 @hid90099092 @tanshengshun
-/bishengir/**/NormalizeTmpBufferInVf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
-/bishengir/**/FoldSliceIntoScfFor.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 ###############################################################################
 # Template.
@@ -65,6 +68,9 @@
 ###########################################################
 # Pass
 ###########################################################
+
+# Bufferization helper
+/bishengir/**/NormalizeTmpBufferInVf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Memory planning
 /bishengir/**/Dialect/HIVM/Transforms/PlanMemory/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
@@ -389,6 +395,9 @@
 # Pass
 ###########################################################
 
+# Bufferization helper
+/bishengir/**/InlineFuncToScope.* @ssy_5825 @hid90099092 @tanshengshun
+
 # Outlining
 /bishengir/**/OutlineScope.* @Hu_JJN @lijiawei_123 @lipschitz_von @lingfei_wu @hid90099092 @tanshengshun
 
@@ -452,6 +461,9 @@
 ###########################################################
 # Pass
 ###########################################################
+
+# Bufferization helper
+/bishengir/**/FoldSliceIntoScfFor.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Pre-vectorization
 /bishengir/**/FoldExtractInsertPair.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
