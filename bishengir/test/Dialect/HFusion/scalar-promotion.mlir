@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s --allow-unregistered-dialect --hfusion-optimize-scalar-transfers --symbol-dce --cse --split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --allow-unregistered-dialect --hfusion-scalar-promotion --symbol-dce --cse --split-input-file | FileCheck %s
 
 // Positive:
 // One of the arguments of the addf operation is produced by vector unit,
@@ -313,9 +313,9 @@ module {
 
 // Positive: a scalar loop-carried value is lifted to a singleton tensor
 // CHECK-LABEL: func.func @lift_loop_carried(
+// CHECK: %[[A_C0:.*]] = arith.constant 0 : index
 // CHECK: %[[A_CST:.*]] = arith.constant 1.000000e+00 : f32
 // CHECK: %[[A_EMPTY:.*]] = tensor.empty() : tensor<1xf32>
-// CHECK: %[[A_C0:.*]] = arith.constant 0 : index
 // CHECK: %[[A_INSERT:.*]] = tensor.insert %[[A_CST]] into %[[A_EMPTY]][%[[A_C0]]] : tensor<1xf32>
 // CHECK: %[[A_FOR:.*]] = scf.for {{.*}} iter_args(%[[A_ITER:.*]] = %[[A_INSERT]]) -> (tensor<1xf32>) {
 // CHECK-NOT: tensor.extract
@@ -351,9 +351,9 @@ module {
 
 // Positive: nested loops, the inner loop result depends on its iter_arg
 // CHECK-LABEL: func.func @lift_nested_loops(
+// CHECK: %[[B_C0:.*]] = arith.constant 0 : index
 // CHECK: %[[B_CST:.*]] = arith.constant 1.000000e+00 : f32
 // CHECK: %[[B_EMPTY:.*]] = tensor.empty() : tensor<1xf32>
-// CHECK: %[[B_C0:.*]] = arith.constant 0 : index
 // CHECK: %[[B_INSERT:.*]] = tensor.insert %[[B_CST]] into %[[B_EMPTY]][%[[B_C0]]] : tensor<1xf32>
 // CHECK: %[[B_FOR:.*]] = scf.for {{.*}} iter_args(%[[B_ITER:.*]] = %[[B_INSERT]]) -> (tensor<1xf32>) {
 // CHECK-NOT: tensor.extract

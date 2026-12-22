@@ -242,6 +242,10 @@ Operation *convertUnaryHFusionOp(ElemwiseOpConvertor &b,
   case hfusion::UnaryFn::sqrt:
     hivmOp = b.create<hivm::VSqrtOp>();
     break;
+  case hfusion::UnaryFn::sqrtfhp:
+    hivmOp = b.create<hivm::VSqrtOp>();
+    cast<hivm::VSqrtOp>(hivmOp).setIsHP(true);
+    break;
   case hfusion::UnaryFn::rsqrt:
     hivmOp = b.create<hivm::VRsqrtOp>();
     break;

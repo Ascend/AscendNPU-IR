@@ -21,6 +21,7 @@
 
 #include "Util.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -925,8 +926,13 @@ ConditionalOps &CVScopeOutliner::getOrCreateCondOps(WorkItem &item,
 bool CVScopeOutliner::hasMultipleNestedIf() {
   return loopOp
       ->walk([&](scf::IfOp ifOp) {
-        return ifOp->getParentOfType<scf::IfOp>() ? WalkResult::interrupt()
-                                                  : WalkResult::advance();
+        // Only nesting *inside* this loop matters. An scf.if that merely
+        // encloses the loop is not a nested branch of the work being
+        // outlined, so bound the search to loopOp.
+        auto parentIf = ifOp->getParentOfType<scf::IfOp>();
+        return (parentIf && loopOp->isProperAncestor(parentIf))
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
       })
       .wasInterrupted();
 }
@@ -1130,7 +1136,9 @@ LogicalResult CVScopeOutliner::traceWorkItem(Value output, Operation *seedOp,
     if (!defOp || !loopOp->isProperAncestor(defOp))
       return;
     if (auto ifOp = dyn_cast<scf::IfOp>(defOp)) {
-      if (ifOp->getParentOfType<scf::IfOp>()) {
+      // An scf.if enclosing the loop is not nesting within it.
+      if (auto parentIf = ifOp->getParentOfType<scf::IfOp>();
+          parentIf && loopOp->isProperAncestor(parentIf)) {
         failNestedIf();
         return;
       }
@@ -1185,7 +1193,9 @@ LogicalResult CVScopeOutliner::traceWorkItem(Value output, Operation *seedOp,
     scf::IfOp enclosingIf = op->getParentOfType<scf::IfOp>();
     if (!enclosingIf)
       return true;
-    if (enclosingIf->getParentOfType<scf::IfOp>()) {
+    // An scf.if enclosing the loop is not nesting within it.
+    if (auto parentIf = enclosingIf->getParentOfType<scf::IfOp>();
+        parentIf && loopOp->isProperAncestor(parentIf)) {
       failNestedIf();
       return false;
     }
@@ -1253,7 +1263,9 @@ LogicalResult CVScopeOutliner::traceWorkItem(Value output, Operation *seedOp,
     }
 
     if (auto ifOp = dyn_cast<scf::IfOp>(currOp)) {
-      if (ifOp->getParentOfType<scf::IfOp>()) {
+      // An scf.if enclosing the loop is not nesting within it.
+      if (auto parentIf = ifOp->getParentOfType<scf::IfOp>();
+          parentIf && loopOp->isProperAncestor(parentIf)) {
         failNestedIf();
         return failure();
       }
@@ -3205,7 +3217,8 @@ void OutlineCVScopesPass::runOnOperation() {
       if (curr->hasAttr(LegacyCVPipelineAttr::name))
         return;
     }
-    loopQueue.push_back(forOp);
+    if (!containsBlockingShmemOp(forOp))
+      loopQueue.push_back(forOp);
   });
 
   for (Operation *loopOp : loopQueue) {

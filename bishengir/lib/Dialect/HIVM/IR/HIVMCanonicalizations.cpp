@@ -265,10 +265,9 @@ struct RedudantVReduceInitOp : public OpRewritePattern<VReduceOp> {
     if (isa<BlockArgument>(v)) {
       auto blockArg = cast<BlockArgument>(v);
       auto parentOp = blockArg.getOwner()->getParentOp();
-      auto blockIndx = blockArg.getArgNumber();
       if (auto loop = dyn_cast<LoopLikeOpInterface>(parentOp)) {
-        auto loopInitVal = loop.getInits()[blockIndx];
-        return isFillByConst(loopInitVal, maybeCstAttr);
+        OpOperand *loopInit = loop.getTiedLoopInit(blockArg);
+        return loopInit && isFillByConst(loopInit->get(), maybeCstAttr);
       }
       return false;
     }

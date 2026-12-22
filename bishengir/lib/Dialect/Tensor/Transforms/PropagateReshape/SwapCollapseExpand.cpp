@@ -80,15 +80,24 @@ SwapCollapseExpand::matchAndRewrite(tensor::ExpandShapeOp expandOp,
     return failure();
   }
 
-  if (options.forRegbased &&
-      exceedsUnitDimPropagationLimit(newExpandShape,
-                                     options.maxUnitDimsForPropagation)) {
-    return rewriter.notifyMatchFailure(
-        expandOp, "common refinement exceeds the unit-dimension threshold");
-  }
-
+  // The reassociations below may still contain `-1` placeholders, so renumber
+  // them before inspecting the refinement shape.
   renumberReassociation(newReassociationExpand);
   renumberReassociation(newReassociationCollapse);
+
+  // A common refinement must carry a real split relative to at least one
+  // original side. Check both maps after removing placeholder indices.
+  if (options.forRegbased &&
+      exceedsEntryRankWithUnitDims(collapseSourceShape, newExpandShape,
+                                   entryMaxRank) &&
+      exceedsEntryRankWithUnitDims(expandShapeResult, newExpandShape,
+                                   entryMaxRank) &&
+      isUnitDimReshape(newExpandShape, newReassociationExpand) &&
+      isUnitDimReshape(newExpandShape, newReassociationCollapse)) {
+    return rewriter.notifyMatchFailure(
+        expandOp, "unit-only refinement exceeds pass-entry rank");
+  }
+
   rewriter.setInsertionPointAfter(expandOp);
   auto newExpandType =
       RankedTensorType::get(newExpandShape, getElementTypeOrSelf(expandOp));

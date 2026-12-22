@@ -20,6 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/FormatVariadic.h"
 #include <numeric>
@@ -292,6 +293,7 @@ ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION(VFScatterOp)
 ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION_NON_MEMREF(VFAbsOp)
 ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION_NON_MEMREF(VFNegOp)
 ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION_NON_MEMREF(VFNotOp)
+ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION_NON_MEMREF(VFSqrtFHPOp)
 
 // default VectorType Only Ops -- Binary
 ENABLE_DEFAULT_OP_LIBRARY_CALL_CONVENTION_NON_MEMREF(VFAddOp)
@@ -542,6 +544,27 @@ struct SimplifyPregTypeCastPattern : public OpRewritePattern<VFPregTypeCastOp> {
 void hivmave::VFPregTypeCastOp::getCanonicalizationPatterns(
     RewritePatternSet &results, MLIRContext *context) {
   results.add<SimplifyPregTypeCastPattern>(context);
+}
+
+bool hivmave::isAllTrueMask(Value mask) {
+  if (auto pge = mask.getDefiningOp<VFPgeOp>()) {
+    auto maskTy = dyn_cast<VectorType>(pge.getType());
+    if (!maskTy)
+      return false;
+    if (pge.getPattern() == PgePattern::ALL)
+      return true;
+    // Only plain VLn patterns prove a lane count without extra attributes.
+    StringRef pattern = stringifyPgePattern(pge.getPattern());
+    int64_t lanes;
+    return pattern.consume_front("VL") && !pattern.getAsInteger(10, lanes) &&
+           lanes == maskTy.getNumElements();
+  }
+  if (auto cst = mask.getDefiningOp<arith::ConstantOp>()) {
+    auto dense = dyn_cast<DenseElementsAttr>(cst.getValue());
+    return dense && dense.getType().getElementType().isInteger(1) &&
+           dense.isSplat() && dense.getSplatValue<bool>();
+  }
+  return false;
 }
 
 //===----------------------------------------------------------------------===//

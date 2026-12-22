@@ -17,6 +17,7 @@
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HIVM/IR/CustomOp/DistributedTransformUtils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -3537,7 +3538,7 @@ void CVPipeliningPass::runOnOperation() {
   DenseSet<scf::ForOp> pipelinedNest;
   for (auto loop : pipelineCandidates) {
     // Don't attempt pipeline if nested loop succeeded already
-    if (pipelinedNest.contains(loop))
+    if (pipelinedNest.contains(loop) || hivm::containsBlockingShmemOp(loop))
       continue;
 
     auto parentLoop = loop->getParentOfType<scf::ForOp>();

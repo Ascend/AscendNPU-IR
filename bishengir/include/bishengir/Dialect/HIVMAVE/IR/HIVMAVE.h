@@ -78,4 +78,14 @@
 #define GET_OP_CLASSES
 #include "bishengir/Dialect/HIVMAVE/IR/AVEOps.h.inc"
 
+namespace mlir {
+namespace hivmave {
+
+/// Return true when `mask` is provably all-true: a `pge <ALL>`, a `VL<n>`
+/// pattern covering the whole mask vector, or a splat true constant.
+bool isAllTrueMask(Value mask);
+
+} // namespace hivmave
+} // namespace mlir
+
 #endif // BISHENGIR_DIALECT_AVE_IR_AVE_H

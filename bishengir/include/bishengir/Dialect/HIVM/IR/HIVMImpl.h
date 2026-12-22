@@ -570,6 +570,9 @@ std::optional<TFuncCoreType> queryFuncCoreType(Operation *funcOp);
 /// get operation core type
 FailureOr<TCoreType> getCoreType(Operation *op);
 
+/// Return the scalar atomic's destination memref, or a null Value otherwise.
+Value getScalarAtomicDst(Operation *op);
+
 // get is scalar like
 bool isScalarLike(Type type);
 

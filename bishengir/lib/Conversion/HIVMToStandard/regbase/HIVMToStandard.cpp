@@ -2527,6 +2527,29 @@ public:
   }
 };
 
+template <typename OpTy>
+struct UBSortOpToLibraryCallPattern : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    SmallVector<Value> operands(op->getOperands());
+    bool isHalf = getElementTypeOrSelf(operands.front().getType()).isF16();
+    const char *name;
+    if constexpr (std::is_same_v<OpTy, hivm::MergeSortOp>) {
+      name = isHalf ? "mergesort_1d_half" : "mergesort_1d_float";
+      operands.push_back(rewriter.create<arith::ConstantIntOp>(
+          op.getLoc(), op.getRunSize(), 64));
+    } else if constexpr (std::is_same_v<OpTy, hivm::VBS32Op>) {
+      name = isHalf ? "vbs_1d_half" : "vbs_1d_float";
+    } else {
+      name = isHalf ? "sort_pairs_1d_half" : "sort_pairs_1d_float";
+    }
+    replaceWithLibCall(rewriter, op, name, operands, {});
+    return success();
+  }
+};
+
 class SortOpToLibraryCallPattern
     : public MultiDimOpToLibraryCallPattern<hivm::VSortOp> {
 public:
@@ -3026,6 +3049,9 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
                       hivm::PBarrierArriveOp,
                       hivm::PBarrierWaitOp,
                       hivm::PBarrierTryWaitOp,
+                      hivm::VBS32Op,
+                      hivm::MergeSortOp,
+                      hivm::VSortPairsOp,
                       hivm::VSortOp,
                       hivm::IndirectLoadOp,
                       hivm::StrideLoadOp,
@@ -3041,6 +3067,11 @@ LogicalResult ConvertHIVMToStandardRegBasePass::runOnOperation(
 
   RewritePatternSet patterns(module->getContext());
   populateHIVMToStandardConversionPatternsRegBase(patterns, isOpsAligned);
+  if (hacc::utils::supportsRegBaseVectorLowering(module))
+    patterns.add<UBSortOpToLibraryCallPattern<hivm::VBS32Op>,
+                 UBSortOpToLibraryCallPattern<hivm::MergeSortOp>,
+                 UBSortOpToLibraryCallPattern<hivm::VSortPairsOp>>(
+        patterns.getContext());
   if (failed(applyPartialConversion(module, target, std::move(patterns)))) {
     return failure();
   }

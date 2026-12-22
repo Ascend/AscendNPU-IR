@@ -9,6 +9,7 @@ add_bishengir_library(BiShengIRTransform
   InjectIRInstrumentation.cpp
   ExtendedCanonicalizer.cpp
   FuseReductionIntoLoop.cpp
+  LowerPreciseMath.cpp
   LowerToCPUBackend.cpp
   Transforms.cpp
 
@@ -21,6 +22,11 @@ add_bishengir_library(BiShengIRTransform
   LINK_LIBS PUBLIC
   MLIRAffineDialect
   MLIRArithDialect
+  MLIRMathDialect
+  BiShengIRAscendDPXDialect
+  BiShengIRMathExtDialect
+  BiShengIRArithExtDialect
+  BiShengIRHFusionDialect
   MLIRFuncDialect
   MLIRLinalgDialect
   BiShengIRLinalgCanonicalizations

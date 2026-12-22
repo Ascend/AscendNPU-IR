@@ -221,25 +221,31 @@ LogicalResult inlinePayload(OpBuilder &b, HIVMStructuredOp hivmOp,
   return success();
 }
 
-utils::IteratorType convertToLinalgIteratorType(hivm::IteratorType itType) {
+FailureOr<utils::IteratorType>
+convertToLinalgIteratorType(hivm::IteratorType itType) {
   switch (itType) {
-  case (hivm::IteratorType::kParallel):
-  case (hivm::IteratorType::kBroadcast):
+  case hivm::IteratorType::kParallel:
+  case hivm::IteratorType::kBroadcast:
     return utils::IteratorType::parallel;
-  case (hivm::IteratorType::kReduction):
+  case hivm::IteratorType::kReduction:
     return utils::IteratorType::reduction;
-  case (hivm::IteratorType::kConcat):
+  case hivm::IteratorType::kConcat:
     return utils::IteratorType::concat;
   default:
-    llvm::report_fatal_error("Unhandled iterator types");
-  };
+    return failure();
+  }
 }
 
-SmallVector<utils::IteratorType> convertToLinalgIteratorTypes(
-    const SmallVector<hivm::IteratorType> &iteratorTypes) {
+FailureOr<SmallVector<utils::IteratorType>>
+convertToLinalgIteratorTypes(ArrayRef<hivm::IteratorType> iteratorTypes) {
   SmallVector<utils::IteratorType> linalgIteratorTypes;
-  for (auto currentType : iteratorTypes) {
-    linalgIteratorTypes.push_back(convertToLinalgIteratorType(currentType));
+  linalgIteratorTypes.reserve(iteratorTypes.size());
+  for (hivm::IteratorType currentType : iteratorTypes) {
+    FailureOr<utils::IteratorType> converted =
+        convertToLinalgIteratorType(currentType);
+    if (failed(converted))
+      return failure();
+    linalgIteratorTypes.push_back(*converted);
   }
   return linalgIteratorTypes;
 }

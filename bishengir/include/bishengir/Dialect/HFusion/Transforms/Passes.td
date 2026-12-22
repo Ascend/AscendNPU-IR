@@ -344,9 +344,7 @@ def Normalize : Pass<"hfusion-normalize-ops", "func::FuncOp"> {
                            "bufferization::BufferizationDialect",
                            "scope::ScopeDialect"];
   let options =
-      [Option<"useRegBase", "use-regbase", "bool", /*default=*/"false",
-              "Forcefully use RegBase normalize implementation.">,
-       Option<"enableHighPrecision", "enable-high-precision", "bool",
+      [Option<"enableHighPrecision", "enable-high-precision", "bool",
               /*default=*/"true",
               "Enable high precision calculation for sin/cos in HFusion.">,
        Option<"enableFastDiv", "enable-fast-div", "bool",
@@ -554,10 +552,15 @@ def LegalizeScalarPass : Pass<"hfusion-legalize-scalar", "func::FuncOp"> {
   let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect", "hfusion::HFusionDialect"];
 }
 
-def OptimizeScalarTransfers
-    : Pass<"hfusion-optimize-scalar-transfers", "func::FuncOp"> {
-  let summary = "Optimize scalar transfers between tensor operations";
-  let constructor = "mlir::hfusion::createOptimizeScalarTransfersPass()";
+def ScalarPromotion
+    : Pass<"hfusion-scalar-promotion", "func::FuncOp"> {
+  let summary = "This pass promotes scalar operations to vector in cases where"
+                " it is profitable. The target case is when scalar operation"
+                " is placed 'between' two vector operations. Such scalar"
+                " operations called are 'intermediate', their promotion"
+                " increases pipelining and unlocks new optimization"
+                " opportunities for VFFusion";
+  let constructor = "mlir::hfusion::createScalarPromotionPass()";
   let dependentDialects = ["arith::ArithDialect", "math::MathDialect", "tensor::TensorDialect"];
 }
 

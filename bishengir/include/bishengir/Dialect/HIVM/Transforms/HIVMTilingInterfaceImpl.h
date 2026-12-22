@@ -30,6 +30,8 @@
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AffineExprVisitor.h"
+#include "mlir/Support/LogicalResult.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include <optional>
@@ -103,13 +105,18 @@ SmallVector<Value> getIndicesForAccess(OpBuilder &b, Location loc,
 LogicalResult inlinePayload(OpBuilder &b, HIVMStructuredOp hivmOp,
                             ValueRange ivs, ValueRange argValues);
 
-utils::IteratorType convertToLinalgIteratorType(hivm::IteratorType itType);
+/// Convert a proven HIVM iterator kind. Returns failure for transpose, gather,
+/// cumulative, opaque, interleave, pad, and other unmapped kinds.
+FailureOr<utils::IteratorType>
+convertToLinalgIteratorType(hivm::IteratorType itType);
 
-SmallVector<utils::IteratorType> convertToLinalgIteratorTypes(
-    const SmallVector<hivm::IteratorType> &iteratorTypes);
+/// Convert all iterator kinds. Returns failure if any kind is unmapped.
+FailureOr<SmallVector<utils::IteratorType>>
+convertToLinalgIteratorTypes(ArrayRef<hivm::IteratorType> iteratorTypes);
 
 } // namespace tiling_helper
 void registerTilingInterfaceExternalModels(DialectRegistry &registry);
+void registerVReducePartialReductionInterface(MLIRContext *ctx);
 } // namespace hivm
 } // namespace mlir
 

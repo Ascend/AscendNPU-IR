@@ -291,7 +291,7 @@ func.func @ascend_dpx_binary_libcall_lowering_f32(%arg1 : f32, %arg2 : f32) {
     %6 = ascend_dpx.fdim %arg1, %arg2 : (f32, f32) -> f32
     // CHECK: @_mlir_ciface_simt_fast_divide_float(%[[ARG1]], %[[ARG2]])
     %7 = ascend_dpx.fast_dividef %arg1, %arg2 : (f32, f32) -> f32
-    // CHECK: @_mlir_ciface_simt_div_rn_float(%[[ARG1]], %[[ARG2]])
+    // CHECK: @_mlir_ciface_simt_divrn_float(%[[ARG1]], %[[ARG2]])
     %8 = ascend_dpx.div_rn %arg1, %arg2 : (f32, f32) -> f32
     // CHECK: @_mlir_ciface_simt_div_rz_float(%[[ARG1]], %[[ARG2]])
     %9 = ascend_dpx.div_rz %arg1, %arg2 : (f32, f32) -> f32
@@ -388,7 +388,7 @@ func.func @ascend_dpx_exp2_lowering_f32(%arg1 : f32) {
 // CHECK-LABEL: @ascend_dpx_new_unary_ops_f32
 // CHECK-SAME: %[[ARG:.*]]: f32
 func.func @ascend_dpx_new_unary_ops_f32(%arg1 : f32) {
-    // CHECK: @_mlir_ciface_simt_sqrt_rn_float(%[[ARG]])
+    // CHECK: @_mlir_ciface_simt_sqrtrn_float(%[[ARG]])
     %1 = ascend_dpx.sqrt_rn %arg1 : (f32) -> f32
     // CHECK: @_mlir_ciface_simt_sqrt_rz_float(%[[ARG]])
     %2 = ascend_dpx.sqrt_rz %arg1 : (f32) -> f32

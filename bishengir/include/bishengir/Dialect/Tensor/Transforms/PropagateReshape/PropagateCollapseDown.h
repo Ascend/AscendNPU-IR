@@ -38,15 +38,17 @@ class PropagateCollapseDown
     : public mlir::OpRewritePattern<tensor::CollapseShapeOp> {
 public:
   explicit PropagateCollapseDown(MLIRContext *context,
-                                 PropagateReshapeOptions options)
+                                 PropagateReshapeOptions options,
+                                 unsigned entryMaxRank)
       : OpRewritePattern<tensor::CollapseShapeOp>(context, /*benefit=*/1),
-        options(options) {}
+        options(options), entryMaxRank(entryMaxRank) {}
 
   LogicalResult matchAndRewrite(tensor::CollapseShapeOp collapseOp,
                                 PatternRewriter &rewriter) const override;
 
 private:
   PropagateReshapeOptions options;
+  unsigned entryMaxRank;
 };
 
 struct PropagateCollapseDownToI1Cast final

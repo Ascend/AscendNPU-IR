@@ -192,6 +192,53 @@ def LoadScalarOp : HIVM_Op<"load_scalar"> {
   let hasVerifier = 1;
 }
 
+// Scalar GM read-modify-write operations. Keep the memref visible until LLVM
+// conversion so alias, cache and synchronization analysis see both effects.
+class HIVM_ScalarAtomicOp<string mnemonic, list<Trait> traits = []>
+    : HIVM_Op<mnemonic, !listconcat([
+        DeclareOpInterfaceMethods<HIVMInferCoreTypeInterface, ["inferCoreType"]>,
+        OpPipeInterface, SinglePipeOpTrait, OpPipeTrait<"PIPE::PIPE_S">], traits)> {
+  let results = (outs AnyTypeOf<[I32, I64, F32]>:$old);
+  let hasVerifier = 1;
+  let description = [{
+    Performs one atomic read-modify-write at a naturally aligned GM element,
+    returning the previous value. The operation executes once per participating
+    scalar execution context and bypasses the scalar data cache. This is a
+    relaxed atomic operation; it does not publish unrelated memory accesses.
+    Ordinary accesses to potentially overlapping cache lines must also bypass
+    the data cache. Dirty cache lines from earlier execution must be cleaned
+    and invalidated before entering this access regime.
+  }];
+}
+class HIVM_ScalarAtomicRMWOp<string mnemonic>
+    : HIVM_ScalarAtomicOp<mnemonic, [AllTypesMatch<["value", "old"]>]> {
+  let arguments = (ins Arg<AnyMemRef, "GM destination",
+                           [MemRead, MemWrite]>:$dst,
+                       AnyTypeOf<[I32, I64, F32]>:$value,
+                       Variadic<Index>:$indices,
+                       DefaultValuedAttr<BoolAttr, "false">:$is_unsigned);
+  let assemblyFormat = [{
+    $dst `[` $indices `]` `,` $value attr-dict
+    `:` type($dst) `,` type($value)
+  }];
+}
+def ScalarAtomicAddOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_add">;
+def ScalarAtomicMaxOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_max">;
+def ScalarAtomicMinOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_min">;
+def ScalarAtomicXchgOp : HIVM_ScalarAtomicRMWOp<"scalar_atomic_xchg">;
+def ScalarAtomicCasOp : HIVM_ScalarAtomicOp<"scalar_atomic_cas",
+    [AllTypesMatch<["expected", "desired", "old"]>]> {
+  let arguments = (ins Arg<AnyMemRef, "GM destination",
+                           [MemRead, MemWrite]>:$dst,
+                       AnyTypeOf<[I32, I64, F32]>:$expected,
+                       AnyTypeOf<[I32, I64, F32]>:$desired,
+                       Variadic<Index>:$indices);
+  let assemblyFormat = [{
+    $dst `[` $indices `]` `,` $expected `,` $desired attr-dict
+    `:` type($dst) `,` type($expected)
+  }];
+}
+
 def SetAtomicOp : HIVM_Op<"set_atomic"> {
   let summary = "HIVM Set Atomic Operation";
   let description = [{
@@ -1648,6 +1695,89 @@ def TcbPoolReleaseOp : TcbPoolOp<"experimental.tcb_pool_release", [CubeCoreTypeT
   }];
   let arguments = (ins MemRefRankOf<[I32], [1]>:$metadata);
   let assemblyFormat = "$metadata attr-dict `:` type($metadata)";
+}
+
+class HIVM_UBSortOp<string mnemonic> : HIVM_Op<mnemonic, [
+    OpPipeInterface, SinglePipeOpTrait, OpPipeTrait<"PIPE::PIPE_V">,
+    HIVMCoreTypeInterface, VectorCoreTypeTrait, DestinationStyleOpInterface]> {
+  let extraClassDeclaration = [{
+    MutableOperandRange getDpsInitsMutable() {
+      // The destination and any following scratch buffer are DPS inits.
+      unsigned first = getDstMutable().getOperandNumber();
+      return MutableOperandRange(getOperation(), first, getNumOperands() - first);
+    }
+  }];
+  let hasVerifier = 1;
+
+  string sortRequirements = [{
+
+    Operands must be disjoint, contiguous, statically sized rank-one UB
+    memrefs with nonnegative static offsets. Bases and offsets must be
+    32-byte aligned unless specified otherwise. Scores must be NaN-free.
+    Equal scores, including signed zeros, may be reordered.
+    Execution uses `PIPE_V` outside register vector functions on C310 and 920R1.
+  }];
+}
+
+def VBS32Op : HIVM_UBSortOp<"vbs32"> {
+  let summary = "Sort UB pairs by descending score in independent blocks of 32";
+  let description = [{
+    Sorts N scores with their i32 index payloads into N / 32 independent
+    runs. N must be a positive multiple of 32. The index buffer holds at
+    least N entries. Large inputs are processed in batches without merging.
+
+    The output uses the score type and holds at least 4 * N f16 elements
+    or 2 * N f32 elements. Each eight-byte pair stores the score at byte
+    zero and the original i32 index bits at byte four. FP16 reserves bytes
+    two and three.
+  }]#sortRequirements;
+  let arguments = (ins Arg<AnyMemRef, "scores", [MemRead]>:$scores,
+                       Arg<AnyMemRef, "indices", [MemRead]>:$indices,
+                       Arg<AnyMemRef, "pair output", [MemWrite]>:$dst);
+  let assemblyFormat = "$scores `,` $indices `into` $dst attr-dict `:` "
+                       "type($scores) `,` type($indices) `,` type($dst)";
+}
+
+def MergeSortOp : HIVM_UBSortOp<"mergesort"> {
+  let summary = "Merge one stage of descending score/payload runs in UB";
+  let description = [{
+    Merges adjacent descending runs of `run_size` pairs (1 to 4095) in the
+    `vbs32` layout. Two or three runs produce one run. Larger inputs must
+    contain complete groups of four runs and produce one run per group.
+
+    The source shape determines the number of valid pairs N. It must contain
+    exactly 4 * N f16 elements or 2 * N f32 elements. For a larger buffer,
+    pass a subview containing only the valid pairs. The source may start on
+    any eight-byte pair boundary.
+
+    The destination shape specifies capacity. It must use the same storage
+    type as the source and hold at least N pairs. Only the first N pairs
+    are written.
+  }]#sortRequirements;
+  let arguments = (ins Arg<AnyMemRef, "input pairs", [MemRead]>:$src,
+                       Arg<AnyMemRef, "output pairs", [MemWrite]>:$dst,
+                       I64Attr:$run_size);
+  let assemblyFormat = "$src `into` $dst `run_size` `=` $run_size "
+                       "attr-dict `:` type($src) `,` type($dst)";
+}
+
+def VSortPairsOp : HIVM_UBSortOp<"vsort_pairs"> {
+  let summary = "Sort FP16 or FP32 scores and opaque i32 payloads in UB";
+  let description = [{
+    Sorts N scores and their i32 payloads in descending score order using
+    `vbs32` blocks and successive merge stages. N is a multiple of 32 in
+    [32, 8192]. Input and output buffers follow the `vbs32` layout.
+
+    Scratch holds at least 2 * N i32 words for either precision. It is a
+    read/write workspace and a DPS init alongside the destination.
+  }]#sortRequirements;
+  let arguments = (ins Arg<AnyMemRef, "scores", [MemRead]>:$scores,
+                       Arg<AnyMemRef, "index payloads", [MemRead]>:$indices,
+                       Arg<AnyMemRef, "sorted pairs", [MemWrite]>:$dst,
+                       Arg<AnyMemRef, "workspace", [MemRead, MemWrite]>:$scratch);
+  let assemblyFormat = "`ins` `(` $scores `,` $indices `:` type($scores) `,` type($indices) `)` "
+                       "`outs` `(` $dst `:` type($dst) `)` "
+                       "`scratch` `(` $scratch `:` type($scratch) `)` attr-dict";
 }
 
 #endif // BISHENGIR_DIALECT_HIVM_IR_HIVMOPS_TD

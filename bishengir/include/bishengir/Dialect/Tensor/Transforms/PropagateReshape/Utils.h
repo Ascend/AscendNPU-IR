@@ -38,14 +38,6 @@ namespace mlir {
 namespace tensor {
 namespace reshape_utils {
 
-/// FIXME: Unit dimensions can be repeatedly propagated through reshape
-/// patterns without changing the element count, so rank is not bounded by the
-/// usual shape-factorization argument. This threshold is only a temporary
-/// safeguard against non-termination; replace it with a semantic termination
-/// condition once the intended handling of unit dimensions is defined.
-bool exceedsUnitDimPropagationLimit(ArrayRef<int64_t> shape,
-                                    unsigned maxUnitDims);
-
 /// Update dimensional operations
 template <class OpDimTy>
 void updateDimensionalOp(OpDimTy op, PatternRewriter &rewriter,
@@ -138,13 +130,24 @@ void clonePadRegion(OpBuilder &rewriter, tensor::PadOp &padOp,
 void clonePadRegion(OpBuilder &rewriter, tensor::PadOp &padOp,
                     tensor::PadOp &newPadOp);
 
-LogicalResult
-computeExpandConcat(PatternRewriter &rewriter, tensor::ConcatOp &concatOp,
+/// A concat expansion decision. Mixed dimensions retain the existing SSA
+/// values; computing a plan creates no operations and does not change insertion
+/// points.
+struct ConcatExpansionPlan {
+  uint64_t axis = 0;
+  SmallVector<OpFoldResult> outputShape;
+  SmallVector<OpFoldResult> operandExtents;
+};
+
+/// Check that the dimensions preceding axis in its reassociation group are
+/// static units, so expanding concat does not interleave operand segments.
+bool hasUnitConcatPrefix(ArrayRef<int64_t> expandedShape,
+                         ArrayRef<int64_t> group, int64_t axis);
+
+FailureOr<ConcatExpansionPlan>
+computeExpandConcat(tensor::ConcatOp concatOp,
                     ArrayRef<ReassociationIndices> reassociation,
-                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr,
-                    uint64_t &newConcatDim,
-                    SmallVector<OpFoldResult> &newExpandOutputShape,
-                    SmallVector<OpFoldResult> &operandsNewDimSize);
+                    ArrayRef<OpFoldResult> mixedExpandedDimSizeOpr);
 
 tensor::ConcatOp buildNewConcat(OpBuilder &rewriter, tensor::ConcatOp &concatOp,
                                 ArrayRef<ReassociationIndices> reassociation,
@@ -312,6 +315,16 @@ void updateHFusionReduceWithIndexDim(PatternRewriter &rewriter,
 
 bool isUnitDimReshape(ArrayRef<int64_t> expandedShape,
                       ArrayRef<mlir::ReassociationIndices> reassociation);
+
+/// A candidate may exceed the frozen entry rank only when its extra dimensions
+/// carry a genuine split. Compare each candidate with its corresponding old
+/// type, rather than counting unit dimensions or looking for surviving uses.
+bool exceedsEntryRankWithUnitDims(ArrayRef<int64_t> originalShape,
+                                  ArrayRef<int64_t> candidateShape,
+                                  unsigned entryMaxRank);
+bool exceedsEntryRankWithUnitDims(Value original,
+                                  ArrayRef<int64_t> candidateShape,
+                                  unsigned entryMaxRank);
 
 // utility functions used for reorder tranpose op
 void createTransposedReassoc(

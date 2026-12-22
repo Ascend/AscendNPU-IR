@@ -465,6 +465,52 @@ struct RewriteVDivOp final
   }
 };
 
+struct RewriteVSqrtOp final
+    : public GenericPreprocessAndRewrite<hivm::VSqrtOp> {
+  using Base = GenericPreprocessAndRewrite<hivm::VSqrtOp>;
+  using Base::Base;
+
+  LogicalResult rewriteFromGeneric(hivm::VSqrtOp op,
+                                   SmallVector<Value> &&preprocessedOperands,
+                                   PatternRewriter &rewriter) const final {
+    if (op.getIsHP()) {
+      rewriter.replaceOpWithNewOp<linalg::MapOp>(
+          op, preprocessedOperands, op.getDst()[0],
+          [](OpBuilder &builder, Location loc, ValueRange operands) {
+            Value sqrt = builder.create<mathExt::SqrtFHPOp>(
+                loc, operands[0].getType(), operands[0]);
+            builder.create<linalg::YieldOp>(loc, sqrt);
+          });
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<linalg::SqrtOp>(
+        op, op.getResultTypes(), preprocessedOperands, op.getDpsInits());
+    return success();
+  }
+};
+
+struct RewriteNamedVSqrtOp final
+    : public GenericPreprocessAndRewrite<hivm::VSqrtOp> {
+  using Base = GenericPreprocessAndRewrite<hivm::VSqrtOp>;
+  using Base::Base;
+
+  LogicalResult rewriteFromGeneric(hivm::VSqrtOp op,
+                                   SmallVector<Value> &&preprocessedOperands,
+                                   PatternRewriter &rewriter) const final {
+    if (op.getIsHP()) {
+      rewriter.replaceOpWithNewOp<hfusion::ElemwiseUnaryOp>(
+          op, op.getResultTypes(), preprocessedOperands, op.getDst(),
+          ArrayRef{rewriter.getNamedAttr("fun",
+                                         rewriter.getAttr<hfusion::UnaryFnAttr>(
+                                             hfusion::UnaryFn::sqrtfhp))});
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<linalg::SqrtOp>(
+        op, op.getResultTypes(), preprocessedOperands, op.getDpsInits());
+    return success();
+  }
+};
+
 struct RewriteNamedVDivOp final
     : public GenericPreprocessAndRewrite<hivm::VDivOp> {
   using Base = GenericPreprocessAndRewrite<hivm::VDivOp>;
@@ -1617,9 +1663,11 @@ static void populateCommonPatterns(RewritePatternSet &patterns,
     patterns.add<RewriteElemwiseOp<hivm::VShLOp, hfusion::ElemwiseBinaryOp,
                                    hfusion::BinaryFn::shli>>(ctx);
     patterns.add<RewriteNamedVDivOp>(ctx);
+    patterns.add<RewriteNamedVSqrtOp>(ctx);
   } else {
     patterns.add<RewriteVModOp<hivm::VShLOp, arith::ShLIOp>>(ctx);
     patterns.add<RewriteVDivOp>(ctx);
+    patterns.add<RewriteVSqrtOp>(ctx);
   }
   patterns.add<RewriteFromGenericToGeneric<hivm::VAbsOp, linalg::AbsOp>,
                RewriteFromGenericToGeneric<hivm::VAddOp, linalg::AddOp>,
@@ -1628,7 +1676,6 @@ static void populateCommonPatterns(RewritePatternSet &patterns,
                RewriteFromGenericToGeneric<hivm::VExpOp, linalg::ExpOp>,
                RewriteFromGenericToGeneric<hivm::VLnOp, linalg::LogOp>,
                RewriteFromGenericToGeneric<hivm::VRsqrtOp, linalg::RsqrtOp>,
-               RewriteFromGenericToGeneric<hivm::VSqrtOp, linalg::SqrtOp>,
                RewriteFromGenericToGeneric<hivm::VTanhOp, linalg::TanhOp>,
                RewriteFromGenericToGeneric<hivm::VRecOp, linalg::ReciprocalOp>,
                RewriteFromGenericToGeneric<hivm::VSelOp, linalg::SelectOp>,

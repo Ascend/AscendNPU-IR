@@ -333,6 +333,27 @@ IRTranslator::getLoadStoreOp(OP loadStoreOp, OperationBase *parentOp) {
 }
 
 std::unique_ptr<OperationBase>
+IRTranslator::getScalarAtomicOp(Operation *op, OperationBase *parentOp) {
+  auto dst = hivm::getScalarAtomicDst(op);
+  if (!dst)
+    return nullptr;
+
+  auto coreTypeVal = hivm::TCoreType::CUBE_OR_VECTOR;
+  if (options.isCrossCoreMode()) {
+    auto coreType = hivm::getCoreType(op);
+    assert(llvm::succeeded(coreType));
+    assert(coreType.value() != hivm::TCoreType::CUBE_OR_VECTOR);
+    coreTypeVal = coreType.value();
+  }
+
+  // Scalar atomics implicitly read and write GM.
+  auto memVals = getMemoryOps({dst});
+  auto pipe = cast<hivm::OpPipeInterface>(op).getPipe();
+  return std::make_unique<RWOperation>(op, parentOp, coreTypeVal, pipe, pipe,
+                                       memVals, memVals);
+}
+
+std::unique_ptr<OperationBase>
 IRTranslator::getDebugOp(DebugOp debugOp, OperationBase *parentOp) {
   auto op = debugOp.getOperation();
   auto pipe = hivm::PIPE::PIPE_S;
@@ -753,6 +774,9 @@ IRTranslator::translateRWLikeOp(Operation *op, OperationBase *parentOp) {
   }
   if (auto callOp = dyn_cast<func::CallOp>(op)) {
     return getCallOp(callOp, parentOp);
+  }
+  if (auto rwOp = getScalarAtomicOp(op, parentOp)) {
+    return rwOp;
   }
   return nullptr;
 }
