@@ -122,6 +122,11 @@
 /bishengir/lib/Dialect/HIVM/Transforms/PipelineV2/ @gaofangfrank @li-yangguang525 @huangyujun123 @hid90099092 @tanshengshun @xiongdaowen
 /bishengir/test/Dialect/HIVM/PipelineV2/ @gaofangfrank @li-yangguang525 @huangyujun123 @hid90099092 @tanshengshun @xiongdaowen
 
+# Pipeline schedule
+/bishengir/**/Dialect/HIVM/Utils/PipeSchedule/ @lsw_taylor @WangChaoRan @Strawcat
+/bishengir/unittests/Dialect/HIVM/PipeSchedule/ @lsw_taylor @WangChaoRan @Strawcat
+/bishengir/test/Dialect/HIVM/cv-pipelining-sms-* @lsw_taylor @WangChaoRan @Strawcat
+
 # Split mix kernel
 /bishengir/**/SplitMixKernel.* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/SplitKernelUtils.* @hocky @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
