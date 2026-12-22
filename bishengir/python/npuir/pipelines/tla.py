@@ -260,6 +260,8 @@ def run(
                 hivm_ir.SyncBlockOp.OPERATION_NAME, hivm_ir.SyncBlockSetOp.OPERATION_NAME,
                 hivm_ir.SyncBlockWaitOp.OPERATION_NAME, hivm_ir.SyncIntraBlockSetOp.OPERATION_NAME,
                 hivm_ir.SyncIntraBlockWaitOp.OPERATION_NAME,
+                hivm_ir.PBarrierArriveOp.OPERATION_NAME, hivm_ir.PBarrierWaitOp.OPERATION_NAME,
+                hivm_ir.PBarrierTryWaitOp.OPERATION_NAME,
             )
         return WalkResult.ADVANCE
 
