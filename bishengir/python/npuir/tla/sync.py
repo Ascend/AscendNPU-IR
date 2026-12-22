@@ -17,7 +17,7 @@ from enum import Enum
 
 from .. import ir
 from ..dialects import hivm
-from ._values import Scalar, _cast, _runtime, _scalar_dtype
+from ._values import Buffer, Scalar, _cast, _handle, _index, _runtime, _scalar_dtype
 from ._scope import _active_scope, _core, _outside_simd
 
 __all__ = [
@@ -26,8 +26,12 @@ __all__ = [
     "barrier",
     "block_set_flag",
     "block_wait_flag",
+    "create_pbarriers",
     "mutex_lock",
     "mutex_unlock",
+    "pbarrier_arrive",
+    "pbarrier_try_wait",
+    "pbarrier_wait",
     "set_flag",
     "sub_block_id",
     "sync_all",
@@ -68,18 +72,22 @@ def _pipe(pipe, *, all_pipes=False):
 def _i64(value):
     return ir.IntegerAttr.get(ir.IntegerType.get_signless(64), value)
 
+def _i32(value):
+    return ir.IntegerAttr.get(ir.IntegerType.get_signless(32), value)
 
-def _id(value, limit, name, make_attr):
+
+def _id(value, low, high, name, make_attr, dtype="i64"):
     if type(value) is int:
-        if not 0 <= value <= limit:
-            raise ValueError(f"{name} must be in [0, {limit}], got {value}")
+        if not low <= value <= high:
+            raise ValueError(f"{name} must be in [{low}, {high}], got {value}")
         return {f"static_{name}": make_attr(value)}
     if not _runtime(value):
         raise TypeError(f"{name} must be an integer scalar")
     kind = _scalar_dtype(value)
-    if not kind.is_int() or kind.is_bool() or kind.primitive_bitwidth > 64:
-        raise TypeError(f"{name} must be a non-boolean integer scalar up to i64")
-    return {f"dynamic_{name}": _cast(value, "i64").handle}
+    bitwidth = int(dtype[1:])
+    if not kind.is_int() or kind.is_bool() or kind.primitive_bitwidth > bitwidth:
+        raise TypeError(f"{name} must be a non-boolean integer scalar up to {dtype}")
+    return {f"dynamic_{name}": _cast(value, dtype).handle}
 
 
 def barrier(pipe):
@@ -87,7 +95,7 @@ def barrier(pipe):
 
 
 def _event(operation, pipe1, pipe2, event_id):
-    ids = _id(event_id, 7, "event_id", lambda value: hivm.EVENT[f"EVENT_ID{value}"])
+    ids = _id(event_id, 0, 7, "event_id", lambda value: hivm.EVENT[f"EVENT_ID{value}"])
     operation(_pipe(pipe1), _pipe(pipe2), **ids)
 
 
@@ -131,11 +139,11 @@ def _block(mode, pipe, flagid, *, setting):
     core, pipe = _core(), _pipe(pipe)
     if mode is MODE.INTRA:
         operation = hivm.SyncIntraBlockSetOp if setting else hivm.SyncIntraBlockWaitOp
-        ids = _id(flagid, 31 if core == hivm.TCoreType.CUBE else 15, "sync_id", _i64)
+        ids = _id(flagid, 0, 31 if core == hivm.TCoreType.CUBE else 15, "sync_id", _i64)
         operation(core, pipe, **ids)
     else:
         operation = hivm.SyncBlockSetOp if setting else hivm.SyncBlockWaitOp
-        ids = _id(flagid, 15, "flag_id", _i64)
+        ids = _id(flagid, 0, 15, "flag_id", _i64)
         operation(
             core,
             pipe,
@@ -156,7 +164,7 @@ def block_wait_flag(mode, pipe, flagid):
 def _mutex(operation, bufid, pipe, mode):
     if type(mode) is not bool:
         raise TypeError("mutex mode must be bool")
-    operation(_pipe(pipe), mode, **_id(bufid, 31, "buf_id", _i64))
+    operation(_pipe(pipe), mode, **_id(bufid, 0, 31, "buf_id", _i64))
 
 
 def mutex_lock(bufid, pipe, mode=False):
@@ -169,3 +177,39 @@ def mutex_unlock(bufid, pipe, mode=False):
 
 def sub_block_id():
     return Scalar(hivm.GetSubBlockIdxOp().result, "i64")
+
+
+def create_pbarriers(buffer, count) -> Buffer:
+    """Carve an array of counting barriers out of a zero-initialized GM buffer."""
+    dynamic = ir.ShapedType.get_dynamic_size()
+    result_type = ir.MemRefType.get(
+        [dynamic],
+        ir.IntegerType.get_signless(32),
+        ir.StridedLayoutAttr.get(0, [32]),
+        None,
+    )
+    return Buffer(
+        hivm.CreatePBarriersOp(result_type, _handle(buffer), _index(count)).result,
+        "i32",
+    )
+
+
+def pbarrier_arrive(barriers, index):
+    """Signal arrival at a counting barrier."""
+    hivm.PBarrierArriveOp(_handle(barriers), _index(index))
+
+
+def _pbarrier_wait(operation, barriers, index, threshold):
+    ids = _id(threshold, 1, 0x7FFFFFFF, "threshold", _i32, dtype="i32")
+    return operation(_handle(barriers), _index(index), **ids)
+
+
+def pbarrier_wait(barriers, index, threshold):
+    """Block until a counting barrier reaches its threshold."""
+    _pbarrier_wait(hivm.PBarrierWaitOp, barriers, index, threshold)
+
+
+def pbarrier_try_wait(barriers, index, threshold):
+    """Test a counting barrier without blocking."""
+    op = _pbarrier_wait(hivm.PBarrierTryWaitOp, barriers, index, threshold)
+    return Scalar(op.result, "i1")

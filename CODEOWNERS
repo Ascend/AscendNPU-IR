@@ -43,6 +43,14 @@
 /bishengir/**/ConvertTensorSelectToIf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 ###############################################################################
+# NDDMA.
+###############################################################################
+# Keep these defaults before the Cube, Cbuf and VV DMA template rules
+/bishengir/test/**/nddma-*.mlir @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/NDDMA/ @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/**/HIVM/Utils/Nddma*.h @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
+
+###############################################################################
 # Template.
 ###############################################################################
 
@@ -54,6 +62,15 @@
 /bishengir/**/Template/**/Host/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
 /bishengir/**/Template/**/Fixpipe/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
 /bishengir/**/Template/**/DMA/Cbuf/ @Alae-eddine @ZhaoWentengZWT @zhufang_hw @jqran @hid90099092 @tanshengshun
+
+###########################################################
+# VV DMA templates
+###########################################################
+/bishengir/lib/Template/include/DMA/DMAUtils.h @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/include/RegBase/DMAUtils.h @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/DMA/Ubuf/ @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/RegBase/Vector/Copy*D.cpp @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/test/Template/DMA/*.mlir @xiechenye @neymarJR1214 @lingfei_wu @hid90099092 @tanshengshun
 
 ###############################################################################
 # Schedule.
@@ -174,10 +191,6 @@
 # AVE mask derivation
 /bishengir/**/AnalyzeArithVectorMask.* @Jiangjiji0527 @linyudong @lingfei_wu @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/TransformOps/analyze-arith-vector-mask* @Jiangjiji0527 @linyudong @lingfei_wu @hid90099092 @tanshengshun
-
-# NDDMA
-/bishengir/**/NDDMA/ @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
-/bishengir/**/SinkOpToConsumerInLoop.* @xiechenye @liupengcheng2012 @lingfei_wu @hid90099092 @tanshengshun
 
 # VF simplification
 /bishengir/**/OutlineCopyInVF.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
