@@ -33,16 +33,6 @@ using namespace mlir;
 using namespace mlir::hivm;
 
 namespace {
-void copyAnnotationMark(Value src, Value dst, PatternRewriter &rewriter) {
-  auto *dstDefiningOp = dst.getDefiningOp();
-  assert(dstDefiningOp && "dst must be an op result");
-
-  OpBuilder::InsertionGuard guard(rewriter);
-  rewriter.setInsertionPointAfter(dstDefiningOp);
-  (void)utils::cloneAnnotateOpWithAttr(rewriter, src, dst,
-                                       utils::kBufferSizeInByteAttr);
-}
-
 void cloneNewTensorEmpty(HIVMStructuredOp op, PatternRewriter &rewriter) {
   for (Value dst : op.getDpsInits()) {
     auto *dstDefiningOp = dst.getDefiningOp();
@@ -57,7 +47,8 @@ void cloneNewTensorEmpty(HIVMStructuredOp op, PatternRewriter &rewriter) {
       // expressions; refresh the location so the cloned buffer is attributed
       // to the operation that actually consumes it.
       clonedOp->setLoc(op->getLoc());
-      copyAnnotationMark(dst, clonedOp->getResult(0), rewriter);
+      utils::copyEmptyTensorAnnotations(rewriter, dst, clonedOp->getResult(0),
+                                        op);
       op->replaceUsesOfWith(dst, clonedOp->getResult(0));
     }
   }
@@ -104,8 +95,8 @@ struct CloneTensorEmptyLoopPattern : public OpRewritePattern<LoopOp> {
         llvm::report_fatal_error("EmptyOp is not found");
       auto clonedOp = rewriter.clone(*emptyDefOp);
       clonedOp->setLoc(op->getLoc());
-      copyAnnotationMark(emptyDefOp->getResult(0), clonedOp->getResult(0),
-                         rewriter);
+      utils::copyEmptyTensorAnnotations(rewriter, mtEmptyInit.get(),
+                                        clonedOp->getResult(0), op);
       mutableInits[idx].assign(clonedOp->getResult(0));
     }
 
@@ -157,8 +148,8 @@ struct CloneTensorEmptyOperationPattern : public OpRewritePattern<OpTy> {
         continue;
       auto clonedProducer = rewriter.clone(*definingOp);
       clonedProducer->setLoc(operation->getLoc());
-      copyAnnotationMark(definingOp->getResult(0), clonedProducer->getResult(0),
-                         rewriter);
+      utils::copyEmptyTensorAnnotations(
+          rewriter, value, clonedProducer->getResult(0), operation);
       rewriter.modifyOpInPlace(
           operation, [&]() { operand.set(clonedProducer->getResult(0)); });
       clonedAny = true;

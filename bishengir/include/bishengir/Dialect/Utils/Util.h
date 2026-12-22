@@ -391,6 +391,11 @@ SmallVector<Operation *> getAnnotateOpUsers(Value v);
 bool cloneAnnotateOpWithAttr(RewriterBase &rewriter, Value src, Value dst,
                              StringRef name);
 
+/// Copy marks onto a tensor.empty cloned immediately before `user`.
+/// For marks that do not dominate `user`, copy only the static buffer size.
+void copyEmptyTensorAnnotations(RewriterBase &rewriter, Value src, Value dst,
+                                Operation *user);
+
 /// Search the users of each operand to find the annotation op with attr `name`.
 SmallVector<std::optional<Operation *>>
 getAnnotateOpWithAttrForEachOperand(const SmallVectorImpl<Value> &operands,

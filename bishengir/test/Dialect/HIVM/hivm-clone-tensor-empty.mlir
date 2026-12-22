@@ -198,6 +198,33 @@ module {
     %3 = hivm.hir.copy ins(%2 : tensor<16x16xf16>) outs(%arg2 : tensor<16x16xf16>) -> tensor<16x16xf16>
     return %1 : tensor<16x16xf16>
   }
+
+  // The same mark dominates only the second use of the shared destination.
+  // Capture the actual outs operands, ignoring unused clones. CHECK-SAME
+  // requires the consumer to come last in each DAG group, after its mark.
+  // CHECK-LABEL: func.func @marks_at_each_use(
+  // CHECK: %[[ORIG:.*]] = tensor.empty()
+  // CHECK-DAG: %[[ADD:.*]] = hivm.hir.vadd ins(%arg1, %arg1 : {{.*}}) outs(%[[FIRST:[0-9]+]] :
+  // CHECK-DAG: %[[FIRST]] = tensor.empty()
+  // CHECK-DAG: annotation.mark %[[FIRST]] {buffer_size_in_byte = 64 : i64} : tensor<16xf32>
+  // CHECK-SAME: -> tensor<16xf32>
+  // CHECK: %[[EXTENT:.*]] = arith.addi %arg0, %arg0
+  // CHECK: annotation.mark %[[ORIG]] {buffer_size_in_byte = 64 : i64, test.keep = 1 : i64} keys = ["test.dynamic"] values = [%[[EXTENT]] : index]
+  // CHECK-DAG: %[[MUL:.*]] = hivm.hir.vmul ins(%arg1, %arg1 : {{.*}}) outs(%[[SECOND:[0-9]+]] :
+  // CHECK-DAG: %[[SECOND]] = tensor.empty()
+  // CHECK-DAG: annotation.mark %[[SECOND]] {buffer_size_in_byte = 64 : i64, test.keep = 1 : i64} keys = ["test.dynamic"] values = [%[[EXTENT]] : index]
+  // CHECK-SAME: -> tensor<16xf32>
+  // CHECK: return %[[ADD]], %[[MUL]] :
+  func.func @marks_at_each_use(%n: index, %x: tensor<16xf32>) -> (tensor<16xf32>, tensor<16xf32>) {
+    %init = tensor.empty() : tensor<16xf32>
+    %a = hivm.hir.vadd ins(%x, %x : tensor<16xf32>, tensor<16xf32>)
+        outs(%init : tensor<16xf32>) -> tensor<16xf32>
+    %extent = arith.addi %n, %n : index
+    annotation.mark %init {buffer_size_in_byte = 64 : i64, test.keep = 1 : i64} keys = ["test.dynamic"] values = [%extent : index] : tensor<16xf32>
+    %b = hivm.hir.vmul ins(%x, %x : tensor<16xf32>, tensor<16xf32>)
+        outs(%init : tensor<16xf32>) -> tensor<16xf32>
+    return %a, %b : tensor<16xf32>, tensor<16xf32>
+  }
 }
 
 // -----
