@@ -165,23 +165,23 @@ AscendNPU-IR-specific behavior isolated from community LLVM/MLIR behavior.
 
 ## CODEOWNERS Organization
 
-- Group rules by dialect at the top level. Give shared components such as
-  `Analysis`, `Conversion`, and `Pipelines` their own top-level groups.
-- Within each dialect, group rules by area, such as `IR`, `Pass`, and
-  `Interfaces`. Keep related tests with the rules they exercise.
-- Use matching lines of `#####` above and below each heading. Use the wider
-  blocks for top-level groups and the shorter ones for subsections. End each
-  dashboard heading with a period, as in `# HIVM / Pass / Vectorization.`
-  Omit the final period on explanatory comments so the dashboard keeps the
-  current heading.
-- The last matching rule wins. Preserve the relative order of overlapping
-  rules with different owners, including globs that could match the same
-  future path. If a group must be split, keep the separate blocks in order
-  and explain the exception in a comment.
-- Use the local checker below to compare effective owners before and after
-  an edit on the same tracked paths, including unmatched paths. For a
-  reorganization, also verify that every pattern and owner list is unchanged
-  and check reordered patterns for possible overlaps beyond the current tree.
+- Give each dialect, including `Schedule`, one contiguous top-level block.
+  Give shared components such as `Analysis`, `Conversion`, and `Pipelines`
+  their own top-level blocks. Group related rules and tests by area, such
+  as `IR`, `Pass`, and `Interfaces`, within each dialect.
+- Frame headings with matching rows of `#` characters. Use the wider frame
+  and a final period for top-level titles such as `# HIVM.`. Use the shorter
+  frame for areas such as `# Pass`. Omit final periods on area titles and
+  notes so the dashboard keeps the current group.
+- List each pattern once. The last matching rule wins across all blocks.
+  Headings do not scope globs. Keep specific exceptions after the general
+  rules they override, as with `HIVMBufferizationPipeline.*` in `Pipelines`.
+- For a reorganization, verify that every pattern and owner list is intact.
+  Use the local checker below to compare effective owners on the same
+  tracked tree, including unmatched paths. Check the dashboard groups too.
+- Check reordered globs for overlap on future paths. Unchanged owners on
+  tracked files alone do not establish equivalence. Report priority changes
+  with example paths and the reviewers gained or lost for each example.
 
 ## CODEOWNERS Local Check Tool
 
