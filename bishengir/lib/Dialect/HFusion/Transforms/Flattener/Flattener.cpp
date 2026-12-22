@@ -250,6 +250,22 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
       if (!isSelectMask(val) || !hasCollapseGroup(val) ||
           getCollapseGroup(val).size() != 1)
         continue;
+      // Collapsing a shape with at most one non-unit dimension is a pure rank
+      // reduction and does not merge elements from distinct sub-byte rows,
+      // e.g. tensor<2048x1xi1> -> tensor<2048xi1>. Keep flattening it.
+      bool hasNonUnitDim = false;
+      bool mergesNonUnitDims = false;
+      for (int64_t dim : shape) {
+        if (ShapedType::isDynamic(dim) || dim != 1) {
+          if (hasNonUnitDim) {
+            mergesNonUnitDims = true;
+            break;
+          }
+          hasNonUnitDim = true;
+        }
+      }
+      if (!mergesNonUnitDims)
+        continue;
       disconnect(args[args.size() - 2], args[args.size() - 1]);
       continue;
     }
