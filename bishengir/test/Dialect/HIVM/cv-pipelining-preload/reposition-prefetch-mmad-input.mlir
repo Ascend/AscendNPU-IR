@@ -1,6 +1,7 @@
-// RUN: sed 's/@prefetch_mmad_input(/@kernel_sdpa_bwd_q_prefetch_mmad_input(/g' %s | bishengir-opt -hivm-reposition-preload-work="enable-preload=true" | FileCheck %s
-// RUN: bishengir-opt %s -hivm-reposition-preload-work="enable-preload=true bypass-shape-registry=true" | FileCheck %s
-// RUN: bishengir-opt %s -hivm-reposition-preload-work="enable-preload=true set-workspace-multibuffer=2" | FileCheck %s
+// RUN: sed 's/@prefetch_mmad_input(/@kernel_sdpa_bwd_q_prefetch_mmad_input(/g' %s | bishengir-opt -split-input-file -hivm-reposition-preload-work="enable-preload=true" | FileCheck %s
+// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true bypass-shape-registry=true" | FileCheck %s
+// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true set-workspace-multibuffer=2" | FileCheck %s
+// RUN: bishengir-opt %s -split-input-file -hivm-reposition-preload-work="enable-preload=true" | FileCheck %s --check-prefix=HOIST
 
 // CHECK-LABEL: func.func @{{.*}}prefetch_mmad_input(
 // CHECK: hivm.hir.vtranspose
@@ -11,7 +12,10 @@
 // CHECK-SAME: permutation = [1, 0, 2]
 // CHECK: hivm.hir.copy
 // CHECK-SAME: "hivm.inserted-copy"
+// CHECK-COUNT-2: hivm.hir.copy {{.*}}"hivm.inserted-copy"
 // CHECK: hivm.hir.vadd
+// CHECK-NOT: {{(memref|hivm[.]hir)[.]copy}}
+// CHECK: return
 module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, ssbuffer.inter_core_buf_count = 2 : i32, ssbuffer.intra_buf_count = 3 : i32, ssbuffer.load_store_buf_count = 1 : i32} {
   func.func @prefetch_mmad_input(%arg0: memref<512x512xf32>, %arg1: memref<512x512xf32>, %arg2: memref<512x512xf32>, %arg3: memref<512x512xf32>, %arg4: tensor<32x128xf32>) -> tensor<32x128xf32> {
     %true = arith.constant true
@@ -86,5 +90,103 @@ module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #h
     %memspacecast_25 = memref.memory_space_cast %alloc_24 : memref<32x128xf32, #hivm.address_space<ub>> to memref<32x128xf32>
     %20 = bufferization.to_tensor %memspacecast_25 restrict writable : memref<32x128xf32>
     return %12 : tensor<32x128xf32>
+  }
+
+  // The first matmul also consumes the expanded tile. Hoist the preparation
+  // chain after the source, keeping the buffer view before the expand and
+  // the copy before the first matmul.
+  // CHECK-LABEL: func.func @shared_preload_tile(
+  // CHECK: %[[SRC:.*]] = bufferization.to_tensor {{.*}} : memref<1x16x16xf16>
+  // CHECK-NEXT: %[[BUF:.*]] = memref.alloc
+  // CHECK-NEXT: annotation.mark %[[BUF]]
+  // CHECK-NEXT: %[[VIEW:.*]] = bufferization.to_tensor %[[BUF]]
+  // CHECK-NEXT: %[[TILE:.*]] = tensor.expand_shape %[[SRC]]
+  // CHECK-NEXT: hivm.hir.copy ins(%[[TILE]] {{.*}} outs(%[[BUF]]
+  // CHECK-NEXT: %[[FIRST:.*]] = hivm.hir.mmadL1 {{.*}}ins(%[[TILE]],
+  // CHECK-NEXT: hivm.hir.fixpipe {{.*}}ins(%[[FIRST]]
+  // CHECK-NEXT: {{.*}} = hivm.hir.mmadL1 {{.*}}ins(%[[VIEW]], %[[VIEW]],
+  func.func @shared_preload_tile(%src: memref<1x16x16xf16>, %rhs: tensor<1x1x16x16xf16>,
+                                 %out: memref<16x16xf32, #hivm.address_space<ub>>) -> tensor<1x1x16x16xf32> {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %acc = tensor.empty() : tensor<1x1x16x16xf32>
+    %buf = memref.alloc() : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    annotation.mark %buf {effects = ["write", "read"]} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    %view = bufferization.to_tensor %buf restrict writable : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    %input = bufferization.to_tensor %src restrict : memref<1x16x16xf16>
+    %tile = tensor.expand_shape %input [[0, 1], [2], [3]] output_shape [1, 1, 16, 16] : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+    hivm.hir.copy ins(%tile : tensor<1x1x16x16xf16>) outs(%buf : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>) {"hivm.inserted-copy"}
+    %first = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%tile, %rhs, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%first : tensor<1x1x16x16xf32>) outs(%out : memref<16x16xf32, #hivm.address_space<ub>>)
+    %second = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%view, %view, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    return %second : tensor<1x1x16x16xf32>
+  }
+}
+
+// -----
+
+module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"AI_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"CUBE_CORE_COUNT", 28 : i32>, #dlti.dl_entry<"VECTOR_CORE_COUNT", 56 : i32>, #dlti.dl_entry<"UB_SIZE", 2031616 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0A_SIZE", 524288 : i32>, #dlti.dl_entry<"L0B_SIZE", 524288 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>, #dlti.dl_entry<"MINIMAL_D_CACHE_SIZE", 262144 : i32>, #dlti.dl_entry<"MAXIMUM_D_CACHE_SIZE", 983040 : i32>, #dlti.dl_entry<"ARCH", "dav-c310">>>, hacc.target = #hacc.target<"Ascend950PR_9579">, ssbuffer.inter_core_buf_count = 2 : i32, ssbuffer.intra_buf_count = 3 : i32, ssbuffer.load_store_buf_count = 1 : i32} {
+  // The buffer view starts before the source. Group all five preparation ops
+  // immediately before their consuming matmul, after the preceding fixpipe.
+  // CHECK-LABEL: func.func @early_buffer_view(
+  // CHECK: %[[SOURCE:.*]] = tensor.empty() : tensor<1x16x16xf16>
+  // CHECK: %[[FIRST:.*]] = hivm.hir.mmadL1
+  // CHECK-NEXT: hivm.hir.fixpipe {{.*}}ins(%[[FIRST]]
+  // CHECK-NEXT: %[[BUF:.*]] = memref.alloc
+  // CHECK-NEXT: annotation.mark %[[BUF]]
+  // CHECK-NEXT: %[[VIEW:.*]] = bufferization.to_tensor %[[BUF]]
+  // CHECK-NEXT: %[[TILE:.*]] = tensor.expand_shape %[[SOURCE]]
+  // CHECK-NEXT: hivm.hir.copy ins(%[[TILE]] {{.*}} outs(%[[BUF]]
+  // CHECK-NEXT: {{.*}} = hivm.hir.mmadL1 {{.*}}ins(%[[VIEW]], %[[VIEW]],
+  func.func @early_buffer_view(%input: tensor<1x1x16x16xf16>, %out: memref<16x16xf32, #hivm.address_space<ub>>) {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %acc = tensor.empty() : tensor<1x1x16x16xf32>
+    %buf = memref.alloc() : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    annotation.mark %buf {effects = ["write", "read"], hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<22>} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    %view = bufferization.to_tensor %buf restrict writable : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    %src = tensor.empty() : tensor<1x16x16xf16>
+    %first = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%input, %input, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%first : tensor<1x1x16x16xf32>) outs(%out : memref<16x16xf32, #hivm.address_space<ub>>)
+    %tile = tensor.expand_shape %src [[0, 1], [2], [3]] output_shape [1, 1, 16, 16] : tensor<1x16x16xf16> into tensor<1x1x16x16xf16>
+    hivm.hir.copy ins(%tile : tensor<1x1x16x16xf16>) outs(%buf : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>) {"hivm.inserted-copy"}
+    %second = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%view, %view, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%second : tensor<1x1x16x16xf32>) outs(%out : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+
+  // The second matmul's input is ready before the first matmul. Issue its L1
+  // copy after the fixpipe and before the vector work that consumes the result.
+  // HOIST-LABEL: func.func @hoist_l1_copy_before_fixpipe_users(
+  // HOIST: %[[VALUE:.*]] = hivm.hir.vmul
+  // HOIST: %[[FIRST:.*]] = hivm.hir.mmadL1
+  // HOIST: %[[TRANSFER:.*]] = hivm.hir.fixpipe {{.*}}ins(%[[FIRST]] :
+  // HOIST: %[[TILE:.*]] = tensor.expand_shape %[[VALUE]]
+  // HOIST: %[[L1:.*]] = memref.alloc() : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+  // HOIST: hivm.hir.copy ins(%[[TILE]] : {{.*}}) outs(%[[L1]] :
+  // HOIST: %[[SCALED:.*]] = hivm.hir.vmul ins(%[[TRANSFER]],
+  // HOIST: %[[SUM:.*]] = hivm.hir.vadd ins(%[[SCALED]],
+  // HOIST: %[[SECOND:.*]] = hivm.hir.mmadL1
+  // HOIST: return %[[SUM]], %[[SECOND]]
+  func.func @hoist_l1_copy_before_fixpipe_users(
+      %src: tensor<16x16xf16>, %input: tensor<1x1x16x16xf16>,
+      %scale: tensor<16x16xf32>, %bias: tensor<16x16xf32>)
+      -> (tensor<16x16xf32>, tensor<1x1x16x16xf32>) {
+    %c16 = arith.constant 16 : index
+    %true = arith.constant true
+    %acc = tensor.empty() : tensor<1x1x16x16xf32>
+    %dst = tensor.empty() : tensor<16x16xf32>
+    %value = hivm.hir.vmul ins(%src, %src : tensor<16x16xf16>, tensor<16x16xf16>) outs(%src : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %first = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%input, %input, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    %transfer = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>} ins(%first : tensor<1x1x16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %scaled = hivm.hir.vmul ins(%transfer, %scale : tensor<16x16xf32>, tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %sum = hivm.hir.vadd ins(%scaled, %bias : tensor<16x16xf32>, tensor<16x16xf32>) outs(%dst : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %tile = tensor.expand_shape %value [[0, 1, 2], [3]] output_shape [1, 1, 16, 16] : tensor<16x16xf16> into tensor<1x1x16x16xf16>
+    %l1 = memref.alloc() : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    annotation.mark %l1 {effects = ["write", "read"]} : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    hivm.hir.copy ins(%tile : tensor<1x1x16x16xf16>) outs(%l1 : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>) {"hivm.inserted-copy"}
+    %view = bufferization.to_tensor %l1 restrict writable : memref<1x1x16x16xf16, #hivm.address_space<cbuf>>
+    %second = hivm.hir.mmadL1 {already_set_real_mkn, normalized_in_L0C} ins(%view, %view, %true, %c16, %c16, %c16 : tensor<1x1x16x16xf16>, tensor<1x1x16x16xf16>, i1, index, index, index) outs(%acc : tensor<1x1x16x16xf32>) -> tensor<1x1x16x16xf32>
+    return %sum, %second : tensor<16x16xf32>, tensor<1x1x16x16xf32>
   }
 }
