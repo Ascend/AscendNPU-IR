@@ -23,6 +23,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/Triton/IR/TritonExtension.h"
 #include "bishengir/Dialect/Triton/Transforms/Passes.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -52,6 +53,21 @@ public:
     mlir::triton::FuncOp ttFunc = getOperation();
     if (!ttFunc.isPublic())
       return;
+
+    // A device call executes one logical program. Its caller must have
+    // supplied any grid coordinates as ordinary scalar arguments.
+    if (ttFunc->hasAttrOfType<UnitAttr>(hacc::utils::kExportDeviceAttrName)) {
+      auto unbound = ttFunc.walk([](Operation *op) {
+        if (!isa<GetProgramIdOp, GetNumProgramsOp>(op))
+          return WalkResult::advance();
+        op->emitError("SIMT device exports require explicit program IDs and "
+                      "grid dimensions from the caller");
+        return WalkResult::interrupt();
+      });
+      if (unbound.wasInterrupted())
+        signalPassFailure();
+      return;
+    }
 
     MLIRContext *ctx = &getContext();
     OpBuilder builder(ctx);

@@ -22,6 +22,7 @@
 #include "bishengir/Dialect/AscendDPX/IR/AscendDPX.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Targets/NPUTargetSpec.h.inc"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "bishengir/Dialect/Triton/Transforms/Passes.h"
@@ -197,41 +198,42 @@ struct AdaptGPUKernelPass
     Value blockZ = builder.create<LLVM::ConstantOp>(
         loc, int64Ty, builder.getI64IntegerAttr(1));
 
-    Value newIdx = builder.create<hivm::GetBlockIdxOp>(loc, int64Ty);
-    auto [gridX, gridY, gridZ] = getGridDims(wrapperFuncOp, builder, loc);
-    Value px;
-    Value py;
-    Value pz;
-    if (passRawProgramId) {
-      // A VF with its own 1D-to-3D decomposition needs the raw linear ID.
-      // HIVMToTriton uses program ID x for this root in ordinary mixed mode.
-      px = newIdx;
-      py = builder.create<LLVM::ConstantOp>(loc, int64Ty,
-                                            builder.getI64IntegerAttr(0));
-      pz = builder.create<LLVM::ConstantOp>(loc, int64Ty,
-                                            builder.getI64IntegerAttr(0));
-    } else {
-      // TLA and pure-SIMT VFs consume logical program coordinates.
-      // px = pid % Gx
-      // tmp = pid / Gx
-      // py = tmp % Gy
-      // pz = tmp / Gy
-      Value tmp0 = newIdx;
-      px = builder.create<LLVM::URemOp>(loc, int64Ty, tmp0, gridX);
-      Value tmp1 = builder.create<LLVM::UDivOp>(loc, int64Ty, tmp0, gridX);
-      py = builder.create<LLVM::URemOp>(loc, int64Ty, tmp1, gridY);
-      Value tmp2 = builder.create<LLVM::UDivOp>(loc, int64Ty, tmp1, gridY);
-      pz = tmp2;
+    if (!hacc::utils::isExportedDevice(wrapperFuncOp)) {
+      Value newIdx = builder.create<hivm::GetBlockIdxOp>(loc, int64Ty);
+      auto [gridX, gridY, gridZ] = getGridDims(wrapperFuncOp, builder, loc);
+      Value px;
+      Value py;
+      Value pz;
+      if (passRawProgramId) {
+        // A VF with its own 1D-to-3D decomposition needs the raw linear ID.
+        // HIVMToTriton uses program ID x for this root in ordinary mixed mode.
+        px = newIdx;
+        py = builder.create<LLVM::ConstantOp>(loc, int64Ty,
+                                              builder.getI64IntegerAttr(0));
+        pz = builder.create<LLVM::ConstantOp>(loc, int64Ty,
+                                              builder.getI64IntegerAttr(0));
+      } else {
+        // TLA and pure-SIMT VFs consume logical program coordinates.
+        // px = pid % Gx
+        // tmp = pid / Gx
+        // py = tmp % Gy
+        // pz = tmp / Gy
+        Value tmp0 = newIdx;
+        px = builder.create<LLVM::URemOp>(loc, int64Ty, tmp0, gridX);
+        Value tmp1 = builder.create<LLVM::UDivOp>(loc, int64Ty, tmp0, gridX);
+        py = builder.create<LLVM::URemOp>(loc, int64Ty, tmp1, gridY);
+        Value tmp2 = builder.create<LLVM::UDivOp>(loc, int64Ty, tmp1, gridY);
+        pz = tmp2;
+      }
+      args.push_back(gridX);
+      args.push_back(gridY);
+      args.push_back(gridZ);
+      args.push_back(px);
+      args.push_back(py);
+      args.push_back(pz);
     }
     auto ub =
         mlir::triton::util::allocateSharedMemory(wrapperFuncOp, builder, loc);
-
-    args.push_back(gridX);
-    args.push_back(gridY);
-    args.push_back(gridZ);
-    args.push_back(px);
-    args.push_back(py);
-    args.push_back(pz);
     args.push_back(ub);
 
     // The launch func op needs the 3D block dim (number of threads)
@@ -252,12 +254,20 @@ struct AdaptGPUKernelPass
         loc, originalFuncInfo.funcName, originalFuncInfo.funcType);
     // Forward argument attributes
     wrapperFunc.setArgAttrsAttr(originalFuncInfo.funcArgAttr);
-    auto kernelAttr =
-        StringAttr::get(context, hivm_regbaseintrins::kDavinciKernelAttrName);
-    wrapperFunc->setAttr(kernelAttr, builder.getUnitAttr());
-    auto entryAttr = hacc::stringifyHACCToLLVMIRTranslateAttr(
-        hacc::HACCToLLVMIRTranslateAttr::ENTRY);
-    wrapperFunc->setAttr(entryAttr, builder.getUnitAttr());
+    // Only the scalar wrapper is externally callable. The VF retains the
+    // SIMT calling convention and is private to this object.
+    if (auto exported =
+            vf->getAttrOfType<UnitAttr>(hacc::utils::kExportDeviceAttrName)) {
+      vf->removeAttr(hacc::utils::kExportDeviceAttrName);
+      wrapperFunc->setAttr(hacc::utils::kExportDeviceAttrName, exported);
+    } else {
+      auto kernelAttr =
+          StringAttr::get(context, hivm_regbaseintrins::kDavinciKernelAttrName);
+      wrapperFunc->setAttr(kernelAttr, builder.getUnitAttr());
+      auto entryAttr = hacc::stringifyHACCToLLVMIRTranslateAttr(
+          hacc::HACCToLLVMIRTranslateAttr::ENTRY);
+      wrapperFunc->setAttr(entryAttr, builder.getUnitAttr());
+    }
     wrapperFunc->setAttr(
         hacc::HACCFuncTypeAttr::name,
         hacc::HACCFuncTypeAttr::get(context, hacc::HACCFuncType::DEVICE));
@@ -284,7 +294,38 @@ struct AdaptGPUKernelPass
     populateEntry(vf, context, builder, loc, wrapperFunc);
   }
 
-  void convertGridDPXToArgs(LLVM::LLVMFuncOp funcOp, MLIRContext *context) {
+  // TritonGPU appends global and profiling scratch pointers even when
+  // neither is used. Never expose them through the scalar device-call ABI.
+  LogicalResult prepareDeviceExport(LLVM::LLVMFuncOp func) {
+    auto module = func->getParentOfType<ModuleOp>();
+    auto factor = module->getAttrOfType<IntegerAttr>(
+        mlir::triton::gpu::AttrSuperBlockFactor);
+    if (factor && factor.getUInt() != 1)
+      return func.emitError("SIMT device exports require one program per call");
+
+    unsigned count = func.getNumArguments();
+    constexpr unsigned numScratch = 2;
+    auto scratchTy = LLVM::LLVMPointerType::get(func.getContext(), 1);
+    if (count < numScratch)
+      return func.emitError("expected trailing SIMT launch scratch pointers");
+    for (auto arg : func.getArguments().take_back(numScratch)) {
+      if (arg.getType() != scratchTy)
+        return func.emitError("expected trailing SIMT launch scratch pointers");
+      if (!arg.use_empty())
+        return func.emitError("SIMT device exports cannot use global or "
+                              "profiling scratch memory");
+    }
+    // Truncate the argument attributes with the type. Rebuilding from the
+    // interface's empty result list would lose the explicit LLVM void type.
+    auto type = func.getFunctionType();
+    func.getBody().front().eraseArguments(count - numScratch, numScratch);
+    func.setType(LLVM::LLVMFunctionType::get(
+        type.getReturnType(), type.getParams().drop_back(numScratch), false));
+    return success();
+  }
+
+  void convertGridDPXToArgs(LLVM::LLVMFuncOp funcOp, MLIRContext *context,
+                            bool exported) {
     Block *entryBlock = &funcOp.getBody().front();
     OpBuilder builder(context);
     auto loc = funcOp.getLoc();
@@ -295,9 +336,11 @@ struct AdaptGPUKernelPass
     // TODO: the nctaid.x/y/z might be duplicated if the grid dims are passed in
     // as kernel parameters. Do we need to optimize this?
 
-    // append six i64s (nctaid.x/y/z then ctaid.x/y/z)
-    // always, even if present
-    argTypes.append(6, builder.getI64Type());
+    if (!exported) {
+      // Always append six i64s (nctaid.x/y/z then ctaid.x/y/z) for
+      // non-exported kernels, even if the grid dimensions are already present.
+      argTypes.append(6, builder.getI64Type());
+    }
     argTypes.push_back(LLVM::LLVMPointerType::get(context, 6));
 
     auto newFuncType =
@@ -307,41 +350,43 @@ struct AdaptGPUKernelPass
                       builder.getUnitAttr());
 
     // add arguments in the same order we appended them:
-    Value DimX = entryBlock->addArgument(builder.getI64Type(), loc);
-    Value DimY = entryBlock->addArgument(builder.getI64Type(), loc);
-    Value DimZ = entryBlock->addArgument(builder.getI64Type(), loc);
-    Value IdxX = entryBlock->addArgument(builder.getI64Type(), loc);
-    Value IdxY = entryBlock->addArgument(builder.getI64Type(), loc);
-    Value IdxZ = entryBlock->addArgument(builder.getI64Type(), loc);
+    if (!exported) {
+      Value DimX = entryBlock->addArgument(builder.getI64Type(), loc);
+      Value DimY = entryBlock->addArgument(builder.getI64Type(), loc);
+      Value DimZ = entryBlock->addArgument(builder.getI64Type(), loc);
+      Value IdxX = entryBlock->addArgument(builder.getI64Type(), loc);
+      Value IdxY = entryBlock->addArgument(builder.getI64Type(), loc);
+      Value IdxZ = entryBlock->addArgument(builder.getI64Type(), loc);
+
+      auto DPXOpToArg = [&](Operation *op) -> Value {
+        if (dyn_cast<ascend_dpx::BlockIdxXOp>(op))
+          return IdxX;
+        if (dyn_cast<ascend_dpx::BlockIdxYOp>(op))
+          return IdxY;
+        if (dyn_cast<ascend_dpx::BlockIdxZOp>(op))
+          return IdxZ;
+        if (dyn_cast<ascend_dpx::GridDimXOp>(op))
+          return DimX;
+        if (dyn_cast<ascend_dpx::GridDimYOp>(op))
+          return DimY;
+        if (dyn_cast<ascend_dpx::GridDimZOp>(op))
+          return DimZ;
+        return nullptr;
+      };
+
+      funcOp.walk([&](Operation *dpxOp) {
+        Value arg = DPXOpToArg(dpxOp);
+        if (arg) {
+          OpBuilder builder(dpxOp);
+          Value newVal = builder.create<LLVM::TruncOp>(
+              dpxOp->getLoc(), builder.getI32Type(), arg);
+          dpxOp->getResult(0).replaceAllUsesWith(newVal);
+          dpxOp->erase();
+        }
+      });
+    }
     Value ub =
         entryBlock->addArgument(LLVM::LLVMPointerType::get(context, 6), loc);
-
-    auto DPXOpToArg = [&](Operation *op) -> Value {
-      if (dyn_cast<ascend_dpx::BlockIdxXOp>(op))
-        return IdxX;
-      if (dyn_cast<ascend_dpx::BlockIdxYOp>(op))
-        return IdxY;
-      if (dyn_cast<ascend_dpx::BlockIdxZOp>(op))
-        return IdxZ;
-      if (dyn_cast<ascend_dpx::GridDimXOp>(op))
-        return DimX;
-      if (dyn_cast<ascend_dpx::GridDimYOp>(op))
-        return DimY;
-      if (dyn_cast<ascend_dpx::GridDimZOp>(op))
-        return DimZ;
-      return nullptr;
-    };
-
-    funcOp.walk([&](Operation *dpxOp) {
-      Value arg = DPXOpToArg(dpxOp);
-      if (arg) {
-        OpBuilder builder(dpxOp);
-        Value newVal = builder.create<LLVM::TruncOp>(dpxOp->getLoc(),
-                                                     builder.getI32Type(), arg);
-        dpxOp->getResult(0).replaceAllUsesWith(newVal);
-        dpxOp->erase();
-      }
-    });
 
     Type i32Type = builder.getI32Type();
     builder.setInsertionPoint(entryBlock, entryBlock->begin());
@@ -537,6 +582,12 @@ struct AdaptGPUKernelPass
         // Triton by default generates nvvm.kernel to indicate a SIMT kernel
         // Functionally works, keeping the name for now.
         if (funcOp->hasAttr("nvvm.kernel")) {
+          bool exported = funcOp->hasAttrOfType<UnitAttr>(
+              hacc::utils::kExportDeviceAttrName);
+          if (exported && failed(prepareDeviceExport(funcOp))) {
+            signalPassFailure();
+            return;
+          }
           FuncInfo originalFuncInfo{funcOp.getFunctionType(),
                                     funcOp.getSymNameAttr(),
                                     funcOp.getArgAttrsAttr()};
@@ -552,7 +603,7 @@ struct AdaptGPUKernelPass
 
           // Create an main scalar entry function, with a launch function op to
           // call the nvvm.kernel
-          convertGridDPXToArgs(funcOp, context);
+          convertGridDPXToArgs(funcOp, context, exported);
           createLaunchFunction(funcOp, context, originalFuncInfo);
           pruneUnusedSIMTArgs(funcOp);
         }
