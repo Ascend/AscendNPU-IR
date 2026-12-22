@@ -25,6 +25,7 @@
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
@@ -111,6 +112,24 @@ struct TenaryOpPattern : public OpRewritePattern<HivmVFSucOp> {
   }
 };
 
+/// Return true if \p val is a vector all of whose lanes are floating-point
+/// zero: a constant splat, or a plain or zero-masked broadcast of float zero.
+/// Used to suppress the sub+exp => vexpdif fusion when the subtraction minuend
+/// (lhs) is zero, i.e. the sequence computes exp(0 - x). The vexpdif
+/// instruction mis-evaluates that zero-lhs form on Ascend950 (it produces NaN /
+/// out-of-range values for e.g. sigmoid), while keeping vsub + vexp lowers
+/// correctly. The non-zero lhs form (e.g. softmax's exp(x - max)) is
+/// unaffected.
+static bool isFloatZeroVector(Value val) {
+  if (!val)
+    return false;
+  if (auto brc = val.getDefiningOp<hivmave::VFBroadcastScalarOp>())
+    val = brc.getSrc();
+  else if (auto brcMask = val.getDefiningOp<hivmave::VFBroadcastScalarMaskOp>())
+    val = brcMask.getSrc();
+  return matchPattern(val, m_AnyZeroFloat());
+}
+
 struct SubExpToExpdifOpPattern : public OpRewritePattern<hivmave::VFExpOp> {
 public:
   using OpRewritePattern<hivmave::VFExpOp>::OpRewritePattern;
@@ -136,6 +155,13 @@ public:
                                 PatternRewriter &rewriter) const override {
     auto expSrc = op.getSrc().getDefiningOp();
     if (hivmave::VFSubOp subOp = dyn_cast<hivmave::VFSubOp>(expSrc)) {
+      // Only Ascend950 has the zero-minuend vexpdif mis-evaluation; other
+      // targets keep the existing fusion.
+      auto funcOp = op->getParentOfType<func::FuncOp>();
+      auto moduleOp = funcOp ? funcOp->getParentOfType<ModuleOp>() : nullptr;
+      if (moduleOp && hacc::utils::isAscend950(moduleOp) &&
+          isFloatZeroVector(subOp.getLhs()))
+        return failure();
       rewriter.replaceOpWithNewOp<hivmave::VFExpdifOp>(
           op, op.getResult().getType(), subOp.getLhs(), subOp.getRhs(),
           op.getMask());

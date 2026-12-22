@@ -112,15 +112,77 @@ func.func @test_NormalizeSubVSToVMulAndVAdd_hfusion(%arg0: tensor<16xf32>, %arg1
 // -----
 
 // CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hfusion_zero_scalar_ascend950
-// CHECK: %[[NEG1:.*]] = arith.constant -1.000000e+00 : f32
-// CHECK: %[[MUL:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%arg0, %[[NEG1]] : tensor<16xf32>, f32) outs(%{{.*}} : tensor<16xf32>) -> tensor<16xf32>
-// CHECK-NOT: linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
-// CHECK: return %[[MUL]]
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+// CHECK-NOT: #linalg.binary_fn<mul>
+// CHECK-NOT: #linalg.binary_fn<add>
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %arg0 : f32, tensor<16xf32>)
+// CHECK-NEXT: return %[[SUB]]
 func.func @test_NormalizeSubVSToVMulAndVAdd_hfusion_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
   %c0 = arith.constant 0.000000e+00 : f32
   %0 = tensor.empty() : tensor<16xf32>
   %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%c0, %arg0 : f32, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
   return %1 : tensor<16xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hfusion_negative_zero_scalar_ascend950
+// CHECK: %[[NEG_ZERO:.*]] = arith.constant -0.000000e+00 : f32
+// CHECK-NOT: #linalg.binary_fn<mul>
+// CHECK-NOT: #linalg.binary_fn<add>
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[NEG_ZERO]], %arg0 : f32, tensor<16xf32>)
+// CHECK-NEXT: return %[[SUB]]
+func.func @test_NormalizeSubVSToVMulAndVAdd_hfusion_negative_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
+  %c0 = arith.constant -0.000000e+00 : f32
+  %0 = tensor.empty() : tensor<16xf32>
+  %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%c0, %arg0 : f32, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
+  return %1 : tensor<16xf32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @preserve_pos_zero_sub_f16_ascend950
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f16
+// CHECK-NOT: #linalg.binary_fn<mul>
+// CHECK-NOT: #linalg.binary_fn<add>
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %arg0 : f16, tensor<16xf16>)
+// CHECK-NEXT: return %[[SUB]]
+func.func @preserve_pos_zero_sub_f16_ascend950(%arg0: tensor<16xf16>) -> tensor<16xf16> {
+  %zero = arith.constant 0.0 : f16
+  %empty = tensor.empty() : tensor<16xf16>
+  %sub = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%zero, %arg0 : f16, tensor<16xf16>) outs(%empty : tensor<16xf16>) -> tensor<16xf16>
+  return %sub : tensor<16xf16>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @preserve_neg_zero_sub_bf16_ascend950
+// CHECK: %[[ZERO:.*]] = arith.constant -0.000000e+00 : bf16
+// CHECK-NOT: #linalg.binary_fn<mul>
+// CHECK-NOT: #linalg.binary_fn<add>
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %arg0 : bf16, tensor<16xbf16>)
+// CHECK-NEXT: return %[[SUB]]
+func.func @preserve_neg_zero_sub_bf16_ascend950(%arg0: tensor<16xbf16>) -> tensor<16xbf16> {
+  %zero = arith.constant -0.0 : bf16
+  %empty = tensor.empty() : tensor<16xbf16>
+  %sub = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%zero, %arg0 : bf16, tensor<16xbf16>) outs(%empty : tensor<16xbf16>) -> tensor<16xbf16>
+  return %sub : tensor<16xbf16>
+}
+
+// -----
+
+// Integer zero still permits the existing mul-only normalization.
+// CHECK-LABEL: func.func @fold_integer_zero_sub_i32_ascend950
+// CHECK: %[[NEG_ONE:.*]] = arith.constant -1 : i32
+// CHECK-NOT: #linalg.binary_fn<sub>
+// CHECK-NOT: #linalg.binary_fn<add>
+// CHECK: %[[MUL:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%arg0, %[[NEG_ONE]] : tensor<16xi32>, i32)
+// CHECK-NEXT: return %[[MUL]]
+func.func @fold_integer_zero_sub_i32_ascend950(%arg0: tensor<16xi32>) -> tensor<16xi32> {
+  %zero = arith.constant 0 : i32
+  %empty = tensor.empty() : tensor<16xi32>
+  %sub = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%zero, %arg0 : i32, tensor<16xi32>) outs(%empty : tensor<16xi32>) -> tensor<16xi32>
+  return %sub : tensor<16xi32>
 }
 
 // -----

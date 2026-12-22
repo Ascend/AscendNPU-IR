@@ -824,9 +824,9 @@ func.func @test_NormalizeSubVSToVMulAndVAdd_linalg_sub_sv_to_muls_and_adds(%arg0
 // -----
 
 // CHECK-LABEL: @test_NormalizeSubVSToVMulAndVAdd_simplify_vsub
-// CHECK-NEXT: %cst = arith.constant -1.000000e+00 : f32
+// CHECK-NEXT: %cst = arith.constant 0.000000e+00 : f32
 // CHECK-NEXT: %0 = tensor.empty() : tensor<1024xf32>
-// CHECK-NEXT: %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%arg0, %cst : tensor<1024xf32>, f32) outs(%0 : tensor<1024xf32>) -> tensor<1024xf32>
+// CHECK-NEXT: %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%cst, %arg0 : f32, tensor<1024xf32>) outs(%0 : tensor<1024xf32>) -> tensor<1024xf32>
 // CHECK-NEXT: return %1 : tensor<1024xf32>
 func.func @test_NormalizeSubVSToVMulAndVAdd_simplify_vsub(%arg0: tensor<1024xf32>) -> tensor<1024xf32> {
   %cst = arith.constant 0.000000e+00 : f32

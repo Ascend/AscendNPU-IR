@@ -16,6 +16,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Linalg/IR/LinalgCanonicalizations.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/FloatZeroFold.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgExtensions.h"
@@ -24,8 +26,6 @@
 #include "mlir/IR/Matchers.h"
 
 #include <optional>
-#include <tuple>
-#include <type_traits>
 
 using namespace mlir;
 
@@ -71,15 +71,6 @@ static std::optional<TypedAttr> getScalarConstant(Value value) {
   return std::nullopt;
 }
 
-static TypedAttr makeMinusOneAttr(Type type) {
-  if (isa<FloatType>(type))
-    return FloatAttr::get(type, -1.0);
-  if (isa<IntegerType>(type))
-    return IntegerAttr::get(
-        type, APInt(cast<IntegerType>(type).getWidth(), ~0ULL, true));
-  return nullptr;
-}
-
 static TypedAttr mulScalarAttrs(TypedAttr lhs, TypedAttr rhs) {
   if (lhs.getType() != rhs.getType())
     return nullptr;
@@ -96,24 +87,53 @@ static TypedAttr mulScalarAttrs(TypedAttr lhs, TypedAttr rhs) {
   return nullptr;
 }
 
-static std::pair<Value, std::optional<TypedAttr>>
-extractAsScalarMul(Operation *op) {
-  if (isLinalgMul(op)) {
-    Value lhs = op->getOperand(0);
-    Value rhs = op->getOperand(1);
-    if (auto scalar = getScalarConstant(rhs))
-      return {lhs, scalar};
-    if (auto scalar = getScalarConstant(lhs))
-      return {rhs, scalar};
-    return {Value(), std::nullopt};
-  }
+/// Returns true when zero subtraction on \p op must keep signed-zero
+/// semantics. Only Ascend950 adopts the strict rule; other targets keep their
+/// existing canonicalization.
+static bool usesStrictZeroFold(Operation *op) {
+  auto moduleOp = op->getParentOfType<ModuleOp>();
+  return moduleOp && hacc::utils::isAscend950(moduleOp);
+}
 
-  if (isLinalgSub(op)) {
+static TypedAttr makeMinusOneAttr(Type type) {
+  if (isa<FloatType>(type))
+    return FloatAttr::get(type, -1.0);
+  if (isa<IntegerType>(type))
+    return IntegerAttr::get(
+        type, APInt(cast<IntegerType>(type).getWidth(), ~0ULL, true));
+  return nullptr;
+}
+
+/// Represent lhs * rhs or zero 0 - rhs as one scalar multiplication.
+struct ScalarMul {
+  Value input;
+  TypedAttr factor;
+  Value constantOperand;
+  bool isSub;
+};
+
+static std::optional<ScalarMul> extractAsScalarMul(Operation *op) {
+  if (isLinalgMul(op)) {
+    Value lhs = op->getOperand(0), rhs = op->getOperand(1);
+    if (auto scalar = getScalarConstant(rhs))
+      return ScalarMul{lhs, *scalar, rhs, false};
+    if (auto scalar = getScalarConstant(lhs))
+      return ScalarMul{rhs, *scalar, lhs, false};
+  } else if (isLinalgSub(op)) {
     Value lhs = op->getOperand(0);
-    Value rhs = op->getOperand(1);
     auto lhsScalar = getScalarConstant(lhs);
     if (!lhsScalar)
-      return {Value(), std::nullopt};
+      return std::nullopt;
+
+    if (usesStrictZeroFold(op)) {
+      // On Ascend950 a zero subtraction is a negate only inside one modular
+      // integer domain; floating-point zero must stay a subtraction.
+      if (!matchPattern(*lhsScalar, m_Zero()) ||
+          !utils::hasIntegerDomain(op, lhsScalar->getType()))
+        return std::nullopt;
+      return ScalarMul{op->getOperand(1),
+                       IntegerAttr::get(lhsScalar->getType(), -1), lhs, true};
+    }
 
     bool lhsIsZero = false;
     if (isa<FloatType>(lhsScalar->getType()))
@@ -121,90 +141,18 @@ extractAsScalarMul(Operation *op) {
     else if (isa<IntegerType>(lhsScalar->getType()))
       lhsIsZero = cast<IntegerAttr>(*lhsScalar).getValue().isZero();
     if (!lhsIsZero)
-      return {Value(), std::nullopt};
-
+      return std::nullopt;
     TypedAttr minusOne = makeMinusOneAttr(lhsScalar->getType());
     if (!minusOne)
-      return {Value(), std::nullopt};
-    return {rhs, minusOne};
+      return std::nullopt;
+    return ScalarMul{op->getOperand(1), minusOne, lhs, true};
   }
-  return {Value(), std::nullopt};
+  return std::nullopt;
 }
 
 template <typename MulOpTy>
 struct FoldConsecutiveScalarMulPattern : OpRewritePattern<MulOpTy> {
   using OpRewritePattern<MulOpTy>::OpRewritePattern;
-
-  static std::tuple<Value, std::optional<TypedAttr>, Value>
-  splitConstOperands(Value lhs, Value rhs) {
-    if (auto scalar = getScalarConstant(rhs))
-      return {lhs, scalar, rhs};
-    if (auto scalar = getScalarConstant(lhs))
-      return {rhs, scalar, lhs};
-    return {Value(), std::nullopt, Value()};
-  }
-
-  static std::tuple<Value, std::optional<TypedAttr>, Value, bool>
-  splitOuterOp(MulOpTy outerMul) {
-    if constexpr (std::is_same_v<MulOpTy, linalg::ElemwiseBinaryOp>) {
-      auto funAttr = outerMul.getFunAttr();
-      if (!funAttr)
-        return {Value(), std::nullopt, Value(), false};
-
-      if (funAttr.getValue() == linalg::BinaryFn::mul) {
-        auto [nonConst, scalar, scalarOperand] = splitConstOperands(
-            outerMul.getInputs()[0], outerMul.getInputs()[1]);
-        return {nonConst, scalar, scalarOperand, false};
-      }
-
-      if (funAttr.getValue() == linalg::BinaryFn::sub) {
-        Value lhs = outerMul.getInputs()[0];
-        Value rhs = outerMul.getInputs()[1];
-        auto lhsScalar = getScalarConstant(lhs);
-        if (!lhsScalar)
-          return {Value(), std::nullopt, Value(), false};
-
-        bool isZero = false;
-        if (isa<FloatType>(lhsScalar->getType()))
-          isZero = cast<FloatAttr>(*lhsScalar).getValue().isZero();
-        else if (isa<IntegerType>(lhsScalar->getType()))
-          isZero = cast<IntegerAttr>(*lhsScalar).getValue().isZero();
-        if (!isZero)
-          return {Value(), std::nullopt, Value(), false};
-
-        TypedAttr minusOne = makeMinusOneAttr(lhsScalar->getType());
-        if (!minusOne)
-          return {Value(), std::nullopt, Value(), false};
-        return {rhs, minusOne, lhs, true};
-      }
-      return {Value(), std::nullopt, Value(), false};
-    } else if constexpr (std::is_same_v<MulOpTy, linalg::SubOp>) {
-      Value lhs = outerMul.getInputs()[0];
-      Value rhs = outerMul.getInputs()[1];
-      auto lhsScalar = getScalarConstant(lhs);
-      if (!lhsScalar)
-        return {Value(), std::nullopt, Value(), false};
-
-      bool isZero = false;
-      if (isa<FloatType>(lhsScalar->getType()))
-        isZero = cast<FloatAttr>(*lhsScalar).getValue().isZero();
-      else if (isa<IntegerType>(lhsScalar->getType()))
-        isZero = cast<IntegerAttr>(*lhsScalar).getValue().isZero();
-      if (!isZero)
-        return {Value(), std::nullopt, Value(), false};
-
-      TypedAttr minusOne = makeMinusOneAttr(lhsScalar->getType());
-      if (!minusOne)
-        return {Value(), std::nullopt, Value(), false};
-      return {rhs, minusOne, lhs, true};
-    } else if constexpr (std::is_same_v<MulOpTy, linalg::MulOp>) {
-      auto [nonConst, scalar, scalarOperand] =
-          splitConstOperands(outerMul.getInputs()[0], outerMul.getInputs()[1]);
-      return {nonConst, scalar, scalarOperand, false};
-    } else {
-      return {Value(), std::nullopt, Value(), false};
-    }
-  }
 
   static FailureOr<Value> createMatchingConstant(PatternRewriter &rewriter,
                                                  Location loc,
@@ -226,55 +174,57 @@ struct FoldConsecutiveScalarMulPattern : OpRewritePattern<MulOpTy> {
     if (!outerMul.hasPureTensorSemantics())
       return failure();
 
-    auto [outerNonConst, outerScalar, outerScalarOperand, outerIsSub] =
-        splitOuterOp(outerMul);
-    if (!outerScalar)
+    auto outer = extractAsScalarMul(outerMul);
+    if (!outer)
       return failure();
 
-    Operation *innerMulOp = outerNonConst.getDefiningOp();
-    if (!isLinalgMul(innerMulOp) && !isLinalgSub(innerMulOp))
+    Operation *innerMulOp = outer->input.getDefiningOp();
+    auto innerLinalg = dyn_cast_or_null<linalg::LinalgOp>(innerMulOp);
+    if (!innerLinalg || !innerLinalg.hasPureTensorSemantics() ||
+        !innerMulOp->hasOneUse())
       return failure();
-    if (!cast<linalg::LinalgOp>(innerMulOp).hasPureTensorSemantics())
-      return failure();
-    if (!innerMulOp->hasOneUse())
-      return failure();
-
-    auto innerRes = extractAsScalarMul(innerMulOp);
-    if (!innerRes.second)
-      return failure();
-    Value innerNonConst = innerRes.first;
-    std::optional<TypedAttr> innerScalar = innerRes.second;
-    if (innerNonConst.getType() != outerNonConst.getType())
+    auto inner = extractAsScalarMul(innerMulOp);
+    if (!inner || inner->input.getType() != outer->input.getType())
       return failure();
 
-    TypedAttr foldedScalar = mulScalarAttrs(*outerScalar, *innerScalar);
+    // On Ascend950 a negate on either link requires both links to stay in one
+    // modular integer domain. Ordinary floating-point mul/mul folding and
+    // other targets' behavior are untouched.
+    if ((outer->isSub || inner->isSub) && usesStrictZeroFold(outerMul)) {
+      Type elementType = outer->factor.getType();
+      if (!utils::hasIntegerDomain(innerMulOp, elementType) ||
+          !utils::hasIntegerDomain(outerMul, elementType))
+        return failure();
+    }
+
+    TypedAttr foldedScalar = mulScalarAttrs(outer->factor, inner->factor);
     if (!foldedScalar)
       return failure();
 
     Value combinedConst;
-    if (outerIsSub) {
+    if (outer->isSub) {
       combinedConst =
           rewriter.create<arith::ConstantOp>(outerMul.getLoc(), foldedScalar);
     } else {
       FailureOr<Value> constant = createMatchingConstant(
-          rewriter, outerMul.getLoc(), foldedScalar, outerScalarOperand);
+          rewriter, outerMul.getLoc(), foldedScalar, outer->constantOperand);
       if (failed(constant))
         return failure();
       combinedConst = *constant;
     }
 
-    if (outerIsSub) {
+    if (outer->isSub) {
       NamedAttribute mulFun = rewriter.getNamedAttr(
           "fun", linalg::BinaryFnAttr::get(rewriter.getContext(),
                                            linalg::BinaryFn::mul));
       auto newMul = rewriter.create<linalg::ElemwiseBinaryOp>(
           outerMul.getLoc(), outerMul->getResultTypes(),
-          ValueRange{innerNonConst, combinedConst}, outerMul.getDpsInits(),
+          ValueRange{inner->input, combinedConst}, outerMul.getDpsInits(),
           ArrayRef<NamedAttribute>{mulFun});
       rewriter.replaceOp(outerMul, newMul->getResults());
     } else {
       rewriter.modifyOpInPlace(outerMul, [&]() {
-        outerMul.getDpsInputOperand(0)->set(innerNonConst);
+        outerMul.getDpsInputOperand(0)->set(inner->input);
         outerMul.getDpsInputOperand(1)->set(combinedConst);
       });
     }
