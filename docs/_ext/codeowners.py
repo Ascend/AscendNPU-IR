@@ -13,6 +13,8 @@
 
 """Render the repository CODEOWNERS file as a searchable dashboard."""
 
+import json
+import subprocess
 from collections import OrderedDict
 from dataclasses import dataclass
 from html import escape
@@ -29,6 +31,45 @@ DEFAULT_REVIEWERS = {"@hid90099092", "@tanshengshun"}
 class Rule:
     pattern: str
     owners: tuple[str, ...]
+
+
+def coverage_snapshot(root: Path, source: Path) -> str:
+    """Seed the browser with one Git revision, without accessing the network."""
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=root, stderr=subprocess.DEVNULL
+        )
+
+    try:
+        if git("rev-parse", "--show-prefix").strip():
+            return ""
+        sha = git("rev-parse", "HEAD").decode().strip()
+        rules = git("show", f"{sha}:CODEOWNERS")
+        # Keep local rule previews working without labelling edits as committed.
+        if rules != source.read_bytes():
+            return ""
+        entries = git("ls-tree", "-rtz", "--full-tree", sha)
+    except (OSError, subprocess.CalledProcessError):
+        # Source archives still get the original searchable rule cards.
+        return ""
+
+    dirs, files, links = {}, [], []
+    for entry in entries.rstrip(b"\0").split(b"\0"):
+        meta, path = entry.decode().split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind == "tree":
+            dirs[path] = oid
+        elif mode == "160000":
+            links.append(path)
+        else:
+            files.append(path)
+    snapshot = dict(
+        sha=sha, source=rules.decode("utf-8-sig"), dirs=dirs, files=files, links=links
+    )
+    # A file name or comment may contain a literal closing script tag.
+    data = json.dumps(snapshot, separators=(",", ":")).replace("<", "\\u003c")
+    return f'<script type="application/json" id="co-snapshot">{data}</script>'
 
 
 def parse_codeowners(path: Path) -> OrderedDict[str, list[Rule]]:
@@ -143,9 +184,26 @@ class CodeOwnersDirective(Directive):
         if not source.is_file():
             raise self.error(f"CODEOWNERS not found at {source}")
         self.state.document.settings.env.note_dependency(str(source))
-        return [nodes.raw("", render_dashboard(parse_codeowners(source)), format="html")]
+        html = coverage_snapshot(repo_root, source)
+        html += render_dashboard(parse_codeowners(source))
+        return [nodes.raw("", html, format="html")]
+
+
+def refresh_ownership_page(app, env, added, changed, removed):
+    # Adding a file changes coverage even when CODEOWNERS itself is unchanged.
+    return [name for name in env.found_docs if name.split("/")[-1] == "codeowners"]
+
+
+def add_ownership_assets(app, pagename, templatename, context, doctree):
+    if pagename.split("/")[-1] == "codeowners":
+        app.add_js_file("codeowners-git.js")
+        app.add_js_file("codeowners-coverage.js")
+        app.add_js_file("codeowners.js")
+        app.add_css_file("codeowners.css")
 
 
 def setup(app):
     app.add_directive("codeowners-dashboard", CodeOwnersDirective)
-    return {"version": "1.0", "parallel_read_safe": True}
+    app.connect("env-get-outdated", refresh_ownership_page)
+    app.connect("html-page-context", add_ownership_assets)
+    return {"version": "1.1", "parallel_read_safe": True}

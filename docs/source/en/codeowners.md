@@ -1,7 +1,7 @@
 # Code Owners
 
 ```{note}
-This page is automatically generated based on `CODEOWNERS`. Do not modify it manually.
+This page checks GitCode `master` on opening and every five minutes while visible. Coverage uses the file tree and `CODEOWNERS` from the same commit. If a check fails, the displayed commit identifies the last available snapshot.
 ```
 
 ```{codeowners-dashboard}
