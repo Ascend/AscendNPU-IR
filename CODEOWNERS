@@ -502,6 +502,52 @@
 /bishengir/**/TensorView/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
 
 ###############################################################################
+# Target.
+###############################################################################
+
+###########################################################
+# NPU target
+###########################################################
+/bishengir/include/bishengir/Target/NPU/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Target/NPU/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+
+###########################################################
+# Capability profiles
+###########################################################
+# Schema and architecture profiles
+/bishengir/include/bishengir/Target/Capability/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/*CapabilityProfile* @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/CubeLoadProfileBase.* @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/Target/NPU/Cube/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/Target/NPU/DMA/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/IR/Capability/ @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+
+# Query, verification, and tblgen
+/bishengir/**/*Capability.* @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/**/VerifyCapability.* @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/tools/bishengir-target-spec-tblgen/*Capability* @ZhaoWentengZWT @hocky @cxtjjcz @hid90099092 @tanshengshun
+
+# CubeLoad
+/bishengir/**/Target/NPU/DMA/CubeLoad/ @ZhaoWentengZWT @hocky @cxtjjcz @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/IR/Capability/DMA/CubeLoad/ @ZhaoWentengZWT @hocky @cxtjjcz @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/CubeLoadProfileBase.* @ZhaoWentengZWT @hocky @cxtjjcz @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/CubeLoadCapability.* @ZhaoWentengZWT @hocky @cxtjjcz @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/*CubeLoadCapabilityProfile* @ZhaoWentengZWT @hocky @cxtjjcz @Alae-eddine @hid90099092 @tanshengshun
+
+# Fixpipe
+/bishengir/**/Target/NPU/DMA/Fixpipe/ @ZhaoWentengZWT @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/IR/Capability/DMA/Fixpipe/ @ZhaoWentengZWT @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/FixpipeCapability.* @ZhaoWentengZWT @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/FixpipeCapabilityProfile.* @ZhaoWentengZWT @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/FixpipeCapabilityQuery.* @ZhaoWentengZWT @Alae-eddine @hid90099092 @tanshengshun
+
+# Sync
+/bishengir/**/Target/NPU/Sync/ @ZhaoWentengZWT @hocky @cxtjjcz @AmmarDab3an @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/Dialect/HIVM/IR/Capability/Sync/ @ZhaoWentengZWT @hocky @cxtjjcz @AmmarDab3an @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/SyncCapability.* @ZhaoWentengZWT @hocky @cxtjjcz @AmmarDab3an @Alae-eddine @hid90099092 @tanshengshun
+/bishengir/**/SyncCapabilityProfile.* @ZhaoWentengZWT @hocky @cxtjjcz @AmmarDab3an @Alae-eddine @hid90099092 @tanshengshun
+
+###############################################################################
 # Pipelines.
 ###############################################################################
 
