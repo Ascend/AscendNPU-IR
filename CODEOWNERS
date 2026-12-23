@@ -15,6 +15,16 @@
 # Keep llvm-project in sync with hivmc
 /third-party/llvm-project @NoBBAI @hid90099092 @tanshengshun
 
+###########################################################
+# CMake entry points for modules, dialects and tools
+###########################################################
+/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/tools/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+
 ###############################################################################
 # Documentation.
 ###############################################################################
