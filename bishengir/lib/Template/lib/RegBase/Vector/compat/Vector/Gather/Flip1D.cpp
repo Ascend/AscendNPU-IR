@@ -24,9 +24,10 @@ __aiv__ __attribute__((always_inline)) void flip_1d(memref_t<__ubuf__ T, 1> *src
     __ubuf__ T *dst_ptr = dst->aligned + dst->offset;
     INTRINSIC(set_flag, PIPE_V, PIPE_S, LIB_EVENT_ID0);
     INTRINSIC(wait_flag, PIPE_V, PIPE_S, LIB_EVENT_ID0);
-    const int64_t stride0 = src->strides[0];
+    const int64_t srcStride = src->strides[0];
+    const int64_t dstStride = dst->strides[0];
     for (int i = 0; i < size0; ++i) {
-        *(dst_ptr + stride0 * i) = *(src_ptr + stride0 * (size0 - 1 - i));
+      *(dst_ptr + dstStride * i) = *(src_ptr + srcStride * (size0 - 1 - i));
     }
     INTRINSIC(set_flag, PIPE_S, PIPE_V, LIB_EVENT_ID0);
     INTRINSIC(wait_flag, PIPE_S, PIPE_V, LIB_EVENT_ID0);

@@ -240,29 +240,20 @@ void Flattener::breakI1CollapseBoundaries() {
     if (args.size() < 2 || shape.size() != args.size())
       continue;
 
+    if (llvm::any_of(val.getUsers(),
+                     [](Operation *user) {
+                       return user->hasAttrOfType<UnitAttr>(
+                           kPreventFullI1CollapseAttr);
+                     }) &&
+        hasCollapseGroup(val) && getCollapseGroup(val).size() == 1)
+      disconnect(args[args.size() - 2], args.back());
+
     int64_t innerAxis = shape.back();
-    bool subByte =
-        ShapedType::isDynamic(innerAxis) || innerAxis % utils::kBitsToByte != 0;
-    bool preventFullCollapse =
-        llvm::any_of(val.getUsers(), [val](Operation *user) {
-          auto castOp = dyn_cast<hfusion::CastOp>(user);
-          return castOp &&
-                 castOp->hasAttrOfType<UnitAttr>(kPreventFullI1CollapseAttr) &&
-                 castOp.getCast() == TypeFn::cast_unsigned &&
-                 castOp->getOperand(0) == val && castOp->getNumResults() == 1 &&
-                 getElementTypeOrSelf(castOp->getResult(0))
-                     .isSignlessInteger(8);
-        });
-    if (!subByte && !preventFullCollapse)
+    if (!ShapedType::isDynamic(innerAxis) &&
+        innerAxis % utils::kBitsToByte == 0)
       continue;
 
-    if (!subByte || !isCallOrReturnOperand(val)) {
-      if (preventFullCollapse) {
-        if (hasCollapseGroup(val) && getCollapseGroup(val).size() == 1)
-          disconnect(args[args.size() - 2], args.back());
-        continue;
-      }
-
+    if (!isCallOrReturnOperand(val)) {
       // Only prevent a local select mask from collapsing entirely to 1D.
       // A partial collapse (e.g. 2x...x2 -> 64x2) is still allowed.
       if (!isSelectMask(val) || !hasCollapseGroup(val) ||
