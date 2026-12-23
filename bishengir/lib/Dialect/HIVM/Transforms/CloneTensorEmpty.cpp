@@ -53,6 +53,10 @@ void cloneNewTensorEmpty(HIVMStructuredOp op, PatternRewriter &rewriter) {
     if (isa<tensor::EmptyOp>(dstDefiningOp)) {
       rewriter.setInsertionPoint(op);
       auto *clonedOp = rewriter.clone(*dstDefiningOp);
+      // CSE may have merged tensor.empty ops that came from different source
+      // expressions; refresh the location so the cloned buffer is attributed
+      // to the operation that actually consumes it.
+      clonedOp->setLoc(op->getLoc());
       copyAnnotationMark(dst, clonedOp->getResult(0), rewriter);
       op->replaceUsesOfWith(dst, clonedOp->getResult(0));
     }
@@ -99,6 +103,7 @@ struct CloneTensorEmptyLoopPattern : public OpRewritePattern<LoopOp> {
       if (emptyDefOp == nullptr)
         llvm::report_fatal_error("EmptyOp is not found");
       auto clonedOp = rewriter.clone(*emptyDefOp);
+      clonedOp->setLoc(op->getLoc());
       copyAnnotationMark(emptyDefOp->getResult(0), clonedOp->getResult(0),
                          rewriter);
       mutableInits[idx].assign(clonedOp->getResult(0));
@@ -122,6 +127,7 @@ struct CloneTensorInsert : public OpRewritePattern<tensor::InsertOp> {
     // insert empty tensor just before use.
     rewriter.setInsertionPoint(op);
     Operation *clonedEmpty = rewriter.clone(*emptyOp);
+    clonedEmpty->setLoc(op->getLoc());
     op->replaceUsesOfWith(dst, clonedEmpty->getResult(0));
 
     return success();
@@ -150,6 +156,7 @@ struct CloneTensorEmptyOperationPattern : public OpRewritePattern<OpTy> {
       if (!isa<TensorType>(value.getType()))
         continue;
       auto clonedProducer = rewriter.clone(*definingOp);
+      clonedProducer->setLoc(operation->getLoc());
       copyAnnotationMark(definingOp->getResult(0), clonedProducer->getResult(0),
                          rewriter);
       rewriter.modifyOpInPlace(
