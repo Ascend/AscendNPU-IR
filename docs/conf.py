@@ -79,7 +79,5 @@ def setup(app):
     if not _is_build_by_readthedocs:
         app.add_js_file('lang-switcher.js')
         app.add_css_file('lang-switcher.css')
-    app.add_js_file('codeowners.js')
-    app.add_css_file('codeowners.css')
     app.add_css_file('mathjax.css')
     return {'version': '0.1', 'parallel_read_safe': True}
