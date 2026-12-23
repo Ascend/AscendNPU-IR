@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s -hfusion-simplify-ops -split-input-file | FileCheck %s
+// RUN: bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 %s --hfusion-simplify-ops -split-input-file | FileCheck %s
 
 // CHECK-LABEL: @unusedCast
 // CHECK-SAME: (%[[arg0:.*]]: tensor<bf16>)
@@ -674,17 +674,18 @@ func.func @no_hoist_sub_zero_multi_use_matmul(%a: tensor<4x8xf32>, %b: tensor<8x
 }
 
 // -----
-// Test: hoist sub(0, x) negation through two consecutive matmuls to the final output
-// CHECK-LABEL: func.func @hoist_sub_zero_negation_two_matmuls
+// Test: preserve sub(+0.0, x) through consecutive matmuls.
+// Floating-point zero subtraction is not equivalent to multiplication by -1.0
+// when signed zero must be preserved.
+// CHECK-LABEL: func.func @preserve_sub_pos_zero_two_matmuls
 // CHECK-SAME: (%[[A:.*]]: tensor<4x8xf32>, %[[B:.*]]: tensor<8x4xf32>, %[[C:.*]]: tensor<4x4xf32>)
-// CHECK-DAG: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
-// CHECK-DAG: %[[NEG_ONE:.*]] = arith.constant -1.000000e+00 : f32
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
 // CHECK: %[[MATMUL1:.*]] = linalg.matmul ins(%[[A]], %[[B]] : tensor<4x8xf32>, tensor<8x4xf32>)
-// CHECK: %[[MATMUL2:.*]] = linalg.matmul ins(%[[MATMUL1]], %[[C]] : tensor<4x4xf32>, tensor<4x4xf32>)
-// CHECK: %[[NEG2:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%[[MATMUL2]], %[[NEG_ONE]]
-// CHECK: %[[NEG_FINAL:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %[[NEG2]]
-// CHECK: return %[[NEG_FINAL]]
-func.func @hoist_sub_zero_negation_two_matmuls(%a: tensor<4x8xf32>, %b: tensor<8x4xf32>, %c: tensor<4x4xf32>) -> tensor<4x4xf32> {
+// CHECK: %[[NEG1:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %[[MATMUL1]]
+// CHECK: %[[MATMUL2:.*]] = linalg.matmul ins(%[[NEG1]], %[[C]] : tensor<4x4xf32>, tensor<4x4xf32>)
+// CHECK: %[[NEG2:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[ZERO]], %[[MATMUL2]]
+// CHECK: return %[[NEG2]]
+func.func @preserve_sub_pos_zero_two_matmuls(%a: tensor<4x8xf32>, %b: tensor<8x4xf32>, %c: tensor<4x4xf32>) -> tensor<4x4xf32> {
   %init1 = tensor.empty() : tensor<4x4xf32>
   %cst_zero = arith.constant 0.000000e+00 : f32
   %fill1 = linalg.fill ins(%cst_zero : f32) outs(%init1 : tensor<4x4xf32>) -> tensor<4x4xf32>
@@ -701,6 +702,81 @@ func.func @hoist_sub_zero_negation_two_matmuls(%a: tensor<4x8xf32>, %b: tensor<8
   %neg2 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%cst_zero, %matmul2 : f32, tensor<4x4xf32>) outs(%out2 : tensor<4x4xf32>) -> tensor<4x4xf32>
 
   return %neg2 : tensor<4x4xf32>
+}
+
+// -----
+// Test: preserve sub(-0.0, x) through consecutive matmuls.
+// CHECK-LABEL: func.func @preserve_sub_neg_zero_two_matmuls
+// CHECK: %[[NEG_ZERO:.*]] = arith.constant -0.000000e+00 : f32
+// CHECK: %[[MATMUL1:.*]] = linalg.matmul
+// CHECK: %[[NEG1:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[NEG_ZERO]], %[[MATMUL1]]
+// CHECK: %[[MATMUL2:.*]] = linalg.matmul ins(%[[NEG1]],
+// CHECK: %[[NEG2:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[NEG_ZERO]], %[[MATMUL2]]
+// CHECK: return %[[NEG2]]
+func.func @preserve_sub_neg_zero_two_matmuls(%a: tensor<4x8xf32>, %b: tensor<8x4xf32>, %c: tensor<4x4xf32>) -> tensor<4x4xf32> {
+  %init1 = tensor.empty() : tensor<4x4xf32>
+  %cst_zero = arith.constant 0.000000e+00 : f32
+  %cst_neg_zero = arith.constant -0.000000e+00 : f32
+  %fill1 = linalg.fill ins(%cst_zero : f32) outs(%init1 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %matmul1 = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x4xf32>) outs(%fill1 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %out1 = tensor.empty() : tensor<4x4xf32>
+  %neg1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%cst_neg_zero, %matmul1 : f32, tensor<4x4xf32>) outs(%out1 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %init2 = tensor.empty() : tensor<4x4xf32>
+  %fill2 = linalg.fill ins(%cst_zero : f32) outs(%init2 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %matmul2 = linalg.matmul ins(%neg1, %c : tensor<4x4xf32>, tensor<4x4xf32>) outs(%fill2 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %out2 = tensor.empty() : tensor<4x4xf32>
+  %neg2 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%cst_neg_zero, %matmul2 : f32, tensor<4x4xf32>) outs(%out2 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  return %neg2 : tensor<4x4xf32>
+}
+
+// -----
+// Test: an integer source behind a cast does not make a floating sub integer.
+// CHECK-LABEL: func.func @preserve_sub_cast_integer_zero_two_matmuls
+// CHECK: %[[FILL:.*]] = linalg.fill ins(%{{.*}} : i32)
+// CHECK: %[[CAST:.*]] = hfusion.cast ins(%[[FILL]] : tensor<4x4xi32>)
+// CHECK: %[[MATMUL1:.*]] = linalg.matmul
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%[[CAST]], %[[MATMUL1]]
+// CHECK: %[[MATMUL2:.*]] = linalg.matmul ins(%[[SUB]],
+// CHECK-NOT: linalg.elemwise_binary
+// CHECK: return %[[MATMUL2]]
+func.func @preserve_sub_cast_integer_zero_two_matmuls(%a: tensor<4x8xf32>, %b: tensor<8x4xf32>, %c: tensor<4x4xf32>) -> tensor<4x4xf32> {
+  %c0_i32 = arith.constant 0 : i32
+  %c0_f32 = arith.constant 0.000000e+00 : f32
+  %empty_i32 = tensor.empty() : tensor<4x4xi32>
+  %zero_i32 = linalg.fill ins(%c0_i32 : i32) outs(%empty_i32 : tensor<4x4xi32>) -> tensor<4x4xi32>
+  %empty_cast = tensor.empty() : tensor<4x4xf32>
+  %zero_f32 = hfusion.cast ins(%zero_i32 : tensor<4x4xi32>) outs(%empty_cast : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %empty1 = tensor.empty() : tensor<4x4xf32>
+  %init1 = linalg.fill ins(%c0_f32 : f32) outs(%empty1 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %matmul1 = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x4xf32>) outs(%init1 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %empty_sub = tensor.empty() : tensor<4x4xf32>
+  %sub = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%zero_f32, %matmul1 : tensor<4x4xf32>, tensor<4x4xf32>) outs(%empty_sub : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %empty2 = tensor.empty() : tensor<4x4xf32>
+  %init2 = linalg.fill ins(%c0_f32 : f32) outs(%empty2 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  %matmul2 = linalg.matmul ins(%sub, %c : tensor<4x4xf32>, tensor<4x4xf32>) outs(%init2 : tensor<4x4xf32>) -> tensor<4x4xf32>
+  return %matmul2 : tensor<4x4xf32>
+}
+
+// -----
+// Test: genuine integer zero subtraction still hoists through matmul.
+// CHECK-LABEL: func.func @hoist_sub_integer_zero_two_matmuls
+// CHECK: %[[NEG_ONE:.*]] = arith.constant -1 : i32
+// CHECK: %[[MATMUL1:.*]] = linalg.matmul
+// CHECK-NOT: linalg.elemwise_binary
+// CHECK: %[[MATMUL2:.*]] = linalg.matmul ins(%[[MATMUL1]],
+// CHECK: %[[MUL:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%[[MATMUL2]], %[[NEG_ONE]]
+// CHECK: return %[[MUL]]
+func.func @hoist_sub_integer_zero_two_matmuls(%a: tensor<4x8xi32>, %b: tensor<8x4xi32>, %c: tensor<4x4xi32>) -> tensor<4x4xi32> {
+  %c0 = arith.constant 0 : i32
+  %empty1 = tensor.empty() : tensor<4x4xi32>
+  %init1 = linalg.fill ins(%c0 : i32) outs(%empty1 : tensor<4x4xi32>) -> tensor<4x4xi32>
+  %matmul1 = linalg.matmul ins(%a, %b : tensor<4x8xi32>, tensor<8x4xi32>) outs(%init1 : tensor<4x4xi32>) -> tensor<4x4xi32>
+  %empty_sub = tensor.empty() : tensor<4x4xi32>
+  %sub = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%c0, %matmul1 : i32, tensor<4x4xi32>) outs(%empty_sub : tensor<4x4xi32>) -> tensor<4x4xi32>
+  %empty2 = tensor.empty() : tensor<4x4xi32>
+  %init2 = linalg.fill ins(%c0 : i32) outs(%empty2 : tensor<4x4xi32>) -> tensor<4x4xi32>
+  %matmul2 = linalg.matmul ins(%sub, %c : tensor<4x4xi32>, tensor<4x4xi32>) outs(%init2 : tensor<4x4xi32>) -> tensor<4x4xi32>
+  return %matmul2 : tensor<4x4xi32>
 }
 
 // -----
@@ -744,22 +820,20 @@ func.func @no_hoist_scale_bias_matmul(%a: tensor<4x8xf32>, %b: tensor<8x4xf32>, 
 }
 
 // -----
-// Test: hoist mul->sub pattern through matmul chain (real-world case)
+// Test: hoist mul but preserve strict float sub through a matmul chain.
 // Pattern: matmul1 -> mul(result, -1) -> matmul2 -> sub(0, result) -> matmul3
-// After hoisting: matmul1 -> matmul2 -> matmul3 -> mul(result, -1) -> mul(result, -1)
-// CHECK-LABEL: func.func @hoist_mul_sub_matmul_chain
+// The mul may move past matmul2, but cannot cross the preserved subtraction.
+// CHECK-LABEL: func.func @hoist_mul_preserve_sub_matmul_chain
 // CHECK-SAME: (%[[A:.*]]: tensor<128x17xbf16>, %[[B:.*]]: tensor<17x19xbf16>, %[[C:.*]]: tensor<19x23xf32>, %[[D:.*]]: tensor<23x128xf32>)
 // CHECK-DAG: %[[NEG_ONE:.*]] = arith.constant -1.000000e+00 : f32
 // CHECK-DAG: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
 // CHECK: %[[MATMUL1:.*]] = linalg.matmul {{.*}} ins(%[[A]], %[[B]]
-// CHECK-NOT: linalg.elemwise_binary {fun = #linalg.binary_fn<mul>}
 // CHECK: %[[MATMUL2:.*]] = linalg.matmul {{.*}} ins(%[[MATMUL1]], %[[C]]
-// CHECK-NOT: linalg.elemwise_binary {fun = #linalg.binary_fn<sub>}
-// CHECK: %[[MATMUL3:.*]] = linalg.matmul {{.*}} ins(%[[MATMUL2]], %[[D]]
-// CHECK: %[[MUL1:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%[[MATMUL3]], %[[NEG_ONE]]
-// CHECK: %[[MUL2:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%[[MUL1]], %[[NEG_ONE]]
-// CHECK: return %[[MUL2]]
-func.func @hoist_mul_sub_matmul_chain(%a: tensor<128x17xbf16>, %b: tensor<17x19xbf16>, %c: tensor<19x23xf32>, %d: tensor<23x128xf32>) -> tensor<128x128xf32> {
+// CHECK: %[[MUL:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<mul>} ins(%[[MATMUL2]], %[[NEG_ONE]]
+// CHECK: %[[SUB:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%{{.*}}, %[[MUL]]
+// CHECK: %[[MATMUL3:.*]] = linalg.matmul {{.*}} ins(%[[SUB]], %[[D]]
+// CHECK: return %[[MATMUL3]]
+func.func @hoist_mul_preserve_sub_matmul_chain(%a: tensor<128x17xbf16>, %b: tensor<17x19xbf16>, %c: tensor<19x23xf32>, %d: tensor<23x128xf32>) -> tensor<128x128xf32> {
   %cst = arith.constant -1.000000e+00 : f32
   %cst_0 = arith.constant 0.000000e+00 : f32
   %empty1 = tensor.empty() : tensor<128x19xf32>
@@ -777,6 +851,7 @@ func.func @hoist_mul_sub_matmul_chain(%a: tensor<128x17xbf16>, %b: tensor<17x19x
   %matmul3 = linalg.matmul {input_precision = "ieee"} ins(%sub, %d : tensor<128x23xf32>, tensor<23x128xf32>) outs(%init3 : tensor<128x128xf32>) -> tensor<128x128xf32>
   return %matmul3 : tensor<128x128xf32>
 }
+
 
 // -----
 // Test: an integer narrowing cast followed by a widening cast must NOT be

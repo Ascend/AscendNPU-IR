@@ -365,7 +365,11 @@ public:
 ///   %mul = mul(x, -1)
 ///   y = add(%mul, s)
 ///
-/// When the scalar constant is zero on Ascend950, the final add is skipped.
+/// On Ascend950, a floating-point subtraction with a zero scalar minuend is
+/// kept as a `sub` for direct vsub lowering: the mul/add expansion cannot be
+/// folded without changing signed-zero results (`+0.0 - +0.0` is `+0.0`, while
+/// `(+0.0) * (-1)` is `-0.0`). For a genuine integer zero, the final add is
+/// skipped only when the vector and result share one modular integer domain.
 /// The operand order of the final add is controlled by
 /// Traits::kPlaceScalarFirstInFinalAdd.
 template <typename SubOpType, typename Traits>
@@ -380,7 +384,12 @@ public:
       return failure();
 
     Value scalar = Traits::getSubScalar(op);
+    if (shouldPreserveFloatZeroSubOnAscend950(op, scalar))
+      return failure();
+
     Value vec = Traits::getSubVector(op);
+    if (shouldBailOutOnDifferingDomainsOnAscend950(op, vec))
+      return failure();
     Type scalarType = scalar.getType();
     Location loc = op.getLoc();
 
@@ -399,7 +408,7 @@ public:
                                              mulInit, BinaryKind::Mul);
 
     Value result = mulResult;
-    if (!shouldSkipFinalAddForZeroScalarOnAscend950(op, scalar)) {
+    if (!shouldSkipFinalAddForIntegerZeroOnAscend950(op, scalar)) {
       Value addLhs = mulResult;
       Value addRhs = scalar;
       if constexpr (Traits::kPlaceScalarFirstInFinalAdd) {
@@ -415,10 +424,56 @@ public:
   }
 
 private:
-  static bool shouldSkipFinalAddForZeroScalarOnAscend950(SubOpType op,
-                                                         Value scalar) {
+  /// Return true if the subtraction must stay a `sub` on Ascend950: the result
+  /// is floating point and the scalar operand is a zero constant. The constant
+  /// may be integer typed, because linalg implicitly promotes an integer scalar
+  /// into a floating-point subtraction, so the attribute type alone does not
+  /// say whether this operation is a floating-point subtraction.
+  static bool shouldPreserveFloatZeroSubOnAscend950(SubOpType op,
+                                                    Value scalar) {
     auto moduleOp = op->template getParentOfType<ModuleOp>();
     if (!moduleOp || !hacc::utils::isAscend950(moduleOp))
+      return false;
+
+    if (!isa<FloatType>(getElementTypeOrSelf(op->getResult(0))))
+      return false;
+
+    auto constOp = scalar.template getDefiningOp<arith::ConstantOp>();
+    if (!constOp)
+      return false;
+
+    Attribute attr = constOp.getValue();
+    if (auto floatAttr = dyn_cast<FloatAttr>(attr))
+      return floatAttr.getValue().isZero();
+    if (auto intAttr = dyn_cast<IntegerAttr>(attr))
+      return intAttr.getValue().isZero();
+    return false;
+  }
+
+  /// Negating in the vector domain and adding afterwards can overflow or round
+  /// differently from subtracting in the result domain, for example an i32
+  /// INT_MIN promoted to i64. On Ascend950 only expand the expansion when both
+  /// domains agree; other targets keep the historical rewrite.
+  static bool shouldBailOutOnDifferingDomainsOnAscend950(SubOpType op,
+                                                         Value vec) {
+    auto moduleOp = op->template getParentOfType<ModuleOp>();
+    if (!moduleOp || !hacc::utils::isAscend950(moduleOp))
+      return false;
+    return getElementTypeOrSelf(vec) != getElementTypeOrSelf(op->getResult(0));
+  }
+
+  /// Return true if the final add is redundant because the scalar is an integer
+  /// zero inside one integer domain. Integer negation is exact inside one
+  /// modular domain, but not across an implicit promotion.
+  static bool shouldSkipFinalAddForIntegerZeroOnAscend950(SubOpType op,
+                                                          Value scalar) {
+    auto moduleOp = op->template getParentOfType<ModuleOp>();
+    if (!moduleOp || !hacc::utils::isAscend950(moduleOp))
+      return false;
+
+    Type resultType = op->getResult(0).getType();
+    if (!isa<IntegerType>(getElementTypeOrSelf(resultType)) ||
+        Traits::getSubVector(op).getType() != resultType)
       return false;
 
     auto constOp = scalar.template getDefiningOp<arith::ConstantOp>();
@@ -428,8 +483,6 @@ private:
     Attribute attr = constOp.getValue();
     if (auto intAttr = dyn_cast<IntegerAttr>(attr))
       return intAttr.getValue().isZero();
-    if (auto floatAttr = dyn_cast<FloatAttr>(attr))
-      return floatAttr.getValue().isZero();
     return false;
   }
 };
