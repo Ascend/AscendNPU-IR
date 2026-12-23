@@ -121,6 +121,8 @@ std::unique_ptr<Pass> createCloneTensorEmptyPass();
 std::unique_ptr<Pass>
 createInferHIVMDataLayoutPass(const InferHIVMDataLayoutOptions &options = {});
 
+std::unique_ptr<Pass> createMaterializeL12L0LayoutPass();
+
 /// Create a pass to infer vf mode for HIVM Ops.
 std::unique_ptr<Pass> createInferVFModePass();
 

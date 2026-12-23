@@ -21,7 +21,6 @@
 #include "bishengir/Dialect/HIVM/Transforms/ConvertLayoutUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineExpr.h"
@@ -35,56 +34,6 @@ using namespace mlir;
 using namespace mlir::hivm;
 
 namespace {
-
-/// Return true when `value` is statically known to be a multiple of `divisor`.
-/// Walks through index casts and simple arith/affine producers so dynamic
-/// offsets such as `arith.muli %iv, %c32` can be proven tile-aligned.
-bool isKnownMultipleOf(OpFoldResult value, int64_t divisor) {
-  if (divisor == 1)
-    return true;
-  if (divisor <= 0)
-    return false;
-  if (std::optional<int64_t> cst = getConstantIntValue(value))
-    return *cst % divisor == 0;
-
-  auto v = dyn_cast<Value>(value);
-  if (!v)
-    return false;
-
-  Operation *def = v.getDefiningOp();
-  if (!def)
-    return false;
-
-  if (isa<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp,
-          arith::ExtUIOp>(def))
-    return isKnownMultipleOf(def->getOperand(0), divisor);
-
-  if (auto mul = dyn_cast<arith::MulIOp>(def))
-    return isKnownMultipleOf(mul.getLhs(), divisor) ||
-           isKnownMultipleOf(mul.getRhs(), divisor);
-
-  if (isa<arith::AddIOp, arith::SubIOp, arith::MaxSIOp, arith::MinSIOp,
-          arith::MaxUIOp, arith::MinUIOp>(def))
-    return isKnownMultipleOf(def->getOperand(0), divisor) &&
-           isKnownMultipleOf(def->getOperand(1), divisor);
-
-  if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
-    if (apply.getAffineMap().getNumResults() != 1)
-      return false;
-    AffineExpr expr = apply.getAffineMap().getResult(0);
-    if (expr.isMultipleOf(divisor))
-      return true;
-    if (auto dimExpr = dyn_cast<AffineDimExpr>(expr))
-      return isKnownMultipleOf(apply.getOperand(dimExpr.getPosition()),
-                               divisor);
-    if (auto symExpr = dyn_cast<AffineSymbolExpr>(expr))
-      return isKnownMultipleOf(
-          apply.getOperand(apply.getAffineMap().getNumDims() +
-                           symExpr.getPosition()),
-          divisor);
-  }
-  return false;
-}
 
 LogicalResult checkInsertSliceHasUnitStrides(tensor::InsertSliceOp insertSliceOp,
                                              PatternRewriter &rewriter,

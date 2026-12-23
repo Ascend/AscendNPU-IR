@@ -1,7 +1,10 @@
-// RUN: bishengir-opt %s -hivm-infer-data-layout -canonicalize -cse | FileCheck %s --check-prefix=LAYOUT
-// RUN: bishengir-opt %s -hivm-infer-data-layout -canonicalize -cse -hivm-flatten-ops -convert-hivm-to-std -cse | FileCheck %s --check-prefix=LOWER
-// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend950PR_9589 -hivm-infer-data-layout -canonicalize -cse -hivm-plan-memory -convert-hivm-to-std -cse | FileCheck %s --check-prefix=LOWER --implicit-check-not=memref.alloc
+// RUN: split-file %s %t
+// RUN: bishengir-opt %t/infer.mlir -hivm-infer-data-layout -canonicalize -cse | FileCheck %t/infer.mlir --check-prefix=LAYOUT
+// RUN: bishengir-opt %t/infer.mlir -hivm-infer-data-layout -canonicalize -cse -hivm-flatten-ops -convert-hivm-to-std -cse | FileCheck %t/infer.mlir --check-prefix=LOWER
+// RUN: bishengir-opt %t/infer.mlir -hacc-append-device-spec=target=Ascend950PR_9589 -hivm-infer-data-layout -canonicalize -cse -hivm-plan-memory -convert-hivm-to-std -cse | FileCheck %t/infer.mlir --check-prefix=LOWER --implicit-check-not=memref.alloc
+// RUN: bishengir-opt %t/affinity.mlir -hivm-materialize-l12l0-layout -split-input-file -verify-diagnostics | FileCheck %t/affinity.mlir
 
+//--- infer.mlir
 // Frontend-validated whole views use the unchanged partition protocol.
 // MN=48, K=32 distinguish the two matrix axes. No tail support is added.
 // Initialize each L1 allocation from GM so memory planning sees its first write.
@@ -387,6 +390,142 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
     hivm.hir.l12l0 ins(%s : memref<48x32xf16, #hivm.address_space<cbuf>>)
       outs(%d : memref<48x32xf16, #hivm.address_space<ca>>)
       {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 48}
+    return
+  }
+}
+
+//--- affinity.mlir
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @external(%s: memref<32x32xf16, #l1>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    // expected-error @+1 {{logical l12l0 needs an identity-layout local alloc}}
+    hivm.hir.l12l0 ins(%s : memref<32x32xf16, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @sibling_alias(%gm: memref<32x32xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    %s = memref.alloc() : memref<32x32xf16, #l1>
+    memref.copy %gm, %s : memref<32x32xf16, #hivm.address_space<gm>> to memref<32x32xf16, #l1>
+    // expected-error @+1 {{unsupported use of a logical l12l0 allocation}}
+    %flat = memref.collapse_shape %s [[0, 1]] : memref<32x32xf16, #l1> into memref<1024xf16, #l1>
+    hivm.hir.l12l0 ins(%s : memref<32x32xf16, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @unaligned(%gm: memref<64x32xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    %s = memref.alloc() : memref<64x32xf16, #l1>
+    memref.copy %gm, %s : memref<64x32xf16, #hivm.address_space<gm>> to memref<64x32xf16, #l1>
+    // expected-error @+1 {{provably tile-aligned subview offsets}}
+    %v = memref.subview %s[1, 0] [32, 32] [1, 1] : memref<64x32xf16, #l1> to memref<32x32xf16, strided<[32, 1], offset: 32>, #l1>
+    hivm.hir.l12l0 ins(%v : memref<32x32xf16, strided<[32, 1], offset: 32>, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @stepped(%gm: memref<64x32xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    %s = memref.alloc() : memref<64x32xf16, #l1>
+    memref.copy %gm, %s : memref<64x32xf16, #hivm.address_space<gm>> to memref<64x32xf16, #l1>
+    // expected-error @+1 {{subviews require unit steps}}
+    %v = memref.subview %s[0, 0] [32, 32] [2, 1] : memref<64x32xf16, #l1> to memref<32x32xf16, strided<[64, 1]>, #l1>
+    hivm.hir.l12l0 ins(%v : memref<32x32xf16, strided<[64, 1]>, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @hinted_plain_copy(%gm: memref<32x32xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    %s = memref.alloc() {hivm.fractal_layout = "nZ"} : memref<32x32xf16, #l1>
+    // expected-error @+1 {{requires an explicit nd2nz producer}}
+    memref.copy %gm, %s : memref<32x32xf16, #hivm.address_space<gm>> to memref<32x32xf16, #l1>
+    hivm.hir.l12l0 ins(%s : memref<32x32xf16, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32, is_transposed = true}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @wrong_producer_axes(%gm: memref<32x48xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x48xf16, #ca>
+    %s = memref.alloc() {hivm.fractal_layout = "nZ"} : memref<32x48xf16, #l1>
+    // expected-error @+1 {{expected a GM matrix matching the logical L1 tile in ND2NZ order}}
+    hivm.hir.nd2nz {dst_continuous} ins(%gm : memref<32x48xf16, #hivm.address_space<gm>>) outs(%s : memref<32x48xf16, #l1>)
+    hivm.hir.l12l0 ins(%s : memref<32x48xf16, #l1>) outs(%d : memref<32x48xf16, #ca>)
+      {k_part_idx = 0, k_part = 48, k_part_ceil = 48, k_part_loop = 1, k_part_actual = 48, m = 32, is_transposed = true}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @incompatible_shared_storage(%gm: memref<32x32xf16, #hivm.address_space<gm>>) {
+    %d = memref.alloc() : memref<32x32xf16, #ca>
+    %s = memref.alloc() : memref<32x32xf16, #l1>
+    hivm.hir.nd2nz {dst_continuous} ins(%gm : memref<32x32xf16, #hivm.address_space<gm>>) outs(%s : memref<32x32xf16, #l1>)
+    hivm.hir.l12l0 ins(%s : memref<32x32xf16, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
+    %v = memref.subview %s[0, 0] [32, 32] [1, 1] {hivm.fractal_layout = "nZ"} : memref<32x32xf16, #l1> to memref<32x32xf16, strided<[32, 1]>, #l1>
+    // expected-error @+1 {{conflicting logical layouts for the same allocation}}
+    hivm.hir.l12l0 ins(%v : memref<32x32xf16, strided<[32, 1]>, #l1>) outs(%d : memref<32x32xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32, is_transposed = true}
+    return
+  }
+}
+
+// -----
+
+#l1 = #hivm.address_space<cbuf>
+#ca = #hivm.address_space<ca>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @aligned_iv
+  // CHECK: hivm.hir.l12l0 ins(%{{.*}} : memref<2x2x16x16xf16, strided<[1024, 256, 16, 1], offset: ?>, #hivm.address_space<cbuf>>)
+  // CHECK-SAME: outs(%{{.*}} : memref<2x2x16x16xf16, #hivm.address_space<ca>>)
+  func.func @aligned_iv(%gm: memref<64x32xf16, #hivm.address_space<gm>>, %iv: index,
+                        %d: memref<2x2x16x16xf16, #ca>) {
+    %s = memref.alloc() : memref<64x32xf16, #l1>
+    memref.copy %gm, %s : memref<64x32xf16, #hivm.address_space<gm>> to memref<64x32xf16, #l1>
+    %c16 = arith.constant 16 : index
+    %row = arith.muli %iv, %c16 : index
+    %v = memref.subview %s[%row, 0] [32, 32] [1, 1] : memref<64x32xf16, #l1> to memref<32x32xf16, strided<[32, 1], offset: ?>, #l1>
+    hivm.hir.l12l0 ins(%v : memref<32x32xf16, strided<[32, 1], offset: ?>, #l1>) outs(%d : memref<2x2x16x16xf16, #ca>)
+      {k_part_idx = 0, k_part = 32, k_part_ceil = 32, k_part_loop = 1, k_part_actual = 32, m = 32}
     return
   }
 }

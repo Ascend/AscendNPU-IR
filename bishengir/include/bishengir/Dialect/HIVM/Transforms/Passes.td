@@ -357,6 +357,13 @@ def InferHIVMDataLayout : HIVMPass<"hivm-infer-data-layout", "func::FuncOp"> {
       "l2_cache_mode annotation on a matmul operand">];
 }
 
+def MaterializeL12L0Layout : HIVMPass<"hivm-materialize-l12l0-layout", "func::FuncOp"> {
+  let summary = "Materialize alloc-backed logical l12l0 views";
+  let constructor = "mlir::hivm::createMaterializeL12L0LayoutPass()";
+  let dependentDialects = ["affine::AffineDialect", "hivm::HIVMDialect",
+                           "memref::MemRefDialect"];
+}
+
 def InferVFMode : HIVMPass<"hivm-infer-vf-mode", "func::FuncOp"> {
   let summary = "Infer vf mode for Ops";
   let constructor = "mlir::hivm::createInferVFModePass()";

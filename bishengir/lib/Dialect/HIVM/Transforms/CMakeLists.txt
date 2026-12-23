@@ -118,6 +118,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   HoistTightlyCoupledAlloc.cpp
   InferFuncCoreType.cpp
   InferHIVMDataLayout.cpp
+  MaterializeL12L0Layout.cpp
   InferHIVMMemScope.cpp
   InferVFMode.cpp
   InferSimtVFMemEffect.cpp

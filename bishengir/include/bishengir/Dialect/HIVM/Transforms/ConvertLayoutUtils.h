@@ -29,6 +29,9 @@ struct PropagateConvertLayoutInternalOptions {
   bool allowAgnosticOps{false};
 };
 
+/// Prove tile alignment through constant, arith and affine index expressions.
+bool isKnownMultipleOf(OpFoldResult value, int64_t divisor);
+
 FailureOr<SmallVector<OpFoldResult>> computeMixedNDToFractalShape(
     ArrayRef<OpFoldResult> currentShape,
     DataLayoutAttr srcLayout,
