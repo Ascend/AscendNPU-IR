@@ -1,5 +1,4 @@
-//===- MmadCapabilityTest.cpp - Production Mmad queries ----------*- C++
-//-*-===//
+//===- MmadCapabilityTest.cpp - Production Mmad queries ---------*- C++ -*-===//
 //
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -58,6 +57,20 @@ protected:
     return queryNativeSupport(arch, storage.getRequest());
   }
 };
+
+TEST_F(MmadCapabilityTest, LogicalKUsesAStorageWidth) {
+  auto hif4 =
+      llvm::APInt(64, static_cast<uint64_t>(HIVMMatmulDataformat::HIF4_T));
+  auto fp16 =
+      llvm::APInt(64, static_cast<uint64_t>(HIVMMatmulDataformat::FP16_T));
+  EXPECT_TRUE(hivm::isMmadMxKMultipleOf64(32, i8, hif4));
+  EXPECT_FALSE(hivm::isMmadMxKMultipleOf64(16, i8, hif4));
+  EXPECT_FALSE(hivm::isMmadMxKMultipleOf64(32, f16, fp16));
+  EXPECT_TRUE(hivm::isMmadMxKMultipleOf64(64, f16, fp16));
+  EXPECT_FALSE(hivm::isMmadMxKMultipleOf64(0, i8, hif4));
+  EXPECT_FALSE(
+      hivm::isMmadMxKMultipleOf64(ShapedType::kDynamic, f8e5, std::nullopt));
+}
 
 TEST_F(MmadCapabilityTest, SharedFloatRowsAreNative) {
   for (NPUArchitectureKind arch :
@@ -292,8 +305,7 @@ TEST_F(MmadCapabilityTest, ModuleQueryHelpers) {
   builder.setInsertionPointToStart(&func.front());
   Operation *anchor = builder.create<func::ReturnOp>(loc);
 
-  EXPECT_FALSE(hivm::mmadArchitecture(anchor).has_value());
-  EXPECT_FALSE(hivm::isNativeMmadMxTarget(anchor));
+  EXPECT_FALSE(hacc::utils::getEnclosingArchitecture(anchor).has_value());
   const uint64_t fp8e5 = static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T);
   EXPECT_FALSE(
       hivm::isNativeMmadMx(anchor, f8e5, f8e5, i8, i8, f32, false, 0, 0, 64));
@@ -301,8 +313,10 @@ TEST_F(MmadCapabilityTest, ModuleQueryHelpers) {
                                     fp8e5, fp8e5, ShapedType::kDynamic));
 
   hacc::utils::setTargetDevice(*module, hacc::TargetDevice::Ascend950PR_9579);
-  EXPECT_EQ(hivm::mmadArchitecture(anchor), NPUArchitectureKind::kDavC310);
-  EXPECT_TRUE(hivm::isNativeMmadMxTarget(anchor));
+  EXPECT_EQ(hacc::utils::getEnclosingArchitecture(anchor),
+            NPUArchitectureKind::kDavC310);
+  EXPECT_EQ(hacc::utils::getEnclosingArchitecture(*module),
+            NPUArchitectureKind::kDavC310);
   EXPECT_TRUE(hivm::isNativeMmadMx(anchor, f8e5, f8e5, i8, i8, f32, false,
                                    fp8e5, fp8e5, 64));
   EXPECT_TRUE(hivm::isNativeMmadMx(anchor, f8e5, f8e5, i8, i8, f32, true, fp8e5,
@@ -313,14 +327,18 @@ TEST_F(MmadCapabilityTest, ModuleQueryHelpers) {
                                     fp8e5, fp8e5, 0));
 
   const auto fp4 = static_cast<uint64_t>(HIVMMatmulDataformat::FP4E2M1_T);
+  EXPECT_FALSE(
+      hivm::isNativeMmadMx(anchor, i8, i8, i8, i8, f16, true, fp4, fp4, 32));
+  EXPECT_FALSE(hivm::isNativeMmadMx(anchor, i8, i8, i8, i8, f32, true, fp4, fp4,
+                                    ShapedType::kDynamic));
   EXPECT_TRUE(
       hivm::isNativeMmadMx(anchor, i8, i8, i8, i8, f32, true, fp4, fp4, 32));
   EXPECT_FALSE(
       hivm::isNativeMmadMx(anchor, i8, i8, i8, i8, f32, true, fp4, fp4, 16));
 
   hacc::utils::setTargetDevice(*module, hacc::TargetDevice::Ascend910B1);
-  EXPECT_EQ(hivm::mmadArchitecture(anchor), NPUArchitectureKind::kDavC220);
-  EXPECT_FALSE(hivm::isNativeMmadMxTarget(anchor));
+  EXPECT_EQ(hacc::utils::getEnclosingArchitecture(anchor),
+            NPUArchitectureKind::kDavC220);
   EXPECT_FALSE(
       hivm::isNativeMmadMx(anchor, f8e5, f8e5, i8, i8, f32, false, 0, 0, 64));
 }

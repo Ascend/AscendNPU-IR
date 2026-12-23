@@ -30,21 +30,10 @@
 namespace mlir {
 namespace hivm {
 
-inline std::optional<bishengir::npu::NPUArchitectureKind>
-mmadArchitecture(Operation *anchor) {
-  auto module = anchor->getParentOfType<ModuleOp>();
-  if (!module || !hacc::utils::hasTargetAttr(module))
-    return std::nullopt;
-  auto device = hacc::utils::getTargetDevice(module);
-  if (!device)
-    return std::nullopt;
-  return hacc::getArchitecture(*device);
-}
-
 inline bool
 isNativeMmadRequest(Operation *anchor,
                     bishengir::npu::mmad::CapabilityRequestStorage storage) {
-  auto architecture = mmadArchitecture(anchor);
+  auto architecture = hacc::utils::getEnclosingArchitecture(anchor);
   if (!architecture)
     return false;
   return bishengir::npu::mmad::queryNativeSupport(*architecture,
@@ -56,13 +45,11 @@ inline bool isNativeMmadMx(Operation *anchor, Type aElementType,
                            Type bElementType, Type scaleAElementType,
                            Type scaleBElementType, Type cElementType,
                            bool formatsPresent, uint64_t lhsFormat,
-                           uint64_t rhsFormat, int64_t storageK) {
-  // Some targets require logical K to be a multiple of 64. Packed FP4
-  // stores two elements per byte, so its storage K need only align to 32.
-  const auto fp4 = static_cast<uint64_t>(HIVMMatmulDataformat::FP4E2M1_T);
-  const int64_t storageKAlignment =
-      formatsPresent && lhsFormat == fp4 && rhsFormat == fp4 ? 32 : 64;
-  bool kMultipleOf64 = storageK > 0 && storageK % storageKAlignment == 0;
+                           uint64_t rhsFormat, int64_t storageK,
+                           bool aTranspose = false, bool bTranspose = false) {
+  llvm::APInt lhs(64, lhsFormat), rhs(64, rhsFormat);
+  if (!formatsPresent)
+    lhs = rhs = absentMmadMxFormat();
   Type f32 = Float32Type::get(anchor->getContext());
   return isNativeMmadRequest(
       anchor,
@@ -70,31 +57,9 @@ inline bool isNativeMmadMx(Operation *anchor, Type aElementType,
           aElementType, AddressSpace::L1, bElementType, AddressSpace::L1,
           scaleAElementType, AddressSpace::L1, scaleBElementType,
           AddressSpace::L1, cElementType, AddressSpace::L0C, f32,
-          AddressSpace::L1,
-          /*aTranspose=*/false, /*bTranspose=*/false, /*biasPresent=*/false,
-          llvm::APInt(64, lhsFormat), llvm::APInt(64, rhsFormat),
-          formatsPresent, formatsPresent, kMultipleOf64)
-          .build());
-}
-
-// Layout insertion asks whether this target has mmadmx at all. K alignment is
-// checked by the caller that decides software emulation.
-inline bool isNativeMmadMxTarget(Operation *anchor) {
-  Type f8 = Float8E5M2Type::get(anchor->getContext());
-  Type i8 = IntegerType::get(anchor->getContext(), 8);
-  Type f32 = Float32Type::get(anchor->getContext());
-  return isNativeMmadRequest(
-      anchor,
-      bishengir::npu::mmad::MmadMxCapabilityRequestBuilder::create(
-          f8, AddressSpace::L1, f8, AddressSpace::L1, i8, AddressSpace::L1, i8,
-          AddressSpace::L1, f32, AddressSpace::L0C, f32, AddressSpace::L1,
-          /*aTranspose=*/false, /*bTranspose=*/false, /*biasPresent=*/false,
-          llvm::APInt(64,
-                      static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
-          llvm::APInt(64,
-                      static_cast<uint64_t>(HIVMMatmulDataformat::FP8E5M2_T)),
-          /*lhsFormatPresent=*/false, /*rhsFormatPresent=*/false,
-          /*kMultipleOf64=*/true)
+          AddressSpace::L1, aTranspose, bTranspose, /*biasPresent=*/false, lhs,
+          rhs, formatsPresent, formatsPresent,
+          isMmadMxKMultipleOf64(storageK, aElementType, lhs))
           .build());
 }
 

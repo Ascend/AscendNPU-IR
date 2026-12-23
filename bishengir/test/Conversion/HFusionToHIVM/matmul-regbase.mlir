@@ -182,7 +182,7 @@ module attributes {hacc.target = #hacc.target<"Ascend310B1">} {
 
 // -----
 
-// On dav-m300 (reg-based without MMADMX), InlineMatmulMxInputBitcastPattern
+// On dav-m300 (reg-based without MMADMX), the conversion
 // must not fold i8->fp8 bitcasts into hfusion.matmul_mx either.
 // CHECK-LABEL: func.func @test_matmul_mx_bitcast_untouched_m300
 // CHECK: %[[A:.*]] = hivm.hir.bitcast
@@ -210,4 +210,40 @@ func.func @test_matmul_mx_bitcast_untouched_m300(
     outs(%acc : tensor<4x16xf32>) -> tensor<4x16xf32>
   return %res : tensor<4x16xf32>
 }
+}
+
+// -----
+
+// The closest enclosing target wins even if the inner module omits it.
+// CHECK-LABEL: func.func @inherited_target_packed_fp4
+// CHECK: hivm.hir.mmadmxL1 {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+// CHECK-SAME: tensor<16x32xi8>, tensor<32x16xi8>
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  module {
+    func.func @inherited_target_packed_fp4(%a: tensor<16x32xi8>, %b: tensor<32x16xi8>,
+                                           %s: tensor<16x2xi8>, %c: tensor<16x16xf32>) -> tensor<16x16xf32> {
+      %r = hfusion.matmul_mx {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+          ins(%a, %b, %s, %s : tensor<16x32xi8>, tensor<32x16xi8>, tensor<16x2xi8>, tensor<16x2xi8>)
+          outs(%c : tensor<16x16xf32>) -> tensor<16x16xf32>
+      return %r : tensor<16x16xf32>
+    }
+  }
+}
+
+// -----
+
+// The legacy mark must never select the i4 template for floating-point inputs.
+// CHECK-LABEL: func.func @legacy_mark_wrong_types
+// CHECK: hivm.hir.mmadL1 ins(
+// CHECK-NOT: annotation.mark
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
+  func.func @legacy_mark_wrong_types(%a: tensor<16x32xf16>, %b: tensor<32x16xf16>,
+                                      %c: tensor<16x16xf32>) -> tensor<16x16xf32> {
+    %r = linalg.matmul ins(%a, %b : tensor<16x32xf16>, tensor<32x16xf16>)
+                       outs(%c : tensor<16x16xf32>) -> tensor<16x16xf32>
+    annotation.mark %r {enable_i4} : tensor<16x16xf32>
+    return %r : tensor<16x16xf32>
+  }
 }

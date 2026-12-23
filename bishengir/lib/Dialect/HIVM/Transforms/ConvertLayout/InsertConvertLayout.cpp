@@ -53,7 +53,7 @@ bool isAlreadyConverted(Value val) {
   if (!val)
     return false;
   if (auto shapedType = dyn_cast<ShapedType>(val.getType()))
-    return shapedType.getRank() == 4;
+    return shapedType.hasRank() && shapedType.getRank() == 4;
   return false;
 }
 
@@ -478,37 +478,35 @@ struct InsertConvertLayoutAroundMmadL1 : public OpRewritePattern<MmadL1Op> {
   }
 };
 
-/// Insert ND↔fractal convert_layout around mmadmxL1 (A5/regbase only).
+static bool needsMmadMxLayoutConversion(MmadMxL1Op op) {
+  if (op.getResultTensors().empty() ||
+      !isa<OpWithLayoutInterface>(op.getOperation()))
+    return false;
+  if (isAlreadyConverted(op.getA()) && isAlreadyConverted(op.getB()) &&
+      isAlreadyConverted(op.getScaleA()) &&
+      isAlreadyConverted(op.getScaleB()) && isAlreadyConverted(op.getC()))
+    return false;
+  // This layout feeds the untransposed i8 GM-to-L1 load_scale operation.
+  return isNativeLoadScale(op, IntegerType::get(op.getContext(), 8),
+                           AddressSpace::GM, AddressSpace::L1,
+                           /*isTransposed=*/false);
+}
+
+/// Insert ND↔fractal convert_layout around mmadmxL1.
 struct InsertConvertLayoutAroundMmadMxL1 : public OpRewritePattern<MmadMxL1Op> {
   using OpRewritePattern<MmadMxL1Op>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(MmadMxL1Op op,
                                 PatternRewriter &rewriter) const override {
-    if (op.getResultTensors().empty())
-      return rewriter.notifyMatchFailure(op, "no tensor result");
+    if (!needsMmadMxLayoutConversion(op))
+      return rewriter.notifyMatchFailure(op, "no MX layout conversion needed");
 
-    // load_scale is the GM-to-L1 MX scale move this layout feeds. Enter only
-    // when that untransposed i8 form is Native.
-    if (!isNativeLoadScale(op, IntegerType::get(op.getContext(), 8),
-                           AddressSpace::GM, AddressSpace::L1,
-                           /*isTransposed=*/false))
-      return rewriter.notifyMatchFailure(op, "load_scale is not Native");
-
-    auto opWithLayout = dyn_cast<OpWithLayoutInterface>(op.getOperation());
-    if (!opWithLayout)
-      return rewriter.notifyMatchFailure(
-          op, "op doesn't implement OpWithLayoutInterface");
-
+    auto opWithLayout = cast<OpWithLayoutInterface>(op.getOperation());
     Value aMatrix = op.getA();
     Value bMatrix = op.getB();
     Value scaleA = op.getScaleA();
     Value scaleB = op.getScaleB();
     Value cMatrix = op.getC();
-
-    if (isAlreadyConverted(aMatrix) && isAlreadyConverted(bMatrix) &&
-        isAlreadyConverted(scaleA) && isAlreadyConverted(scaleB) &&
-        isAlreadyConverted(cMatrix))
-      return rewriter.notifyMatchFailure(op, "already converted");
 
     llvm::SmallDenseMap<Value, DataLayoutAttr> currentLayoutMap =
         opWithLayout.getOperandsCurrentLayout();
@@ -616,6 +614,26 @@ struct InsertConvertLayoutPass
     LDBG("=== InsertConvertLayoutPass starting ===");
     auto module = getOperation();
     MLIRContext *context = &getContext();
+
+    // The MX rewrite builds its output shapes from index attributes. Reject
+    // dynamic dimensions before they become constant sizes or any IR changes.
+    WalkResult checked = module.walk([](MmadMxL1Op op) {
+      Value operands[] = {op.getA(), op.getB(), op.getScaleA(), op.getScaleB(),
+                          op.getC()};
+      for (Value operand : operands) {
+        if (cast<ShapedType>(operand.getType()).hasStaticShape())
+          continue;
+        if (!needsMmadMxLayoutConversion(op))
+          return WalkResult::advance();
+        op.emitOpError("layout conversion requires static matrix and scale "
+                       "shapes, got ")
+            << operand.getType();
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (checked.wasInterrupted())
+      return signalPassFailure();
 
     RewritePatternSet patterns(context);
 

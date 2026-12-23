@@ -26,7 +26,9 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Target/NPU/NPUArchitecture.h"
 
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace mlir {
@@ -168,6 +170,45 @@ std::string formatCheck(hacc::TargetDevice device,
   return text;
 }
 
+// The catalogue checks the data formats and K alignment. Independently check
+// that each scale buffer can hold the groups consumed by this tile.
+static LogicalResult
+verifyMmadMxScales(hivm::MmadMxL1Op op,
+                   llvm::function_ref<InFlightDiagnostic()> emit) {
+  auto storageK = getConstantIntValue(op.getRealK());
+  if (!storageK)
+    return success();
+  auto lhs = op.getLhsFormat();
+  int64_t groupWidth =
+      hivm::getMmadMxScaleGroupWidth(getElementTypeOrSelf(op.getA().getType()),
+                                     lhs ? lhs->getLimitedValue() : 0);
+  int64_t groups = *storageK / groupWidth;
+  auto check = [&](Value scale, Value rows, StringRef name) -> LogicalResult {
+    auto type = cast<ShapedType>(scale.getType());
+    if (!type.hasRank() || (type.getRank() != 2 && type.getRank() != 4))
+      return success();
+    // Both scale layouts keep the [rows, groups] order. A fractal scale
+    // stores [row tiles, group tiles, rows per tile, groups per tile].
+    auto tooSmall = [&](unsigned axis, int64_t required) {
+      int64_t outer = type.getDimSize(axis);
+      int64_t inner = type.getRank() == 4 ? type.getDimSize(axis + 2) : 1;
+      if (outer == 0 || inner == 0)
+        return required > 0;
+      return !ShapedType::isDynamic(outer) && !ShapedType::isDynamic(inner) &&
+             outer < llvm::divideCeilSigned(required, inner);
+    };
+    if (auto count = getConstantIntValue(rows); count && tooSmall(0, *count))
+      return emit() << name << " needs at least " << *count << " rows";
+    if (tooSmall(1, groups))
+      return emit() << name << " needs at least " << groups
+                    << " groups per row";
+    return success();
+  };
+  if (failed(check(op.getScaleA(), op.getRealM(), "scaleA")))
+    return failure();
+  return check(op.getScaleB(), op.getRealN(), "scaleB");
+}
+
 template <typename Catalogue>
 void VerifyCapabilityPass::checkCatalogue(Operation *root,
                                           hivm::ModuleTargetAnalysis &targets) {
@@ -201,18 +242,19 @@ void VerifyCapabilityPass::checkCatalogue(Operation *root,
                 "; report mode does not prove that the operation is legal";
           emit(op, message);
         }
-        if (auto checker = dyn_cast<hivm::VerifyCapabilityOpInterface>(op)) {
-          // The op writes its diagnostic through this emitter. Strict mode
-          // is an error and fails the pass. Report mode is a remark.
-          if (failed(checker.verifyCapability([&]() -> InFlightDiagnostic {
-                if (isStrict())
-                  return op->emitOpError();
-                return op->emitRemark();
-              }))) {
-            if (isStrict())
-              signalPassFailure();
-          }
-        }
+        auto emitDiagnostic = [&]() -> InFlightDiagnostic {
+          if (isStrict())
+            return op->emitOpError();
+          return op->emitRemark();
+        };
+        if (auto mx = dyn_cast<hivm::MmadMxL1Op>(op);
+            mx && result == Catalogue::Support::Native &&
+            failed(verifyMmadMxScales(mx, emitDiagnostic)) && isStrict())
+          signalPassFailure();
+        if (auto checker = dyn_cast<hivm::VerifyCapabilityOpInterface>(op);
+            checker && failed(checker.verifyCapability(emitDiagnostic)) &&
+            isStrict())
+          signalPassFailure();
       });
 }
 

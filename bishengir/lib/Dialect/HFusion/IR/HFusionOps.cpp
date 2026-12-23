@@ -41,6 +41,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
@@ -3954,17 +3955,23 @@ LogicalResult MatMulMxOp::verify() {
       (rhsFormat == hfusion::Dataformat::FP4E2M1_T))
     return emitOpError() << "mixed FP4 and non-FP4 formats are unsupported";
 
-  auto scaleATy = mlir::cast<ShapedType>(getScaleA().getType());
-  auto scaleBTy = mlir::cast<ShapedType>(getScaleB().getType());
+  // Integer storage is interpreted by its format. Typed FP8 values already
+  // carry that information and must agree before software emulation.
+  auto matchesFormat = [](Type element, Dataformat format) {
+    return element.isInteger(8) ||
+           (isa<Float8E5M2Type>(element) && format == Dataformat::FP8E5M2_T) ||
+           (isa<Float8E4M3FNType>(element) && format == Dataformat::FP8E4M3_T);
+  };
+  if (lhsFormat && (!matchesFormat(inputATy.getElementType(), *lhsFormat) ||
+                    !matchesFormat(inputBTy.getElementType(), *rhsFormat)))
+    return emitOpError("format attributes must match typed FP8 inputs");
+
   auto resultTy = mlir::cast<ShapedType>(getResult().getType());
-
-  // Input/Output must be ranked tensors
-  if (!inputATy || !inputBTy || !scaleATy || !scaleBTy)
-    return emitOpError() << "requires shaped types for input";
-
-  static constexpr int twoD = 2;
-  if (inputATy.getRank() != twoD || inputBTy.getRank() != twoD)
-    return emitOpError() << "requires both input to have rank 2";
+  if (!inputATy.hasRank() || !inputBTy.hasRank() || inputATy.getRank() != 2 ||
+      inputBTy.getRank() != 2)
+    return emitOpError("requires both inputs to have rank 2");
+  if (!resultTy.hasRank() || resultTy.getRank() != 2)
+    return emitOpError("requires output to have rank 2");
 
   static constexpr int dim0 = 0;
   static constexpr int dim1 = 1;
@@ -3979,7 +3986,7 @@ LogicalResult MatMulMxOp::verify() {
   // if acc is provided
   if (getAcc()) {
     auto accTy = mlir::cast<ShapedType>(getAcc().getType());
-    if (accTy.getRank() != resultTy.getRank())
+    if (!accTy.hasRank() || accTy.getRank() != resultTy.getRank())
       return emitOpError() << "acc and output should have the same shape";
 
     for (int dim = 0; dim < accTy.getRank(); dim++) {
@@ -3991,32 +3998,75 @@ LogicalResult MatMulMxOp::verify() {
   return success();
 }
 
+bool MatMulMxOp::canLowerToMmadMx(Value a, Value b) {
+  // HFusion formats are forwarded as integer attributes to HIVM.
+  static_assert(static_cast<unsigned>(Dataformat::FP8E5M2_T) ==
+                static_cast<unsigned>(hivm::HIVMMatmulDataformat::FP8E5M2_T));
+  static_assert(static_cast<unsigned>(Dataformat::FP8E4M3_T) ==
+                static_cast<unsigned>(hivm::HIVMMatmulDataformat::FP8E4M3_T));
+  static_assert(static_cast<unsigned>(Dataformat::FP4E2M1_T) ==
+                static_cast<unsigned>(hivm::HIVMMatmulDataformat::FP4E2M1_T));
+  // Read storage K before folding transposes into the HIVM flags.
+  auto aType = cast<ShapedType>(a.getType());
+  auto lhsFormat = getLhsFormat();
+  auto rhsFormat = getRhsFormat();
+  // In HFusion the scales are [M, groups] and [N, groups]. Each E8M0
+  // value covers 32 logical elements, or 16 bytes for packed FP4.
+  int64_t storageK = aType.getDimSize(1);
+  if (!aType.hasStaticShape() ||
+      !cast<ShapedType>(b.getType()).hasStaticShape() ||
+      !cast<ShapedType>(getAcc().getType()).hasStaticShape())
+    return false;
+  uint64_t lhs = lhsFormat ? static_cast<uint64_t>(*lhsFormat) : 0;
+  int64_t groupWidth =
+      hivm::getMmadMxScaleGroupWidth(aType.getElementType(), lhs);
+  auto hasScaleShape = [&](Value scale, int64_t rows) {
+    auto type = cast<ShapedType>(scale.getType());
+    return type.hasRank() &&
+           type.getShape() == ArrayRef<int64_t>{rows, storageK / groupWidth};
+  };
+  if (!hasScaleShape(getScaleA(), aType.getDimSize(0)) ||
+      !hasScaleShape(getScaleB(), cast<ShapedType>(b.getType()).getDimSize(1)))
+    return false;
+
+  auto isTransposed = [](Value value) {
+    auto transpose = value.getDefiningOp<linalg::TransposeOp>();
+    return transpose && transpose.getPermutation() == ArrayRef<int64_t>{1, 0};
+  };
+  return hivm::isNativeMmadMx(
+      getOperation(), aType.getElementType(), getElementTypeOrSelf(b.getType()),
+      getElementTypeOrSelf(getScaleA().getType()),
+      getElementTypeOrSelf(getScaleB().getType()),
+      getElementTypeOrSelf(getAcc().getType()), lhsFormat && rhsFormat, lhs,
+      rhsFormat ? static_cast<uint64_t>(*rhsFormat) : 0, storageK,
+      isTransposed(a), isTransposed(b));
+}
+
 FailureOr<SmallVector<Value>>
 MatMulMxOp::decomposeOperation(PatternRewriter &builder) {
   Value a = getInputA();
   Value b = getInputB();
   auto aType = dyn_cast<RankedTensorType>(a.getType());
   auto bType = dyn_cast<RankedTensorType>(b.getType());
-  if (!aType || !bType)
+  if (!aType || !bType || canLowerToMmadMx(a, b))
     return failure();
 
-  auto lhsFormat = getLhsFormat();
-  auto rhsFormat = getRhsFormat();
-  const int64_t storageK = aType.getDimSize(1);
-  const auto defaultFormat = hfusion::Dataformat::FP8E5M2_T;
-  if (hivm::isNativeMmadMx(
-          getOperation(), aType.getElementType(), bType.getElementType(),
-          getElementTypeOrSelf(getScaleA().getType()),
-          getElementTypeOrSelf(getScaleB().getType()),
-          getElementTypeOrSelf(getAcc().getType()), lhsFormat && rhsFormat,
-          static_cast<uint64_t>(lhsFormat.value_or(defaultFormat)),
-          static_cast<uint64_t>(rhsFormat.value_or(defaultFormat)), storageK))
+  // Software emulation broadcasts each scale over 32 FP8 values. It cannot
+  // unpack integer storage or construct dynamically sized temporaries.
+  if (!isFP8(aType.getElementType()) || !isFP8(bType.getElementType()) ||
+      !getElementTypeOrSelf(getAcc().getType()).isF32())
     return failure();
 
-  // The software path consumes FP8 values directly and cannot unpack inputs.
-  if ((lhsFormat == hfusion::Dataformat::FP4E2M1_T &&
-       rhsFormat == hfusion::Dataformat::FP4E2M1_T) ||
-      !isFP8(aType.getElementType()) || !isFP8(bType.getElementType()))
+  constexpr int64_t scaleGroupSize = 32;
+  auto scaleAType = dyn_cast<RankedTensorType>(getScaleA().getType());
+  auto scaleBType = dyn_cast<RankedTensorType>(getScaleB().getType());
+  if (!scaleAType || !scaleBType || !aType.hasStaticShape() ||
+      !bType.hasStaticShape() || aType.getDimSize(1) <= 0 ||
+      aType.getDimSize(1) % scaleGroupSize != 0)
+    return failure();
+  int64_t groups = aType.getDimSize(1) / scaleGroupSize;
+  if (scaleAType.getShape() != ArrayRef<int64_t>{aType.getDimSize(0), groups} ||
+      scaleBType.getShape() != ArrayRef<int64_t>{bType.getDimSize(1), groups})
     return failure();
 
   OpBuilder::InsertionGuard guard(builder);
@@ -4027,8 +4077,6 @@ MatMulMxOp::decomposeOperation(PatternRewriter &builder) {
   Value scaleA = getScaleA();
   Value scaleB = getScaleB();
 
-  auto scaleAType = cast<RankedTensorType>(scaleA.getType());
-  auto scaleBType = cast<RankedTensorType>(scaleB.getType());
   auto shapeScaleA = scaleAType.getShape();
   auto shapeScaleB = scaleBType.getShape();
 
@@ -4098,47 +4146,36 @@ MatMulMxOp::decomposeOperation(PatternRewriter &builder) {
   Value scaleAF32 = castTo(builder, scaleABF16, f32Ty);
   Value scaleBF32 = castTo(builder, scaleBBF16, f32Ty);
 
-  // Convert both FP8 operands to FP16 before applying their scales.
-  const Type f16Ty = builder.getF16Type();
-  aType = RankedTensorType::get(aType.getShape(), f16Ty);
-  bType = RankedTensorType::get(bType.getShape(), f16Ty);
-  Value emptyAF16 =
-      builder.create<tensor::EmptyOp>(location, aType, ValueRange{});
-  Value emptyBF16 =
-      builder.create<tensor::EmptyOp>(location, bType, ValueRange{});
-  a = castTo(builder, a, f16Ty, hfusion::RoundMode::RINT, emptyAF16);
-  b = castTo(builder, b, f16Ty, hfusion::RoundMode::RINT, emptyBF16);
-
-  // Cast scale to input type
-  Value scaleAFinal = castTo(builder, scaleAF32, aType.getElementType());
-  Value scaleBFinal = castTo(builder, scaleBF32, bType.getElementType());
+  // Keep E8M0 scales and scaled operands in f32. Narrowing a scale such
+  // as 2^-30 to f16 would turn every product in that group into zero.
+  a = castTo(builder, a, f32Ty, hfusion::RoundMode::RINT);
+  b = castTo(builder, b, f32Ty, hfusion::RoundMode::RINT);
+  aType = cast<RankedTensorType>(a.getType());
+  bType = cast<RankedTensorType>(b.getType());
 
   // Broadcast scale
-  static constexpr int TILE_SIZE = 32;
   Value emptyScaleABroadcasted = builder.create<tensor::EmptyOp>(
       location,
-      RankedTensorType::get({shapeScaleA[0], shapeScaleA[1], TILE_SIZE},
+      RankedTensorType::get({shapeScaleA[0], shapeScaleA[1], scaleGroupSize},
                             aType.getElementType()),
       ValueRange{});
   Value scaleABroadcasted =
       builder
-          .create<linalg::BroadcastOp>(location, scaleAFinal,
-                                       emptyScaleABroadcasted,
-                                       ArrayRef<int64_t>{2})
+          .create<linalg::BroadcastOp>(
+              location, scaleAF32, emptyScaleABroadcasted, ArrayRef<int64_t>{2})
           .getResult()[0];
   SmallVector<ReassociationIndices> reassocIdxScaleA{{0}, {1, 2}};
   Value scaleACollapsed = builder.create<tensor::CollapseShapeOp>(
       location, scaleABroadcasted, reassocIdxScaleA);
   Value emptyScaleBBroadcasted = builder.create<tensor::EmptyOp>(
       location,
-      RankedTensorType::get({shapeScaleB[0], shapeScaleB[1], TILE_SIZE},
+      RankedTensorType::get({shapeScaleB[0], shapeScaleB[1], scaleGroupSize},
                             bType.getElementType()),
       ValueRange{});
   Value scaleBBroadcasted =
       builder
-          .create<linalg::BroadcastOp>(location, scaleBFinal,
-                                       emptyScaleBBroadcasted,
-                                       ArrayRef<int64_t>{2})
+          .create<linalg::BroadcastOp>(
+              location, scaleBF32, emptyScaleBBroadcasted, ArrayRef<int64_t>{2})
           .getResult()[0];
   SmallVector<ReassociationIndices> reassocIdxScaleB{{0}, {1, 2}};
   Value scaleBCollapsed = builder.create<tensor::CollapseShapeOp>(

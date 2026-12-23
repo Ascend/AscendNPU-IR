@@ -1022,7 +1022,7 @@ enum class BindingProjection {
   OptionalAddressSpace,
   AttributePresence,
   OptionalEnum,
-  IndexDivisible
+  IndexPredicate
 };
 
 struct ExpectedSchemaField {
@@ -1049,7 +1049,7 @@ struct BoundField {
   std::string qualifiedDefault;
   // Expression used when an optional operand or attribute is absent.
   std::string fallbackExpr;
-  int divisor = 0;
+  std::string predicate;
 };
 
 struct ResolvedBinding {
@@ -1271,22 +1271,31 @@ static bool bindExtractor(const Record *extractor,
                "capability binding: optional_enum requires an attribute");
     return true;
   }
-  if (projectionKind == "index_divisible") {
+  if (optionalEnum) {
+    out.fallbackExpr = projection->getValueAsString("FallbackExpr").str();
+    if (out.fallbackExpr.empty()) {
+      PrintError(extractor->getLoc(),
+                 "capability binding: optional_enum requires a non-empty "
+                 "FallbackExpr");
+      return true;
+    }
+  }
+  if (projectionKind == "index_predicate") {
     if (found != Found::Operand ||
         !isBoolDomain(getRequestFieldDomain(field))) {
       PrintError(extractor->getLoc(),
-                 "capability binding: index_divisible requires an operand "
+                 "capability binding: index_predicate requires an operand "
                  "and a bool-domain field");
       return true;
     }
     out.sourceKind = BindingSourceKind::Operand;
-    out.projection = BindingProjection::IndexDivisible;
+    out.projection = BindingProjection::IndexPredicate;
     out.valueType = "bool";
-    out.divisor = projection->getValueAsInt("Divisor");
-    if (out.divisor <= 0) {
+    out.predicate = projection->getValueAsString("Predicate").str();
+    if (out.predicate.empty()) {
       PrintError(extractor->getLoc(),
-                 "capability binding: index_divisible requires a positive "
-                 "Divisor");
+                 "capability binding: index_predicate requires a non-empty "
+                 "Predicate");
       return true;
     }
     return false;
@@ -1553,7 +1562,7 @@ static bool storesCapabilityValue(const BoundField &field) {
          field.projection == BindingProjection::AddressSpace ||
          field.projection == BindingProjection::OptionalAddressSpace ||
          field.projection == BindingProjection::Presence ||
-         field.projection == BindingProjection::IndexDivisible;
+         field.projection == BindingProjection::IndexPredicate;
 }
 
 static void emitValueRead(raw_ostream &os, const BoundField &field) {
@@ -1576,19 +1585,21 @@ static void emitValueRead(raw_ostream &os, const BoundField &field) {
   if (field.projection == BindingProjection::OptionalElementType ||
       field.projection == BindingProjection::OptionalAddressSpace ||
       field.projection == BindingProjection::AttributePresence ||
-      field.projection == BindingProjection::IndexDivisible) {
+      field.projection == BindingProjection::IndexPredicate) {
     os << "  {\n";
     if (field.projection == BindingProjection::AttributePresence) {
       os << "    builder." << field.methodName << "_ = op->getAttr(\""
          << field.odsName << "\") != nullptr;\n";
-    } else if (field.projection == BindingProjection::IndexDivisible) {
+    } else if (field.projection == BindingProjection::IndexPredicate) {
+      mlir::tblgen::FmtContext ctx;
+      ctx.withSelf("*cst");
       os << "    builder." << field.methodName << "_ = false;\n"
          << "    auto values = op.getODSOperands(" << field.odsIndex << ");\n"
          << "    if (!values.empty()) {\n"
          << "      if (auto cst = "
             "::mlir::getConstantIntValue(values.front()))\n"
-         << "        builder." << field.methodName << "_ = *cst > 0 && *cst % "
-         << field.divisor << " == 0;\n"
+         << "        builder." << field.methodName
+         << "_ = " << mlir::tblgen::tgfmt(field.predicate, &ctx) << ";\n"
          << "    }\n";
     } else {
       os << "    auto values = op.getODSOperands(" << field.odsIndex << ");\n"
@@ -1646,7 +1657,9 @@ static void emitValueRead(raw_ostream &os, const BoundField &field) {
     os << "    ::mlir::Attribute raw = op->getAttr(\"" << field.odsName
        << "\");\n"
        << "    if (!raw) {\n";
-    if (field.hasDefault) {
+    if (field.projection == BindingProjection::OptionalEnum) {
+      os << "      return " << field.fallbackExpr << ";\n";
+    } else if (field.hasDefault) {
       os << "      ::mlir::Builder odsBuilder(op->getContext());\n"
          << "      auto built = ";
       mlir::tblgen::FmtContext builderCtx;

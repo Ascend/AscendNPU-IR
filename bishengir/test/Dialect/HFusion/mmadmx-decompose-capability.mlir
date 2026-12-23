@@ -8,11 +8,11 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-NOT: hfusion.elemwise_binary
   func.func @native_c310_keeps_matmul_mx(
       %a: tensor<16x64xf8E5M2>, %b: tensor<64x16xf8E5M2>,
-      %sa: tensor<1x1xi8>, %sb: tensor<1x1xi8>, %acc: tensor<16x16xf32>)
+      %sa: tensor<16x2xi8>, %sb: tensor<16x2xi8>, %acc: tensor<16x16xf32>)
       -> tensor<16x16xf32> {
     %0 = hfusion.matmul_mx
         ins(%a, %b, %sa, %sb : tensor<16x64xf8E5M2>, tensor<64x16xf8E5M2>,
-            tensor<1x1xi8>, tensor<1x1xi8>)
+            tensor<16x2xi8>, tensor<16x2xi8>)
         outs(%acc : tensor<16x16xf32>) -> tensor<16x16xf32>
     return %0 : tensor<16x16xf32>
   }
@@ -42,7 +42,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-SAME: %[[ACC:[^ ]+]]: tensor<16x32xf32>
   // CHECK-NOT: hfusion.matmul_mx
   // CHECK: %[[MM:.*]] = linalg.matmul
-  // CHECK-SAME: : tensor<16x32xf16>, tensor<32x32xf16>)
+  // CHECK-SAME: : tensor<16x32xf32>, tensor<32x32xf32>)
   // CHECK-SAME: outs(%[[ACC]] : tensor<16x32xf32>)
   // CHECK-NEXT: return %[[MM]] : tensor<16x32xf32>
   func.func @c310_fp8_k32(
