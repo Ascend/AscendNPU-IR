@@ -329,10 +329,12 @@ LogicalResult VCastOp::allocExtraBuffersIfPossible() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult VGatherOp::allocExtraBuffersIfPossible() {
-  // A5 (Ascend 950) does not require a temp buffer for gather:
-  // All gather operations use the SIMT template, which does not need temp_buf.
+  // Reg-based targets (A5 Ascend 950 and A6 Ascend 960) do not require a temp
+  // buffer for gather: all gather operations use the SIMT template, which
+  // computes addresses from memref strides and does not need temp_buf.
   auto moduleOp = (*this)->getParentOfType<ModuleOp>();
-  if (moduleOp && hacc::utils::isAscend950(moduleOp)) {
+  if (moduleOp && (hacc::utils::isAscend950(moduleOp) ||
+                   hacc::utils::isAscend960(moduleOp))) {
     return success();
   }
 
