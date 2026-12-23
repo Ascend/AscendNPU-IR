@@ -529,3 +529,36 @@
 ###########################################################
 # Override the generic dialect pipeline rules for both headers and sources
 /bishengir/**/HIVMBufferizationPipeline.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1 @cxtjjcz @lingfei_wu @HaiLijuan
+
+###########################################################
+# SIMT
+###########################################################
+/bishengir/lib/Dialect/HIVM/Transforms/SIMTVFSubTiling.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InferSimtVFMemEffect.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InferSimtVFMemScopeHint.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InsertMemSemanticForSimtVF.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/LegalizeBoolForSimtVF.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/MarkSimtScopeNoInline.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/MaterializeSimtVFMemScope.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/SplitSimtModule.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/AutoScope.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InsertAllocBasePlaceholder.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/WriteBackShared.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/PartitionAndBindSubBlock/PartitionAndBindSubBlock.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/PartitionAndBindSubBlock/SubBlockGuardCleanup.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @fabienzhao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/AdaptTritonIRKernel.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/DecomposeReduction.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/EnableAscendDPXMMA.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/GroupDotChainsForOverlap.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/HoistAndFuseDotChains.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/LowerDotBuffersAndSharedMem.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/OptimizeLayouts.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/OptimizeSIMTExpressions.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/PopulateSharedMemoryOffsetToDPX.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/SIMTAutoBlockify.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @michael_hliao @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/SIMTFastDiv.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @Ritsuka314 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Triton/Transforms/TileDotLoads.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Conversion/AscendDPXToHIVMRegbaseIntrins/AscendDPXToHIVMRegbaseIntrins.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Conversion/HIVMToTritonGPU/HIVMToTritonGPU.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+/bishengir/lib/Conversion/TritonAscendGPUToLLVM/TritonAscendGPUToLLVMPass.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
+
