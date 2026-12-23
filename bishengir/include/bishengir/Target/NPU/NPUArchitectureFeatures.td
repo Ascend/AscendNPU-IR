@@ -77,6 +77,55 @@ def OnChipSupported
     : EnumArchitectureFeatureValue<CubeVectorDataExchangeFeature,
                                    "OnChipSupported">;
 
+// SIMT execution is independent of the vector register model. In particular,
+// dav-m300 uses registers but cannot execute SIMT kernels.
+def SIMTSupportFeature : EnumArchitectureFeature<"SIMTSupport">;
+def SIMTSupported
+    : EnumArchitectureFeatureValue<SIMTSupportFeature, "Supported">;
+def SIMTUnsupported
+    : EnumArchitectureFeatureValue<SIMTSupportFeature, "Unsupported">;
+
+// Determines when ordinary matmul consumes input transposes. MMAD MX always
+// needs its transpose flags during conversion.
+def MatmulTransposeFoldingFeature
+    : EnumArchitectureFeature<"MatmulTransposeFolding">;
+def FoldDuringConversion
+    : EnumArchitectureFeatureValue<MatmulTransposeFoldingFeature,
+                                   "DuringConversion">;
+def FoldDuringNormalization
+    : EnumArchitectureFeatureValue<MatmulTransposeFoldingFeature,
+                                   "DuringNormalization">;
+
+// Whether vector arithmetic and reductions preserve unsigned operands.
+def VectorIntegerModeFeature : EnumArchitectureFeature<"VectorIntegerMode">;
+def VectorIntegerModeSignedOnly
+    : EnumArchitectureFeatureValue<VectorIntegerModeFeature, "SignedOnly">;
+def VectorIntegerModeSignedAndUnsigned
+    : EnumArchitectureFeatureValue<VectorIntegerModeFeature, "SignedAndUnsigned">;
+
+// Whether indexed reductions can consume caller indices or return positions.
+def VectorReductionIndicesFeature : EnumArchitectureFeature<"VectorReductionIndices">;
+def VectorReductionIndicesSupplied
+    : EnumArchitectureFeatureValue<VectorReductionIndicesFeature, "Supplied">;
+def VectorReductionIndicesPositional
+    : EnumArchitectureFeatureValue<VectorReductionIndicesFeature, "Positional">;
+
+// Gather templates available after vectorization.
+def VectorGatherFeature : EnumArchitectureFeature<"VectorGather">;
+def VectorGatherLastAxis
+    : EnumArchitectureFeatureValue<VectorGatherFeature, "LastAxis">;
+def VectorGatherUnavailable
+    : EnumArchitectureFeatureValue<VectorGatherFeature, "Unavailable">;
+def VectorGatherSIMT
+    : EnumArchitectureFeatureValue<VectorGatherFeature, "SIMT">;
+
+// Extended scans provide cumulative extrema and compensated sums.
+def VectorScanFeature : EnumArchitectureFeature<"VectorScan">;
+def VectorScanBasic
+    : EnumArchitectureFeatureValue<VectorScanFeature, "Basic">;
+def VectorScanExtended
+    : EnumArchitectureFeatureValue<VectorScanFeature, "Extended">;
+
 // Compiler default when the caller leaves the HIVM pipeline unspecified.
 def DefaultHIVMPipelineFeature : EnumArchitectureFeature<"DefaultHIVMPipeline">;
 def HIVMPipelineV1
@@ -90,18 +139,42 @@ def HIVMPipelineV2
 
 def Dav_C220FeatureProfile
     : ArchitectureFeatureProfile<Dav_C220, [MemBased, Separated,
-                                            GlobalMemoryOnly, HIVMPipelineV1]>;
+                                            GlobalMemoryOnly, HIVMPipelineV1,
+                                            SIMTUnsupported,
+                                            FoldDuringConversion,
+                                            VectorIntegerModeSignedOnly,
+                                            VectorReductionIndicesSupplied,
+                                            VectorGatherLastAxis,
+                                            VectorScanBasic]>;
 def Dav_M300FeatureProfile
     : ArchitectureFeatureProfile<Dav_M300, [RegBased, Coupled, OnChipSupported,
-                                            HIVMPipelineV1]>;
+                                            HIVMPipelineV1,
+                                            SIMTUnsupported,
+                                            FoldDuringNormalization,
+                                            VectorIntegerModeSignedAndUnsigned,
+                                            VectorReductionIndicesPositional,
+                                            VectorGatherUnavailable,
+                                            VectorScanBasic]>;
 def Dav_C310FeatureProfile
     : ArchitectureFeatureProfile<Dav_C310, [RegBased, Separated,
-                                            OnChipSupported, HIVMPipelineV1]>;
+                                            OnChipSupported, HIVMPipelineV1,
+                                            SIMTSupported,
+                                            FoldDuringNormalization,
+                                            VectorIntegerModeSignedAndUnsigned,
+                                            VectorReductionIndicesPositional,
+                                            VectorGatherSIMT,
+                                            VectorScanExtended]>;
 // dav-920r1 (Ascend960 / A6) follows the dav-c310 reg-based lineage: vector
 // register execution model, separated Cube/Vector cores, and on-chip
 // Cube/Vector data exchange paths (UB <-> L1, Fixpipe -> UB).
 def Dav_920R1FeatureProfile
     : ArchitectureFeatureProfile<Dav_920R1, [RegBased, Separated,
-                                             OnChipSupported, HIVMPipelineV1]>;
+                                             OnChipSupported, HIVMPipelineV1,
+                                             SIMTSupported,
+                                             FoldDuringNormalization,
+                                             VectorIntegerModeSignedAndUnsigned,
+                                             VectorReductionIndicesPositional,
+                                             VectorGatherSIMT,
+                                             VectorScanExtended]>;
 
 #endif // BISHENGIR_TARGET_NPU_NPUARCHITECTUREFEATURES_TD

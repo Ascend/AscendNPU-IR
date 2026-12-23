@@ -75,16 +75,37 @@ TEST(NPUArchitectureFeatureTest, ProfilesAreKeyedByArchitecture) {
     ExecutionModel executionModel;
     CubeVectorMode cubeVectorMode;
     CubeVectorDataExchange cubeVectorDataExchange;
+    SIMTSupport simt;
+    MatmulTransposeFolding transposeFolding;
+    VectorIntegerMode vectorIntegerMode;
+    VectorReductionIndices vectorReductionIndices;
+    VectorGather vectorGather;
+    VectorScan vectorScan;
   };
   const ExpectedProfile expectedProfiles[] = {
       {NPUArchitectureKind::kDavC220, ExecutionModel::kMemBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kGlobalMemoryOnly},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kGlobalMemoryOnly,
+       SIMTSupport::kUnsupported, MatmulTransposeFolding::kDuringConversion,
+       VectorIntegerMode::kSignedOnly, VectorReductionIndices::kSupplied,
+       VectorGather::kLastAxis, VectorScan::kBasic},
       {NPUArchitectureKind::kDavM300, ExecutionModel::kRegBased,
-       CubeVectorMode::kCoupled, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kCoupled, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kUnsupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kUnavailable,
+       VectorScan::kBasic},
       {NPUArchitectureKind::kDavC310, ExecutionModel::kRegBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kSupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kSIMT,
+       VectorScan::kExtended},
       {NPUArchitectureKind::kDav920R1, ExecutionModel::kRegBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kSupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kSIMT,
+       VectorScan::kExtended},
   };
   for (const ExpectedProfile &expected : expectedProfiles) {
     SCOPED_TRACE(stringifyNPUArchitecture(expected.architecture).str());
@@ -101,10 +122,28 @@ TEST(NPUArchitectureFeatureTest, ProfilesAreKeyedByArchitecture) {
     EXPECT_EQ(profile->cubeVectorDataExchange, expected.cubeVectorDataExchange);
     EXPECT_EQ(getCubeVectorDataExchange(expected.architecture),
               expected.cubeVectorDataExchange);
+    EXPECT_EQ(getSIMTSupport(expected.architecture), expected.simt);
+    EXPECT_EQ(getMatmulTransposeFolding(expected.architecture),
+              expected.transposeFolding);
+    EXPECT_EQ(getVectorIntegerMode(expected.architecture),
+              expected.vectorIntegerMode);
+    EXPECT_EQ(getVectorReductionIndices(expected.architecture),
+              expected.vectorReductionIndices);
+    EXPECT_EQ(getVectorGather(expected.architecture), expected.vectorGather);
+    EXPECT_EQ(getVectorScan(expected.architecture), expected.vectorScan);
     EXPECT_EQ(profile->defaultHivmPipeline, DefaultHIVMPipeline::kV1);
     EXPECT_EQ(getDefaultHIVMPipeline(expected.architecture),
               DefaultHIVMPipeline::kV1);
   }
+}
+
+TEST(NPUArchitectureFeatureTest, UnknownVectorFeatures) {
+  constexpr auto unknown = NPUArchitectureKind::kUnknown;
+  EXPECT_EQ(getVectorIntegerMode(unknown), VectorIntegerMode::kUnknown);
+  EXPECT_EQ(getVectorReductionIndices(unknown),
+            VectorReductionIndices::kUnknown);
+  EXPECT_EQ(getVectorGather(unknown), VectorGather::kUnknown);
+  EXPECT_EQ(getVectorScan(unknown), VectorScan::kUnknown);
 }
 
 TEST(NPUArchitectureFeatureTest, EveryDeviceHasReviewedCubeVectorFeatures) {
@@ -181,6 +220,9 @@ TEST(NPUArchitectureFeatureTest, UnknownDoesNotSelectFeatures) {
     EXPECT_EQ(getCubeVectorMode(architecture), CubeVectorMode::kUnknown);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
               CubeVectorDataExchange::kUnknown);
+    EXPECT_EQ(getSIMTSupport(architecture), SIMTSupport::kUnknown);
+    EXPECT_EQ(getMatmulTransposeFolding(architecture),
+              MatmulTransposeFolding::kUnknown);
     EXPECT_EQ(getDefaultHIVMPipeline(architecture),
               DefaultHIVMPipeline::kUnknown);
   }

@@ -29,17 +29,6 @@
 namespace mlir {
 namespace hivm {
 
-inline std::optional<bishengir::npu::NPUArchitectureKind>
-cubeLoadArchitecture(Operation *anchor) {
-  auto module = anchor->getParentOfType<ModuleOp>();
-  if (!module)
-    return std::nullopt;
-  auto device = hacc::utils::getTargetDevice(module);
-  if (!device)
-    return std::nullopt;
-  return hacc::getArchitecture(*device);
-}
-
 inline AddressSpace cubeLoadSpaceOr(Type type, AddressSpace fallback) {
   auto memrefType = dyn_cast<MemRefType>(type);
   if (!memrefType)
@@ -53,7 +42,7 @@ inline AddressSpace cubeLoadSpaceOr(Type type, AddressSpace fallback) {
 inline bool isNativeCubeLoadRequest(
     Operation *anchor,
     bishengir::npu::cubeload::CapabilityRequestStorage storage) {
-  auto architecture = cubeLoadArchitecture(anchor);
+  auto architecture = hacc::utils::getEnclosingArchitecture(anchor);
   if (!architecture)
     return false;
   return bishengir::npu::cubeload::queryNativeSupport(*architecture,

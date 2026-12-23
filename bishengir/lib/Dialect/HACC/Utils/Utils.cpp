@@ -252,6 +252,30 @@ std::optional<TargetDevice> getTargetDevice(ModuleOp op) {
   return std::nullopt;
 }
 
+ModuleOp getEnclosingTargetModule(Operation *op) {
+  auto module = dyn_cast<ModuleOp>(op);
+  if (!module)
+    module = op->getParentOfType<ModuleOp>();
+  for (; module; module = module->getParentOfType<ModuleOp>())
+    if (hasTargetAttr(module))
+      return module;
+  return {};
+}
+
+std::optional<bishengir::npu::NPUArchitectureKind>
+getEnclosingArchitecture(Operation *op) {
+  if (auto module = getEnclosingTargetModule(op))
+    if (auto device = getTargetDevice(module))
+      return getArchitecture(*device);
+  return std::nullopt;
+}
+
+bool supportsSIMT(Operation *op) {
+  auto arch = getEnclosingArchitecture(op);
+  return arch && bishengir::npu::getSIMTSupport(*arch) ==
+                     bishengir::npu::SIMTSupport::kSupported;
+}
+
 std::optional<std::pair<int32_t, int32_t>>
 getDefaultCoreRatio(TargetDevice targetDevice) {
   auto maybeSpec = lookupTargetSpec(targetDevice);

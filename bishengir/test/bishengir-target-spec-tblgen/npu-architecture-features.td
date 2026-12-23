@@ -30,26 +30,40 @@ include "bishengir/Target/NPU/NPUArchitectureFeatures.td"
 // CHECK-NEXT: ::bishengir::npu::CubeVectorMode cubeVectorMode;
 // CHECK-NEXT: ::bishengir::npu::DefaultHIVMPipeline defaultHivmPipeline;
 // CHECK-NEXT: ::bishengir::npu::ExecutionModel executionModel;
+// CHECK-NEXT: ::bishengir::npu::MatmulTransposeFolding matmulTransposeFolding;
+// CHECK-NEXT: ::bishengir::npu::SIMTSupport simtSupport;
+// CHECK-NEXT: ::bishengir::npu::VectorGather vectorGather;
+// CHECK-NEXT: ::bishengir::npu::VectorIntegerMode vectorIntegerMode;
+// CHECK-NEXT: ::bishengir::npu::VectorReductionIndices vectorReductionIndices;
+// CHECK-NEXT: ::bishengir::npu::VectorScan vectorScan;
 // CHECK: kDav920R1Profile{
 // CHECK: DefaultHIVMPipeline::kV1,
+// CHECK: MatmulTransposeFolding::kDuringNormalization,
+// CHECK-NEXT: SIMTSupport::kSupported
 // CHECK: kDavC220Profile{
 // CHECK-NEXT: NPUArchitectureKind::kDavC220,
 // CHECK-NEXT: CubeVectorDataExchange::kGlobalMemoryOnly,
 // CHECK-NEXT: CubeVectorMode::kSeparated,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
 // CHECK-NEXT: ExecutionModel::kMemBased
+// CHECK: MatmulTransposeFolding::kDuringConversion,
+// CHECK-NEXT: SIMTSupport::kUnsupported
 // CHECK: kDavC310Profile{
 // CHECK-NEXT: NPUArchitectureKind::kDavC310,
 // CHECK-NEXT: CubeVectorDataExchange::kOnChipSupported,
 // CHECK-NEXT: CubeVectorMode::kSeparated,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
 // CHECK-NEXT: ExecutionModel::kRegBased
+// CHECK: MatmulTransposeFolding::kDuringNormalization,
+// CHECK-NEXT: SIMTSupport::kSupported
 // CHECK: kDavM300Profile{
 // CHECK-NEXT: NPUArchitectureKind::kDavM300,
 // CHECK-NEXT: CubeVectorDataExchange::kOnChipSupported,
 // CHECK-NEXT: CubeVectorMode::kCoupled,
 // CHECK-NEXT: DefaultHIVMPipeline::kV1,
 // CHECK-NEXT: ExecutionModel::kRegBased
+// CHECK: MatmulTransposeFolding::kDuringNormalization,
+// CHECK-NEXT: SIMTSupport::kUnsupported
 // CHECK: inline CubeVectorDataExchange getCubeVectorDataExchange(
 // CHECK-SAME: NPUArchitectureKind architecture)
 // CHECK: return profile ? profile->cubeVectorDataExchange
