@@ -75,7 +75,7 @@ module attributes {hacc.mode = "tla", hivm.module_core_type = #hivm.module_core_
       // LAYOUT-SAME: memref<2x3x16x16xbf16, #hivm.address_space<cb>>
       // LOWER: call @l12l0_cbuf_to_ca_bfloat16_t_transpose(
       // LOWER: call @l12l0_cbuf_to_cb_bfloat16_t(
-      // LOWER: call @mmadl0_a5_bfloat16_t_to_float(
+      // LOWER: call @mmadl0_bfloat16_t_to_float(
       %bs = memref.alloc() : memref<32x48xbf16, #l1>
       %ba = memref.alloc() : memref<48x32xbf16, #ca>
       %bb = memref.alloc() : memref<32x48xbf16, #cb>
