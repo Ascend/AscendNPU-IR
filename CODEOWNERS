@@ -15,6 +15,15 @@
 # Keep llvm-project in sync with hivmc
 /third-party/llvm-project @NoBBAI @hid90099092 @tanshengshun
 
+###########################################################
+# CMake module and dialect registration
+###########################################################
+/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+/bishengir/include/bishengir/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+/bishengir/lib/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+/bishengir/include/bishengir/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+/bishengir/lib/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+
 ###############################################################################
 # Documentation.
 ###############################################################################
