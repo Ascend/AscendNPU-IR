@@ -3165,3 +3165,102 @@ module {
     return
   }
 }
+
+// -----
+
+// The input advances 256 bits per row. A 768-bit mask stride would overwrite
+// future input rows, whereas a 256-bit mask stride allows in-place reuse.
+
+module {
+  // CHECK-LABEL: func.func @cmp_mask_stride_768
+  // CHECK-DAG: %[[MASK:.*]] = arith.constant 6144 : i64
+  // CHECK-DAG: %[[SRC:.*]] = arith.constant 0 : i64
+  // CHECK: hivm.hir.pointer_cast(%[[SRC]]) : memref<3x64x16xf16,
+  // CHECK: hivm.hir.pointer_cast(%[[MASK]]) : memref<3x8x768xi1,
+  func.func @cmp_mask_stride_768(%src: memref<3x64x16xf16, #hivm.address_space<gm>>,
+                                   %dst: memref<3x8x3xi1, #hivm.address_space<gm>>) {
+    %zero = arith.constant 0.0 : f16
+    %in = memref.alloc() : memref<3x64x16xf16, #hivm.address_space<ub>>
+    hivm.hir.load ins(%src : memref<3x64x16xf16, #hivm.address_space<gm>>) outs(%in : memref<3x64x16xf16, #hivm.address_space<ub>>)
+    %out = memref.alloc() : memref<3x8x768xi1, #hivm.address_space<ub>>
+    %x = memref.subview %in[0, 0, 0] [3, 8, 3] [1, 1, 1] : memref<3x64x16xf16, #hivm.address_space<ub>> to memref<3x8x3xf16, strided<[1024, 16, 1]>, #hivm.address_space<ub>>
+    %mask = memref.subview %out[0, 0, 0] [3, 8, 3] [1, 1, 1] : memref<3x8x768xi1, #hivm.address_space<ub>> to memref<3x8x3xi1, strided<[6144, 768, 1]>, #hivm.address_space<ub>>
+    hivm.hir.vcmp ins(%x, %zero : memref<3x8x3xf16, strided<[1024, 16, 1]>, #hivm.address_space<ub>>, f16) outs(%mask : memref<3x8x3xi1, strided<[6144, 768, 1]>, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%mask : memref<3x8x3xi1, strided<[6144, 768, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<3x8x3xi1, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+module {
+  // CHECK-LABEL: func.func @cmp_mask_stride_256
+  // CHECK-DAG: %[[SRC:.*]] = arith.constant 0 : i64
+  // CHECK: hivm.hir.pointer_cast(%[[SRC]]) : memref<3x64x16xf16,
+  // CHECK: hivm.hir.pointer_cast(%[[SRC]]) : memref<3x8x256xi1,
+  func.func @cmp_mask_stride_256(%src: memref<3x64x16xf16, #hivm.address_space<gm>>,
+                                   %dst: memref<3x8x3xi1, #hivm.address_space<gm>>) {
+    %zero = arith.constant 0.0 : f16
+    %in = memref.alloc() : memref<3x64x16xf16, #hivm.address_space<ub>>
+    hivm.hir.load ins(%src : memref<3x64x16xf16, #hivm.address_space<gm>>) outs(%in : memref<3x64x16xf16, #hivm.address_space<ub>>)
+    %out = memref.alloc() : memref<3x8x256xi1, #hivm.address_space<ub>>
+    %x = memref.subview %in[0, 0, 0] [3, 8, 3] [1, 1, 1] : memref<3x64x16xf16, #hivm.address_space<ub>> to memref<3x8x3xf16, strided<[1024, 16, 1]>, #hivm.address_space<ub>>
+    %mask = memref.subview %out[0, 0, 0] [3, 8, 3] [1, 1, 1] : memref<3x8x256xi1, #hivm.address_space<ub>> to memref<3x8x3xi1, strided<[2048, 256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.vcmp ins(%x, %zero : memref<3x8x3xf16, strided<[1024, 16, 1]>, #hivm.address_space<ub>>, f16) outs(%mask : memref<3x8x3xi1, strided<[2048, 256, 1]>, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%mask : memref<3x8x3xi1, strided<[2048, 256, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<3x8x3xi1, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// The input allocation is large enough, but a 96-byte output stride would
+// overwrite input row 3 when writing row 1 of this same-width add.
+module {
+  // CHECK-LABEL: func.func @vadd_wider_output_stride
+  // CHECK-DAG: %[[SRC:.*]] = arith.constant 0 : i64
+  // CHECK-DAG: %[[DST:.*]] = arith.constant 1024 : i64
+  // CHECK: hivm.hir.pointer_cast(%[[SRC]]) : memref<32x16xf16,
+  // CHECK: hivm.hir.pointer_cast(%[[DST]]) : memref<8x48xf16,
+  func.func @vadd_wider_output_stride(%src: memref<32x16xf16, #hivm.address_space<gm>>,
+                                      %dst: memref<8x16xf16, #hivm.address_space<gm>>) {
+    %one = arith.constant 1.0 : f16
+    %in = memref.alloc() : memref<32x16xf16, #hivm.address_space<ub>>
+    hivm.hir.load ins(%src : memref<32x16xf16, #hivm.address_space<gm>>) outs(%in : memref<32x16xf16, #hivm.address_space<ub>>)
+    %out = memref.alloc() : memref<8x48xf16, #hivm.address_space<ub>>
+    %x = memref.subview %in[0, 0] [8, 16] [1, 1] : memref<32x16xf16, #hivm.address_space<ub>> to memref<8x16xf16, strided<[16, 1]>, #hivm.address_space<ub>>
+    %y = memref.subview %out[0, 0] [8, 16] [1, 1] : memref<8x48xf16, #hivm.address_space<ub>> to memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>
+    hivm.hir.vadd ins(%x, %one : memref<8x16xf16, strided<[16, 1]>, #hivm.address_space<ub>>, f16)
+                  outs(%y : memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%y : memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<8x16xf16, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// Only the second input has the same physical row stride as the output.
+module {
+  // CHECK-LABEL: func.func @vadd_reuse_second_input
+  // CHECK-DAG: %[[LHS:.*]] = arith.constant 0 : i64
+  // CHECK-DAG: %[[RHS:.*]] = arith.constant 1024 : i64
+  // CHECK: hivm.hir.pointer_cast(%[[LHS]]) : memref<32x16xf16,
+  // CHECK: hivm.hir.pointer_cast(%[[RHS]]) : memref<8x48xf16,
+  // CHECK: hivm.hir.pointer_cast(%[[RHS]]) : memref<8x48xf16,
+  func.func @vadd_reuse_second_input(%src0: memref<32x16xf16, #hivm.address_space<gm>>,
+                                     %src1: memref<8x48xf16, #hivm.address_space<gm>>,
+                                     %dst: memref<8x16xf16, #hivm.address_space<gm>>) {
+    %lhs = memref.alloc() : memref<32x16xf16, #hivm.address_space<ub>>
+    %rhs = memref.alloc() : memref<8x48xf16, #hivm.address_space<ub>>
+    hivm.hir.load ins(%src0 : memref<32x16xf16, #hivm.address_space<gm>>) outs(%lhs : memref<32x16xf16, #hivm.address_space<ub>>)
+    hivm.hir.load ins(%src1 : memref<8x48xf16, #hivm.address_space<gm>>) outs(%rhs : memref<8x48xf16, #hivm.address_space<ub>>)
+    %out = memref.alloc() : memref<8x48xf16, #hivm.address_space<ub>>
+    %x = memref.subview %lhs[0, 0] [8, 16] [1, 1] : memref<32x16xf16, #hivm.address_space<ub>> to memref<8x16xf16, strided<[16, 1]>, #hivm.address_space<ub>>
+    %y = memref.subview %rhs[0, 0] [8, 16] [1, 1] : memref<8x48xf16, #hivm.address_space<ub>> to memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>
+    %z = memref.subview %out[0, 0] [8, 16] [1, 1] : memref<8x48xf16, #hivm.address_space<ub>> to memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>
+    hivm.hir.vadd ins(%x, %y : memref<8x16xf16, strided<[16, 1]>, #hivm.address_space<ub>>, memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>)
+                  outs(%z : memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>)
+    hivm.hir.store ins(%z : memref<8x16xf16, strided<[48, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<8x16xf16, #hivm.address_space<gm>>)
+    return
+  }
+}

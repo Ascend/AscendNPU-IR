@@ -221,24 +221,42 @@ static std::optional<int64_t> getStaticOffset(Value v) {
   return 0;
 }
 
-// Memory can reuse by offset if the offset of the output and input are the
-// same.
-static bool isReusableByOffset(HIVMStructuredOp &hivmOp) {
+// Require matching offsets for all memref inputs and a covered layout for
+// every input view of the candidate buffer.
+static bool isReusableByOffsetAndLayout(HIVMStructuredOp &hivmOp,
+                                        Value killBuffer) {
   auto output = hivmOp.getDpsInits().front();
   auto outputOffset = getStaticOffset(output);
-  if (!outputOffset) {
+  if (!outputOffset)
     return false;
-  }
-  for (Value in : hivmOp.getDpsInputs()) {
-    auto inOffset = getStaticOffset(in);
-    // if the input is not a memref, skip
+
+  bool foundInput = false;
+  for (auto [index, input] : llvm::enumerate(hivmOp.getDpsInputs())) {
+    auto inOffset = getStaticOffset(input);
+    // Skip non-memref inputs.
     if (!inOffset)
       continue;
-    if (*inOffset != *outputOffset) {
+    if (*inOffset != *outputOffset)
       return false;
-    }
+
+    // An unresolved block argument may also refer to the candidate.
+    if (llvm::none_of(utils::tracebackMemRefVec(input), [&](Value root) {
+          return root == killBuffer || isa<BlockArgument>(root);
+        }))
+      continue;
+    foundInput = true;
+    // Preserve the existing VSel condition reuse policy.
+    if (index == 0 && isa<hivm::VSelOp>(hivmOp.getOperation()))
+      continue;
+
+    // Identical contiguous elementwise types also cover dynamic shapes.
+    auto inputType = cast<MemRefType>(input.getType());
+    if (inputType == output.getType() && inputType.getLayout().isIdentity())
+      continue;
+    if (!util::haveCoveredInplaceLayout(input, output))
+      return false;
   }
-  return true;
+  return foundInput;
 }
 
 /// Memory can inplace with rules as follows:
@@ -1777,7 +1795,7 @@ bool MemPlan::IsReuseHIVMOp(Operation *op, const Value &genBuffer,
                                           /*allowOffsetDecrease=*/true);
 
   auto hivmOp = dyn_cast<hivm::HIVMStructuredOp>(op);
-  if (!hivmOp || !isReusableByOffset(hivmOp))
+  if (!hivmOp || !isReusableByOffsetAndLayout(hivmOp, killBuffer))
     return false;
 
   if (mlir::isa<hivm::VAddOp, hivm::VSubOp, hivm::VMaxOp, hivm::VMinOp,
