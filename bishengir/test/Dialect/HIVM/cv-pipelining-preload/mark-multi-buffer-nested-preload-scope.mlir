@@ -94,11 +94,12 @@ func.func @nested_scopes_return_memref(
 
 // -----
 
-// A stage scope must NOT trace backward into a sibling staged scope to avoid
-// attributing an outer/earlier stage's buffer to a forwarding stage.
+// Stage 1 only forwards the buffer from stage 2. Follow that forwarded result
+// to the stage 0 consumer, so the original producer's buffer needs 3 slots.
+// Stage 1 must not trace backward into its sibling to claim the allocation.
 // CHECK-LABEL: func.func @do_not_cross_sibling_staged_scope
 // CHECK: %[[BUF:.*]] = memref.alloc() : memref<16xf32, #hivm.address_space<ub>>
-// CHECK-NEXT: annotation.mark %[[BUF]] {hivm.multi_buffer = 2 : i32, hivm.preload_local_buffer}
+// CHECK-NEXT: annotation.mark %[[BUF]] {hivm.multi_buffer = 3 : i32, hivm.preload_local_buffer}
 // DISABLED-LABEL: func.func @do_not_cross_sibling_staged_scope
 // DISABLED-NOT: hivm.multi_buffer
 func.func @do_not_cross_sibling_staged_scope(
