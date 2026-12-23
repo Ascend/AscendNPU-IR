@@ -27,6 +27,7 @@ namespace mlir::hivm::syncsolver {
 
 class OperationBase;
 class Scope;
+struct MemInfo;
 
 struct FuncArgInfo {
   func::FuncOp funcOp{nullptr};
@@ -154,46 +155,59 @@ struct SubviewInfo {
 
   static std::optional<SubviewInfo> tryGet(Value value);
 
-  static bool checkConflict(const SubviewInfo &subviewInfo1,
-                            const SubviewInfo &subviewInfo2);
+  /// Compare two subviews after checking their backing storage.
+  static bool
+  checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                std::optional<int64_t> lcmLen = {},
+                std::optional<int64_t> eventIdNum = {},
+                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
 };
 
-// A dynamic pool address keeps its allocation identity separately from the
-// underlying storage range. Distinct allocations can alias after reclamation.
-struct PoolInfo {
-  Value address;
-
-  bool operator==(const PoolInfo &other) const {
-    return address == other.address;
-  }
-  bool operator!=(const PoolInfo &other) const { return !(*this == other); }
-};
-
-/// Explicit slot identity, separate from the physical address table. Derived
-/// views are traced back to the binding by IRTranslator before constructing
-/// this.
+/// A slot is identified by its pool_slot result or the address returned
+/// by a TCB alloc/get. Distinct bindings can share physical memory.
 struct PoolSlotInfo {
-  PoolSlotOp binding;
+  Value binding;
 
-  explicit PoolSlotInfo(PoolSlotOp binding) : binding(binding) {}
+  // Address table or UB pool backing this access.
+  Value source;
+
+  // Explicit slots select an address independently of loop rotation.
+  bool isExplicitSlot;
+
+  PoolSlotInfo(Value binding, Value source, bool isExplicitSlot)
+      : binding(binding), source(source), isExplicitSlot(isExplicitSlot) {}
+
   bool operator==(const PoolSlotInfo &other) const {
     return binding == other.binding;
   }
   bool operator!=(const PoolSlotInfo &other) const { return !(*this == other); }
 
+  std::string str();
+
   static std::optional<PoolSlotInfo> tryGet(Value value);
+
+  /// Compare accesses when at least one operand selects a pool slot.
+  static bool
+  checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                std::optional<int64_t> lcmLen = {},
+                std::optional<int64_t> eventIdNum = {},
+                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
 };
 
 struct MemInfo {
+  // Original SSA input to getMemInfo, if any.
   Value value{nullptr};
+  std::optional<PIPE> pipe;
+  std::optional<hivm::TCoreType> coreType;
+
+  // At most one source describes the backing storage.
   std::optional<FuncArgInfo> funcArgInfo;
   std::optional<PointerLikeInfo> pointerLikeInfo;
   std::optional<AllocLikeInfo> allocLikeInfo;
+
+  // At most one view describes how this access selects storage.
   std::optional<SubviewInfo> subviewInfo;
-  std::optional<PoolInfo> poolInfo;
   std::optional<PoolSlotInfo> poolSlotInfo;
-  std::optional<PIPE> pipe;
-  std::optional<hivm::TCoreType> coreType;
 
   MemInfo() = default;
 
@@ -201,41 +215,50 @@ struct MemInfo {
                    std::optional<hivm::TCoreType> coreType = {})
       : value(value), pipe(pipe), coreType(coreType) {}
 
+  // Build the source before attaching any view of it.
   explicit MemInfo(Value value, FuncArgInfo funcArgInfo,
                    std::optional<PIPE> pipe = {},
                    std::optional<hivm::TCoreType> coreType = {})
-      : value(value), funcArgInfo(funcArgInfo), pipe(pipe), coreType(coreType) {
+      : MemInfo(value, pipe, coreType) {
+    this->funcArgInfo = funcArgInfo;
   }
 
   explicit MemInfo(Value value, PointerLikeInfo pointerLikeInfo,
                    std::optional<PIPE> pipe = {},
                    std::optional<hivm::TCoreType> coreType = {})
-      : value(value), pointerLikeInfo(pointerLikeInfo), pipe(pipe),
-        coreType(coreType) {}
+      : MemInfo(value, pipe, coreType) {
+    this->pointerLikeInfo = pointerLikeInfo;
+  }
 
   explicit MemInfo(Value value, AllocLikeInfo allocLikeInfo,
                    std::optional<PIPE> pipe = {},
                    std::optional<hivm::TCoreType> coreType = {})
-      : value(value), allocLikeInfo(allocLikeInfo), pipe(pipe),
-        coreType(coreType) {}
+      : MemInfo(value, pipe, coreType) {
+    this->allocLikeInfo = allocLikeInfo;
+  }
 
   bool operator==(const MemInfo &other) const {
-    // V2 groups equal MemInfos into one memory-tree node. Do not merge
-    // different dynamic allocations merely because they share a pool base.
-    if (poolInfo != other.poolInfo)
-      return false;
-    if (poolSlotInfo != other.poolSlotInfo)
-      return value != nullptr && value == other.value;
+    // The memory tree groups accesses to the same SSA value. For different
+    // values, include the view so separate bindings keep distinct nodes.
     return (value != nullptr && value == other.value) ||
-           (std::tie(funcArgInfo, pointerLikeInfo, allocLikeInfo, subviewInfo,
-                     pipe, coreType) ==
-            std::tie(other.funcArgInfo, other.pointerLikeInfo,
-                     other.allocLikeInfo, other.subviewInfo, other.pipe,
-                     other.coreType));
+           (std::tie(pipe, coreType, funcArgInfo, pointerLikeInfo,
+                     allocLikeInfo, subviewInfo, poolSlotInfo) ==
+            std::tie(other.pipe, other.coreType, other.funcArgInfo,
+                     other.pointerLikeInfo, other.allocLikeInfo,
+                     other.subviewInfo, other.poolSlotInfo));
   }
   bool operator!=(const MemInfo &other) const { return !(*this == other); }
 
   std::string str();
+
+  /// Return the backing SSA value without tracing the operand again.
+  Value getSourceValue() const {
+    if (subviewInfo)
+      return subviewInfo->source;
+    if (poolSlotInfo)
+      return poolSlotInfo->source;
+    return value;
+  }
 
   int64_t getSz() const {
     if (pointerLikeInfo.has_value()) {
@@ -246,6 +269,10 @@ struct MemInfo {
     }
     return 0;
   }
+
+  /// Check the original operand and the source and view invariants.
+  /// Synthetic counter accesses have no SSA operand.
+  bool verify(Value originalValue) const;
 
   static MemInfo getMemInfo(Value val, std::optional<PIPE> pipe = {},
                             std::optional<hivm::TCoreType> coreType = {});

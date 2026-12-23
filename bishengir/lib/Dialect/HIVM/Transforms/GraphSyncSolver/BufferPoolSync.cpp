@@ -297,10 +297,13 @@ LogicalResult BufferPoolSync::forEachDependency(
 bool BufferPoolSync::hasAccess(RWOperation *op) const {
   if (bindings.empty())
     return false;
+
+  // Only explicit slots registered by this protocol appear in bindingIndex.
   auto isBinding = [&](const MemInfo &info) {
     return info.poolSlotInfo &&
-           bindingIndex.contains(info.poolSlotInfo->binding->getResult(0));
+           bindingIndex.contains(info.poolSlotInfo->binding);
   };
+
   return llvm::any_of(op->readMemInfo, isBinding) ||
          llvm::any_of(op->writeMemInfo, isBinding);
 }
@@ -309,11 +312,14 @@ bool BufferPoolSync::covers(RWOperation *a, RWOperation *b,
                             const MemInfo &infoA, const MemInfo &infoB) const {
   if (!infoA.poolSlotInfo || !infoB.poolSlotInfo)
     return false;
-  auto lhs = bindingIndex.find(infoA.poolSlotInfo->binding->getResult(0));
-  auto rhs = bindingIndex.find(infoB.poolSlotInfo->binding->getResult(0));
+
+  // Both accesses must belong to the same synchronization group.
+  auto lhs = bindingIndex.find(infoA.poolSlotInfo->binding);
+  auto rhs = bindingIndex.find(infoB.poolSlotInfo->binding);
   if (lhs == bindingIndex.end() || rhs == bindingIndex.end() ||
       bindings[lhs->second].group != bindings[rhs->second].group)
     return false;
+
   if (lhs == rhs && a->preOrderIndex < b->preOrderIndex)
     return false; // Preserve ordering within one actual submission.
 

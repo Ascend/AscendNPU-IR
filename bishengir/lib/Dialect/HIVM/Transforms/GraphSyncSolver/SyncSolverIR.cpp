@@ -176,6 +176,13 @@ std::string SubviewInfo::str() {
   return ret;
 }
 
+std::string PoolSlotInfo::str() {
+  // Show the binding so accesses sharing a backing pool are distinguishable.
+  if (isExplicitSlot)
+    return "pool-slot: " + op2str(binding);
+  return "pool-address: " + op2str(binding);
+}
+
 std::string MemInfo::str() {
   std::string ret = "MemInfo";
   if (this->pipe && this->coreType) {
@@ -192,6 +199,8 @@ std::string MemInfo::str() {
     ret += comma.get();
     ret += op2str(this->value);
   }
+
+  // Print the backing storage separately from the view used for this access.
   if (this->funcArgInfo) {
     ret += comma.get();
     ret += this->funcArgInfo->str();
@@ -204,13 +213,14 @@ std::string MemInfo::str() {
     ret += comma.get();
     ret += this->allocLikeInfo->str();
   }
-  if (this->poolInfo) {
-    ret += comma.get();
-    ret += "pool-address: " + op2str(this->poolInfo->address);
-  }
+
   if (this->subviewInfo) {
     ret += comma.get();
     ret += this->subviewInfo->str();
+  }
+  if (this->poolSlotInfo) {
+    ret += comma.get();
+    ret += this->poolSlotInfo->str();
   }
   ret += ")";
   return ret;

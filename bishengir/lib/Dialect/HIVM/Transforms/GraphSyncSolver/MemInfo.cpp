@@ -27,6 +27,7 @@
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "llvm/Support/ErrorHandling.h"
 #include <cstdint>
+#include <optional>
 
 using namespace mlir;
 using namespace hivm::syncsolver;
@@ -245,8 +246,45 @@ std::optional<SubviewInfo> SubviewInfo::tryGet(Value value) {
   return {};
 }
 
-bool SubviewInfo::checkConflict(const SubviewInfo &subviewInfo1,
-                                const SubviewInfo &subviewInfo2) {
+// Compare the backing storage independently of how each view selects it.
+static bool checkSourceConflict(
+    const MemInfo &memInfo1, const MemInfo &memInfo2,
+    std::optional<int64_t> lcmLen = {}, std::optional<int64_t> eventIdNum = {},
+    std::optional<std::pair<int64_t, int64_t>> offsetPair = {}) {
+  if (memInfo1.funcArgInfo && memInfo2.funcArgInfo) {
+    return FuncArgInfo::checkConflict(*memInfo1.funcArgInfo,
+                                      *memInfo2.funcArgInfo);
+  }
+
+  if (memInfo1.pointerLikeInfo && memInfo2.pointerLikeInfo) {
+    return PointerLikeInfo::checkConflict(*memInfo1.pointerLikeInfo,
+                                          *memInfo2.pointerLikeInfo, lcmLen,
+                                          eventIdNum, offsetPair);
+  }
+
+  if (memInfo1.allocLikeInfo && memInfo2.allocLikeInfo) {
+    return AllocLikeInfo::checkConflict(*memInfo1.allocLikeInfo,
+                                        *memInfo2.allocLikeInfo, lcmLen,
+                                        eventIdNum, offsetPair);
+  }
+
+  // Unclassified sources can still share the same backing SSA value.
+  auto source = memInfo1.getSourceValue();
+  return source && source == memInfo2.getSourceValue();
+}
+
+bool SubviewInfo::checkConflict(
+    const MemInfo &memInfo1, const MemInfo &memInfo2,
+    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
+    std::optional<std::pair<int64_t, int64_t>> offsetPair) {
+  if (!checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
+                           offsetPair)) {
+    return false;
+  }
+
+  // Slice coordinates are comparable only within the same source.
+  const auto &subviewInfo1 = *memInfo1.subviewInfo;
+  const auto &subviewInfo2 = *memInfo2.subviewInfo;
   if (subviewInfo1.source != subviewInfo2.source) {
     return true;
   }
@@ -262,42 +300,39 @@ bool SubviewInfo::checkConflict(const SubviewInfo &subviewInfo1,
   return failed(overlapping) || *overlapping;
 }
 
-static bool checkUnderlyingMemoryConflict(
+std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
+  if (auto slot = value.getDefiningOp<PoolSlotOp>())
+    return PoolSlotInfo(value, slot.getSource(), /*isExplicitSlot=*/true);
+
+  // Multiple pointer casts can use the same TCB address. Use the address
+  // result as the binding so those casts share an allocation identity.
+  auto *op = getTcbPoolAddressSource(value);
+  if (auto alloc = dyn_cast_if_present<hivm::TcbPoolAllocOp>(op))
+    return PoolSlotInfo(alloc.getAddress(), alloc.getPool(),
+                        /*isExplicitSlot=*/false);
+  if (auto get = dyn_cast_if_present<hivm::TcbPoolGetOp>(op))
+    return PoolSlotInfo(get.getAddress(), get.getPool(),
+                        /*isExplicitSlot=*/false);
+
+  return std::nullopt;
+}
+
+bool PoolSlotInfo::checkConflict(
     const MemInfo &memInfo1, const MemInfo &memInfo2,
     std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
-  if (memInfo1.funcArgInfo.has_value() && memInfo2.funcArgInfo.has_value()) {
-    return FuncArgInfo::checkConflict(memInfo1.funcArgInfo.value(),
-                                      memInfo2.funcArgInfo.value());
-  }
-  if (memInfo1.pointerLikeInfo.has_value() &&
-      memInfo2.pointerLikeInfo.has_value()) {
-    return PointerLikeInfo::checkConflict(memInfo1.pointerLikeInfo.value(),
-                                          memInfo2.pointerLikeInfo.value(),
-                                          lcmLen, eventIdNum, offsetPair);
-  }
-  if (memInfo1.allocLikeInfo.has_value() &&
-      memInfo2.allocLikeInfo.has_value()) {
-    return AllocLikeInfo::checkConflict(memInfo1.allocLikeInfo.value(),
-                                        memInfo2.allocLikeInfo.value(), lcmLen,
-                                        eventIdNum, offsetPair);
-  }
-  return memInfo1.value == memInfo2.value;
-}
+  const auto &slot1 = memInfo1.poolSlotInfo;
+  const auto &slot2 = memInfo2.poolSlotInfo;
 
-static bool checkSubviewConflict(const MemInfo &memInfo1,
-                                 const MemInfo &memInfo2) {
-  if (!memInfo1.subviewInfo.has_value() || !memInfo2.subviewInfo.has_value()) {
-    return true;
+  // An explicit index selects a slot independently of loop rotation.
+  // Compare full tables even when only one access uses an explicit slot.
+  if ((slot1 && slot1->isExplicitSlot) || (slot2 && slot2->isExplicitSlot)) {
+    return checkSourceConflict(memInfo1, memInfo2);
   }
-  return SubviewInfo::checkConflict(memInfo1.subviewInfo.value(),
-                                    memInfo2.subviewInfo.value());
-}
 
-std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
-  if (auto binding = value.getDefiningOp<PoolSlotOp>())
-    return PoolSlotInfo(binding);
-  return {};
+  // TCB bindings can reuse addresses. Preserve the pool's rotation rules.
+  return checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
+                             offsetPair);
 }
 
 bool MemInfo::checkConflict(
@@ -305,46 +340,60 @@ bool MemInfo::checkConflict(
     std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair,
     bool enableSubviewConflictRefinement) {
-  if (memInfo1.poolSlotInfo || memInfo2.poolSlotInfo) {
-    // Explicit slots do not rotate with the enclosing loop counter, even when
-    // only one side of the conflict is an independent access.
-    lcmLen.reset();
-    eventIdNum.reset();
-    offsetPair.reset();
+  if (enableSubviewConflictRefinement) {
+    if (memInfo1.subviewInfo && memInfo2.subviewInfo) {
+      return SubviewInfo::checkConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
+                                        offsetPair);
+    }
   }
-  return checkUnderlyingMemoryConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                                       offsetPair) &&
-         (!enableSubviewConflictRefinement ||
-          checkSubviewConflict(memInfo1, memInfo2));
+
+  if (memInfo1.poolSlotInfo || memInfo2.poolSlotInfo) {
+    return PoolSlotInfo::checkConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
+                                       offsetPair);
+  }
+
+  return checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
+                             offsetPair);
 }
 
-MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
-                            std::optional<hivm::TCoreType> coreType) {
-  if (Operation *source = getTcbPoolAddressSource(value)) {
-    Value pool, address;
-    if (auto alloc = dyn_cast<hivm::TcbPoolAllocOp>(source)) {
-      pool = alloc.getPool();
-      address = alloc.getAddress();
-    } else {
-      auto get = cast<hivm::TcbPoolGetOp>(source);
-      pool = get.getPool();
-      address = get.getAddress();
-    }
-    // Retain the full pool range for ordinary alias checks, including checks
-    // against non-pool accesses. Allocation identity is not disjointness.
-    MemInfo info = getMemInfo(pool, pipe, coreType);
-    info.poolInfo = PoolInfo{address};
-    return info;
+bool MemInfo::verify(Value originalValue) const {
+  // An unclassified SSA value can have no specialized source metadata.
+  auto sourceCount = funcArgInfo.has_value() + pointerLikeInfo.has_value() +
+                     allocLikeInfo.has_value();
+  auto viewCount = subviewInfo.has_value() + poolSlotInfo.has_value();
+  if (value != originalValue || sourceCount > 1 || viewCount > 1) {
+    return false;
   }
+
+  // A view needs both an operand and a backing source.
+  return viewCount == 0 || (value && getSourceValue());
+}
+
+// Resolve views first because a pointer cast can bind a pool slot.
+static MemInfo getMemInfoImpl(Value value, std::optional<PIPE> pipe,
+                              std::optional<hivm::TCoreType> coreType) {
+  if (auto subviewInfo = SubviewInfo::tryGet(value)) {
+    auto memInfo = getMemInfoImpl(subviewInfo->source, pipe, coreType);
+    memInfo.value = value;
+
+    // A slice of a pool binding keeps the full pool range.
+    if (!memInfo.poolSlotInfo)
+      memInfo.subviewInfo = std::move(subviewInfo);
+    return memInfo;
+  }
+
   if (auto poolSlotInfo = PoolSlotInfo::tryGet(value)) {
-    MemInfo info(value, pipe, coreType);
-    info.poolSlotInfo = poolSlotInfo;
-    info.pointerLikeInfo =
-        PointerLikeInfo::tryGet(poolSlotInfo->binding.getSource());
-    if (info.pointerLikeInfo)
-      info.pointerLikeInfo->parentLoop = nullptr;
-    return info;
+    auto memInfo = getMemInfoImpl(poolSlotInfo->source, pipe, coreType);
+    memInfo.value = value;
+    memInfo.subviewInfo.reset();
+    memInfo.poolSlotInfo = poolSlotInfo;
+
+    // An explicit slot index replaces the loop as the buffer selector.
+    if (poolSlotInfo->isExplicitSlot && memInfo.pointerLikeInfo)
+      memInfo.pointerLikeInfo->parentLoop = nullptr;
+    return memInfo;
   }
+
   if (auto funcArgInfo = FuncArgInfo::tryGet(value)) {
     return MemInfo(value, funcArgInfo.value(), pipe, coreType);
   }
@@ -355,16 +404,15 @@ MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
     return MemInfo(value, allocLikeInfo.value(), pipe, coreType);
   }
 
-  if (auto subviewInfo = SubviewInfo::tryGet(value)) {
-    auto pointerLikeInfo = PointerLikeInfo::tryGet(subviewInfo->source);
-    assert(pointerLikeInfo.has_value() &&
-           "expected subview source to have pointer-like info");
-    MemInfo memInfo(value, pipe, coreType);
-    memInfo.pointerLikeInfo = std::move(pointerLikeInfo);
-    memInfo.subviewInfo = std::move(subviewInfo);
-    return memInfo;
-  }
+  // Retain SSA identity even when no specialized source matches.
   return MemInfo(value, pipe, coreType);
+}
+
+MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
+                            std::optional<hivm::TCoreType> coreType) {
+  auto memInfo = getMemInfoImpl(value, pipe, coreType);
+  assert(memInfo.verify(value) && "invalid memory access metadata");
+  return memInfo;
 }
 
 MemInfo MemInfo::getMemInfo(Scope *counterScope,
@@ -376,6 +424,7 @@ MemInfo MemInfo::getMemInfo(Scope *counterScope,
   memInfo.pointerLikeInfo->addressSpace = hivm::AddressSpace::Zero;
   memInfo.pointerLikeInfo->parentCounterScope = counterScope;
   assert(addrs.size() < 2 || counterScope != nullptr);
+  assert(memInfo.verify(nullptr) && "invalid counter access metadata");
   return memInfo;
 }
 

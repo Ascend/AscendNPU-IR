@@ -742,18 +742,23 @@ bool SyncSolverBase::checkSkipPoolManagedFixPair(Occurrence *occ1,
     const MemInfo *first = pair.first;
     const MemInfo *second = pair.second;
     if (!llvm::is_contained(writes1, first) ||
-        !llvm::is_contained(writes2, second) || !first->poolInfo ||
-        !second->poolInfo)
+        !llvm::is_contained(writes2, second) || !first->poolSlotInfo ||
+        !second->poolSlotInfo)
       return false;
+
+    // This exemption requires two TCB allocation results. Explicit slots and
+    // addresses from tcb_pool_get still require ordinary conflict checks.
     auto alloc1 =
-        first->poolInfo->address.getDefiningOp<hivm::TcbPoolAllocOp>();
+        first->poolSlotInfo->binding.getDefiningOp<hivm::TcbPoolAllocOp>();
     auto alloc2 =
-        second->poolInfo->address.getDefiningOp<hivm::TcbPoolAllocOp>();
+        second->poolSlotInfo->binding.getDefiningOp<hivm::TcbPoolAllocOp>();
     if (!alloc1 || !alloc2 || alloc1.getPool() != alloc2.getPool() ||
         alloc1.getMetadata() != alloc2.getMetadata())
       return false;
+
     if (alloc1 != alloc2)
       return true;
+
     // Two writes using the same allocation are not ordered by reclamation.
     // Across iterations, the allocation must execute again in the LCA loop.
     auto *loop = getBackwardLCALoop(occ1, occ2);
