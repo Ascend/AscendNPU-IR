@@ -663,6 +663,9 @@ def lower(function, argument_types, *, target=None, **constants):
                 _grid.reset(token)
         core = ("MIX"
                 if len(cores) > 1 else "AIC" if hivm.TCoreType.CUBE in cores else "AIV")
+        # Only a MIX kernel shares all three 1 KiB SSBUF partitions.
+        if core != "MIX" and grid.ssbuf_offset > 1024:
+            raise ValueError("SSBUF allocation exceeds 1024 bytes outside MIX mode")
         module.operation.attributes["hivm.module_core_type"] = (
             hivm.TModuleCoreTypeAttr.get(hivm.TModuleCoreType[core]))
         entry.attributes["hivm.func_core_type"] = hivm.TFuncCoreTypeAttr.get(

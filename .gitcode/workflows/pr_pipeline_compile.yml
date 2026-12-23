@@ -1,0 +1,160 @@
+name: PR-pipeline_compile
+
+on:
+  pull_request_comment:
+    branches:  ["**"]
+    types:
+      - created
+      - edited
+      - deleted
+    comments:
+      - '/compile'
+  workflow_dispatch:
+
+env:
+  CANN_URL_X86: 'https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261209_test/Ascend-cann-toolkit_9.3.0_linux-x86_64.run'
+  CANN_URL_ARM: 'https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261209_test/Ascend-cann-toolkit_9.3.0_linux-aarch64.run'
+  IMAGE_X86: 'swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_x86:20261203.1'
+  IMAGE_ARM: 'swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_arm:20261203.1'
+
+jobs:
+  # 前置检查：仅对增量代码执行 pre-commit，不通过则跳过所有编译任务
+  pre_commit_check:
+    name: pre-commit-check
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Checkout code
+        uses: checkout
+        with:
+          ref: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+
+      - name: Install pre-commit
+        run: |
+          set -euxo pipefail
+          python3 -m pip install -q pre-commit \
+            || python3 -m pip install -q --break-system-packages pre-commit
+          export PATH="$HOME/.local/bin:$PATH"
+          pre-commit --version
+
+      - name: Run pre-commit
+        run: |
+          set -euxo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          BASE_REF="${{ atomgit.event.pull_request.base.ref }}"
+          [ -n "$BASE_REF" ] || BASE_REF="master"
+          git fetch origin "$BASE_REF" --quiet
+          pre-commit run --from-ref "origin/${BASE_REF}" --to-ref HEAD --show-diff-on-failure
+
+  build_x86_64_llvm19:
+    name: build (x86_64, llvm19)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: x86_64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: x86_64
+      image: ${{ env.IMAGE_X86 }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_X86 }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm19
+
+  build_x86_64_llvm20:
+    name: build (x86_64, llvm20)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: x86_64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: x86_64
+      image: ${{ env.IMAGE_X86 }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_X86 }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm20
+
+  build_x86_64_llvm22:
+    name: build (x86_64, llvm22)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: x86_64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: x86_64
+      image: ${{ env.IMAGE_X86 }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_X86 }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm22
+
+  build_aarch64_llvm19:
+    name: build (aarch64, llvm19)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: aarch64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_ARM }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_ARM }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm19
+
+  build_aarch64_llvm20:
+    name: build (aarch64, llvm20)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: aarch64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_ARM }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_ARM }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm20
+
+  build_aarch64_llvm22:
+    name: build (aarch64, llvm22)
+    needs: pre_commit_check
+    uses: ./.gitcode/workflows/pkg_builder.yml
+    with:
+      arch: aarch64
+      branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
+      runner_arch: aarch64
+      image: ${{ env.IMAGE_ARM }}
+      cmake_path: /opt/buildtools/CMake/bin
+      ninja_path: /opt/buildtools/ninja/ninja
+      llvm_path: /opt/buildtools/llvm15/build/bin
+      CANN_RUN_URL: ${{ env.CANN_URL_ARM }}
+      cann_path: /Ascend
+      cann_version: "9.3.0"
+      package_version: "2.1.0"
+      HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
+      third_party_mode: with-llvm22

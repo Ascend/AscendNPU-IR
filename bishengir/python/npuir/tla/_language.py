@@ -71,6 +71,8 @@ class _Grid:
     def __init__(self, entry):
         self.entry = entry
         self.ids = None
+        self.ssbuf_offset = 0
+        self.ssbuf_addresses = {}
 
     def bind(self):
         if self.ids is None:

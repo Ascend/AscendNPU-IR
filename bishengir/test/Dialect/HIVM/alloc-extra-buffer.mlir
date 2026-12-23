@@ -2899,25 +2899,67 @@ func.func @test_reduce_r_i32_mid_xori() {
 
 // -----
 
-// 2D unaligned i32 sum (a=4, r=4 <= numPerBlock=8): 4*8 + 4*8 = 64.
+// 2D unaligned i32 sum (stride0=4 not 32B-aligned, r=4 < numPerRepeat): scalar fallback needs no temp_buffer.
 func.func @test_reduce_ar_i32_unaligned_sum() {
   %src = memref.alloc() : memref<4x4xi32, #hivm.address_space<ub>>
   %dst = memref.alloc() : memref<4x1xi32, #hivm.address_space<ub>>
-  // CHECK: memref.alloc() : memref<64xi32>
-  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<64xi32>)
+  // CHECK-LABEL: func.func @test_reduce_ar_i32_unaligned_sum
+  // CHECK-NOT: temp_buffer
+  // CHECK: hivm.hir.vreduce <sum>
   hivm.hir.vreduce <sum> ins(%src : memref<4x4xi32, #hivm.address_space<ub>>) outs(%dst : memref<4x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
   return
 }
 
 // -----
 
-// 2D i32 sum (a=100, r=60 <= numPerRepeat=64): main_size=32, 100*32 + 100*8 = 4000 (tighter than 2*src).
+// 2D aligned i32 sum (a=4, r=4 <= numPerBlock=8, stride0=8 aligned): 4*8 + 4*8 = 64.
+func.func @test_reduce_ar_i32_aligned_small_sum() {
+  %buf = memref.alloc() : memref<4x8xi32, #hivm.address_space<ub>>
+  %src = memref.subview %buf[0, 0] [4, 4] [1, 1] : memref<4x8xi32, #hivm.address_space<ub>> to memref<4x4xi32, strided<[8, 1]>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<4x1xi32, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<64xi32>
+  // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<64xi32>)
+  hivm.hir.vreduce <sum> ins(%src : memref<4x4xi32, strided<[8, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<4x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
+  return
+}
+
+// -----
+
+// 2D aligned i32 sum (a=100, r=60 <= numPerRepeat=64, stride0=64 aligned): main_size=32, 100*32 + 100*8 = 4000 (tighter than 2*src).
 func.func @test_reduce_ar_i32_tight_sum() {
-  %src = memref.alloc() : memref<100x60xi32, #hivm.address_space<ub>>
+  %buf = memref.alloc() : memref<100x64xi32, #hivm.address_space<ub>>
+  %src = memref.subview %buf[0, 0] [100, 60] [1, 1] : memref<100x64xi32, #hivm.address_space<ub>> to memref<100x60xi32, strided<[64, 1]>, #hivm.address_space<ub>>
   %dst = memref.alloc() : memref<100x1xi32, #hivm.address_space<ub>>
   // CHECK: memref.alloc() : memref<4000xi32>
   // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<4000xi32>)
-  hivm.hir.vreduce <sum> ins(%src : memref<100x60xi32, #hivm.address_space<ub>>) outs(%dst : memref<100x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
+  hivm.hir.vreduce <sum> ins(%src : memref<100x60xi32, strided<[64, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<100x1xi32, #hivm.address_space<ub>>) reduce_dims = [1]
+  return
+}
+
+// -----
+
+// 2D unaligned f16 prod (a=3200, r=3 < numPerRepeat=128, stride0=3): scalar fallback needs no temp_buffer (avoids 200KB UB overflow).
+func.func @test_reduce_ar_f16_unaligned_prod_small_r() {
+  %buf = memref.alloc() : memref<3520x3xf16, #hivm.address_space<ub>>
+  %src = memref.subview %buf[320, 0] [3200, 3] [1, 1] : memref<3520x3xf16, #hivm.address_space<ub>> to memref<3200x3xf16, strided<[3, 1], offset: 960>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<3200x1xf16, #hivm.address_space<ub>>
+  // CHECK-LABEL: func.func @test_reduce_ar_f16_unaligned_prod_small_r
+  // CHECK-NOT: temp_buffer
+  // CHECK: hivm.hir.vreduce <prod>
+  hivm.hir.vreduce <prod> ins(%src : memref<3200x3xf16, strided<[3, 1], offset: 960>, #hivm.address_space<ub>>) outs(%dst : memref<3200x1xf16, #hivm.address_space<ub>>) reduce_dims = [1]
+  return
+}
+
+// -----
+
+// 2D unaligned f16 prod (a=3200, r=128 >= numPerRepeat=128, stride0=129): scalar fallback needs only numPerRepeat=128 elements (256B).
+func.func @test_reduce_ar_f16_unaligned_prod_large_r() {
+  %buf = memref.alloc() : memref<3200x129xf16, #hivm.address_space<ub>>
+  %src = memref.subview %buf[0, 0] [3200, 128] [1, 1] : memref<3200x129xf16, #hivm.address_space<ub>> to memref<3200x128xf16, strided<[129, 1]>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<3200x1xf16, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<128xf16>
+  // CHECK: hivm.hir.vreduce <prod>{{.*}}temp_buffer({{.*}}memref<128xf16>)
+  hivm.hir.vreduce <prod> ins(%src : memref<3200x128xf16, strided<[129, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<3200x1xf16, #hivm.address_space<ub>>) reduce_dims = [1]
   return
 }
 
@@ -2943,5 +2985,31 @@ func.func @test_reduce_r_i32_dynamic_unaligned_sum(%n: index) {
   // CHECK: memref.alloc() : memref<16xi32>
   // CHECK: hivm.hir.vreduce <sum>{{.*}}temp_buffer({{.*}}memref<16xi32>)
   hivm.hir.vreduce <sum> ins(%src : memref<?xi32, strided<[1]>, #hivm.address_space<ub>>) outs(%dst : memref<1xi32, #hivm.address_space<ub>>) reduce_dims = [0]
+  return
+}
+// -----
+
+// 3D non-collapsible unaligned AAR f16 prod (stride0=10000, stride1=3, r=3 < numPerRepeat=128): scalar fallback needs no temp_buffer.
+func.func @test_reduce_aar_f16_unaligned_prod_small_r() {
+  %buf = memref.alloc() : memref<2x10000xf16, #hivm.address_space<ub>>
+  %src = memref.reinterpret_cast %buf to offset: [0], sizes: [2, 3200, 3], strides: [10000, 3, 1] : memref<2x10000xf16, #hivm.address_space<ub>> to memref<2x3200x3xf16, strided<[10000, 3, 1]>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<2x3200x1xf16, #hivm.address_space<ub>>
+  // CHECK-LABEL: func.func @test_reduce_aar_f16_unaligned_prod_small_r
+  // CHECK-NOT: temp_buffer
+  // CHECK: hivm.hir.vreduce <prod>
+  hivm.hir.vreduce <prod> ins(%src : memref<2x3200x3xf16, strided<[10000, 3, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<2x3200x1xf16, #hivm.address_space<ub>>) reduce_dims = [2]
+  return
+}
+
+// -----
+
+// 3D non-collapsible unaligned AAR f16 prod (r=128 >= numPerRepeat=128): scalar fallback needs only numPerRepeat=128 elements (256B).
+func.func @test_reduce_aar_f16_unaligned_prod_large_r() {
+  %buf = memref.alloc() : memref<2x420000xf16, #hivm.address_space<ub>>
+  %src = memref.reinterpret_cast %buf to offset: [0], sizes: [2, 3200, 128], strides: [420000, 129, 1] : memref<2x420000xf16, #hivm.address_space<ub>> to memref<2x3200x128xf16, strided<[420000, 129, 1]>, #hivm.address_space<ub>>
+  %dst = memref.alloc() : memref<2x3200x1xf16, #hivm.address_space<ub>>
+  // CHECK: memref.alloc() : memref<128xf16>
+  // CHECK: hivm.hir.vreduce <prod>{{.*}}temp_buffer({{.*}}memref<128xf16>)
+  hivm.hir.vreduce <prod> ins(%src : memref<2x3200x128xf16, strided<[420000, 129, 1]>, #hivm.address_space<ub>>) outs(%dst : memref<2x3200x1xf16, #hivm.address_space<ub>>) reduce_dims = [2]
   return
 }

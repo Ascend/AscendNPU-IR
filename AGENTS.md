@@ -163,6 +163,15 @@ AscendNPU-IR-specific behavior isolated from community LLVM/MLIR behavior.
   ninja -C build check-bishengir
   ```
 
+## CODEOWNERS Organization
+
+- Give each dialect and each shared component (such as `Analysis`) its own
+  contiguous top-level block.
+- Within each dialect, group rules by area, such as `IR` and `Pass`.
+  Use consistent `#####` block comments to separate blocks and areas.
+- Place new rules in the appropriate group. When rules overlap, the last
+  matching rule wins.
+
 ## CODEOWNERS Local Check Tool
 
 `tools/codeowners-check/` is a local CODEOWNERS impact checker. Use it when a

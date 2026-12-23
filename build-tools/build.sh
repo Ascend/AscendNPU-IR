@@ -254,7 +254,7 @@ parse_arguments() {
                 ;;
             --apply-patches)
                 echo "Warning: --apply-patches is deprecated and will be removed in the next version." >&2
-                echo "         Patches are now pre-applied in the submodule repositories." >&2
+                echo "         The build uses the selected sources directly without applying patch files." >&2
                 shift
                 ;;
             --bisheng-compiler)

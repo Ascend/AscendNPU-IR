@@ -48,6 +48,37 @@ Operation *MemRefExtDialect::materializeConstant(OpBuilder &builder,
   return arith::ConstantOp::materialize(builder, value, type, loc);
 }
 
+template <typename Op> static LogicalResult verifyAccess(Op op) {
+  if (static_cast<int64_t>(op.getIndices().size()) !=
+      op.getMemref().getType().getRank())
+    return op.emitOpError("expected one index per memref dimension");
+  return success();
+}
+
+LogicalResult LoadOp::verify() { return verifyAccess(*this); }
+LogicalResult StoreOp::verify() { return verifyAccess(*this); }
+
+static void
+addVolatileEffects(SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  // Match llvm.load/store volatile. External state can change between accesses.
+  effects.emplace_back(MemoryEffects::Read::get());
+  effects.emplace_back(MemoryEffects::Write::get());
+}
+
+void LoadOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  effects.emplace_back(MemoryEffects::Read::get(), &getMemrefMutable());
+  if (getVolatile_())
+    addVolatileEffects(effects);
+}
+
+void StoreOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  effects.emplace_back(MemoryEffects::Write::get(), &getMemrefMutable());
+  if (getVolatile_())
+    addVolatileEffects(effects);
+}
+
 //===----------------------------------------------------------------------===//
 // AllocWorkspaceOp
 //===----------------------------------------------------------------------===//

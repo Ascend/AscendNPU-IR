@@ -821,6 +821,19 @@ def TileMixCubeLoop : HIVMOptimizationControlOptions<
   "2"
 >;
 
+def AdaptiveTileMixLoop : HIVMOptimizationControlOptions<
+  "Adaptively select the mix loop trip count so that local buffer usage "
+  "stays within capacity.",
+  "bool",
+  "false"
+>;
+
+def TileMixMaxLoop : HIVMOptimizationControlOptions<
+  "Upper bound of the adaptive mix loop trip count.",
+  "unsigned",
+  "16"
+>;
+
 //===----------------------------------------------------------------------===//
 // Target Options
 //===----------------------------------------------------------------------===//

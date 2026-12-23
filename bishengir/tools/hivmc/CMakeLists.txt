@@ -34,6 +34,7 @@ set(LIBS
   BiShengIRMathExtDialect
   BiShengIRMemRefDialect
   BiShengIRMemRefExtDialect
+  BiShengIRMemRefExtToLLVM
   BiShengIRPass
   BiShengIRRetriablePassManager
   BiShengIRSCFTransformOps

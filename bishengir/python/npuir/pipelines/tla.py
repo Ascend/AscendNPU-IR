@@ -204,7 +204,7 @@ def add_lower_to_llvm_passes(pm: PassManager, config: TLAConfig) -> None:
         ),
         conversion.convert_hivmave_to_std(),
     )
-    pm.nest(func.FuncOp).add(
+    pm.add(
         conversion.fix_call_unknown_loc(
             assume_debug_info=(
                 config.enable_sanitizer
@@ -222,6 +222,7 @@ def add_lower_to_llvm_passes(pm: PassManager, config: TLAConfig) -> None:
         builtin.lower_affine(),
         builtin.arith_expand(),
         conversion.convert_hivm_to_llvm(use_bare_ptr_memref_call_conv=True),
+        conversion.convert_memref_ext_to_llvm(),
         builtin.lower_affine(),
         builtin.convert_index_to_llvm(),
         builtin.convert_arith_to_llvm(),
@@ -260,6 +261,8 @@ def run(
                 hivm_ir.SyncBlockOp.OPERATION_NAME, hivm_ir.SyncBlockSetOp.OPERATION_NAME,
                 hivm_ir.SyncBlockWaitOp.OPERATION_NAME, hivm_ir.SyncIntraBlockSetOp.OPERATION_NAME,
                 hivm_ir.SyncIntraBlockWaitOp.OPERATION_NAME,
+                hivm_ir.PBarrierArriveOp.OPERATION_NAME, hivm_ir.PBarrierWaitOp.OPERATION_NAME,
+                hivm_ir.PBarrierTryWaitOp.OPERATION_NAME,
             )
         return WalkResult.ADVANCE
 

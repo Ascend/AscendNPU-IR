@@ -48,6 +48,20 @@ tile = tla.reshape(first, (4, 8))
 assert tile.dtype == tla.uint32
 ```
 
+Inside a TLA kernel, allocate SSBUF once and share it across core scopes.
+Each allocation starts on a 32-byte boundary. Ascend 950 provides 1 KiB per
+core or 3 KiB shared in MIX mode, including alignment padding. Use 32-bit
+or 64-bit integer elements. `reinterpret` aliases a whole allocation and
+resizes its last dimension to preserve the byte count of each row.
+
+```python
+votes = tla.alloc((128,), tla.int32, space="ssbuf")
+pairs = tla.reinterpret(votes, tla.int64)  # 64 pairs, same 512 bytes
+```
+
+Scalar SSBUF loads and stores are volatile. Callers must synchronize
+producers and consumers across cores.
+
 ## Construction context
 
 Consumers own their MLIR Context, insertion point and IR regions.

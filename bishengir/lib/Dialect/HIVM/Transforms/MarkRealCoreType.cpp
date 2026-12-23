@@ -76,6 +76,10 @@ static bool isOpTypeToBeMarked(Operation *op) {
   if (isa<hivm::InferCoreTypeInterface>(op))
     return true;
 
+  // Preserve core placement for control and cache ops across scope inlining.
+  if (isa<hivm::SetCtrlOp, hivm::DCCIOp>(op))
+    return true;
+
   // Any other read or write executes on a core. Allocate and free do not.
   if (utils::hasNonLifetimeMemoryEffects(op))
     return true;

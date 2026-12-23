@@ -3140,7 +3140,8 @@ static LogicalResult hoistChainAfterProducer(ArrayRef<Operation *> chain) {
   auto findLastFixpipeBefore = [](Operation *start,
                                   Operation *limit) -> Operation * {
     Operation *last = nullptr;
-    for (Operation *it = start; it && it != limit; it = it->getNextNode())
+    for (Operation *it = start; it && it != limit && it->isBeforeInBlock(limit);
+         it = it->getNextNode())
       if (isa<hivm::FixpipeOp>(it))
         last = it;
     return last;

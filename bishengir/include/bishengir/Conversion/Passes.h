@@ -42,6 +42,7 @@
 #include "bishengir/Conversion/LinalgToHFusion/LinalgToHFusion.h"
 #include "bishengir/Conversion/LowerMemRefExt/LowerMemRefExt.h"
 #include "bishengir/Conversion/MathToHFusion/MathToHFusion.h"
+#include "bishengir/Conversion/MemRefExtToLLVM/MemRefExtToLLVM.h"
 #include "bishengir/Conversion/ProtonAscendGPUToLLVM/ProtonAscendGPUToLLVM.h"
 #include "bishengir/Conversion/ProtonToHIVM/ProtonToHIVM.h"
 #include "bishengir/Conversion/TensorToHFusion/TensorToHFusion.h"

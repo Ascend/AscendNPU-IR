@@ -35,7 +35,7 @@
 // https://github.com/llvm/llvm-project/blob/main/mlir/lib/Dialect/Bufferization/Transforms/OneShotAnalysis.cpp
 //===----------------------------------------------------------------------===//
 
-#include "bishengir/Dialect/Bufferization/Transforms/CopyInsertionUtils.h"
+#include "bishengir/Dialect/Bufferization/Transforms/OneShotAnalysisOptionUtils.h"
 #include "bishengir/Dialect/Bufferization/Transforms/Passes.h"
 
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"

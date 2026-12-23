@@ -65,7 +65,7 @@ on:
         description: '制品版本号'
         required: false
         type: string
-        default: '2.0.0'
+        default: '2.1.0'
       cmake_path:
         description: 'cmake 所在目录'
         required: false
@@ -91,6 +91,11 @@ on:
         required: false
         type: string
         default: 'true'
+      third_party_mode:
+        description: 'third-party 子仓获取方式: gitlink(默认，按 submodule 记录检出) / with-llvm19(对应 3.2，预克隆 llvm19 分支) / with-llvm20(对应 3.3，预编译 LLVM20 包) / with-llvm22(对应 3.4，预编译 LLVM22 包)'
+        required: false
+        type: string
+        default: 'gitlink'
     outputs:
       pkg_name:
         description: '构建产物（ascendnpu-ir run 包）的制品名'
@@ -135,11 +140,28 @@ jobs:
           echo "build_date=${BUILD_DATE}" >> "$ATOMGIT_OUTPUT"
           echo "build_time=${BUILD_TIME}" >> "$ATOMGIT_OUTPUT"
           echo "start_ts=${START_TS}" >> "$ATOMGIT_OUTPUT"
+
+          # 是否上传制品 / 上传 OBS 统一在此判定，后续步骤直接引用：
+          # - with-llvm20/22 只做编译校验，不上传制品、也不上传 OBS
+          # - gitlink 与 with-llvm19 执行完整打包，打包命名一致；是否上传 OBS 由输入 upload_obs 决定
+          UPLOAD_ARTIFACT="true"
+          case "${{ inputs.third_party_mode }}" in
+            with-llvm20|with-llvm22) UPLOAD_ARTIFACT="false" ;;
+          esac
+          UPLOAD_OBS="${UPLOAD_ARTIFACT}"
+          if [ "${{ inputs.upload_obs }}" != "true" ]; then
+            UPLOAD_OBS="false"
+          fi
+          echo "upload_artifact=${UPLOAD_ARTIFACT}" >> "$ATOMGIT_OUTPUT"
+          echo "upload_obs=${UPLOAD_OBS}" >> "$ATOMGIT_OUTPUT"
+
           echo "event_name: ${{ atomgit.event_name }}"
           echo "commit sha: ${{ atomgit.sha }}"
           echo "start_timestamp: ${START_TS}"
           echo "build_date: ${BUILD_DATE}"
           echo "build_time: ${BUILD_TIME}"
+          echo "upload_artifact: ${UPLOAD_ARTIFACT}"
+          echo "upload_obs: ${UPLOAD_OBS}"
 
       - name: Checkout code
         if: ${{ inputs.commit == '' && inputs.branch == '' }}
@@ -191,10 +213,51 @@ jobs:
       - name: Initialize submodules
         run: |
           set -euxo pipefail
-          git submodule update --init --depth 1 --jobs "$(nproc)" \
-            third-party/llvm-project \
-            third-party/torch-mlir \
-            third-party/shmem
+          MODE="${{ inputs.third_party_mode }}"
+          if [ "$MODE" = "gitlink" ]; then
+            # 默认: 按 submodule gitlink 记录检出
+            echo "[third_party_mode] gitlink: 按 submodule gitlink 记录检出 llvm-project / torch-mlir / shmem"
+            git submodule update --init --depth 1 --jobs "$(nproc)" \
+              third-party/llvm-project \
+              third-party/torch-mlir \
+              third-party/shmem
+          elif [ "$MODE" = "with-llvm19" ]; then
+            # 对应 3.2: 预克隆 llvm19 / torch-mlir 分支，再按 gitlink 初始化
+            echo "[third_party_mode] with-llvm19: 预克隆 llvm19 / torch-mlir 分支后 submodule 初始化"
+            git clone --depth 10 --single-branch \
+              --branch Ascend/AscendNPU-IR/llvmorg-19.1.7 \
+              https://gitcode.com/Ascend/llvm-project.git third-party/llvm-project
+            git clone --depth 10 --single-branch \
+              --branch Ascend/AscendNPU-IR/main-20250716 \
+              https://gitcode.com/Ascend/torch-mlir.git third-party/torch-mlir
+            git submodule update --init
+          elif [ "$MODE" = "with-llvm20" ]; then
+            # 对应 3.3: 用预编译 LLVM20 包替换 third-party，不再走 submodule
+            echo "[third_party_mode] with-llvm20: 用预编译 LLVM20 包替换 third-party"
+            wget -nv https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ascend-cann/3rdparty/arm/llvm-project-20.tar.zip
+            tar -zxf llvm-project-20.tar.zip -C third-party/
+            wget -nv https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ascend-cann/3rdparty/arm/torch-mlir-0511.tar.gz
+            tar -zxf torch-mlir-0511.tar.gz -C third-party/
+            git config --global --add safe.directory "$PWD/third-party/torch-mlir"
+            git config --global --add safe.directory "$PWD/third-party/llvm-project"
+          elif [ "$MODE" = "with-llvm22" ]; then
+            # 对应 3.4: 用预编译 LLVM22 包替换 third-party，解压后重命名目录
+            echo "[third_party_mode] with-llvm22: 用预编译 LLVM22 包替换 third-party"
+            wget -nv https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ascend-cann/3rdparty/arm/llvm-project-22-f6ded0.tar.gz
+            tar -zxf llvm-project-22-f6ded0.tar.gz -C third-party/
+            rm -rf third-party/llvm-project
+            mv third-party/llvm-project-f6ded0be897e2878612dd903f7e8bb85448269e5 third-party/llvm-project
+            wget -nv https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ascend-cann/3rdparty/arm/torch-mlir-0511.tar.gz
+            tar -zxf torch-mlir-0511.tar.gz -C third-party/
+            git config --global --add safe.directory "$PWD/third-party/torch-mlir"
+            git config --global --add safe.directory "$PWD/third-party/llvm-project"
+          elif [ -z "$MODE" ]; then
+            echo "ERROR: third_party_mode 不能为空" >&2
+            exit 1
+          else
+            echo "ERROR: 不支持的 third_party_mode: ${MODE}" >&2
+            exit 1
+          fi
 
       - name: Restore ccache
         uses: cache
@@ -213,6 +276,27 @@ jobs:
           export CCACHE_DIR=".ccache"
           mkdir -p "$CCACHE_DIR"
           chmod +x build-tools/build.sh
+
+          MODE="${{ inputs.third_party_mode }}"
+          CMAKE_OPTIONS="-DCMAKE_LINKER=${LLVM_PATH}/lld -DLLVM_ENABLE_LLD=ON"
+          BUILD_ARGS=()
+          COLLECT_BINARY="--collect-binary"
+          # with-llvm20/22 使用社区原生 LLVM 源码包（未打 BiShengIR 补丁，
+          # 如 mlir/lib/Dialect/Linalg/IR 下没有 LinalgExtensions），只能按
+          # standalone IR 模式构建，与 3.3 / 3.4 参考脚本保持一致。
+          if [ "$MODE" = "with-llvm20" ] || [ "$MODE" = "with-llvm22" ]; then
+            if [ "$MODE" = "with-llvm20" ]; then
+              CMAKE_OPTIONS="${CMAKE_OPTIONS} -DLLVM_MAJOR_VERSION_20_COMPATIBLE=ON"
+            else
+              CMAKE_OPTIONS="${CMAKE_OPTIONS} -DLLVM_MAJOR_VERSION_22_COMPATIBLE=ON"
+            fi
+            CMAKE_OPTIONS="${CMAKE_OPTIONS} -DBISHENGIR_BUILD_STANDALONE_IR_ONLY=ON -DMLIR_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_TESTS=OFF"
+            # standalone IR 模式不构建 tools（无 bishengir-compile），无法打包
+            COLLECT_BINARY=""
+          else
+            BUILD_ARGS+=(--build-torch-mlir --build-triton)
+          fi
+
           ./build-tools/build.sh \
             -o ./build \
             --build-type Release \
@@ -220,18 +304,18 @@ jobs:
             --bisheng-compiler="${BISHENG_INSTALL_PATH}" \
             --c-compiler="${LLVM_PATH}/clang" \
             --cxx-compiler="${LLVM_PATH}/clang++" \
-            --build-torch-mlir \
-            --add-cmake-options="-DCMAKE_LINKER=${LLVM_PATH}/lld -DLLVM_ENABLE_LLD=ON" \
-            --build-triton \
+            "${BUILD_ARGS[@]}" \
+            --add-cmake-options="${CMAKE_OPTIONS}" \
             --safety-options \
             --safety-ld-options \
             --skip-rpath \
             --build-shmem-template \
             --bishengir-publish ON \
-            --collect-binary
+            ${COLLECT_BINARY}
 
       - name: Package binaries
         id: package
+        if: ${{ steps.trigger.outputs.upload_artifact == 'true' }}
         run: |
           set -euxo pipefail
           git clone -q --depth 1 -b npuir-ci https://gitcode.com/NPU-IR/CICD.git cicd
@@ -257,6 +341,7 @@ jobs:
           BRANCH_NAME="${{ inputs.branch || atomgit.ref_name }}"
           OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
           OBS_ROOT="${OBS_ROOT%/}"
+          # gitlink 与 with-llvm19 均执行本步骤且打包命名一致（with-llvm20/22 不打包），包名无需追加 LLVM 版本后缀
           PKG_NAME="ascendnpu-ir_${PACKAGE_VERSION}_linux-${ARCH}"
           if [ "$EVENT_NAME" = "Note" ] || [ "$EVENT_NAME" = "MR" ]; then
             PR_ID="${{ atomgit.event.pull_request.number }}"
@@ -277,6 +362,7 @@ jobs:
 
       - name: Upload artifact
         id: upload
+        if: ${{ steps.trigger.outputs.upload_artifact == 'true' }}
         uses: upload-artifact
         with:
           name: ${{ steps.package.outputs.pkg_name }}
@@ -285,7 +371,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact to OBS
-        if: ${{ inputs.upload_obs == 'true' }}
+        if: ${{ steps.trigger.outputs.upload_obs == 'true' }}
         uses: obs-upload
         with:
           endpoint: "https://obs.cn-south-1.myhuaweicloud.com"

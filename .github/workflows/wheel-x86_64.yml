@@ -49,15 +49,19 @@ jobs:
           which lld && ld.lld --version
 
       - name: Initialize submodules
+        id: submodules
         run: |
           git submodule update --init --depth 1 third-party/llvm-project
           git submodule update --init --depth 1 third-party/torch-mlir
+          llvm_sha=$(git rev-parse HEAD:third-party/llvm-project)
+          torch_mlir_sha=$(git rev-parse HEAD:third-party/torch-mlir)
+          echo "revisions=$llvm_sha-$torch_mlir_sha" >> "$GITHUB_OUTPUT"
 
       - name: Restore LLVM build directory cache
         uses: actions/cache/restore@v4
         with:
           path: build/
-          key: llvm-build-x86_64-${{ hashFiles('.gitmodules') }}-${{ hashFiles('build-tools/patches/**/*.patch') }}
+          key: llvm-build-x86_64-${{ steps.submodules.outputs.revisions }}-${{ hashFiles('.gitmodules', 'build-tools/patches/torch-mlir/**/*.patch') }}
 
       - name: Restore ccache
         uses: actions/cache/restore@v4
@@ -85,7 +89,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build/
-          key: llvm-build-x86_64-${{ hashFiles('.gitmodules') }}-${{ hashFiles('build-tools/patches/**/*.patch') }}
+          key: llvm-build-x86_64-${{ steps.submodules.outputs.revisions }}-${{ hashFiles('.gitmodules', 'build-tools/patches/torch-mlir/**/*.patch') }}
 
       - name: Save ccache
         uses: actions/cache/save@v4
