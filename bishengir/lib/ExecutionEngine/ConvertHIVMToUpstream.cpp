@@ -25,6 +25,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/ExecutionEngine/ConvertHIVMToUpstream.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/MathExt/IR/MathExt.h"
@@ -154,6 +155,38 @@ struct EraseOpPattern : public OpRewritePattern<Op> {
   }
 };
 
+/// Return true if \p operand is the floating-point zero scalar minuend of an
+/// Ascend950 tensor vsub. Such a minuend is kept as a scalar by
+/// HFusionToHIVM on Ascend950 to preserve signed-zero results, and must stay a
+/// scalar operand when converted back to `linalg.sub`: broadcasting it would
+/// materialize `linalg.fill 0.0` before the subtraction, which CSE then merges
+/// with unrelated zero fills (extending the zero buffer's live range across
+/// synchronization barriers and changing VFFusion grouping and PlanMemory).
+static bool isAscend950ScalarZeroVSubOperand(hivm::HIVMStructuredOp op,
+                                             OpOperand *operand) {
+  auto vsubOp = dyn_cast<hivm::VSubOp>(op.getOperation());
+  if (!vsubOp || !vsubOp.hasPureTensorSemantics() ||
+      !vsubOp.getBroadcast().empty() || !vsubOp.getTranspose().empty())
+    return false;
+  if (operand->getOperandNumber() != 0)
+    return false;
+  Value lhs = operand->get();
+  if (!lhs.getType().isIntOrFloat())
+    return false;
+  auto constOp = lhs.getDefiningOp<arith::ConstantOp>();
+  if (!constOp)
+    return false;
+  auto constant = dyn_cast<FloatAttr>(constOp.getValue());
+  if (!constant || !constant.getValue().isZero())
+    return false;
+  Value rhs = vsubOp.getSrc()[1];
+  if (!isa<RankedTensorType>(rhs.getType()) ||
+      lhs.getType() != getElementTypeOrSelf(rhs.getType()))
+    return false;
+  auto moduleOp = op->getParentOfType<ModuleOp>();
+  return moduleOp && hacc::utils::isAscend950(moduleOp);
+}
+
 template <typename From>
 struct GenericPreprocessAndRewrite : public OpRewritePattern<From> {
   using Base = GenericPreprocessAndRewrite<From>;
@@ -203,6 +236,10 @@ public:
 
           // Ignore inputs that have to be scalars
           if (isScalarOnly[operand->getOperandNumber()])
+            return input;
+
+          // Keep the Ascend950 floating-point zero minuend scalar.
+          if (isAscend950ScalarZeroVSubOperand(op, operand))
             return input;
 
           const auto shapedInputType = dyn_cast<ShapedType>(input.getType());

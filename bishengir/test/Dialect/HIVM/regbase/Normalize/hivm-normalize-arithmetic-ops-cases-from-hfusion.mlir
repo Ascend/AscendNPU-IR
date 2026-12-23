@@ -104,17 +104,34 @@ func.func @test_NormalizeSubVSToVMulAndVAdd_hivm(%arg0: tensor<16xf32>, %arg1: f
 // -----
 
 // CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_zero_scalar_ascend950
-// CHECK: %[[NEG1:.*]] = arith.constant -1.000000e+00 : f32
-// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xf32>
-// CHECK: %[[MUL:.*]] = hivm.hir.vmul ins(%arg0, %[[NEG1]] : tensor<16xf32>, f32) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
+// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
+// CHECK-NOT: hivm.hir.vmul
 // CHECK-NOT: hivm.hir.vadd
-// CHECK: return %[[MUL]]
+// CHECK-NOT: hivm.hir.vbrc
+// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%[[ZERO]], %arg0 : f32, tensor<16xf32>)
+// CHECK-NEXT: return %[[SUB]]
   func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
     %c0 = arith.constant 0.000000e+00 : f32
     %0 = tensor.empty() : tensor<16xf32>
     %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%c0, %arg0 : f32, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
     return %1 : tensor<16xf32>
-}
+  }
+
+// -----
+
+// CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_negative_zero_scalar_ascend950
+// CHECK: %[[NEG_ZERO:.*]] = arith.constant -0.000000e+00 : f32
+// CHECK-NOT: hivm.hir.vmul
+// CHECK-NOT: hivm.hir.vadd
+// CHECK-NOT: hivm.hir.vbrc
+// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%[[NEG_ZERO]], %arg0 : f32, tensor<16xf32>)
+// CHECK-NEXT: return %[[SUB]]
+  func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_negative_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
+    %c0 = arith.constant -0.000000e+00 : f32
+    %0 = tensor.empty() : tensor<16xf32>
+    %1 = linalg.elemwise_binary {fun = #linalg.binary_fn<sub>} ins(%c0, %arg0 : f32, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
+    return %1 : tensor<16xf32>
+  }
 
 // -----
 
