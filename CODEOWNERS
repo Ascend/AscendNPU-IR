@@ -115,11 +115,13 @@
 /bishengir/test/**/*multibuffer* @huangyujun123 @hid90099092 @tanshengshun @renxingdong
 
 # Synchronization
-/bishengir/**/GraphSyncSolver/* @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
-/bishengir/**/InjectSync/* @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
+/bishengir/**/GraphSyncSolver/ @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
+/bishengir/**/InjectSync/ @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
 /bishengir/**/InjectBlockSync.* @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
 /bishengir/**/UnitFlagInfoBase.* @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
-/bishengir/test/**/*unit-flag* @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
+/bishengir/lib/Template/lib/Synchronization/SyncUtils/ @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InsertAnchorsAndBackup.cpp @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/MarkRealCoreType.cpp @AmmarDab3an @tanzirui123123 @jy834507063 @gaowei3013 @hid90099092 @tanshengshun
 
 # AutoBlockify
 /bishengir/**/AutoBlockify* @Alae-eddine @jy834507063 @hid90099092 @tanshengshun
@@ -533,6 +535,11 @@
 # Pass pipeline V2
 ###########################################################
 /bishengir/**/PassPipelineV2.* @cxtjjcz @liupengcheng2012 @Zackc @kang-ingu @hocky @hid90099092 @tanshengshun @lingfei_wu @HaiLijuan
+
+###########################################################
+# HIVM canonicalization pipeline
+###########################################################
+/bishengir/lib/Dialect/HIVM/Transforms/HIVMCanonicalizationPipeline.cpp @AmmarDab3an @hid90099092 @tanshengshun
 
 ###########################################################
 # Bufferization pipeline override
