@@ -16,13 +16,14 @@
 /third-party/llvm-project @NoBBAI @hid90099092 @tanshengshun
 
 ###########################################################
-# CMake module and dialect registration
+# CMake entry points for modules, dialects and tools
 ###########################################################
-/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
-/bishengir/include/bishengir/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
-/bishengir/lib/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
-/bishengir/include/bishengir/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
-/bishengir/lib/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan
+/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/include/bishengir/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
+/bishengir/tools/CMakeLists.txt @cxtjjcz @lingfei_wu @HaiLijuan @hid90099092 @tanshengshun
 
 ###############################################################################
 # Documentation.
