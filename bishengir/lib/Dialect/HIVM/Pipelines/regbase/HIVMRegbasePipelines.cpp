@@ -359,6 +359,7 @@ hivmWorkspacePipeline(OpPassManager &pm,
   planMemoryOption.enableMemoryDisplay =
       hivmPipelineOptions.enableMemoryDisplay ||
       hivmPipelineOptions.enablePrintMemoryAllocatedSize;
+  planMemoryOption.simtVFDynamicSize = hivmPipelineOptions.simtVFDynamicSize;
   pm.addPass(createPlanMemoryPass(planMemoryOption));
   if (hivmPipelineOptions.enableTritonKernelCompile)
     // Must place after plan-workspace-memory
@@ -624,6 +625,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   planMemoryOption.memMode = MemPlanMode::GLOBAL_WORKSPACE_PLAN;
   planMemoryOption.enableGlobalReuse =
       hivmPipelineOptions.enableHIVMGlobalWorkspaceReuse;
+  planMemoryOption.simtVFDynamicSize = hivmPipelineOptions.simtVFDynamicSize;
   pm.addPass(createPlanMemoryPass(planMemoryOption));
 
   // Tag L1/UB allocs with tightly-coupled-buffer ids on the single MIX

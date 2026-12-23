@@ -259,6 +259,7 @@ void buildAffinityPipeline(OpPassManager &pm,
   planMemoryOptions.enableTLAmode = config.getEnableTlaMode();
   planMemoryOptions.planMemoryUBCopyBankMode =
       config.getPlanMemoryUBCopyBankMode();
+  planMemoryOptions.simtVFDynamicSize = config.getSimtVFDynamicSize();
   pm.addPass(hivm::createPlanMemoryPass(planMemoryOptions));
 
   if (!config.getDisableAutoInjectBlockSync()) {
