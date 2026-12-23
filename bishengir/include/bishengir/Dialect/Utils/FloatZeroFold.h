@@ -1,4 +1,4 @@
-//===- FloatZeroFold.h - Value-exact sub-zero fold helpers ----*- C++ -*-===//
+//===- FloatZeroFold.h - Value-exact float-zero fold helpers ----*- C++ -*-===//
 //
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -35,20 +35,23 @@ namespace mlir::utils {
 /// to floating point becomes positive zero.
 TypedAttr getSplatConstant(Value v);
 
-/// Returns true iff replacing `x - c` with `x` is exact for every `x`,
+/// Returns true iff replacing `x <op> c` with `x` is exact for every `x`,
 /// including signed zeros.
 ///
-///   Floating point: only positive zero is a subtractive identity; negative
-///   zero is not, since `(-0.0) - (-0.0)` is `+0.0`.
-///   Integer: zero is an identity.
+///   add: only floating-point negative zero is an identity; positive zero is
+///        not, since `(-0.0) + (+0.0)` is `+0.0`.
+///   sub: only floating-point positive zero is an identity; negative zero is
+///        not, since `(-0.0) - (-0.0)` is `+0.0`.
+///   Integer zero is an identity for both when the value stays in its integer
+///   domain (see isIdentityZeroOperand).
 ///
 /// The predicate is target-agnostic; callers decide which targets adopt it
 /// (currently Ascend950 only) so that other targets keep their existing IR.
-inline bool isSubIdentityZero(TypedAttr attr) {
+inline bool isIdentityZero(TypedAttr attr, bool isAdd) {
   if (!attr)
     return false;
   if (auto f = dyn_cast<FloatAttr>(attr))
-    return f.getValue().isZero() && !f.getValue().isNegative();
+    return f.getValue().isZero() && f.getValue().isNegative() == isAdd;
   if (auto i = dyn_cast<IntegerAttr>(attr))
     return i.getValue().isZero();
   return false;
@@ -56,11 +59,11 @@ inline bool isSubIdentityZero(TypedAttr attr) {
 
 /// Same as above for a value. Also requires the element types to line up,
 /// since replacing an operation with the surviving operand is only legal when
-/// its type is unchanged. An integer zero promoted into a floating-point
-/// subtraction becomes positive floating zero.
-inline bool isSubIdentityZeroOperand(Value constant, Type resultType) {
+/// its type is unchanged. An integer zero promoted into a floating-point add
+/// becomes positive floating zero and is therefore not an additive identity.
+inline bool isIdentityZeroOperand(Value constant, Type resultType, bool isAdd) {
   TypedAttr attr = getSplatConstant(constant);
-  if (!isSubIdentityZero(attr))
+  if (!isIdentityZero(attr, isAdd))
     return false;
   if (isa<IntegerAttr>(attr))
     return isa<IntegerType>(getElementTypeOrSelf(resultType));

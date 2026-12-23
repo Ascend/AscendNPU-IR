@@ -1440,3 +1440,39 @@ func.func @contractUpcastFP8RoundTripFeedingCompareKept(%arg0: tensor<f32>, %arg
   %2 = hfusion.compare {compare_fn = #hfusion.compare_fn<vlt>} ins(%1, %arg1 : tensor<f32>, tensor<f32>) outs(%empty_i1 : tensor<i1>) -> tensor<i1>
   return %2 : tensor<i1>
 }
+
+// -----
+// Zero folding on add only removes true additive identities: a floating-point
+// -0.0 folds, but +0.0, a signed zero behind an integer cast, and a promoted
+// integer zero must stay explicit on Ascend950.
+// CHECK-LABEL: func.func @add_float_neg_zero_folds
+// CHECK-NOT: linalg.elemwise_binary
+// CHECK: return %arg0
+func.func @add_float_neg_zero_folds(%x: tensor<4xf32>) -> tensor<4xf32> {
+  %z = arith.constant -0.000000e+00 : f32
+  %out = tensor.empty() : tensor<4xf32>
+  %add = linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%x, %z : tensor<4xf32>, f32) outs(%out : tensor<4xf32>) -> tensor<4xf32>
+  return %add : tensor<4xf32>
+}
+
+// -----
+// CHECK-LABEL: func.func @add_float_tensor_zero_kept
+// CHECK: %[[ADD:.*]] = linalg.elemwise_binary {fun = #linalg.binary_fn<add>}
+// CHECK: return %[[ADD]]
+func.func @add_float_tensor_zero_kept(%x: tensor<4xf32>) -> tensor<4xf32> {
+  %z = arith.constant 0.000000e+00 : f32
+  %out = tensor.empty() : tensor<4xf32>
+  %add = linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%x, %z : tensor<4xf32>, f32) outs(%out : tensor<4xf32>) -> tensor<4xf32>
+  return %add : tensor<4xf32>
+}
+
+// -----
+// CHECK-LABEL: func.func @add_integer_tensor_scalar_zero_folds
+// CHECK-NOT: linalg.elemwise_binary
+// CHECK: return %arg0
+func.func @add_integer_tensor_scalar_zero_folds(%x: tensor<4xi32>) -> tensor<4xi32> {
+  %z = arith.constant 0 : i32
+  %out = tensor.empty() : tensor<4xi32>
+  %add = linalg.elemwise_binary {fun = #linalg.binary_fn<add>} ins(%x, %z : tensor<4xi32>, i32) outs(%out : tensor<4xi32>) -> tensor<4xi32>
+  return %add : tensor<4xi32>
+}
