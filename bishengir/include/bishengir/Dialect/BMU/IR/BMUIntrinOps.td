@@ -11,14 +11,15 @@
 //
 // Low-level BMU intrinsic wrapper operations. These are produced by the
 // ConvertBMUToLLVM pass and translated to LLVM IR by the BMU LLVM
-// translation interface. Keep the MLIR mnemonics stable when the A6 BMU
-// intrinsic names change in LLVM. Each buffer has four alloc/free wrappers
-// and two SPR wrappers.
+// translation interface. Each buffer has four alloc/free wrappers and
+// two SPR wrappers.
 //
-// Parameter order matches BiSheng-CCE HiIPUGenIntrinsics.td:
-//   ALLOC: (size, seg, pipe) — ArgNames = "size,seg,pipe"
-//   FREE:  (addr, size, pipe) — ArgNames = "src,size,pipe" (no seg)
-// All integer types are i64 (BiSheng-CCE maps all integers to llvm_i64_ty).
+// Parameter order matches the A6 contract declarations in
+// IntrinsicsHIVM.td:
+//   ALLOC: (size, seg, pipe)
+//   FREE:  (addr, size, pipe) (no seg)
+// All integer types are i64. Intrinsic names use the A6 uppercase contract
+// spellings: hivm.BUF.ALLOC.REG.UB, hivm.SET.BMU.SEGM.UB, etc.
 //
 //===----------------------------------------------------------------------===//
 
@@ -54,9 +55,9 @@ class BMU_IntrOp<string mnemonic, string intrinsic,
 // immArgPositions: seg=1, pipe=2 (size is SSA operand at position 0)
 //===----------------------------------------------------------------------===//
 
-class BMU_AllocRegIntrOp<string buffer, string suffix>
+class BMU_AllocRegIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.__"#buffer#"_alloc",
+          /*mnemonic=*/"hivm.BUF.ALLOC.REG."#suffix,
           /*intrinsic=*/"hivm_BUF_ALLOC_REG_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
@@ -71,9 +72,9 @@ class BMU_AllocRegIntrOp<string buffer, string suffix>
 // immArgPositions: size=0, seg=1, pipe=2
 //===----------------------------------------------------------------------===//
 
-class BMU_AllocImmIntrOp<string buffer, string suffix>
+class BMU_AllocImmIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.__"#buffer#"_alloci",
+          /*mnemonic=*/"hivm.BUF.ALLOC.IMM."#suffix,
           /*intrinsic=*/"hivm_BUF_ALLOC_IMM_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
@@ -90,9 +91,9 @@ class BMU_AllocImmIntrOp<string buffer, string suffix>
 // BT is the exception: llvm.hivm.BUF.FREE.REG.BT takes an i64 address.
 //===----------------------------------------------------------------------===//
 
-class BMU_FreeRegIntrOp<string buffer, string suffix>
+class BMU_FreeRegIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.__"#buffer#"_free",
+          /*mnemonic=*/"hivm.BUF.FREE.REG."#suffix,
           /*intrinsic=*/"hivm_BUF_FREE_REG_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
@@ -108,9 +109,9 @@ class BMU_FreeRegIntrOp<string buffer, string suffix>
 // BT is the exception: llvm.hivm.BUF.FREE.IMM.BT takes an i64 address.
 //===----------------------------------------------------------------------===//
 
-class BMU_FreeImmIntrOp<string buffer, string suffix>
+class BMU_FreeImmIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.__"#buffer#"_freei",
+          /*mnemonic=*/"hivm.BUF.FREE.IMM."#suffix,
           /*intrinsic=*/"hivm_BUF_FREE_IMM_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
@@ -120,21 +121,21 @@ class BMU_FreeImmIntrOp<string buffer, string suffix>
   let arguments = (ins AnyTypeOf<[LLVM_AnyPointer, I64]>:$addr, I64Attr:$size, I64Attr:$pipe);
 }
 
-// The MLIR buffer spellings and LLVM suffixes differ, e.g. cbuf maps to L1.
-multiclass BMU_BufferIntrOps<string buffer, string suffix> {
-  def AllocRegIntrOp : BMU_AllocRegIntrOp<buffer, suffix>;
-  def AllocImmIntrOp : BMU_AllocImmIntrOp<buffer, suffix>;
-  def FreeRegIntrOp  : BMU_FreeRegIntrOp<buffer, suffix>;
-  def FreeImmIntrOp  : BMU_FreeImmIntrOp<buffer, suffix>;
+// Share the A6 buffer suffix across allocation and free wrappers.
+multiclass BMU_BufferIntrOps<string suffix> {
+  def AllocRegIntrOp : BMU_AllocRegIntrOp<suffix>;
+  def AllocImmIntrOp : BMU_AllocImmIntrOp<suffix>;
+  def FreeRegIntrOp  : BMU_FreeRegIntrOp<suffix>;
+  def FreeImmIntrOp  : BMU_FreeImmIntrOp<suffix>;
 }
 
-defm UBuf : BMU_BufferIntrOps<"ubuf", "UB">;
-defm CBuf : BMU_BufferIntrOps<"cbuf", "L1">;
-defm CA   : BMU_BufferIntrOps<"ca", "L0A">;
-defm CB   : BMU_BufferIntrOps<"cb", "L0B">;
-defm CC   : BMU_BufferIntrOps<"cc", "L0C">;
-defm FBuf : BMU_BufferIntrOps<"fbuf", "FB">;
-defm BT   : BMU_BufferIntrOps<"bt", "BT">;
+defm UBuf : BMU_BufferIntrOps<"UB">;
+defm CBuf : BMU_BufferIntrOps<"L1">;
+defm CA   : BMU_BufferIntrOps<"L0A">;
+defm CB   : BMU_BufferIntrOps<"L0B">;
+defm CC   : BMU_BufferIntrOps<"L0C">;
+defm FBuf : BMU_BufferIntrOps<"FB">;
+defm BT   : BMU_BufferIntrOps<"BT">;
 
 //===----------------------------------------------------------------------===//
 // SET_SEGM wrappers: (i64 value) -> void
@@ -142,7 +143,7 @@ defm BT   : BMU_BufferIntrOps<"bt", "BT">;
 
 class BMU_SetSegmIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.set_BMU_SEGM_"#suffix,
+          /*mnemonic=*/"hivm.SET.BMU.SEGM."#suffix,
           /*intrinsic=*/"hivm_SET_BMU_SEGM_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
@@ -164,7 +165,7 @@ def SetSegmBtIntrOp  : BMU_SetSegmIntrOp<"BT">;
 
 class BMU_GetSegmIntrOp<string suffix>
     : BMU_IntrOp<
-          /*mnemonic=*/"hivm.get_BMU_SEGM_"#suffix,
+          /*mnemonic=*/"hivm.GET.BMU.SEGM."#suffix,
           /*intrinsic=*/"hivm_GET_BMU_SEGM_"#suffix,
           /*list<int> overloadedOperands=*/[],
           /*list<Trait> traits=*/[],
