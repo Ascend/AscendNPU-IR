@@ -25,6 +25,136 @@
 /docs/**/*custom_op* @wuying123wy @hid90099092 @tanshengshun @danielcm585 @Zackc
 
 ###############################################################################
+# Annotation.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/Annotation/IR/ @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Annotation/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###############################################################################
+# ArithExt.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/ArithExt/IR/ @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/ArithExt/IR/ @lingfei_wu @hid90099092 @tanshengshun
+
+###############################################################################
+# AscendDPX.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/AscendDPX/IR/ @HaiLijuan @lbqg @BaiSifan @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/AscendDPX/IR/ @HaiLijuan @lbqg @BaiSifan @hid90099092 @tanshengshun
+
+###############################################################################
+# BMU.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/BMU/IR/ @lingfei_wu @OuYangxin12 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/BMU/IR/ @lingfei_wu @OuYangxin12 @hid90099092 @tanshengshun
+
+###############################################################################
+# HACC.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/HACC/IR/ @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HACC/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###############################################################################
+# HIVMRegbaseIntrins.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/HIVMRegbaseIntrins/IR/ @Jiangjiji0527 @lijiawei_123 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVMRegbaseIntrins/IR/ @Jiangjiji0527 @lijiawei_123 @lingfei_wu @hid90099092 @tanshengshun
+
+###############################################################################
+# MathExt.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/MathExt/IR/ @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Math/IR/ @lingfei_wu @hid90099092 @tanshengshun
+
+###############################################################################
+# MemRefExt.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/MemRefExt/IR/ @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/MemRefExt/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###############################################################################
+# Symbol.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/Symbol/IR/ @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Symbol/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###############################################################################
+# TritonExt.
+###############################################################################
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/TritonExt/IR/ @HaiLijuan @lbqg @BaiSifan @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/TritonExt/IR/ @HaiLijuan @lbqg @BaiSifan @hid90099092 @tanshengshun
+
+###############################################################################
+# Dialect IR defaults.
+###############################################################################
+# Keep IR defaults before cross-dialect rules so specialist owners take precedence
+
+###########################################################
+# HFusion
+###########################################################
+/bishengir/include/bishengir/Dialect/HFusion/IR/ @Hu_JJN @cxtjjcz @lingfei_wu @liupengcheng2012 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HFusion/IR/ @Hu_JJN @cxtjjcz @lingfei_wu @liupengcheng2012 @hid90099092 @tanshengshun
+
+###########################################################
+# HIVM
+###########################################################
+/bishengir/include/bishengir/Dialect/HIVM/IR/ @Hu_JJN @cxtjjcz @lingfei_wu @liupengcheng2012 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/IR/ @Hu_JJN @cxtjjcz @lingfei_wu @liupengcheng2012 @hid90099092 @tanshengshun
+/bishengir/test/Dialect/HIVM/IR/ @Hu_JJN @cxtjjcz @lingfei_wu @liupengcheng2012 @hid90099092 @tanshengshun
+
+###########################################################
+# HIVMAVE
+###########################################################
+/bishengir/include/bishengir/Dialect/HIVMAVE/IR/ @Jiangjiji0527 @lijiawei_123 @lingfei_wu @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVMAVE/IR/ @Jiangjiji0527 @lijiawei_123 @lingfei_wu @hid90099092 @tanshengshun
+
+###########################################################
+# Scope
+###########################################################
+/bishengir/include/bishengir/Dialect/Scope/IR/ @cxtjjcz @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/Scope/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###############################################################################
 # Bufferization.
 ###############################################################################
 # The interface rule also covers implementations in other dialects
@@ -500,6 +630,12 @@
 # TensorView.
 ###############################################################################
 /bishengir/**/TensorView/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
+
+###########################################################
+# IR
+###########################################################
+/bishengir/include/bishengir/Dialect/TensorView/IR/ @wcleungaj @lingfei_wu @Maykin-PM @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/TensorView/IR/ @wcleungaj @lingfei_wu @Maykin-PM @hid90099092 @tanshengshun
 
 ###############################################################################
 # Pipelines.
