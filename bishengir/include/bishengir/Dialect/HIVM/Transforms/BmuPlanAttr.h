@@ -18,9 +18,18 @@
 #ifndef BISHENGIR_DIALECT_HIVM_TRANSFORMS_BMUPLANATTR_H
 #define BISHENGIR_DIALECT_HIVM_TRANSFORMS_BMUPLANATTR_H
 
-#include "mlir/IR/Value.h"
+#include "mlir/IR/Operation.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace mlir::hivm::util {
+
+/// Marks functions whose allocations were claimed by BMU.
+constexpr llvm::StringLiteral kBmuPlannedAttr = "bmu.planned";
+
+/// Check whether the BMU planner claimed allocations in this function.
+inline bool hasBmuPlanned(Operation *op) {
+  return op != nullptr && op->hasAttr(kBmuPlannedAttr);
+}
 
 /// True when all sources of the buffer are addressed by a BMU region.
 bool isBmuPlannedBuffer(Value buffer);

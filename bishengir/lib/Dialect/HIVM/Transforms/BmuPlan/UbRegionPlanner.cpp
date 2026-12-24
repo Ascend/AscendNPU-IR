@@ -46,6 +46,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 
 #include "MemberAnalysis.h"
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/Transforms/BmuPlanAttr.h"
 #include <array>
 #include <cstdint>
@@ -67,6 +68,9 @@ constexpr int64_t kNumSlices = bmu::kAscend960UbNumSlices;
 /// segment register. The encoding lives in the dialect so the verifier and the
 /// materializer read it the same way.
 constexpr size_t kNumSegments = bmu::kNumBufferSegments;
+
+/// Segment zero supplies the dynamic ring.
+constexpr int64_t kPlanSegment = 0;
 
 /// Slices the statically planned members of a buffer may occupy when the module
 /// carries no target spec: the A6 spec reserves UbSize = 2555904 bit = 312 KiB,
@@ -596,7 +600,106 @@ std::optional<Plan> selectLoopPlan(func::FuncOp funcOp) {
   return UbRegionPlanner(liveness, ubAllocs, *sliceBytes).plan(loops);
 }
 
-void applyPlan(func::FuncOp funcOp, const Plan &claimed) {}
+/// Drop the `hivm.multi_buffer` marking of a folded buffer. The marking is what
+/// the planner expands into slots and what `EnableMultiBuffer` dispatches on,
+/// so removing it plans one slot and skips the slot-rotation lowering; a mark
+/// that carries other annotations keeps them.
+void eraseMultiBufferMarking(Value buffer) {
+  SmallVector<Operation *> marks;
+  for (Operation *user : buffer.getUsers())
+    if (auto mark = dyn_cast<annotation::MarkOp>(user);
+        mark && mark->hasAttr(hivm::MultiBufferAttr::name))
+      marks.push_back(mark);
+  for (Operation *mark : marks) {
+    mark->removeAttr(hivm::MultiBufferAttr::name);
+    // Once the slot count is gone, a mark that carries nothing but the default
+    // memory effect is a no-op; keep it when it still annotates the buffer with
+    // keys or values.
+    bool onlyDefaultEffect =
+        mark->getNumOperands() <= 1 && !mark->hasAttr("keys") &&
+        llvm::all_of(mark->getAttrs(), [](NamedAttribute attr) {
+          return attr.getName().getValue() == "effects";
+        });
+    if (onlyDefaultEffect)
+      mark->erase();
+  }
+}
+
+/// Write a segment configuration only when no compatible setup exists.
+void emitSegmentConfig(func::FuncOp funcOp, const SegmentPlan &claimed) {
+  if (!claimed.needsConfig)
+    return;
+  Block &entryBlock = funcOp.getBody().front();
+  OpBuilder builder(funcOp.getContext());
+  builder.setInsertionPointToStart(&entryBlock);
+  auto tails = getSegmentTails(claimed.dynamicSlices, claimed.staticSlices);
+  auto value = builder.create<arith::ConstantOp>(
+      funcOp.getLoc(), builder.getI64IntegerAttr(bmu::packSegmentTails(tails)));
+  builder.create<bmu::BMUSetSegmOp>(
+      funcOp.getLoc(), value,
+      bmu::BufferAttr::get(funcOp.getContext(), BmuBuffer::UB));
+}
+
+/// Replace claimed allocs with pointer casts of their region-relative
+/// addresses.
+void emitRegionMembers(OpBuilder &builder, bmu::BMURegionAllocOp region,
+                       ArrayRef<Member> members) {
+  auto i64Type = builder.getI64Type();
+  for (const Member &member : members) {
+    memref::AllocOp memberAlloc = member.alloc;
+    Location memberLoc = memberAlloc.getLoc();
+    auto memrefType = cast<MemRefType>(memberAlloc.getType());
+    // Keep the address in the anchor block and shorten its live range.
+    Block *block = memberAlloc->getBlock();
+    Operation *anchor = block->getTerminator();
+    for (Operation *user : memberAlloc.getResult().getUsers()) {
+      Operation *owner = block->findAncestorOpInBlock(*user);
+      if (owner && owner->isBeforeInBlock(anchor))
+        anchor = owner;
+    }
+    builder.setInsertionPoint(anchor);
+    auto address = builder.create<bmu::BMURegionAddrOp>(
+        memberLoc, i64Type, region.getRegion(),
+        builder.getI64IntegerAttr(member.offsetBytes));
+    builder.setInsertionPointAfter(address);
+    auto view = builder.create<hivm::PointerCastOp>(memberLoc, memrefType,
+                                                    address.getAddr());
+
+    memberAlloc.getResult().replaceAllUsesWith(view.getResult());
+    memberAlloc.erase();
+  }
+}
+
+/// Emit one region with the exact stride and pipes selected during planning.
+void emitBlockRegion(const RegionPlan &plan) {
+  MLIRContext *context = plan.body->getParentOp()->getContext();
+  OpBuilder builder(context);
+  builder.setInsertionPointToStart(plan.body);
+  memref::AllocOp firstAlloc = plan.members.front().alloc;
+  auto region = builder.create<bmu::BMURegionAllocOp>(
+      firstAlloc.getLoc(), bmu::RegionType::get(context),
+      builder.getI64IntegerAttr(plan.footprintSlices),
+      bmu::BufferAttr::get(context, BmuBuffer::UB),
+      bmu::PipeAttr::get(context, plan.allocPipe),
+      builder.getI64IntegerAttr(kPlanSegment));
+  emitRegionMembers(builder, region, plan.members);
+  builder.setInsertionPoint(plan.body->getTerminator());
+  builder.create<bmu::BMURegionFreeOp>(
+      region.getLoc(), region.getRegion(),
+      bmu::PipeAttr::get(context, plan.freePipe));
+}
+
+/// Drop only the markings for slots folded by the selected plan.
+void applyPlan(func::FuncOp funcOp, const Plan &claimed) {
+  funcOp->setAttr(hivm::util::kBmuPlannedAttr,
+                  UnitAttr::get(funcOp.getContext()));
+  for (const Member &member : claimed.region.members)
+    if (member.foldMultiBuffer)
+      eraseMultiBufferMarking(member.alloc->getResult(0));
+
+  emitSegmentConfig(funcOp, claimed.segment);
+  emitBlockRegion(claimed.region);
+}
 
 } // namespace
 
