@@ -366,9 +366,11 @@ TEST_F(PlanMemoryNamespaceTest, PlansOnlyTheRequestedMembers) {
   EXPECT_LE(result->footprintBits, kBudgetBits);
 }
 
-/// Disjoint lifetimes can share an offset even when the members fit side by
-/// side.
-TEST_F(PlanMemoryNamespaceTest, ReusesOffsetForDisjointLifetimes) {
+/// Two members written by the DMA pipe keep their own offsets even when their
+/// lifetimes are disjoint: the ring is single buffered per pipe, so sharing an
+/// offset would make the next load wait for the previous member's reader. The
+/// subset plan builds the DMA classification for exactly this decision.
+TEST_F(PlanMemoryNamespaceTest, KeepsDisjointDmaMembersApart) {
   OwningOpRef<ModuleOp> module = parse(kDisjointLifetimes);
   ASSERT_NE(module.get(), nullptr);
 
@@ -383,8 +385,8 @@ TEST_F(PlanMemoryNamespaceTest, ReusesOffsetForDisjointLifetimes) {
   ASSERT_EQ(result->offsetsBytes.size(), 2u);
 
   EXPECT_EQ(result->offsetsBytes.at(allocations[0]), 0u);
-  EXPECT_EQ(result->offsetsBytes.at(allocations[1]), 0u);
-  EXPECT_EQ(result->footprintBits, kMemberBits);
+  EXPECT_EQ(result->offsetsBytes.at(allocations[1]), kMemberBytes);
+  EXPECT_EQ(result->footprintBits, 2 * kMemberBits);
 }
 
 /// Two simultaneously live 4 KiB members fit within the same 8 KiB slice

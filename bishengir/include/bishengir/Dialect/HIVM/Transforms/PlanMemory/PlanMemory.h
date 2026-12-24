@@ -1475,8 +1475,8 @@ struct NamespacePlanResult {
 /// device information, SIMT sizing on regbase and layouts exceeding budgetBits
 /// return std::nullopt. Whole-function analysis retains its usual diagnostics.
 /// Multi-buffer members require more than one offset and are rejected.
-/// The subset skips DMA ordering, preload grouping, bank graph construction
-/// and VF inplace analysis.
+/// Subset planning retains DMA classification and ordering, but skips
+/// preload grouping, bank graph construction and VF inplace analysis.
 std::optional<NamespacePlanResult>
 PlanNamespaceOfLocalBuffer(const MemLivenessAnalysis &liveness,
                            hivm::AddressSpace space,

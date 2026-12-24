@@ -18,6 +18,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
+#include "bishengir/Dialect/HIVM/Transforms/BmuPlanAttr.h"
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/AllocToPointerCast.h"
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/MemoryDisplay.h"
 #include "bishengir/Dialect/HIVM/Transforms/TcbPoolPlan.h"
@@ -734,6 +735,9 @@ bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
     return true;
   }
 
+  if (auto cast = dyn_cast<PointerCastOp>(op))
+    return isBmuPlannedBuffer(cast.getResult());
+
   return isa<func::ReturnOp, scf::YieldOp, scf::ConditionOp, memref::DimOp,
              hivm::DCCIOp, scope::ReturnOp>(op);
 }
@@ -760,10 +764,14 @@ void MemLivenessAnalysis::UpdateExtraBufferIgnoreInplace(
   // mark the temp buffer as ignoring inplace
   for (Value operand : results) {
     auto *it = bufferInfos.find(operand);
-    // The global planner tracks workspace, not the operation's UB scratch.
-    if (it == bufferInfos.end() && isGlobalWorkSpaceMemPlan())
+    if (it == bufferInfos.end()) {
+      // Workspace planning ignores local scratch. The local planner excludes
+      // BMU scratch because its address is already fixed. All other local
+      // scratch must be registered so we can prevent inplace reuse.
+      assert((isGlobalWorkSpaceMemPlan() || isBmuPlannedBuffer(operand)) &&
+             "unregistered extra buffer");
       continue;
-    assert(it != bufferInfos.end());
+    }
     it->second.ignoreInplace = true;
   }
 }
@@ -2615,11 +2623,9 @@ void MemPlan::GeneratePreloadReuseableSE() {
 }
 
 PlanStatus MemPlan::PlanLocalMemAddress() {
-  // The DMA-first ordering, the preload grouping and the bank graph all need
-  // the whole buffer set of the function, which a subset plan does not have
-  // (setSubsetMode); it plans the members of one BMU region only.
-  if (!subsetMode)
-    dmaFirstPipelineOpt.build(func_, enableMmadL0Planning);
+  // Classify DMA accesses even for subsets so forced reuse respects pipe
+  // conflicts. Preload grouping and the bank graph need the full buffer set.
+  dmaFirstPipelineOpt.build(func_, enableMmadL0Planning);
   // merge from the first storage entry
   MergeInplaceSE();
   // collect local storage entry and preload's first storage entry, so this

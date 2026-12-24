@@ -30,6 +30,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/PlanMemory.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -42,8 +43,10 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include "MemberAnalysis.h"
+#include "bishengir/Dialect/HIVM/Transforms/BmuPlanAttr.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -146,6 +149,22 @@ bool collectAllocations(func::FuncOp funcOp,
   }
   return true;
 }
+
+/// Keep the address and slot-folding decision for IR emission.
+struct Member {
+  memref::AllocOp alloc;
+  int64_t offsetBytes;
+  bool foldMultiBuffer;
+};
+
+/// All decisions for one allocation and release per loop iteration.
+struct RegionPlan {
+  Block *body;
+  int64_t footprintSlices;
+  SmallVector<Member> members;
+  BmuPipe allocPipe;
+  BmuPipe freePipe;
+};
 
 struct Plan {};
 
@@ -316,6 +335,10 @@ private:
     auto result = analyzeMembers(body);
     if (auto *reason = std::get_if<RejectReason>(&result))
       return *reason;
+    auto &members = std::get<LoopMembers>(result);
+    auto region = planRegion(body, members.accesses);
+    if (!region)
+      return RejectReason::LayoutUnavailable;
     return RejectReason::None;
   }
 
@@ -346,6 +369,57 @@ private:
     return members;
   }
 
+  /// Every selected member passed the folding checks. Present one slot per
+  /// member only during subset planning, including on failed attempts.
+  std::optional<NamespacePlanResult>
+  planFoldedLayout(ArrayRef<Value> members, uint64_t budgetBits) const {
+    auto &slots = liveness.buffer2MultiNum;
+    llvm::SaveAndRestore restore(slots, decltype(liveness.buffer2MultiNum){});
+    return PlanNamespaceOfLocalBuffer(liveness, AddressSpace::UB, members,
+                                      budgetBits);
+  }
+
+  /// PlanMemory supplies the byte offsets and the footprint of one iteration.
+  std::optional<RegionPlan> planRegion(Block *body,
+                                       ArrayRef<MemberAccess> members) const {
+    auto memberValues =
+        llvm::map_to_vector(members, [](const MemberAccess &member) -> Value {
+          return member.alloc->getResult(0);
+        });
+    uint64_t sliceBits = static_cast<uint64_t>(sliceBytes) * 8;
+    auto subset = planFoldedLayout(memberValues, kNumSlices * sliceBits);
+    if (!subset)
+      return std::nullopt;
+
+    // Prefer the earliest unconditional producer and release on MTE3
+    // whenever a store reads the region.
+    const MemberAccess *first = &members.front();
+    const MemberAccess *last = &members.front();
+    std::optional<std::pair<int64_t, BmuPipe>> unconditional;
+    bool hasStoreReader = false;
+    SmallVector<Member> planned;
+    for (const MemberAccess &member : members) {
+      Value value = member.alloc->getResult(0);
+      planned.push_back({member.alloc,
+                         static_cast<int64_t>(subset->offsetsBytes.at(value)),
+                         liveness.buffer2MultiNum.contains(value)});
+      hasStoreReader |= member.hasStoreReader;
+      if (member.unconditionalWriter &&
+          (!unconditional ||
+           member.unconditionalWriter->first < unconditional->first))
+        unconditional = member.unconditionalWriter;
+      if (member.firstAccess < first->firstAccess)
+        first = &member;
+      if (member.lastAccess > last->lastAccess)
+        last = &member;
+    }
+
+    int64_t footprint = llvm::divideCeil(subset->footprintBits, sliceBits);
+    return RegionPlan{body, footprint, std::move(planned),
+                      unconditional ? unconditional->second : first->pipe,
+                      hasStoreReader ? BmuPipe::PIPE_MTE3 : last->freePipe};
+  }
+
   /// Charge the original aligned slots even if a previous attempt folded them.
   int64_t getStaticAllocationBytes(UbAllocation allocation) const {
     auto alloc = allocation.alloc;
@@ -367,7 +441,7 @@ private:
     return slotBytes * multiNum;
   }
 
-  const MemLivenessAnalysis &liveness;
+  MemLivenessAnalysis &liveness;
   DominanceInfo dominance;
   MemberAnalyzer analyzer;
   int64_t sliceBytes;
@@ -417,3 +491,21 @@ void planUbRegion(func::FuncOp funcOp) {
 }
 
 } // namespace mlir::hivm::bmu_plan
+
+bool mlir::hivm::util::isBmuPlannedBuffer(Value buffer) {
+  auto isRegionCast = [](PointerCastOp cast) {
+    return cast && cast.getAddrs().size() == 1 &&
+           isa_and_nonnull<bmu::BMURegionAddrOp, bmu::BMUAllocRegionImmOp>(
+               cast.getSingleAddr().getDefiningOp());
+  };
+  if (auto cast = buffer.getDefiningOp<PointerCastOp>())
+    return isRegionCast(cast);
+
+  // Scratch may be a view. Stop at each region cast so a mixed set of
+  // static and dynamic sources cannot be mistaken for a planned buffer.
+  auto isRoot = [&](Value v) {
+    return isRegionCast(v.getDefiningOp<PointerCastOp>());
+  };
+  auto roots = mlir::utils::tracebackMemRefVecByTargetFn(buffer, isRoot);
+  return llvm::all_of(roots, isRoot);
+}
