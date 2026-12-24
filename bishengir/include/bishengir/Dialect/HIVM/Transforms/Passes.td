@@ -2327,6 +2327,9 @@ def VerifyCapability : HIVMPass<"hivm-verify-capability"> {
     catalogue namespace is one call in the pass. A new op inside an existing
     catalogue needs no C++ checker.
 
+    When a load or store explicitly sets `l2_cache_mode`, including zero,
+    the pass directly checks whether the target supports DMA L2 cache control.
+
     `#hacc.target` is read with `hacc::utils::getTargetDevice` from the nearest
     enclosing module. A nested module overrides an outer module. A missing
     attribute is reported as missing; this pass does not assume Ascend910B.
