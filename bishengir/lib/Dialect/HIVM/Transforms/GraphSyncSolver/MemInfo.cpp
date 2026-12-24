@@ -22,11 +22,15 @@
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/ErrorHandling.h"
+#include <algorithm>
 #include <cstdint>
+#include <numeric>
 
 using namespace mlir;
 using namespace hivm::syncsolver;
@@ -222,43 +226,147 @@ bool AllocLikeInfo::checkConflict(
   return allocLikeInfo1.op == allocLikeInfo2.op;
 }
 
-SubviewInfo::SubviewInfo(memref::SubViewOp subviewOp)
-    : source(subviewOp.getViewSource()), rank(subviewOp.getMixedSizes().size()) {
-  assert(source.getDefiningOp<hivm::PointerCastOp>() &&
-         "expected subview to be directly backed by a pointer_cast");
-  auto mixedOffsets = subviewOp.getMixedOffsets();
-  auto mixedSizes = subviewOp.getMixedSizes();
-  auto mixedStrides = subviewOp.getMixedStrides();
-  parameters.reserve(3 * rank);
-  parameters.append(mixedOffsets.begin(), mixedOffsets.end());
-  parameters.append(mixedSizes.begin(), mixedSizes.end());
-  parameters.append(mixedStrides.begin(), mixedStrides.end());
+static std::pair<Value, SmallVector<memref::SubViewOp>>
+traceSubviewRoot(Value leaf) {
+  Value root = leaf;
+  SmallVector<memref::SubViewOp> chain;
+  while (auto view = root.getDefiningOp<memref::SubViewOp>()) {
+    chain.push_back(view);
+    root = view.getSource();
+  }
+  if (chain.empty() || !root.getDefiningOp<hivm::PointerCastOp>() ||
+      getTcbPoolAddressSource(root))
+    return {};
+  return {root, std::move(chain)};
+}
+
+Value SubviewInfo::getPointerRoot(Value value) {
+  return traceSubviewRoot(value).first;
+}
+
+// Compose parent(child(i)) = offset + stride * (start + step * i).
+// An unknown stride invalidates only this axis, including all descendants.
+SubviewInfo::Dimension
+SubviewInfo::Dimension::compose(OpFoldResult start, OpFoldResult count,
+                                OpFoldResult step) const {
+  Dimension result = *this;
+  result.size = getConstantIntValue(count).value_or(ShapedType::kDynamic);
+  result.stride = ShapedType::kDynamic;
+  auto stepValue = getConstantIntValue(step);
+  if (stride <= 0 || !stepValue || *stepValue <= 0)
+    return result;
+  if (auto index = getConstantIntValue(start)) {
+    auto sum = llvm::checkedMulAdd(*index, stride, offset);
+    if (!sum)
+      return result;
+    result.offset = *sum;
+  } else {
+    Value symbol = cast<Value>(start);
+    auto it = llvm::find_if(
+        result.terms, [&](const auto &term) { return term.first == symbol; });
+    if (it == result.terms.end()) {
+      result.terms.emplace_back(symbol, stride);
+    } else {
+      auto sum = llvm::checkedAdd(it->second, stride);
+      if (!sum)
+        return result;
+      it->second = *sum;
+    }
+  }
+  result.stride =
+      llvm::checkedMul(stride, *stepValue).value_or(ShapedType::kDynamic);
+  return result;
 }
 
 std::optional<SubviewInfo> SubviewInfo::tryGet(Value value) {
-  if (auto subviewOp = value.getDefiningOp<memref::SubViewOp>()) {
-    if (subviewOp.getViewSource().getDefiningOp<hivm::PointerCastOp>()) {
-      return SubviewInfo(subviewOp);
+  auto [root, chain] = traceSubviewRoot(value);
+  if (!root)
+    return {};
+
+  SubviewInfo info;
+  info.root = root;
+  unsigned rank = cast<MemRefType>(info.root.getType()).getRank();
+  info.dimensions.resize(rank);
+  SmallVector<unsigned> axes(rank);
+  std::iota(axes.begin(), axes.end(), 0);
+  for (auto view : llvm::reverse(chain)) {
+    auto offsets = view.getMixedOffsets();
+    auto sizes = view.getMixedSizes();
+    auto strides = view.getMixedStrides();
+    auto dropped = view.getDroppedDims();
+    unsigned kept = 0;
+    for (unsigned i = 0; i < axes.size(); ++i) {
+      unsigned axis = axes[i];
+      auto &dim = info.dimensions[axis];
+      dim = dim.compose(offsets[i], sizes[i], strides[i]);
+      // A dropped dimension stays fixed in the root coordinate system.
+      if (!dropped[i])
+        axes[kept++] = axis;
     }
+    axes.resize(kept);
   }
-  return {};
+  return info;
 }
 
-bool SubviewInfo::checkConflict(const SubviewInfo &subviewInfo1,
-                                const SubviewInfo &subviewInfo2) {
-  if (subviewInfo1.source != subviewInfo2.source) {
-    return true;
+// Extended Euclid for coprime positive strides. Intermediate coefficients
+// and products of two signed 64-bit coordinates fit in 128 bits.
+static int64_t inverseModulo(int64_t value, int64_t modulus) {
+  __int128 x = 1, y = 0;
+  while (modulus) {
+    int64_t q = value / modulus;
+    value %= modulus;
+    std::swap(value, modulus);
+    x -= q * y;
+    std::swap(x, y);
   }
+  return static_cast<int64_t>(x);
+}
 
-  HyperrectangularSlice slice1(subviewInfo1.getOffsets(),
-                               subviewInfo1.getSizes(),
-                               subviewInfo1.getStrides());
-  HyperrectangularSlice slice2(subviewInfo2.getOffsets(),
-                               subviewInfo2.getSizes(),
-                               subviewInfo2.getStrides());
-  FailureOr<bool> overlapping = areOverlappingStaticSlices(slice1, slice2);
-  // Unknown or dynamic bounds deliberately remain conflicting.
-  return failed(overlapping) || *overlapping;
+bool SubviewInfo::Dimension::isDisjoint(const Dimension &other,
+                                        IterationRelation relation) const {
+  if (size == 0 || other.size == 0)
+    return true;
+  if (stride <= 0 || other.stride <= 0)
+    return false;
+  if (!std::is_permutation(terms.begin(), terms.end(), other.terms.begin(),
+                           other.terms.end()))
+    return false;
+  for (const auto &term : terms)
+    if (!relation.canCancel(term.first))
+      return false;
+
+  const auto &early = offset <= other.offset ? *this : other;
+  const auto &late = offset <= other.offset ? other : *this;
+  __int128 gap = static_cast<__int128>(late.offset) - early.offset;
+  int64_t divisor = std::gcd(early.stride, late.stride);
+  if (gap % divisor != 0)
+    return true;
+
+  // Find the first index j >= 0 where gap + j * late.stride is a
+  // multiple of early.stride. All later solutions are farther along
+  // both slices, so only this one needs to be checked against their sizes.
+  int64_t period = early.stride / divisor;
+  __int128 j = 0;
+  if (period > 1 && gap != 0) {
+    int64_t inverse = inverseModulo(late.stride / divisor, period);
+    j = (-(gap / divisor) * inverse) % period;
+    if (j < 0)
+      j += period;
+  }
+  return (late.size >= 0 && j >= late.size) ||
+         (early.size >= 0 &&
+          gap + j * late.stride >=
+              static_cast<__int128>(early.size) * early.stride);
+}
+
+bool SubviewInfo::checkConflict(const SubviewInfo &lhs, const SubviewInfo &rhs,
+                                IterationRelation relation) {
+  if (lhs.root != rhs.root)
+    return true;
+  for (auto [a, b] : llvm::zip_equal(lhs.dimensions, rhs.dimensions))
+    if (a.isDisjoint(b, relation))
+      return false;
+  return true;
 }
 
 static bool checkUnderlyingMemoryConflict(
@@ -285,13 +393,14 @@ static bool checkUnderlyingMemoryConflict(
 }
 
 static bool checkSubviewConflict(const MemInfo &memInfo1,
-                                 const MemInfo &memInfo2) {
+                                 const MemInfo &memInfo2,
+                                 IterationRelation relation) {
   if (!memInfo1.subviewInfo.has_value() ||
       !memInfo2.subviewInfo.has_value()) {
     return true;
   }
   return SubviewInfo::checkConflict(memInfo1.subviewInfo.value(),
-                                    memInfo2.subviewInfo.value());
+                                    memInfo2.subviewInfo.value(), relation);
 }
 
 std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
@@ -302,7 +411,8 @@ std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
 
 bool MemInfo::checkConflict(
     const MemInfo &memInfo1, const MemInfo &memInfo2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
+    IterationRelation relation, std::optional<int64_t> lcmLen,
+    std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair,
     bool enableSubviewConflictRefinement) {
   if (memInfo1.poolSlotInfo || memInfo2.poolSlotInfo) {
@@ -315,7 +425,7 @@ bool MemInfo::checkConflict(
   return checkUnderlyingMemoryConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
                                        offsetPair) &&
          (!enableSubviewConflictRefinement ||
-          checkSubviewConflict(memInfo1, memInfo2));
+          checkSubviewConflict(memInfo1, memInfo2, relation));
 }
 
 MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
@@ -356,7 +466,7 @@ MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
   }
 
   if (auto subviewInfo = SubviewInfo::tryGet(value)) {
-    auto pointerLikeInfo = PointerLikeInfo::tryGet(subviewInfo->source);
+    auto pointerLikeInfo = PointerLikeInfo::tryGet(subviewInfo->root);
     assert(pointerLikeInfo.has_value() &&
            "expected subview source to have pointer-like info");
     MemInfo memInfo(value, pipe, coreType);

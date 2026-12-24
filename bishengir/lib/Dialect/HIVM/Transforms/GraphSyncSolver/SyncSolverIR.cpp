@@ -142,38 +142,16 @@ static std::string valueAsOperandStr(Value value) {
   return ret;
 }
 
-static std::string opFoldResultStr(OpFoldResult ofr) {
-  if (auto attr = dyn_cast<Attribute>(ofr)) {
-    if (auto intAttr = dyn_cast<IntegerAttr>(attr)) {
-      return std::to_string(intAttr.getInt());
-    }
-    std::string ret;
-    llvm::raw_string_ostream os(ret);
-    attr.print(os);
-    return ret;
-  }
-  return valueAsOperandStr(cast<Value>(ofr));
-}
-
-static std::string opFoldResultListStr(ArrayRef<OpFoldResult> values) {
-  std::string ret = "[";
-  Comma comma;
-  for (auto value : values) {
-    ret += comma.get();
-    ret += opFoldResultStr(value);
-  }
-  ret += "]";
-  return ret;
-}
-
 std::string SubviewInfo::str() {
-  std::string ret = "SubviewInfo(";
-  ret += "source=" + valueAsOperandStr(source);
-  ret += ", offsets=" + opFoldResultListStr(getOffsets());
-  ret += ", sizes=" + opFoldResultListStr(getSizes());
-  ret += ", strides=" + opFoldResultListStr(getStrides());
-  ret += ")";
-  return ret;
+  std::string ret = "SubviewInfo(root=" + valueAsOperandStr(root);
+  for (const auto &dim : dimensions) {
+    ret += ", [" + std::to_string(dim.offset);
+    for (auto [value, scale] : dim.terms)
+      ret += " + " + std::to_string(scale) + "*" + valueAsOperandStr(value);
+    ret += ", " + std::to_string(dim.size) + ", " + std::to_string(dim.stride) +
+           "]";
+  }
+  return ret + ")";
 }
 
 std::string MemInfo::str() {

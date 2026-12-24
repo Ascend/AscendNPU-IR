@@ -534,6 +534,15 @@ bool SyncSolverBase::checkAlreadySynced(Occurrence *occ1, Occurrence *occ2) {
   assert(parentLoop->isProperAncestor(curLoop));
   while (curLoop != parentLoop) {
     if (!llvm::cast<Loop>(curLoop)->isParallel) {
+      // An offset invariant in the inner loop can change at the outer
+      // boundary. Only rely on inner synchronization for hazards it saw.
+      auto *first = cast<RWOperation>(occ1->op);
+      auto *second = cast<RWOperation>(occ2->op);
+      IterationRelation outer{IterationRelation::Carried, parentLoop->op};
+      IterationRelation inner{IterationRelation::Carried, curLoop->op};
+      for (auto [lhs, rhs] : getMemInfoConflict(first, second, outer))
+        if (!checkMemInfoConflict(first, second, *lhs, *rhs, inner))
+          return false;
       return true;
     }
     curLoop = OperationBase::getParentloop(curLoop);
@@ -764,11 +773,11 @@ bool SyncSolverBase::checkSkipPoolManagedFixPair(Occurrence *occ1,
 
 bool SyncSolverBase::checkMemInfoConflict(
     RWOperation *rwOp1, RWOperation *rwOp2, const MemInfo &memInfo1,
-    const MemInfo &memInfo2, std::optional<int64_t> lcmLen,
-    std::optional<int64_t> eventIdNum,
+    const MemInfo &memInfo2, IterationRelation relation,
+    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
-  return MemInfo::checkConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                                offsetPair,
+  return MemInfo::checkConflict(memInfo1, memInfo2, relation, lcmLen,
+                                eventIdNum, offsetPair,
                                 options.enableSubviewConflictRefinement);
 }
 
@@ -776,12 +785,13 @@ bool SyncSolverBase::checkMemInfoConflict(
     RWOperation *rwOp1, RWOperation *rwOp2,
     const llvm::SmallVector<MemInfo, 0> &memInfoList1,
     const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
+    IterationRelation relation, std::optional<int64_t> lcmLen,
+    std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
   for (auto &memInfo1 : memInfoList1) {
     for (auto &memInfo2 : memInfoList2) {
-      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, lcmLen,
-                               eventIdNum, offsetPair)) {
+      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, relation,
+                               lcmLen, eventIdNum, offsetPair)) {
         return true;
       }
     }
@@ -790,22 +800,24 @@ bool SyncSolverBase::checkMemInfoConflict(
 }
 
 bool SyncSolverBase::checkMemoryConflicts(
-    RWOperation *rwOp1, RWOperation *rwOp2, std::optional<int64_t> lcmLen,
-    std::optional<int64_t> eventIdNum,
+    RWOperation *rwOp1, RWOperation *rwOp2, IterationRelation relation,
+    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
-  auto [it, isInserted] = checkMemoryConflictsMem.insert({{rwOp1, rwOp2}, {}});
-  if (!isInserted) {
-    return !it->second.empty();
+  if (!lcmLen && !eventIdNum && !offsetPair) {
+    auto key = std::make_tuple(rwOp1, rwOp2, relation.kind, relation.loop);
+    auto [it, isInserted] = checkMemoryConflictsMem.insert({key, {}});
+    if (!isInserted)
+      return !it->second.empty();
   }
   if (checkMemInfoConflict(rwOp1, rwOp2, rwOp1->readMemInfo,
-                           rwOp2->writeMemInfo, lcmLen, eventIdNum,
+                           rwOp2->writeMemInfo, relation, lcmLen, eventIdNum,
                            offsetPair) ||
       checkMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo,
-                           rwOp2->readMemInfo, lcmLen, eventIdNum,
+                           rwOp2->readMemInfo, relation, lcmLen, eventIdNum,
                            offsetPair) ||
       checkMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo,
-                           rwOp2->writeMemInfo, lcmLen, eventIdNum,
+                           rwOp2->writeMemInfo, relation, lcmLen, eventIdNum,
                            offsetPair)) {
     return true;
   }
@@ -817,14 +829,15 @@ SyncSolverBase::getMemInfoConflict(
     RWOperation *rwOp1, RWOperation *rwOp2,
     const llvm::SmallVector<MemInfo, 0> &memInfoList1,
     const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
+    IterationRelation relation, std::optional<int64_t> lcmLen,
+    std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
   llvm::SetVector<std::pair<const MemInfo *, const MemInfo *>>
       collectedConflicts;
   for (const auto &memInfo1 : memInfoList1) {
     for (const auto &memInfo2 : memInfoList2) {
-      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, lcmLen,
-                               eventIdNum, offsetPair)) {
+      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, relation,
+                               lcmLen, eventIdNum, offsetPair)) {
         collectedConflicts.insert({&memInfo1, &memInfo2});
       }
     }
@@ -834,21 +847,21 @@ SyncSolverBase::getMemInfoConflict(
 
 llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
 SyncSolverBase::getMemInfoConflict(
-    RWOperation *rwOp1, RWOperation *rwOp2, std::optional<int64_t> lcmLen,
-    std::optional<int64_t> eventIdNum,
+    RWOperation *rwOp1, RWOperation *rwOp2, IterationRelation relation,
+    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
   assert(rwOp1 != nullptr && rwOp2 != nullptr);
   llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
       collectedMemConflicts;
   auto collectedMemConflictsRW =
       getMemInfoConflict(rwOp1, rwOp2, rwOp1->readMemInfo, rwOp2->writeMemInfo,
-                         lcmLen, eventIdNum, offsetPair);
+                         relation, lcmLen, eventIdNum, offsetPair);
   auto collectedMemConflictsWR =
       getMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo, rwOp2->readMemInfo,
-                         lcmLen, eventIdNum, offsetPair);
+                         relation, lcmLen, eventIdNum, offsetPair);
   auto collectedMemConflictsWW =
       getMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo, rwOp2->writeMemInfo,
-                         lcmLen, eventIdNum, offsetPair);
+                         relation, lcmLen, eventIdNum, offsetPair);
   llvm::append_range(collectedMemConflicts, collectedMemConflictsRW);
   llvm::append_range(collectedMemConflicts, collectedMemConflictsWR);
   llvm::append_range(collectedMemConflicts, collectedMemConflictsWW);
@@ -919,19 +932,41 @@ bool SyncSolverBase::checkCVPreloadingMemConflict(RWOperation *rwOp1,
   return true;
 }
 
+IterationRelation SyncSolverBase::getIterationRelation(Occurrence *occ1,
+                                                       Occurrence *occ2) {
+  if (auto *loop = getBackwardLCALoop(occ1, occ2))
+    return {IterationRelation::Carried, loop->op};
+  return {IterationRelation::Same};
+}
+
 llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
 SyncSolverBase::getMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2) {
-  assert(rwOp1 != nullptr && rwOp2 != nullptr);
-  auto [it, isInserted] = checkMemoryConflictsMem.insert({{rwOp1, rwOp2}, {}});
-  if (!isInserted) {
+  return collectMemoryConflicts(rwOp1, rwOp2, {});
+}
+
+llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
+SyncSolverBase::getMemoryConflicts(Occurrence *occ1, Occurrence *occ2) {
+  auto *rwOp1 = cast<RWOperation>(occ1->op);
+  auto *rwOp2 = cast<RWOperation>(occ2->op);
+  auto relation = getIterationRelation(occ1, occ2);
+  auto key = std::make_tuple(rwOp1, rwOp2, relation.kind, relation.loop);
+  auto it = checkMemoryConflictsMem.find(key);
+  if (it != checkMemoryConflictsMem.end())
     return it->second;
-  }
+  auto conflicts = collectMemoryConflicts(rwOp1, rwOp2, relation);
+  checkMemoryConflictsMem.try_emplace(key, conflicts);
+  return conflicts;
+}
+
+llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
+SyncSolverBase::collectMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2,
+                                       IterationRelation relation) {
   llvm::SetVector<std::pair<CorePipeInfo, CorePipeInfo>> collectedConflictsSet;
   auto collectConflicts = [&](const llvm::SmallVector<MemInfo, 0> &memInfos1,
                               const llvm::SmallVector<MemInfo, 0> &memInfos2,
                               PIPE pipe1, PIPE pipe2) {
     for (auto [memInfo1, memInfo2] :
-         getMemInfoConflict(rwOp1, rwOp2, memInfos1, memInfos2)) {
+         getMemInfoConflict(rwOp1, rwOp2, memInfos1, memInfos2, relation)) {
       auto pipeSrc = memInfo1->pipe.value_or(pipe1);
       auto pipeDst = memInfo2->pipe.value_or(pipe2);
       auto coreTypeSrc = memInfo1->coreType.value_or(rwOp1->coreType);
@@ -946,9 +981,7 @@ SyncSolverBase::getMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2) {
                    rwOp2->pipeRead);
   collectConflicts(rwOp1->writeMemInfo, rwOp2->writeMemInfo, rwOp1->pipeWrite,
                    rwOp2->pipeWrite);
-  llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>> collectedConflicts(
-      collectedConflictsSet.begin(), collectedConflictsSet.end());
-  return it->second = collectedConflicts;
+  return collectedConflictsSet.takeVector();
 }
 
 bool SyncSolverBase::checkCCUnitFlagConflict(RWOperation *rwOp,
@@ -1081,13 +1114,16 @@ std::optional<Scope *> SyncSolverBase::getMultiBufferScope(RWOperation *rwOp1,
 }
 
 std::optional<int64_t> SyncSolverBase::getMultiBufferEventIdNum(
-    RWOperation *rwOp1, RWOperation *rwOp2,
+    Occurrence *occ1, Occurrence *occ2,
     std::optional<std::pair<int64_t, int64_t>> offsetPair) {
+  auto *rwOp1 = cast<RWOperation>(occ1->op);
+  auto *rwOp2 = cast<RWOperation>(occ2->op);
+  auto relation = getIterationRelation(occ1, occ2);
   int64_t lcm = 1;
   int64_t minWriteSize = LONG_MAX;
   for (auto &memInfo1 : rwOp1->readMemInfo) {
     for (auto &memInfo2 : rwOp2->writeMemInfo) {
-      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2)) {
+      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, relation)) {
         int64_t curLcm = std::lcm(memInfo1.getSz(), memInfo2.getSz());
         lcm = std::lcm(lcm, curLcm);
         minWriteSize = std::min(minWriteSize, memInfo2.getSz());
@@ -1096,7 +1132,7 @@ std::optional<int64_t> SyncSolverBase::getMultiBufferEventIdNum(
   }
   for (auto &memInfo1 : rwOp1->writeMemInfo) {
     for (auto &memInfo2 : rwOp2->readMemInfo) {
-      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2)) {
+      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, relation)) {
         int64_t curLcm = std::lcm(memInfo1.getSz(), memInfo2.getSz());
         lcm = std::lcm(lcm, curLcm);
         minWriteSize = std::min(minWriteSize, memInfo1.getSz());
@@ -1105,7 +1141,7 @@ std::optional<int64_t> SyncSolverBase::getMultiBufferEventIdNum(
   }
   for (auto &memInfo1 : rwOp1->writeMemInfo) {
     for (auto &memInfo2 : rwOp2->writeMemInfo) {
-      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2)) {
+      if (checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2, relation)) {
         int64_t curLcm = std::lcm(memInfo1.getSz(), memInfo2.getSz());
         lcm = std::lcm(lcm, curLcm);
         minWriteSize = std::min(minWriteSize, memInfo1.getSz());
@@ -1123,16 +1159,8 @@ std::optional<int64_t> SyncSolverBase::getMultiBufferEventIdNum(
   int64_t eventIdNum = minWriteSize;
   for (; eventIdNum >= 1; eventIdNum--) {
     int64_t curLcm = std::lcm(lcm, eventIdNum);
-    bool okRW = !checkMemInfoConflict(rwOp1, rwOp2, rwOp1->readMemInfo,
-                                      rwOp2->writeMemInfo, curLcm, eventIdNum,
-                                      offsetPair);
-    bool okWR = !checkMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo,
-                                      rwOp2->readMemInfo, curLcm, eventIdNum,
-                                      offsetPair);
-    bool okWW = !checkMemInfoConflict(rwOp1, rwOp2, rwOp1->writeMemInfo,
-                                      rwOp2->writeMemInfo, curLcm, eventIdNum,
-                                      offsetPair);
-    if (okRW && okWR && okWW) {
+    if (!checkMemoryConflicts(rwOp1, rwOp2, relation, curLcm, eventIdNum,
+                              offsetPair)) {
       break;
     }
   }
@@ -1157,7 +1185,7 @@ std::optional<EventIdInfo> SyncSolverBase::getMultiBufferEventIdInfo(
     return {};
   }
 
-  auto eventIdNum = getMultiBufferEventIdNum(rwOp1, rwOp2, offsetPair);
+  auto eventIdNum = getMultiBufferEventIdNum(occ1, occ2, offsetPair);
   if (!eventIdNum.has_value()) {
     return {};
   }
@@ -2401,6 +2429,20 @@ ConflictPair *SyncSolverBase::handleSetWaitConflict(
   if (setWaitPairInfo.isCVPreloading) {
     if (checkSkipCVPreloadingPair(occ1, occ2)) {
       return nullptr;
+    }
+  }
+
+  // Disjoint accesses in program order can still alias across iterations.
+  // The wait must precede the set in the emitted loop body in this case.
+  if (setWaitPairInfo.isOpForwardPair &&
+      setWaitPairInfo.isSetWaitBackwardPair && options.isIntraCoreMode() &&
+      !setWaitPairInfo.isCVPipelining && !setWaitPairInfo.isCVPreloading &&
+      !setWaitPairInfo.setWaitInside) {
+    auto [body1, body2] = Occurrence::getLCAPair(occ1, occ2);
+    if (body1->op == body2->op && isa<Scope>(body1->op)) {
+      setWaitPairInfo.setOcc = getScopeEndPlaceHolderOcc(body1);
+      setWaitPairInfo.waitOcc = getScopeBeginPlaceHolderOcc(body2);
+      setWaitPairInfo.isOpForwardPair = false;
     }
   }
 

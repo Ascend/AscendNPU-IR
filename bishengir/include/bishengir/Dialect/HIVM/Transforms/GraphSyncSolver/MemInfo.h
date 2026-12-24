@@ -125,37 +125,50 @@ struct AllocLikeInfo {
                 std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
 };
 
-struct SubviewInfo {
-  Value source{nullptr};
-  unsigned rank{0};
-  // Stored consecutively as offsets, sizes, and strides to keep MemInfo small.
-  llvm::SmallVector<OpFoldResult, 0> parameters;
+// The same operation pair can be compared across several nested loops.
+// Without occurrence context only static offsets can be compared.
+struct IterationRelation {
+  enum Kind { Unknown, Same, Carried };
+  Kind kind = Unknown;
+  Operation *loop = nullptr;
 
-  SubviewInfo() = default;
-  explicit SubviewInfo(memref::SubViewOp subviewOp);
+  bool canCancel(Value symbol) const {
+    return kind == Same ||
+           (kind == Carried &&
+            cast<LoopLikeOpInterface>(loop).isDefinedOutsideOfLoop(symbol));
+  }
+};
+
+struct SubviewInfo {
+  // Coordinates are relative to the pointer_cast, including dropped axes.
+  struct Dimension {
+    int64_t offset = 0;
+    int64_t size = ShapedType::kDynamic;
+    int64_t stride = 1;
+    llvm::SmallVector<std::pair<Value, int64_t>, 0> terms;
+
+    bool operator==(const Dimension &other) const {
+      return std::tie(offset, size, stride, terms) ==
+             std::tie(other.offset, other.size, other.stride, other.terms);
+    }
+    Dimension compose(OpFoldResult start, OpFoldResult count,
+                      OpFoldResult step) const;
+    bool isDisjoint(const Dimension &other, IterationRelation relation) const;
+  };
+
+  Value root;
+  llvm::SmallVector<Dimension, 0> dimensions;
 
   bool operator==(const SubviewInfo &other) const {
-    return std::tie(source, rank, parameters) ==
-           std::tie(other.source, other.rank, other.parameters);
+    return root == other.root && dimensions == other.dimensions;
   }
   bool operator!=(const SubviewInfo &other) const { return !(*this == other); }
 
   std::string str();
-
-  ArrayRef<OpFoldResult> getOffsets() const {
-    return ArrayRef(parameters).take_front(rank);
-  }
-  ArrayRef<OpFoldResult> getSizes() const {
-    return ArrayRef(parameters).slice(rank, rank);
-  }
-  ArrayRef<OpFoldResult> getStrides() const {
-    return ArrayRef(parameters).take_back(rank);
-  }
-
+  static Value getPointerRoot(Value value);
   static std::optional<SubviewInfo> tryGet(Value value);
-
-  static bool checkConflict(const SubviewInfo &subviewInfo1,
-                            const SubviewInfo &subviewInfo2);
+  static bool checkConflict(const SubviewInfo &lhs, const SubviewInfo &rhs,
+                            IterationRelation relation);
 };
 
 // A dynamic pool address keeps its allocation identity separately from the
@@ -255,6 +268,7 @@ struct MemInfo {
 
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                IterationRelation relation = {},
                 std::optional<int64_t> lcmLen = {},
                 std::optional<int64_t> eventIdNum = {},
                 std::optional<std::pair<int64_t, int64_t>> offsetPair = {},
