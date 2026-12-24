@@ -44,6 +44,12 @@
 /bishengir/include/bishengir/Dialect/Annotation/IR/ @cxtjjcz @hid90099092 @tanshengshun
 /bishengir/lib/Dialect/Annotation/IR/ @cxtjjcz @hid90099092 @tanshengshun
 
+###########################################################
+# Pass
+###########################################################
+/bishengir/lib/Dialect/Annotation/Transforms/Lowering.* @ding_hong_4 @hid90099092 @tanshengshun
+/bishengir/test/**/*annotation-lowering* @ding_hong_4 @hid90099092 @tanshengshun
+
 ###############################################################################
 # ArithExt.
 ###############################################################################
@@ -83,6 +89,14 @@
 ###########################################################
 /bishengir/include/bishengir/Dialect/HACC/IR/ @cxtjjcz @hid90099092 @tanshengshun
 /bishengir/lib/Dialect/HACC/IR/ @cxtjjcz @hid90099092 @tanshengshun
+
+###########################################################
+# Pass
+###########################################################
+/bishengir/lib/Dialect/HACC/Transforms/AppendDeviceSpec.* @guorunzhi @hid90099092 @tanshengshun
+/bishengir/test/**/*append-device-spec* @guorunzhi @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HACC/Transforms/RenameFunc.* @guorunzhi @hid90099092 @tanshengshun
+/bishengir/test/**/*rename-func* @guorunzhi @hid90099092 @tanshengshun
 
 ###############################################################################
 # HIVMRegbaseIntrins.
@@ -262,20 +276,34 @@
 /bishengir/test/Dialect/HIVM/**/*auto-blockify-* @Alae-eddine @jy834507063 @hid90099092 @tanshengshun
 
 # Inline Fixpipe
-/bishengir/**/InlineFixpipe/ @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
-/bishengir/test/**/*inline-fixpipe* @Alae-eddine @jin-qian7 @jqran @hid90099092 @tanshengshun
+/bishengir/**/InlineFixpipe/ @Alae-eddine @jin-qian7 @jqran @guorunzhi @hid90099092 @tanshengshun
+/bishengir/test/**/*inline-fixpipe* @Alae-eddine @jin-qian7 @jqran @guorunzhi @hid90099092 @tanshengshun
 /bishengir/test/**/*move-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # Matmul normalization
-/bishengir/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
-/bishengir/**/NormalizeMatmul.* @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
-/bishengir/test/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @hid90099092 @tanshengshun
+/bishengir/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @where1 @hid90099092 @tanshengshun
+/bishengir/**/NormalizeMatmul.* @danielcm585 @jy834507063 @jqran @where1 @hid90099092 @tanshengshun
+/bishengir/test/**/NormalizeMatmul/ @danielcm585 @jy834507063 @jqran @where1 @hid90099092 @tanshengshun
+/bishengir/test/**/*normalize-matmul* @danielcm585 @jy834507063 @jqran @where1 @hid90099092 @tanshengshun
+
+# Conv normalization
+/bishengir/**/NormalizeConvOps.* @where1 @hid90099092 @tanshengshun
+/bishengir/test/**/*normalize-convops* @where1 @hid90099092 @tanshengshun
 
 # Data layout
 /bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/ @hocky @jy834507063 @liupengcheng2012 @hid90099092 @tanshengshun
 /bishengir/**/ConvertLayoutUtils.h @hocky @jy834507063 @liupengcheng2012 @hid90099092 @tanshengshun
 /bishengir/**/InferHIVMDataLayout.* @hocky @jy834507063 @liupengcheng2012 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/**/*layout* @hocky @jy834507063 @liupengcheng2012 @hid90099092 @tanshengshun
+# ConvertLayout passes
+/bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/CombineOptimizedConvertLayout.* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/ConvertLayoutToTranspose.* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/InsertConvertLayout.* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/ConvertLayout/Propagate/ @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/test/**/*combine-optimized-convert-layout* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/test/**/*convert-layout-to-transpose* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/test/**/*insert-convert-layout* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/test/**/*propagate-convert-layout* @hocky @jy834507063 @liupengcheng2012 @miushuxin @star0319 @hid90099092 @tanshengshun
 
 # CV pipelining
 /bishengir/**/CVPipelining.cpp @gaofangfrank @li-yangguang525 @huangyujun123 @wangtao489 @hid90099092 @tanshengshun @xiongdaowen
@@ -302,14 +330,14 @@
 /bishengir/test/**/split-mix-kernel* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 # CV data movement
-/bishengir/**/InsertFixpipe.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/**/InsertFixpipe.cpp @kresna @devoperator @cathychan0027 @guorunzhi @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForMixCV/* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertLoadStoreForScalar.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertCVTightCoupledBuffer.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/MarkTightlyCoupledBuffer.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertWorkSpaceForMixCV.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
-/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @guorunzhi @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/enable-cv-tight-communication.mlir @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/insert-load-store-for-mix-cv-legacy.mlir @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/insert-load-store-for-mix-cv.mlir @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
@@ -355,6 +383,22 @@
 
 # Stride alignment
 /bishengir/**/AlignBuffer/ @codeer1 @lingfei_wu @hid90099092 @tanshengshun
+
+# Transpose placement
+/bishengir/**/OptimizeTransposePlacement/ @miushuxin @star0319 @hid90099092 @tanshengshun
+/bishengir/test/**/*optimize-transpose-placement* @miushuxin @star0319 @hid90099092 @tanshengshun
+
+# Batch matrix multiplication tiling
+/bishengir/**/TileBatchMMIntoLoop.* @jiao_yang @hid90099092 @tanshengshun
+/bishengir/test/**/*tile-batchmm-into-loop* @jiao_yang @hid90099092 @tanshengshun
+
+# Non-contiguous reshape conversion
+/bishengir/**/ConvertNonContiguousReshapeToCopy.* @jiao_yang @hid90099092 @tanshengshun
+/bishengir/test/**/*convert-non-contiguous-reshape-to-copy* @jiao_yang @hid90099092 @tanshengshun
+
+# HIVMC compatible print
+/bishengir/**/EnableHIVMCCompatiblePrint.* @where1 @hid90099092 @tanshengshun
+/bishengir/test/**/*enable-hivmc-compatible-print* @where1 @hid90099092 @tanshengshun
 
 ###########################################################
 # IR
@@ -517,6 +561,51 @@
 ###########################################################
 /bishengir/**/Conversion/TensorViewToHIVM/ @wcleungaj @Maykin-PM @hid90099092 @tanshengshun
 
+###########################################################
+# Arith to affine
+###########################################################
+/bishengir/**/Conversion/ArithToAffine/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Arith to HIVM LLVM
+###########################################################
+/bishengir/**/Conversion/ArithToHIVMLLVM/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# HACC to LLVM
+###########################################################
+/bishengir/**/Conversion/HACCToLLVM/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Linalg to HFusion
+###########################################################
+/bishengir/**/Conversion/LinalgToHFusion/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Math to HFusion
+###########################################################
+/bishengir/**/Conversion/MathToHFusion/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Tensor to HFusion
+###########################################################
+/bishengir/**/Conversion/TensorToHFusion/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Tensor to HIVM
+###########################################################
+/bishengir/**/Conversion/TensorToHIVM/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Torch to HFusion
+###########################################################
+/bishengir/**/Conversion/TorchToHFusion/ @jiao_yang @hid90099092 @tanshengshun
+
+###########################################################
+# Torch to symbol
+###########################################################
+/bishengir/**/Conversion/TorchToSymbol/ @jiao_yang @hid90099092 @tanshengshun
+
 ###############################################################################
 # Analysis.
 ###############################################################################
@@ -575,6 +664,10 @@
 /bishengir/**/HoistTensorEmpty.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/ReorderOpsByBFS.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/UpliftWhileToFor.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
+
+# Triton kernel adaptation
+/bishengir/**/AdaptTritonKernel.* @ding_hong_4 @hid90099092 @tanshengshun
+/bishengir/test/**/*adapt-triton-kernel* @ding_hong_4 @hid90099092 @tanshengshun
 
 # Pre-vectorization
 /bishengir/**/InlineBrc.* @Hu_JJN @lingfei_wu @hid90099092 @tanshengshun
@@ -644,6 +737,15 @@
 ###############################################################################
 # Transforms.
 ###############################################################################
+
+###########################################################
+# Pass
+###########################################################
+/bishengir/**/ExtendedCanonicalizer.* @ding_hong_4 @hid90099092 @tanshengshun
+/bishengir/**/CanonicalizeModule.* @ding_hong_4 @hid90099092 @tanshengshun
+/bishengir/test/**/*canonicalize-module* @ding_hong_4 @hid90099092 @tanshengshun
+/bishengir/**/DeadFunctionElimination.* @where1 @hid90099092 @tanshengshun
+/bishengir/test/**/*dead-func-elimination* @where1 @hid90099092 @tanshengshun
 
 ###########################################################
 # Shared RegBase normalization templates
@@ -772,4 +874,3 @@
 /bishengir/lib/Conversion/AscendDPXToHIVMRegbaseIntrins/AscendDPXToHIVMRegbaseIntrins.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
 /bishengir/lib/Conversion/HIVMToTritonGPU/HIVMToTritonGPU.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
 /bishengir/lib/Conversion/TritonAscendGPUToLLVM/TritonAscendGPUToLLVMPass.cpp @BaiSifan @lbqg @Maykin-PM @yue-xy @hid90099092 @tanshengshun
-
