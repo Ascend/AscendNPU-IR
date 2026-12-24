@@ -47,7 +47,7 @@ _DEDUP_L1_SKIP_PAYLOAD = "PstihynUBKVVwUqgFVSdNi/NcoUd4gG1Rv8itBl+mDgCyHOIHe0YpW
 
 # Kernels that stay on the legacy CV pipeline. Keep this out of _PAYLOAD so
 # matching names do not run PipelineV2 preload.
-_LEGACY_CV_PIPELINE_PAYLOAD = "LcJliC7nCq1r8Fu2Lm2BNwLIcpss7gPLWfxB50E8qTEy1nmNI/kWngD1St0Ve5oyM5MjtjHvH6Br9U2lH26a"
+_LEGACY_CV_PIPELINE_PAYLOAD = "LcJliC7nCq1r8Fu2Lm2BNwLIcpss7gPLWfxB50E8qTEy1nmNI/kWngD1St0Ve5oyM5MjtjHvH6Br9U2lH26aWT7LYocp1AiqVcFbuB19kww71HO2Ke4dr1Hy"
 
 # Direct V2 preload selection must not enable the skew loop-shape heuristics.
 _DIRECT_V2_PRELOAD_PAYLOAD = "PstihynUBKVVwUqgFVSdNi/NcoUd/BaeUO9DsC5tgyA4xw=="
