@@ -603,6 +603,9 @@ std::unique_ptr<Pass> createCacheModuleTargetPass();
 /// convert-hivm-to-std. `strict` accepts only native.
 std::unique_ptr<Pass> createVerifyCapabilityPass();
 
+// Create a pass that claims UB allocations to the BMU ring allocator
+std::unique_ptr<Pass> createBmuPlanPass();
+
 //===----------------------------------------------------------------------===//
 // Registration
 //===----------------------------------------------------------------------===//

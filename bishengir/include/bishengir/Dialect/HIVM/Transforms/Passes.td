@@ -2384,4 +2384,23 @@ def V2VerifyStage : HIVMPass<"hivm-v2-verify-stage", "ModuleOp"> {
   ];
 }
 
+def BmuPlan : HIVMPass<"hivm-bmu-plan", "func::FuncOp"> {
+  let summary =
+      "Claim local buffer allocations to the BMU runtime ring allocator";
+  let description = [{
+    Plan one repeating UB loop on supported device entries before static
+    memory planning. Try deeper loops first and reserve the original slots
+    of all unclaimed allocations. Use one byte layout for the region and
+    require space for at least two instances. If no candidate fits, leave
+    the function unchanged.
+  }];
+  let options =
+      [Option<
+           "enabled", "enabled", "bool", /*default=*/"false",
+           "Claim local buffer allocations to the BMU ring, default : false">,
+  ];
+  let constructor = "mlir::hivm::createBmuPlanPass()";
+  let dependentDialects = ["bmu::BMUDialect", "hivm::HIVMDialect",
+                           "arith::ArithDialect"];
+}
 #endif // BISHENGIR_DIALECT_HIVM_TRANSFORMS_PASSES_TD
