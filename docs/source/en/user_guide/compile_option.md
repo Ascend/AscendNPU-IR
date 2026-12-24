@@ -21,6 +21,7 @@ The BiShengIR compiler controls the compilation process, feature switches, optim
 | --enable-triton-kernel-compile | Enables Triton kernel compilation. | bool | false |
 | --enable-torch-compile | Enables Torch-MLIR compilation (only supports Atlas A2 training products/Atlas A2 inference products and Atlas A3 training products/Atlas A3 inference products). | bool | false (this option is provided only when the `BISHENGIR_ENABLE_TORCH_CONVERSIONS` compilation macro is defined) |
 | --enable-hivm-compile | Enables BiShengHIR HIVM compilation. | bool | true |
+| --use-pipeline-version | Selects the HIVM pipeline: `0` uses the target default, `1` selects V1, and `2` selects V2. V2 is supported only on Ascend 960 series devices. On Ascend 950 series devices, omit this option to use the target default. | int | 0 |
 | --enable-bin-relocation | On Ascend 950, set to `false` to emit a relocatable device object for a later link. The default performs the final device link. | bool | true |
 | --enable-hfusion-compile | Enables BiShengHIR HFusion compilation. | bool | false |
 | --enable-symbol-analysis | Enables symbol analysis (only supports Atlas A2 training products/Atlas A2 inference products and Atlas A3 training products/Atlas A3 inference products). | bool | false |
