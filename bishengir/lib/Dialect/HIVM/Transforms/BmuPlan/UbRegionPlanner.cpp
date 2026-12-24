@@ -59,6 +59,16 @@ struct UbAllocation {
   int64_t bytes;
 };
 
+/// Get the target UB slice size used by the BMU capacity verifier.
+std::optional<int64_t> getSliceBytes(ModuleOp module) {
+  // Physical UB geometry requires an explicit Ascend960 target.
+  int64_t sliceBytes =
+      static_cast<int64_t>(bmu::getBufferSliceBytes(module, BmuBuffer::UB));
+  if (sliceBytes <= 0)
+    return std::nullopt;
+  return sliceBytes;
+}
+
 /// True when the function uses a tightly coupled buffer: an AIC and an AIV
 /// allocation of one cross-core buffer that have to end up at the same address.
 /// The ring is per buffer and per core, so claiming one half of such a pair
@@ -133,11 +143,102 @@ bool collectAllocations(func::FuncOp funcOp,
 
 struct Plan {};
 
+/// Constant integer that `value` is defined as, or std::nullopt.
+std::optional<int64_t> getConstantInt(Value value) {
+  auto constant = value.getDefiningOp<arith::ConstantOp>();
+  if (!constant)
+    return std::nullopt;
+  auto attr = dyn_cast<IntegerAttr>(constant.getValue());
+  if (!attr || attr.getValue().getBitWidth() > 64)
+    return std::nullopt;
+  return attr.getInt();
+}
+
+/// Only skip a loop when its bounds or the adaptive short-path guard
+/// establish that there is no next iteration to overlap.
+bool isKnownAtMostOneIteration(scf::ForOp loop) {
+  auto step = getConstantInt(loop.getStep());
+  if (!step || *step <= 0)
+    return false;
+  auto lower = getConstantInt(loop.getLowerBound());
+  auto upper = getConstantInt(loop.getUpperBound());
+  if (lower && upper) {
+    // Ordered signed endpoints may be nearly 2^64 apart.
+    return *upper <= *lower ||
+           static_cast<uint64_t>(*upper) - static_cast<uint64_t>(*lower) <=
+               static_cast<uint64_t>(*step);
+  }
+
+  // The adaptive path tests (upper - lower) <= step in the then branch.
+  // Match the exact SSA bounds; a cast may truncate the tested range.
+  auto guard = dyn_cast<scf::IfOp>(loop->getParentOp());
+  if (!guard || loop->getBlock() != guard.thenBlock())
+    return false;
+  auto cmp = guard.getCondition().getDefiningOp<arith::CmpIOp>();
+  if (!cmp || cmp.getPredicate() != arith::CmpIPredicate::sle)
+    return false;
+  auto range = cmp.getLhs().getDefiningOp<arith::SubIOp>();
+  auto limit = getConstantInt(cmp.getRhs());
+  return range && range.getLhs() == loop.getUpperBound() &&
+         range.getRhs() == loop.getLowerBound() && limit && *limit >= 0 &&
+         *limit <= *step;
+}
+
+/// A candidate owns only allocations made directly in its loop body.
+struct LoopCandidate {
+  Block *body;
+  unsigned depth;
+};
+
+/// Prefer inner loops. Equal-depth candidates retain allocation traversal
+/// order.
+SmallVector<LoopCandidate> collectLoops(ArrayRef<UbAllocation> allocs) {
+  SmallVector<LoopCandidate> loops;
+  DenseSet<Block *> seen;
+  for (auto allocation : allocs) {
+    auto alloc = allocation.alloc;
+    Block *body = alloc->getBlock();
+    Operation *loop = body->getParentOp();
+    if (!isa_and_nonnull<LoopLikeOpInterface>(loop) ||
+        !seen.insert(body).second)
+      continue;
+    if (auto forOp = dyn_cast<scf::ForOp>(loop))
+      if (isKnownAtMostOneIteration(forOp))
+        continue;
+    unsigned depth = 0;
+    for (Operation *parent = loop->getParentOp(); parent;
+         parent = parent->getParentOp())
+      depth += isa<LoopLikeOpInterface>(parent);
+    loops.push_back({body, depth});
+  }
+  llvm::stable_sort(loops, [](const LoopCandidate &a, const LoopCandidate &b) {
+    return a.depth > b.depth;
+  });
+  return loops;
+}
+
+/// Keep candidates static until the complete loop plan is available.
+std::optional<Plan> tryLoop(Block *body) { return std::nullopt; }
+
 /// Try deeper loops first and report the last rejection if all fail.
 /// Keep the original slot charges across retries, including folded members.
 std::optional<Plan> selectLoopPlan(func::FuncOp funcOp,
                                    ArrayRef<UbAllocation> allocs,
                                    MemLivenessAnalysis &liveness) {
+  std::optional<int64_t> sliceBytes =
+      getSliceBytes(funcOp->getParentOfType<ModuleOp>());
+  if (!sliceBytes) {
+    funcOp.emitRemark() << "bmu plan: the UB ring slice size is unknown; "
+                           "keeping the static plan";
+    return std::nullopt;
+  }
+
+  auto loops = collectLoops(allocs);
+  if (loops.empty())
+    return std::nullopt;
+  for (const auto &loop : loops)
+    if (auto plan = tryLoop(loop.body))
+      return plan;
   return std::nullopt;
 }
 void applyPlan(func::FuncOp funcOp, const Plan &claimed,
