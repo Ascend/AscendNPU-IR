@@ -3999,6 +3999,93 @@ module attributes {hacc.target = #hacc.target<"Ascend910B3">} {
 }
 
 // -----
+// The first while result is the trip counter. Add the original accumulator
+// to the tensor carried in the second result when no fallback is needed.
+// CHECK-LABEL: func.func @while_elementwise_add_nonzero_result(
+// CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<64x128xf32>
+// CHECK: %[[LOOP:[a-zA-Z0-9_]+]]:2 = scf.while
+// CHECK: %[[SUM:[a-zA-Z0-9_]+]] = hivm.hir.vadd ins(%[[LOOP]]#1, %[[INIT]] : tensor<64x128xf32>, tensor<64x128xf32>)
+// CHECK: return %[[LOOP]]#0, %[[SUM]] : i64, tensor<64x128xf32>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @while_elementwise_add_nonzero_result(
+      %init: tensor<64x128xf32>, %a: tensor<64x64xf16>, %b: tensor<64x128xf16>,
+      %n: i64) -> (i64, tensor<64x128xf32>) {
+    %false = arith.constant false
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %c0 = arith.constant 0 : index
+    %loop:2 = scf.while (%i = %zero, %acc = %init) : (i64, tensor<64x128xf32>) -> (i64, tensor<64x128xf32>) {
+      %cond = arith.cmpi slt, %i, %n : i64
+      scf.condition(%cond) %i, %acc : i64, tensor<64x128xf32>
+    } do {
+    ^bb0(%i: i64, %acc: tensor<64x128xf32>):
+      %next = arith.addi %i, %one : i64
+      %dot = hivm.hir.mmadL1 ins(%a, %b, %false, %c0, %c0, %c0
+              : tensor<64x64xf16>, tensor<64x128xf16>, i1, index, index, index)
+          outs(%acc : tensor<64x128xf32>) -> tensor<64x128xf32>
+      scf.yield %next, %dot : i64, tensor<64x128xf32>
+    } attributes {hivm.matmul_limited_in_cube}
+    return %loop#0, %loop#1 : i64, tensor<64x128xf32>
+  }
+}
+
+// -----
+// Result #0 is a scalar. The elementwise add must use the accumulator in #1.
+// CHECK-LABEL: func.func @for_elementwise_add_scalar_first(
+// CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<64x128xf32>
+// CHECK: %[[LOOP:[a-zA-Z0-9_]+]]:2 = scf.for
+// CHECK: %[[SUM:[a-zA-Z0-9_]+]] = hivm.hir.vadd ins(%[[LOOP]]#1, %[[INIT]] : tensor<64x128xf32>, tensor<64x128xf32>)
+// CHECK: return %[[LOOP]]#0, %[[SUM]] : i64, tensor<64x128xf32>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @for_elementwise_add_scalar_first(
+      %init: tensor<64x128xf32>, %a: tensor<64x64xf16>, %b: tensor<64x128xf16>,
+      %start: i64) -> (i64, tensor<64x128xf32>) {
+    %false = arith.constant false
+    %one = arith.constant 1 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %loop:2 = scf.for %iv = %c0 to %c4 step %c1
+        iter_args(%count = %start, %acc = %init) -> (i64, tensor<64x128xf32>) {
+      %next = arith.addi %count, %one : i64
+      %dot = hivm.hir.mmadL1 ins(%a, %b, %false, %c0, %c0, %c0
+              : tensor<64x64xf16>, tensor<64x128xf16>, i1, index, index, index)
+          outs(%acc : tensor<64x128xf32>) -> tensor<64x128xf32>
+      scf.yield %next, %dot : i64, tensor<64x128xf32>
+    }
+    return %loop#0, %loop#1 : i64, tensor<64x128xf32>
+  }
+}
+
+// -----
+// Both results have the same type, so a type check alone cannot catch an add
+// that uses the unrelated tensor in #0. Check the operands and both returns.
+// CHECK-LABEL: func.func @for_elementwise_add_same_type_first(
+// CHECK-SAME: %[[INIT:[a-zA-Z0-9_]+]]: tensor<64x128xf32>
+// CHECK: %[[LOOP:[a-zA-Z0-9_]+]]:2 = scf.for
+// CHECK: %[[SUM:[a-zA-Z0-9_]+]] = hivm.hir.vadd ins(%[[LOOP]]#1, %[[INIT]] : tensor<64x128xf32>, tensor<64x128xf32>)
+// CHECK: return %[[LOOP]]#0, %[[SUM]] : tensor<64x128xf32>, tensor<64x128xf32>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @for_elementwise_add_same_type_first(
+      %init: tensor<64x128xf32>, %a: tensor<64x64xf16>, %b: tensor<64x128xf16>,
+      %start: tensor<64x128xf32>) -> (tensor<64x128xf32>, tensor<64x128xf32>) {
+    %false = arith.constant false
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %loop:2 = scf.for %iv = %c0 to %c4 step %c1
+        iter_args(%other = %start, %acc = %init) -> (tensor<64x128xf32>, tensor<64x128xf32>) {
+      %next = arith.addf %other, %start : tensor<64x128xf32>
+      %dot = hivm.hir.mmadL1 ins(%a, %b, %false, %c0, %c0, %c0
+              : tensor<64x64xf16>, tensor<64x128xf16>, i1, index, index, index)
+          outs(%acc : tensor<64x128xf32>) -> tensor<64x128xf32>
+      scf.yield %next, %dot : tensor<64x128xf32>, tensor<64x128xf32>
+    }
+    return %loop#0, %loop#1 : tensor<64x128xf32>, tensor<64x128xf32>
+  }
+}
+
+// -----
 // remain_in_l0c is copied from the inner mmad through the inner scf.for, the
 // scf.if, and the outer scf.for. The if's else yield is the outer iter arg,
 // the same L0C accumulator, so both branches qualify and the if is marked.
