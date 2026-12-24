@@ -805,7 +805,7 @@ getLastDiscontinuousDimRegBasedForFixcctoub(
 
   Value dst = fixpipeOp.getDst();
   FixpipeDualDstModeAttr ddmAttr = fixpipeOp.getDualDstModeAttr();
-  if (!ddmAttr) {
+  if (!ddmAttr || ddmAttr.getDualDstMode() == FixpipeDualDstMode::NO_DUAL) {
     auto maybeAllocOp = traceDefOp<memref::AllocOp>(dst);
     if (maybeAllocOp) {
       memref::AllocOp allocOp = cast<memref::AllocOp>(*maybeAllocOp);

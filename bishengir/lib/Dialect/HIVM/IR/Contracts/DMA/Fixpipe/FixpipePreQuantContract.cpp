@@ -23,3 +23,21 @@
 #include "bishengir/Dialect/HIVM/IR/Contracts/DMA/Fixpipe/FixpipePreQuantContract.h"
 #include "bishengir/Dialect/HIVM/IR/Contracts/DMA/Fixpipe/FixpipePreQuantContract.cpp.inc"
 // clang-format on
+
+mlir::LogicalResult mlir::hivm::verifyFixpipePreQuantSignature(FixpipeOp op) {
+  auto mode = op.getPreQuant();
+  Type src = op.getSrcOperandType().getElementType();
+  Type dst = op.getDstOperandType().getElementType();
+  if (failed(::verifyFixpipePreQuantSignature(
+          mode, src, dst, [&] { return op.emitOpError(); })))
+    return failure();
+
+  Value scale = op.getQuantScale();
+  if (scale && mode == FixpipePreQuantMode::NO_QUANT && src.isInteger(32) &&
+      dst.isF16())
+    return op.emitOpError("scaled i32-to-f16 requires explicit DEQF16");
+  if (mode == FixpipePreQuantMode::DEQF16 &&
+      (!scale || !isa<Float16Type, BFloat16Type, Float32Type>(scale.getType())))
+    return op.emitOpError("DEQF16 requires an f16, bf16 or f32 quant_scale");
+  return success();
+}

@@ -1844,6 +1844,59 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
+// A separate multiply must not infer DEQF16 or add a scale to NO_QUANT.
+// CHECK-LABEL: func.func @inline_deqf16(
+// CHECK: hivm.hir.fixpipe
+// CHECK-NOT: DEQF16
+// CHECK: hivm.hir.vmul
+// PRE-OPTION-LABEL: func.func @inline_deqf16(
+// PRE-OPTION: hivm.hir.fixpipe
+// PRE-OPTION-NOT: DEQF16
+// PRE-OPTION-NOT: quant_scale
+// PRE-OPTION: hivm.hir.vmul
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @inline_deqf16(%src: tensor<1x1x16x16xi32>, %scale: f16, %out: memref<16x16xf16, #hivm.address_space<gm>>) {
+    %init = tensor.empty() : tensor<16x16xf16>
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<1x1x16x16xi32>) outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %mul = hivm.hir.vmul ins(%fp, %scale : tensor<16x16xf16>, f16)
+        outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    hivm.hir.store ins(%mul : tensor<16x16xf16>) outs(%out : memref<16x16xf16, #hivm.address_space<gm>>)
+    return
+  }
+
+  // PRE-OPTION-LABEL: func.func @keep_deqf16_relu_separate(
+  // PRE-OPTION: hivm.hir.fixpipe
+  // PRE-OPTION-NOT: DEQF16
+  // PRE-OPTION-SAME: pre_relu = #hivm.fixpipe_pre_relu_mode<NORMAL_RELU>
+  // PRE-OPTION: hivm.hir.vmul
+  func.func @keep_deqf16_relu_separate(%src: tensor<1x1x16x16xi32>, %scale: f16, %out: memref<16x16xf16>) {
+    %init = tensor.empty() : tensor<16x16xf16>
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>, pre_relu = #hivm.fixpipe_pre_relu_mode<NORMAL_RELU>}
+        ins(%src : tensor<1x1x16x16xi32>) outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %mul = hivm.hir.vmul ins(%fp, %scale : tensor<16x16xf16>, f16)
+        outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    hivm.hir.store ins(%mul : tensor<16x16xf16>) outs(%out : memref<16x16xf16>)
+    return
+  }
+
+  // PRE-OPTION-LABEL: func.func @keep_2d_scale_separate(
+  // PRE-OPTION: hivm.hir.fixpipe
+  // PRE-OPTION-NOT: DEQF16
+  // PRE-OPTION: hivm.hir.vmul
+  func.func @keep_2d_scale_separate(%src: tensor<16x16xi32>, %scale: f16, %out: memref<16x16xf16>) {
+    %init = tensor.empty() : tensor<16x16xf16>
+    %fp = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%src : tensor<16x16xi32>) outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    %mul = hivm.hir.vmul ins(%fp, %scale : tensor<16x16xf16>, f16)
+        outs(%init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    hivm.hir.store ins(%mul : tensor<16x16xf16>) outs(%out : memref<16x16xf16>)
+    return
+  }
+}
+
+// -----
+
 // A TF32 hint authorizes the existing scale fusion before FP16 conversion.
 // CHECK-LABEL: func.func @inline_marked_scale_f16(
 // CHECK-SAME: %[[MARK_SRC:[^:]+]]: tensor<16x16xf32>, %[[MARK_SCALE:[^:]+]]: f32) -> tensor<16x16xf16>

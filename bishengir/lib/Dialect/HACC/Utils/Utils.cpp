@@ -465,6 +465,16 @@ bool supportsRegBaseVectorLowering(ModuleOp op) {
   return targetDevice && supportsRegBaseVectorLowering(*targetDevice);
 }
 
+bool supportsDmaL2CacheControl(ModuleOp op) {
+  if (!op)
+    return false;
+  auto device = getTargetDevice(op);
+  if (!device)
+    return false;
+  return bishengir::npu::getDmaL2CacheControl(getArchitecture(*device)) ==
+         bishengir::npu::DmaL2CacheControl::kSupported;
+}
+
 bool isFFTSSupportedArch(TargetDevice targetDevice) {
   return isAscend910B(targetDevice) || isAscend910_93(targetDevice) ||
          isAscend950(targetDevice) || isAscend960(targetDevice);

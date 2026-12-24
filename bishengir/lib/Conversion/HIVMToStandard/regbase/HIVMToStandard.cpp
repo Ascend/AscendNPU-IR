@@ -1203,6 +1203,14 @@ public:
   using OpRewritePattern<hivm::FixpipeOp>::OpRewritePattern;
   LogicalResult matchAndRewrite(FixpipeOp op,
                                 PatternRewriter &rewriter) const final {
+    // Only the final library call needs the registered DEQF16 buffer ranks.
+    if (op.getPreQuant() == FixpipePreQuantMode::DEQF16) {
+      auto src = dyn_cast<MemRefType>(op.getSrc().getType());
+      auto dst = dyn_cast<MemRefType>(op.getDst().getType());
+      if (!src || !dst || src.getRank() != 4 || dst.getRank() != 2)
+        return op.emitOpError("DEQF16 library call requires 4D-to-2D buffers");
+    }
+
     SmallVector<Value> additionalArgs;
     genAdditionalFunctionArgs(op, additionalArgs, rewriter);
 
@@ -1289,8 +1297,8 @@ private:
     additionalArgs.push_back(unitFlagMode);
     additionalArgs.push_back(unitFlagGroupId);
 
-    if (auto dualDstAttr = op.getDualDstModeAttr()) {
-      const auto dualDstEnum = dualDstAttr.getDualDstMode();
+    auto dualDstEnum = op.getDualDstMode().getDualDstMode();
+    if (dualDstEnum != FixpipeDualDstMode::NO_DUAL) {
       int8_t dualDstVal = static_cast<int8_t>(dualDstEnum);
       Value dualDstMode =
           rewriter.create<arith::ConstantIntOp>(op->getLoc(), dualDstVal, 8);
@@ -1594,6 +1602,16 @@ public:
           getHIVMAddressSpace(op.getDst().getType()) == AddressSpace::UB)
         fnName += "_nocache";
     }
+    if constexpr (std::is_same_v<CopyOpType, hivm::LoadOp> ||
+                  std::is_same_v<CopyOpType, hivm::StoreOp>) {
+      if (op.getL2CacheModeAttr()) {
+        auto module = op->template getParentOfType<ModuleOp>();
+        if (!hacc::utils::supportsDmaL2CacheControl(module))
+          return op.emitOpError("target does not support DMA L2 cache control");
+        if constexpr (std::is_same_v<CopyOpType, hivm::StoreOp>)
+          fnName += "_with_cache";
+      }
+    }
 
     int maxOpRank = cast<OpWithLibraryFunction>(op.getOperation())
                         .getOpLibraryMaxRank()
@@ -1741,6 +1759,11 @@ private:
 
   void addEvictionOperands(PatternRewriter &rewriter, CopyOpType op,
                            SmallVector<Value> &inputOperands) const {
+    if (auto mode = op.getL2CacheMode()) {
+      inputOperands.push_back(this->constantI32(rewriter, op.getLoc(),
+                                                static_cast<uint32_t>(*mode)));
+      return;
+    }
     hivm::EvictionPolicy policy = hivm::EvictionPolicy::EvictFirst;
 
     if (auto evictAttr = op.getEvictionPolicyAttr()) {
@@ -1799,6 +1822,9 @@ private:
             static_cast<uint32_t>(op.getAtomicKind().value()));
       }
       inputOperands.push_back(atomicKind);
+      if (auto mode = op.getL2CacheMode())
+        inputOperands.push_back(this->constantI32(
+            rewriter, op.getLoc(), static_cast<uint32_t>(*mode)));
     }
   }
 

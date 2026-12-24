@@ -192,6 +192,9 @@ bool isRegBasedArch(llvm::StringRef targetDevice);
 bool supportsRegBaseVectorLowering(TargetDevice targetDevice);
 bool supportsRegBaseVectorLowering(ModuleOp op);
 
+/// Explicit DMA cache control requires a known target with this feature.
+bool supportsDmaL2CacheControl(ModuleOp op);
+
 bool isFFTSSupportedArch(TargetDevice targetDevice);
 
 bool isAscend910B(ModuleOp op);

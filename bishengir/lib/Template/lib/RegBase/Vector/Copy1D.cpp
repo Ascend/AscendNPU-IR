@@ -236,7 +236,8 @@ check_inputs_of_store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
-                         memref_t<__gm__ T, 1> *dst, AtomicKind atomic_kind) {
+                         memref_t<__gm__ T, 1> *dst, AtomicKind atomic_kind,
+                         uint8_t l2_cache_ctl = 0) {
   if (is_no_op<1>(src->sizes)) {
     return;
   }
@@ -267,7 +268,8 @@ store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
   const int64_t stride0_gm = dst->strides[0];
   if (stride0_gm == 1 && stride0_ub == 1) [[likely]] {
     // last dimension is contiguous
-    store_ubuf_to_gm_1d_core_with_contiguous_last_dim<T>(src, dst);
+    store_ubuf_to_gm_1d_core_with_contiguous_last_dim<T>(src, dst,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
@@ -287,7 +289,8 @@ store_ubuf_to_gm_1d_core(memref_t<__ubuf__ T, 1> *src,
   memref_t<__gm__ T, 2> gm_2d = {
       dst->allocated, dst->aligned, dst->offset, {size0, 1}, {stride0_gm, 1}};
 
-  store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+  store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                       l2_cache_ctl);
   set_store_atomic_none(atomic_kind);
 }
 #else
