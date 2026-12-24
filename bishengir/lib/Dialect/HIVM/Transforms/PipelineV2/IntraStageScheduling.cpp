@@ -532,7 +532,8 @@ public:
     else
       addFixpipeToUBWriters(body, slice);
     slice.remove(returnOp.getOperation());
-    if (slice.empty() || slice.size() == body->getOperations().size() - 1)
+    const auto bodySize = body->getOperations().size() - 1;
+    if (slice.empty() || slice.size() == bodySize)
       return false;
     if (!canHoistGroup(body, slice))
       return false;
@@ -554,6 +555,10 @@ public:
       };
       llvm::SetVector<Operation *> expanded = slice;
       addHandoffUsers(body, expanded, areDisjoint);
+      // Forward users can fill the rest of the body, leaving nothing to hoist.
+      if (expanded.size() == bodySize)
+        return false;
+
       auto group = createGroupScope(scope, expanded, body->begin());
       scheduleHandoffUsers(group, slice, areDisjoint);
       return true;
