@@ -63,6 +63,7 @@ jobs:
       package_version: "2.1.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       third_party_mode: with-llvm19
+      run_ut: 'true'
 
   build_x86_64_llvm20:
     name: build (x86_64, llvm20)
@@ -120,6 +121,7 @@ jobs:
       package_version: "2.1.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
       third_party_mode: with-llvm19
+      run_ut: 'true'
 
   build_aarch64_llvm20:
     name: build (aarch64, llvm20)
