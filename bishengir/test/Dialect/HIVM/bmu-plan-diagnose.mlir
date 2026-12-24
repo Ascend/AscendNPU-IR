@@ -7,6 +7,49 @@
 
 // -----
 
+// An allocation that escapes its block through a terminator is not structurally
+// claimable: the release would free memory that is read after the loop.
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"UB_SIZE", 3080192 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>} {
+  // CHECK-LABEL: func.func @escaping_alloc
+  // CHECK-NOT: bmu.region_alloc
+  // expected-remark@+1 {{bmu plan: the allocation is not structurally claimable (escape, nested region or dynamic size) for the ubuf buffer; keeping the static plan for it}}
+  func.func @escaping_alloc(%lb : index, %ubBound : index, %step : index,
+                            %init : memref<16x16x16xf16, #hivm.address_space<ub>>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>} {
+    %res = scf.for %i = %lb to %ubBound step %step
+        iter_args(%it = %init) -> (memref<16x16x16xf16, #hivm.address_space<ub>>) {
+      %ub = memref.alloc() : memref<16x16x16xf16, #hivm.address_space<ub>>
+      scf.yield %ub : memref<16x16x16xf16, #hivm.address_space<ub>>
+    }
+    return
+  }
+}
+
+// -----
+
+// A marked buffer carried across iterations keeps its slots, and the remark says
+// that the veto was the marking rather than the structure.
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"UB_SIZE", 3080192 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>} {
+  // CHECK-LABEL: func.func @multi_buffer_loop_carried
+  // CHECK-NOT: bmu.region_alloc
+  // expected-remark@+1 {{bmu plan: the multi-buffer marking is not foldable (loop-carried, preload or while condition region) for the ubuf buffer; keeping the static plan for it}}
+  func.func @multi_buffer_loop_carried(%lb : index, %ubBound : index, %step : index) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>} {
+    %lbWar = arith.constant 0 : index
+    %stepWar = arith.constant 1 : index
+    %ubWar = arith.constant 8 : index
+    scf.for %iterWar = %lbWar to %ubWar step %stepWar {
+      %empty = memref.alloc() : memref<16x16x16xf16, #hivm.address_space<ub>>
+      annotation.mark %empty {hivm.multi_buffer = 2 : i32} : memref<16x16x16xf16, #hivm.address_space<ub>>
+      %res = scf.for %i = %lb to %ubBound step %step
+          iter_args(%it = %empty) -> (memref<16x16x16xf16, #hivm.address_space<ub>>) {
+        scf.yield %it : memref<16x16x16xf16, #hivm.address_space<ub>>
+      }
+    }
+    return
+  }
+}
+
+// -----
+
 // A dynamically sized allocation makes the whole function unanalysable, which is
 // reported once at the function.
 module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"UB_SIZE", 3080192 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>} {

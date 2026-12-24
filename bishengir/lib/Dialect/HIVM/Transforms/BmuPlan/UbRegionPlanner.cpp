@@ -43,6 +43,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
 
+#include "MemberAnalysis.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -54,6 +55,11 @@ namespace mlir::hivm::bmu_plan {
 namespace {
 
 using BmuBuffer = ::Buffer;
+
+/// Total slices in the UB ring, shared by the dynamic segment and static
+/// window.
+constexpr int64_t kNumSlices = bmu::kAscend960UbNumSlices;
+
 struct UbAllocation {
   memref::AllocOp alloc;
   int64_t bytes;
@@ -217,41 +223,158 @@ SmallVector<LoopCandidate> collectLoops(ArrayRef<UbAllocation> allocs) {
   return loops;
 }
 
-/// Keep candidates static until the complete loop plan is available.
-std::optional<Plan> tryLoop(Block *body) { return std::nullopt; }
+/// Map a planning veto to the text used in fallback diagnostics.
+StringRef stringifyRejectReason(RejectReason reason) {
+  switch (reason) {
+  case RejectReason::Structural:
+    return "the allocation is not structurally claimable (escape, nested "
+           "region or dynamic size)";
+  case RejectReason::MultiBufferVeto:
+    return "the multi-buffer marking is not foldable (loop-carried, preload or "
+           "while condition region)";
+  case RejectReason::Preload:
+    return "preload buffers are live across scopes";
+  case RejectReason::NoProducer:
+    return "the allocation has no writer pipe";
+  case RejectReason::NoReader:
+    return "the allocation has no reader to anchor the release on";
+  case RejectReason::UnpipedWriter:
+    return "the writer carries no pipe of its own (an outlined vector function "
+           "or an enclosing region), so the allocation cannot be ordered with "
+           "it";
+  case RejectReason::UnlocatableWriterPipe:
+    return "the writer pipe cannot be located, so the allocation cannot be "
+           "ordered with its writer";
+  case RejectReason::UnlocatableReaderPipe:
+    return "a reader pipe cannot be located, so the release cannot be ordered "
+           "against it";
+  case RejectReason::BranchPipeConflict:
+    return "the two arms of one scf.if write on different pipes and no "
+           "unconditional write precedes it, so a single allocation pipe "
+           "cannot order them";
+  case RejectReason::SegmentInfeasible:
+    return "the static remainder does not fit into the reserved window, so the "
+           "buffer cannot be split between the ring and the window";
+  case RejectReason::LayoutUnavailable:
+    return "the folded UB subset has no valid layout";
+  case RejectReason::IncompatibleConfig:
+    return "the existing ubuf segment configuration is incompatible";
+  case RejectReason::SingleSlotRing:
+    return "the per-iteration footprint leaves fewer than two slots, so the "
+           "iterations cannot overlap";
+  default:
+    return "";
+  }
+}
 
-/// Try deeper loops first and report the last rejection if all fail.
-/// Keep the original slot charges across retries, including folded members.
-std::optional<Plan> selectLoopPlan(func::FuncOp funcOp,
-                                   ArrayRef<UbAllocation> allocs,
-                                   MemLivenessAnalysis &liveness) {
-  std::optional<int64_t> sliceBytes =
-      getSliceBytes(funcOp->getParentOfType<ModuleOp>());
-  if (!sliceBytes) {
-    funcOp.emitRemark() << "bmu plan: the UB ring slice size is unknown; "
-                           "keeping the static plan";
+/// Keep the original cost even when a previous candidate folded this buffer.
+struct Allocation {
+  memref::AllocOp alloc;
+  int64_t staticBytes;
+};
+
+struct LoopMembers {
+  SmallVector<MemberAccess> accesses;
+  int64_t staticBytes = 0;
+};
+
+/// Share function-wide analysis and target limits across candidate loops.
+/// Each attempt builds its own plan without modifying the IR or slot costs.
+class UbRegionPlanner {
+public:
+  UbRegionPlanner(MemLivenessAnalysis &liveness, ArrayRef<UbAllocation> allocs,
+                  int64_t sliceBytes)
+      : liveness(liveness), dominance(liveness.getFunction()),
+        analyzer(liveness, dominance), sliceBytes(sliceBytes),
+        alignment(hivm::detail::getBmuWindowAlignmentBytes(
+            liveness.getFunction()->getParentOfType<ModuleOp>(),
+            BmuBuffer::UB)) {
+    for (auto allocation : allocs)
+      allocations.push_back(
+          {allocation.alloc, getStaticAllocationBytes(allocation)});
+  }
+
+  /// Return the first feasible plan, reporting the last veto if none fit.
+  std::optional<Plan> plan(ArrayRef<LoopCandidate> loops) {
+    RejectReason reason = RejectReason::None;
+    for (const auto &loop : loops) {
+      auto result = tryLoop(loop.body);
+      if (auto *plan = std::get_if<Plan>(&result))
+        return std::move(*plan);
+      reason = std::get<RejectReason>(result);
+    }
+    if (reason != RejectReason::None)
+      liveness.getFunction().emitRemark()
+          << "bmu plan: " << stringifyRejectReason(reason)
+          << " for the ubuf buffer; keeping the static plan for it";
     return std::nullopt;
   }
 
-  auto loops = collectLoops(allocs);
-  if (loops.empty())
-    return std::nullopt;
-  for (const auto &loop : loops)
-    if (auto plan = tryLoop(loop.body))
-      return plan;
-  return std::nullopt;
-}
-void applyPlan(func::FuncOp funcOp, const Plan &claimed,
-               MemLivenessAnalysis &liveness) {}
+private:
+  /// Use the same layout for the capacity check and the emitted addresses.
+  std::variant<Plan, RejectReason> tryLoop(Block *body) {
+    auto result = analyzeMembers(body);
+    if (auto *reason = std::get_if<RejectReason>(&result))
+      return *reason;
+    return RejectReason::None;
+  }
 
-} // namespace
+  /// Analyze only allocations directly in this loop. Charge every other slot
+  /// at its original size, including rejected allocations in this body.
+  std::variant<LoopMembers, RejectReason> analyzeMembers(Block *body) {
+    LoopMembers members;
+    RejectReason reason = RejectReason::None;
+    for (auto [alloc, bytes] : allocations) {
+      if (alloc->getBlock() == body) {
+        if (auto access = analyzer.analyze(alloc, reason)) {
+          members.accesses.push_back(std::move(*access));
+          continue;
+        }
+      }
+      // Each charge is capped at the ring size, so the sum fits.
+      members.staticBytes =
+          std::min(kNumSlices * sliceBytes, members.staticBytes + bytes);
+    }
+    if (members.accesses.empty())
+      return reason;
+    return members;
+  }
 
-/// Analyze the original function before rewriting the selected loop.
-void planUbRegion(func::FuncOp funcOp) {
+  /// Charge the original aligned slots even if a previous attempt folded them.
+  int64_t getStaticAllocationBytes(UbAllocation allocation) const {
+    auto alloc = allocation.alloc;
+    int64_t rawBytes = allocation.bytes;
+    // Aligning up can overflow just as the multiply can; the cap below is what
+    // the window check can act on anyway.
+    if (rawBytes > INT64_MAX - alignment)
+      return kNumSlices * sliceBytes;
+    int64_t slotBytes = llvm::alignTo(rawBytes, alignment);
+    int64_t multiNum = 1;
+    if (auto multi = liveness.buffer2MultiNum.find(alloc.getResult());
+        multi != liveness.buffer2MultiNum.end())
+      multiNum = std::max<int64_t>(1, multi->second);
+    // The whole ring is the largest charge the check can ever accept, so cap
+    // every allocation there: it keeps the per-allocation multiply and the
+    // running sum below from overflowing for any input.
+    if (slotBytes > (kNumSlices * sliceBytes) / multiNum)
+      return kNumSlices * sliceBytes;
+    return slotBytes * multiNum;
+  }
+
+  const MemLivenessAnalysis &liveness;
+  DominanceInfo dominance;
+  MemberAnalyzer analyzer;
+  int64_t sliceBytes;
+  int64_t alignment;
+  SmallVector<Allocation> allocations;
+};
+
+/// Finish analysis before rewriting the IR invalidates liveness and dominance.
+std::optional<Plan> selectLoopPlan(func::FuncOp funcOp) {
   // Screen for UB and for allocations that liveness cannot analyse.
   SmallVector<UbAllocation> ubAllocs;
   if (!collectAllocations(funcOp, ubAllocs))
-    return;
+    return std::nullopt;
   MemLivenessAnalysis liveness(funcOp, MemPlanMode::LOCAL_MEM_PLAN,
                                /*disableTightlyCoupledBufferReuse=*/false,
                                PlanMemoryUBCopyBankMode::OFF, /*randomSeed=*/0,
@@ -261,10 +384,30 @@ void planUbRegion(func::FuncOp funcOp) {
     funcOp.emitRemark()
         << "bmu plan: the function uses a tightly coupled cross-core buffer, "
            "whose halves must share one address; keeping the static plan";
-    return;
+    return std::nullopt;
   }
-  if (auto claimed = selectLoopPlan(funcOp, ubAllocs, liveness))
-    applyPlan(funcOp, *claimed, liveness);
+  std::optional<int64_t> sliceBytes =
+      getSliceBytes(funcOp->getParentOfType<ModuleOp>());
+  if (!sliceBytes) {
+    funcOp.emitRemark() << "bmu plan: the UB ring slice size is unknown; "
+                           "keeping the static plan";
+    return std::nullopt;
+  }
+
+  auto loops = collectLoops(ubAllocs);
+  if (loops.empty())
+    return std::nullopt;
+
+  return UbRegionPlanner(liveness, ubAllocs, *sliceBytes).plan(loops);
+}
+
+void applyPlan(func::FuncOp funcOp, const Plan &claimed) {}
+
+} // namespace
+
+void planUbRegion(func::FuncOp funcOp) {
+  if (auto plan = selectLoopPlan(funcOp))
+    applyPlan(funcOp, *plan);
 }
 
 } // namespace mlir::hivm::bmu_plan
