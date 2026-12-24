@@ -715,6 +715,8 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
         std::make_unique<hivm::ConvertToHIVMPipelineOptions>();
     convertOptions->enableTritonKernelCompile =
         config.getEnableTritonKernelCompile();
+    convertOptions->protonEnableCollectionGuards =
+        config.getProtonEnableCollectionGuards();
     convertOptions->enableRegBaseHIVMPipe =
         hacc::utils::isRegBasedArch(config.getTarget());
     auto options = std::make_unique<hivm::HIVMPipelineOptions>();

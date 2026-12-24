@@ -323,6 +323,10 @@ def ConvertProtonToHIVM : Pass<"convert-proton-to-hivm", "mlir::ModuleOp"> {
   }];
   let constructor =
       "bishengir::triton::proton::a5::createConvertProtonToHIVMPass()";
+  let options = [Option<"enableCollectionGuards", "enable-collection-guards",
+                        "bool", "true",
+                        "Emit experimental A5 Proton collector drains after "
+                        "outer scopes.">];
   let dependentDialects = ["::mlir::arith::ArithDialect",
                            "mlir::triton::proton::ProtonDialect",
                            "mlir::hivm::HIVMDialect"];
@@ -533,6 +537,19 @@ def ConvertMemRefToBarePtr : Pass<"convert-memref-to-bare-ptr"> {
 def TritonGlobalKernelArgsToLLVM : Pass<"triton-globalkernelargs-to-llvm"> {
   let summary = "Handle the globalkernel args in the llvm dialect";
   let constructor = "mlir::createTritonGlobalKernelArgsToLLVMPass()";
+  let dependentDialects = ["LLVM::LLVMDialect"];
+}
+
+def InsertProtonKernelExitDrain
+    : Pass<"insert-proton-kernel-exit-drain", "mlir::ModuleOp"> {
+  let summary = "Insert A5 Proton collector drains at kernel exits.";
+  let description = [{
+    Insert a collector drain before each return of an instrumented device
+    entry. Run after blockification and generated waits. Existing epilogues
+    are preserved, and repeated runs do not insert duplicate drains.
+    The compiler pipeline adds this pass when collection guards are enabled.
+  }];
+  let constructor = "mlir::createInsertProtonKernelExitDrainPass()";
   let dependentDialects = ["LLVM::LLVMDialect"];
 }
 

@@ -30,8 +30,12 @@ namespace hivm {
 
 void buildConvertToHIVMPipeline(OpPassManager &pm,
                                 const ConvertToHIVMPipelineOptions &options) {
-  if (options.enableRegBaseHIVMPipe)
-    pm.addPass(bishengir::triton::proton::a5::createConvertProtonToHIVMPass());
+  if (options.enableRegBaseHIVMPipe) {
+    bishengir::triton::proton::a5::ConvertProtonToHIVMOptions protonOptions;
+    protonOptions.enableCollectionGuards = options.protonEnableCollectionGuards;
+    pm.addPass(bishengir::triton::proton::a5::createConvertProtonToHIVMPass(
+        protonOptions));
+  }
   // Lower user-emitted wait_prev_task calls before the HFusion -> HIVM
   // conversion.
   pm.nest<func::FuncOp>().addPass(createConvertWaitPrevTaskCallToHIVMPass());
