@@ -63,6 +63,17 @@ using BmuBuffer = ::Buffer;
 /// window.
 constexpr int64_t kNumSlices = bmu::kAscend960UbNumSlices;
 
+/// Number of segments of a BMU buffer, i.e. the number of tail fields of the
+/// segment register. The encoding lives in the dialect so the verifier and the
+/// materializer read it the same way.
+constexpr size_t kNumSegments = bmu::kNumBufferSegments;
+
+/// Slices the statically planned members of a buffer may occupy when the module
+/// carries no target spec: the A6 spec reserves UbSize = 2555904 bit = 312 KiB,
+/// i.e. 39 slices of 8 KiB. The budget is read from the spec at
+/// `getStaticWindowBudget`; this is only the fallback for a bare module.
+constexpr int64_t kFallbackStaticWindowBudget = 39;
+
 struct UbAllocation {
   memref::AllocOp alloc;
   int64_t bytes;
@@ -166,7 +177,17 @@ struct RegionPlan {
   BmuPipe freePipe;
 };
 
-struct Plan {};
+/// Segment zero rotates. Segment three holds any remaining static slots.
+struct SegmentPlan {
+  bool needsConfig;
+  int64_t dynamicSlices;
+  int64_t staticSlices;
+};
+
+struct Plan {
+  RegionPlan region;
+  SegmentPlan segment;
+};
 
 /// Constant integer that `value` is defined as, or std::nullopt.
 std::optional<int64_t> getConstantInt(Value value) {
@@ -286,6 +307,54 @@ StringRef stringifyRejectReason(RejectReason reason) {
   }
 }
 
+/// PlanMemory's UB budget can be smaller than the hardware ring.
+/// Round the target size (bits) down to whole slices before comparing bytes.
+int64_t getStaticBudgetBytes(ModuleOp module, int64_t sliceBytes) {
+  auto spec = hacc::utils::getNPUTargetSpec(module);
+  if (spec) {
+    auto size = spec->getSpecForIdentifierEnum(hacc::DeviceSpec::UB_SIZE);
+    if (size) {
+      int64_t slices =
+          cast<IntegerAttr>(size.getValue()).getInt() / 8 / sliceBytes;
+      if (slices > 0)
+        return std::min(slices, kNumSlices) * sliceBytes;
+    }
+  }
+  return kFallbackStaticWindowBudget * sliceBytes;
+}
+
+/// Segment 3 reserves the static tail only when static slots remain.
+std::array<int64_t, kNumSegments> getSegmentTails(int64_t capacity,
+                                                  int64_t window) {
+  int64_t end = window ? capacity : kNumSlices;
+  return {capacity, end, end, kNumSlices};
+}
+
+struct SegmentConfig {
+  Operation *setup = nullptr;
+  std::optional<std::array<int64_t, kNumSegments>> tails;
+};
+
+/// A missing setup can be emitted. A present setup without valid tails
+/// (including duplicate or nested writes) prevents reuse for every loop.
+SegmentConfig collectSegmentConfig(func::FuncOp funcOp) {
+  SegmentConfig config;
+  funcOp.walk([&](bmu::BMUSetSegmOp setup) {
+    if (setup.getBuffer() != BmuBuffer::UB)
+      return WalkResult::advance();
+    if (config.setup) {
+      config.tails.reset();
+      return WalkResult::interrupt();
+    }
+    config.setup = setup;
+    if (setup->getBlock() == &funcOp.getBody().front())
+      if (auto value = getConstantInt(setup.getValue()))
+        config.tails = bmu::decodeSegmentTails(*value, kNumSlices);
+    return WalkResult::advance();
+  });
+  return config;
+}
+
 /// Keep the original cost even when a previous candidate folded this buffer.
 struct Allocation {
   memref::AllocOp alloc;
@@ -307,7 +376,10 @@ public:
         analyzer(liveness, dominance), sliceBytes(sliceBytes),
         alignment(hivm::detail::getBmuWindowAlignmentBytes(
             liveness.getFunction()->getParentOfType<ModuleOp>(),
-            BmuBuffer::UB)) {
+            BmuBuffer::UB)),
+        staticBudgetBytes(getStaticBudgetBytes(
+            liveness.getFunction()->getParentOfType<ModuleOp>(), sliceBytes)),
+        config(collectSegmentConfig(liveness.getFunction())) {
     for (auto allocation : allocs)
       allocations.push_back(
           {allocation.alloc, getStaticAllocationBytes(allocation)});
@@ -339,7 +411,11 @@ private:
     auto region = planRegion(body, members.accesses);
     if (!region)
       return RejectReason::LayoutUnavailable;
-    return RejectReason::None;
+    auto segment =
+        planSegment(body, region->footprintSlices, members.staticBytes);
+    if (auto *reason = std::get_if<RejectReason>(&segment))
+      return *reason;
+    return Plan{std::move(*region), std::get<SegmentPlan>(segment)};
   }
 
   /// Analyze only allocations directly in this loop. Charge every other slot
@@ -420,6 +496,43 @@ private:
                       hasStoreReader ? BmuPipe::PIPE_MTE3 : last->freePipe};
   }
 
+  /// Reuse only a matching setup that dominates the chosen loop.
+  std::variant<SegmentPlan, RejectReason>
+  planSegment(Block *body, int64_t footprint, int64_t staticBytes) const {
+    auto capacity = getLoopCapacity(footprint, staticBytes);
+    if (!capacity)
+      return staticBytes ? RejectReason::SegmentInfeasible
+                         : RejectReason::SingleSlotRing;
+    int64_t window = staticBytes ? kNumSlices - *capacity : 0;
+    if (config.setup) {
+      auto &entry = liveness.getFunction().getBody().front();
+      Operation *anchor = entry.findAncestorOpInBlock(*body->getParentOp());
+      if (config.tails != getSegmentTails(*capacity, window) || !anchor ||
+          !config.setup->isBeforeInBlock(anchor))
+        return RejectReason::IncompatibleConfig;
+    }
+    return SegmentPlan{!config.setup, *capacity, window};
+  }
+
+  /// Leave room for two iterations and the aligned static window.
+  std::optional<int64_t> getLoopCapacity(int64_t footprint,
+                                         int64_t staticBytes) const {
+    if (footprint <= 0 || footprint > kNumSlices / 2)
+      return std::nullopt;
+    if (staticBytes > staticBudgetBytes)
+      return std::nullopt;
+
+    int64_t capacity = kNumSlices / footprint * footprint;
+    while (capacity >= 2 * footprint) {
+      if (!staticBytes || staticBytes <= hivm::detail::getBmuUsableWindowBytes(
+                                             BmuBuffer::UB, capacity,
+                                             kNumSlices, sliceBytes, alignment))
+        return capacity;
+      capacity -= footprint;
+    }
+    return std::nullopt;
+  }
+
   /// Charge the original aligned slots even if a previous attempt folded them.
   int64_t getStaticAllocationBytes(UbAllocation allocation) const {
     auto alloc = allocation.alloc;
@@ -446,6 +559,8 @@ private:
   MemberAnalyzer analyzer;
   int64_t sliceBytes;
   int64_t alignment;
+  int64_t staticBudgetBytes;
+  SegmentConfig config;
   SmallVector<Allocation> allocations;
 };
 
