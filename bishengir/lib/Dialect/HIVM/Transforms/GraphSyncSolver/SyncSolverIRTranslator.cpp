@@ -156,10 +156,10 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemValsStep(Value val) {
   return collectedVals;
 }
 
-llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
+llvm::SmallVector<MemInfo, 0> IRTranslator::tracebackMemVals(Value val) {
   std::queue<Value> que;
   llvm::DenseSet<Value> visitedVals;
-  llvm::SetVector<Value> collectedValsSet;
+  llvm::SmallVector<MemInfo, 0> memInfos;
   que.push(val);
   visitedVals.insert(val);
 
@@ -174,7 +174,7 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
       if (auto subviewOp = curVal.getDefiningOp<memref::SubViewOp>()) {
         if (subviewOp.getViewSource().getDefiningOp<hivm::PointerCastOp>() &&
             !getTcbPoolAddressSource(subviewOp.getViewSource())) {
-          collectedValsSet.insert(curVal);
+          memInfos.push_back(MemInfo::getMemInfo(curVal));
           continue;
         }
       }
@@ -191,8 +191,8 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
       continue;
     }
 
-    if (auto blockArg = dyn_cast<BlockArgument>(curVal)) {
-      collectedValsSet.insert(curVal);
+    if (isa<BlockArgument>(curVal)) {
+      memInfos.push_back(MemInfo::getMemInfo(curVal));
       continue;
     }
 
@@ -208,20 +208,20 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
     if (options.isIntraCoreMode()) {
       if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp,
               tensor::EmptyOp, memref::AllocOp, PoolSlotOp>(defOp)) {
-        collectedValsSet.insert(resultVal);
+        memInfos.push_back(MemInfo::getMemInfo(resultVal));
         continue;
       }
     } else if (options.isCrossCoreMode()) {
       if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp>(
               defOp)) {
-        collectedValsSet.insert(resultVal);
+        memInfos.push_back(MemInfo::getMemInfo(resultVal));
         continue;
       }
       if (options.isRegBasedArch) {
         if (auto allocOp = dyn_cast<memref::AllocOp>(defOp)) {
           auto allocOpResult = allocOp.getResult();
           if (auto spaceAttr = GetBufferSpaceAttr(allocOpResult)) {
-            collectedValsSet.insert(resultVal);
+            memInfos.push_back(MemInfo::getMemInfo(resultVal));
             continue;
           }
         }
@@ -229,41 +229,41 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemVals(Value val) {
     }
   }
 
-  return collectedValsSet.takeVector();
+  return memInfos;
 }
 
-// Collect pointer operands for a vector of Values (flattening aliases).
-llvm::SmallVector<Value>
+llvm::SmallVector<MemInfo, 0>
 IRTranslator::getMemoryOps(const SmallVector<Value> &vals) {
-  llvm::SetVector<Value> collectedValsSet;
+  // Preserve SSA identity even when distinct operands have equal metadata.
+  llvm::DenseSet<Value> seen;
+  llvm::SmallVector<MemInfo, 0> memInfos;
   for (auto val : vals) {
-    for (auto memVal : tracebackMemVals(val)) {
-      collectedValsSet.insert(memVal);
+    for (const auto &memInfo : tracebackMemVals(val)) {
+      if (seen.insert(memInfo.value).second)
+        memInfos.push_back(memInfo);
     }
   }
-  return collectedValsSet.takeVector();
+  return memInfos;
 }
 
 // Return read/write memory operands for a generic operation by consulting
 // DestinationStyleOpInterface, ExtraBufferOpInterface and indirect atomic
 // CustomOps.
-std::pair<llvm::SmallVector<Value>, llvm::SmallVector<Value>>
+std::pair<llvm::SmallVector<MemInfo, 0>, llvm::SmallVector<MemInfo, 0>>
 IRTranslator::getReadWriteMemoryOps(Operation *op) {
   assert(op != nullptr);
   llvm::SmallVector<Value> readMemVals;
   llvm::SmallVector<Value> writeMemVals;
+
   if (auto dsiOp = dyn_cast<DestinationStyleOpInterface>(op)) {
-    readMemVals = getMemoryOps(dsiOp.getDpsInputs());
-    writeMemVals = getMemoryOps(dsiOp.getDpsInits());
+    llvm::append_range(readMemVals, dsiOp.getDpsInputs());
+    llvm::append_range(writeMemVals, dsiOp.getDpsInits());
   }
+
   if (auto extraBufferOp = dyn_cast<ExtraBufferOpInterface>(op)) {
-    llvm::SetVector<Value> extendedWriteMemVals(writeMemVals.begin(),
-                                                writeMemVals.end());
-    auto extraWriteMemVals = getMemoryOps(extraBufferOp.getExtraBuffers());
-    extendedWriteMemVals.insert(extraWriteMemVals.begin(),
-                                extraWriteMemVals.end());
-    writeMemVals = extendedWriteMemVals.takeVector();
+    llvm::append_range(writeMemVals, extraBufferOp.getExtraBuffers());
   }
+
   // Indirect atomics update the GM buffers listed by `gm_addr_args_indices` in
   // addition to reading them. Keep these values in `readMemVals` as well so the
   // operation is modeled as read-modify-write.
@@ -271,31 +271,27 @@ IRTranslator::getReadWriteMemoryOps(Operation *op) {
       customOp &&
       customOp.getName() == hivm::CustomOp::kBuiltinIndirectAtomicName) {
     if (auto gmAddrArgsIndices = customOp.getGMAddrArgsIndices()) {
-      llvm::SetVector<Value> extendedWriteMemVals(writeMemVals.begin(),
-                                                  writeMemVals.end());
       auto inputs = customOp.getInputs();
       for (size_t index : *gmAddrArgsIndices) {
         assert(index < inputs.size() &&
                "GM address argument index is out of range");
         if (index < inputs.size()) {
-          auto gmAddrMemVals = getMemoryOps({inputs[index]});
-          extendedWriteMemVals.insert(gmAddrMemVals.begin(),
-                                      gmAddrMemVals.end());
+          writeMemVals.push_back(inputs[index]);
         }
       }
-      writeMemVals = extendedWriteMemVals.takeVector();
     }
   }
+
   // DPS inits are normally modeled as writes. Standalone MMAD also reads C
   // when accumulating (including a dynamic clear condition). Keep this in
   // sync with MmadL0Op's memory effects; zero/BT initialization does not read
   // C.
   if (auto matmul = dyn_cast<hivm::MmadL0Op>(op);
       matmul && matmul.readsAccumulator()) {
-    auto accumulators = getMemoryOps({matmul.getC()});
-    llvm::append_range(readMemVals, accumulators);
+    readMemVals.push_back(matmul.getC());
   }
-  return std::make_pair(readMemVals, writeMemVals);
+
+  return std::make_pair(getMemoryOps(readMemVals), getMemoryOps(writeMemVals));
 }
 
 // Wrap memref/affine load/store into RWOperation nodes when appropriate.
@@ -317,18 +313,18 @@ IRTranslator::getLoadStoreOp(OP loadStoreOp, OperationBase *parentOp) {
     assert(coreType.value() != hivm::TCoreType::CUBE_OR_VECTOR);
     coreTypeVal = coreType.value();
   }
-  llvm::SmallVector<Value> readMemVals;
-  llvm::SmallVector<Value> writeMemVals;
+  llvm::SmallVector<MemInfo, 0> readMemInfo;
+  llvm::SmallVector<MemInfo, 0> writeMemInfo;
   if constexpr (std::is_same_v<OP, memref::LoadOp> ||
                 std::is_same_v<OP, affine::AffineLoadOp>) {
-    readMemVals = getMemoryOps({loadStoreOp.getMemRef()});
+    readMemInfo = getMemoryOps({loadStoreOp.getMemRef()});
   } else {
     static_assert(std::is_same_v<OP, memref::StoreOp> ||
                   std::is_same_v<OP, affine::AffineStoreOp>);
-    writeMemVals = getMemoryOps({loadStoreOp.getMemRef()});
+    writeMemInfo = getMemoryOps({loadStoreOp.getMemRef()});
   }
   auto rwOp = std::make_unique<RWOperation>(op, parentOp, coreTypeVal, pipe,
-                                            pipe, readMemVals, writeMemVals);
+                                            pipe, readMemInfo, writeMemInfo);
   return rwOp;
 }
 
@@ -347,10 +343,10 @@ IRTranslator::getScalarAtomicOp(Operation *op, OperationBase *parentOp) {
   }
 
   // Scalar atomics implicitly read and write GM.
-  auto memVals = getMemoryOps({dst});
+  auto memInfos = getMemoryOps({dst});
   auto pipe = cast<hivm::OpPipeInterface>(op).getPipe();
   return std::make_unique<RWOperation>(op, parentOp, coreTypeVal, pipe, pipe,
-                                       memVals, memVals);
+                                       memInfos, memInfos);
 }
 
 std::unique_ptr<OperationBase>
@@ -364,15 +360,15 @@ IRTranslator::getDebugOp(DebugOp debugOp, OperationBase *parentOp) {
     assert(coreType.value() != hivm::TCoreType::CUBE_OR_VECTOR);
     coreTypeVal = coreType.value();
   }
-  llvm::SmallVector<Value> readMemVals;
-  llvm::SmallVector<Value> writeMemVals;
+  llvm::SmallVector<MemInfo, 0> readMemInfo;
+  llvm::SmallVector<MemInfo, 0> writeMemInfo;
 
   Value val = debugOp.getArg();
   if (isa<ShapedType>(val.getType())) {
-    readMemVals = getMemoryOps({val});
+    readMemInfo = getMemoryOps({val});
   }
   auto rwOp = std::make_unique<RWOperation>(op, parentOp, coreTypeVal, pipe,
-                                            pipe, readMemVals, writeMemVals);
+                                            pipe, readMemInfo, writeMemInfo);
   return rwOp;
 }
 
@@ -397,26 +393,26 @@ IRTranslator::getDecomposedMmadl1(hivm::MmadL1Op mmadl1Op,
   auto loadL0aOp = std::make_unique<LoadL0AOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadl1Op.getA()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0aOp));
 
   auto loadL0bOp = std::make_unique<LoadL0BOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadl1Op.getB()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0bOp));
 
   if (auto bias = mmadl1Op.getPerChannelBias()) {
     auto loadBiasOp = std::make_unique<LoadBiasOp>(
         nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
         hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadl1Op.getPerChannelBias()}),
-        SmallVector<Value>());
+        SmallVector<MemInfo, 0>());
     scopeOp->body.push_back(std::move(loadBiasOp));
   }
 
   auto mmadl0Op = std::make_unique<MmadL0Operation>(
       mmadl1Op, scopeOp.get(), coreType, hivm::PIPE::PIPE_M, hivm::PIPE::PIPE_M,
-      SmallVector<Value>(), getMemoryOps({mmadl1Op.getC()}));
+      SmallVector<MemInfo, 0>(), getMemoryOps({mmadl1Op.getC()}));
   mmadl0Op->hasUnitFlagFeat = true;
   unitFlagFeaturedOps.insert(mmadl0Op.get());
   mmadl1LoopOp->mmadL0Op = mmadl0Op.get();
@@ -456,26 +452,25 @@ IRTranslator::getDecomposedBatchMmadl1(hivm::BatchMmadL1Op batchOp,
   auto loadL0aOp = std::make_unique<LoadL0AOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({batchOp.getA()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0aOp));
 
   auto loadL0bOp = std::make_unique<LoadL0BOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({batchOp.getB()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0bOp));
 
   if (auto bias = batchOp.getPerChannelBias()) {
     auto loadBiasOp = std::make_unique<LoadBiasOp>(
         nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
-        hivm::PIPE::PIPE_MTE1, getMemoryOps({bias}), SmallVector<Value>());
+        hivm::PIPE::PIPE_MTE1, getMemoryOps({bias}), SmallVector<MemInfo, 0>());
     scopeOp->body.push_back(std::move(loadBiasOp));
   }
 
   auto batchL0Op = std::make_unique<MmadL0Operation>(
-      batchOp, scopeOp.get(), coreType, hivm::PIPE::PIPE_M,
-      hivm::PIPE::PIPE_M, SmallVector<Value>(),
-      getMemoryOps({batchOp.getC()}));
+      batchOp, scopeOp.get(), coreType, hivm::PIPE::PIPE_M, hivm::PIPE::PIPE_M,
+      SmallVector<MemInfo, 0>(), getMemoryOps({batchOp.getC()}));
   batchL0Op->hasUnitFlagFeat = true;
   unitFlagFeaturedOps.insert(batchL0Op.get());
   batchLoopOp->mmadL0Op = batchL0Op.get();
@@ -517,34 +512,34 @@ IRTranslator::getDecomposedMmadMxL1(hivm::MmadMxL1Op mmadMxL1Op,
   auto loadL0aOp = std::make_unique<LoadL0AOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadMxL1Op.getA()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0aOp));
 
   // Sub-op 2: LoadL0AMx — MTE1, read ScaleA (NEW)
   auto loadL0aMxOp = std::make_unique<LoadL0AMxOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadMxL1Op.getScaleA()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0aMxOp));
 
   // Sub-op 3: LoadL0B — MTE1, read B
   auto loadL0bOp = std::make_unique<LoadL0BOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadMxL1Op.getB()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0bOp));
 
   // Sub-op 4: LoadL0BMx — MTE1, read ScaleB (NEW)
   auto loadL0bMxOp = std::make_unique<LoadL0BMxOp>(
       nullptr, scopeOp.get(), coreType, hivm::PIPE::PIPE_MTE1,
       hivm::PIPE::PIPE_MTE1, getMemoryOps({mmadMxL1Op.getScaleB()}),
-      SmallVector<Value>());
+      SmallVector<MemInfo, 0>());
   scopeOp->body.push_back(std::move(loadL0bMxOp));
 
   // Sub-op 5: MmadL0 — M, write C (no UnitFlag for MxL1)
   auto mmadl0Op = std::make_unique<MmadL0Operation>(
       mmadMxL1Op, scopeOp.get(), coreType, hivm::PIPE::PIPE_M,
-      hivm::PIPE::PIPE_M, SmallVector<Value>(),
+      hivm::PIPE::PIPE_M, SmallVector<MemInfo, 0>(),
       getMemoryOps({mmadMxL1Op.getC()}));
   // MmadMxL1Op does not support UnitFlag
   mmadMxL1LoopOp->mmadL0Op = mmadl0Op.get();
@@ -576,9 +571,9 @@ bool IRTranslator::isVectorOpResult(Value value) {
   return false;
 }
 
-std::optional<hivm::PIPE>
-IRTranslator::getInferredPipe(Operation *op, TCoreType coreType,
-                              const llvm::SmallVector<Value> &writeMemInfo) {
+std::optional<hivm::PIPE> IRTranslator::getInferredPipe(
+    Operation *op, TCoreType coreType,
+    const llvm::SmallVector<MemInfo, 0> &writeMemInfo) {
   if (!isa<hivm::CopyOp, hivm::VBrcOp, tensor::InsertSliceOp>(op) ||
       coreType == TCoreType::CUBE_OR_VECTOR) {
     return {};
@@ -594,8 +589,8 @@ IRTranslator::getInferredPipe(Operation *op, TCoreType coreType,
     return {};
   }
   std::optional<hivm::PIPE> pipe;
-  for (auto &memInfoVal : writeMemInfo) {
-    auto addressSpaceOpt = GetBufferSpaceAttr(memInfoVal);
+  for (const auto &memInfo : writeMemInfo) {
+    auto addressSpaceOpt = GetBufferSpaceAttr(memInfo.value);
     if (!addressSpaceOpt.has_value()) {
       return {};
     }
@@ -798,7 +793,7 @@ IRTranslator::getTensorExtractOp(tensor::ExtractOp extractOp,
   auto readMemOps = getMemoryOps({extractOp.getTensor()});
   auto rwOp = std::make_unique<RWOperation>(
       extractOp.getOperation(), parentOp, coreTypeVal, pipeRead, pipeWrite,
-      readMemOps, llvm::SmallVector<Value>());
+      readMemOps, llvm::SmallVector<MemInfo, 0>());
   return rwOp;
 }
 
@@ -818,8 +813,9 @@ IRTranslator::getCallOp(func::CallOp callOp, OperationBase *parentOp) {
   }
   llvm::SetVector<Value> readMemVals, writeMemVals;
   auto handleRWValue = [&](Value val, hivm::MemoryEffect memoryEffect) {
-    for (auto &rwVal : getMemoryOps({val})) {
-      if (auto blockArg = dyn_cast<BlockArgument>(rwVal)) {
+    // Only callee arguments have corresponding operands at the call site.
+    for (const auto &memInfo : tracebackMemVals(val)) {
+      if (auto blockArg = dyn_cast<BlockArgument>(memInfo.value)) {
         auto callArg = callOp->getOperand(blockArg.getArgNumber());
         if (memoryEffect == MemoryEffect::READ ||
             memoryEffect == MemoryEffect::READ_WRITE) {
@@ -900,14 +896,14 @@ IRTranslator::getCallOp(func::CallOp callOp, OperationBase *parentOp) {
     }
   });
 
-  auto readMemValsVec = getMemoryOps(readMemVals.takeVector());
-  auto writeMemValsVec = getMemoryOps(writeMemVals.takeVector());
+  auto readMemInfo = getMemoryOps(readMemVals.takeVector());
+  auto writeMemInfo = getMemoryOps(writeMemVals.takeVector());
 
   auto coreTypeVal = options.isIntraCoreMode() ? hivm::TCoreType::CUBE_OR_VECTOR
                                                : hivm::TCoreType::VECTOR;
   auto rwOp = std::make_unique<RWOperation>(
       callOp.getOperation(), parentOp, coreTypeVal, hivm::PIPE::PIPE_V,
-      hivm::PIPE::PIPE_V, readMemValsVec, writeMemValsVec);
+      hivm::PIPE::PIPE_V, readMemInfo, writeMemInfo);
   return rwOp;
 }
 

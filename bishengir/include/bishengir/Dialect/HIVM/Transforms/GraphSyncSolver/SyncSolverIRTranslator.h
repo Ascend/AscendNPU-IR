@@ -131,15 +131,15 @@ protected:
   // the linearized copies of that loop.
   void recordLinearizedLoopOccs();
 
-  // Collect pointer-like operands reachable from a Value.
-  llvm::SmallVector<Value> tracebackMemVals(Value val);
+  // Trace an access to its memory records.
+  llvm::SmallVector<MemInfo, 0> tracebackMemVals(Value val);
   llvm::SmallVector<Value> tracebackMemValsStep(Value val);
 
-  // Extract memory-related Values from a list of pointer values.
-  llvm::SmallVector<Value> getMemoryOps(const SmallVector<Value> &vals);
+  // Collect distinct memory accesses in operand order.
+  llvm::SmallVector<MemInfo, 0> getMemoryOps(const SmallVector<Value> &vals);
 
-  // Return read and write memory operand lists for an MLIR operation.
-  std::pair<llvm::SmallVector<Value>, llvm::SmallVector<Value>>
+  // Return the read and write memory records for an operation.
+  std::pair<llvm::SmallVector<MemInfo, 0>, llvm::SmallVector<MemInfo, 0>>
   getReadWriteMemoryOps(Operation *op);
 
   // Return a wrapped Load/Store RWOperation when encountering affine/memref
@@ -169,7 +169,7 @@ protected:
 
   std::optional<hivm::PIPE>
   getInferredPipe(Operation *op, TCoreType coreType,
-                  const llvm::SmallVector<Value> &writeMemInfo);
+                  const llvm::SmallVector<MemInfo, 0> &writeMemInfo);
 
   void updateBlockArgAliases(Block *block, OperandRange destOperands);
 
