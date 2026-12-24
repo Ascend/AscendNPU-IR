@@ -1678,6 +1678,17 @@ def InsertInitAndFinishForDebug
   let dependentDialects = ["hivm::HIVMDialect"];
 }
 
+def FinalizeProtonScopes : HIVMPass<"hivm-finalize-proton-scopes", "ModuleOp"> {
+  let summary = "Remove empty per-core Proton scopes and materialize outer drains";
+  let description = [{
+    Run this pass after core splitting and before `-convert-hivm-to-std`.
+    It removes empty scope pairs and materializes the drain requested by
+    `hivm.proton_outer_drain` on each surviving outer scope end.
+  }];
+  let constructor = "mlir::hivm::createFinalizeProtonScopesPass()";
+  let dependentDialects = ["arith::ArithDialect", "hivm::HIVMDialect"];
+}
+
 def MarkDisableLoad : HIVMPass<"hivm-mark-disable-load", "ModuleOp"> {
   let summary = "mark scalar and structured loads that need to disable dcache";
   let constructor = "mlir::hivm::createMarkDisableLoadPass()";

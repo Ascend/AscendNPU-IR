@@ -1169,6 +1169,9 @@ def CustomOp : HIVM_CustomOp<"custom", [
     PIPE getPipe();
     void setPipe(PIPE);
 
+    /// Diagnose any required lowering before this op can become a library call.
+    LogicalResult verifyLibraryCallPreconditions();
+
     // Builtins helpers
     struct BuiltinInfo {
       TCoreType coreType;

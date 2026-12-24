@@ -325,8 +325,8 @@ def ConvertProtonToHIVM : Pass<"convert-proton-to-hivm", "mlir::ModuleOp"> {
       "bishengir::triton::proton::a5::createConvertProtonToHIVMPass()";
   let options = [Option<"enableCollectionGuards", "enable-collection-guards",
                         "bool", "true",
-                        "Emit experimental A5 Proton collector drains after "
-                        "outer scopes.">];
+                        "Request collector drains for nonempty outer scopes "
+                        "during HIVM scope finalization.">];
   let dependentDialects = ["::mlir::arith::ArithDialect",
                            "mlir::triton::proton::ProtonDialect",
                            "mlir::hivm::HIVMDialect"];
