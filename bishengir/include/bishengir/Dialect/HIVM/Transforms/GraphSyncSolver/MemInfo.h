@@ -29,6 +29,24 @@ class OperationBase;
 class Scope;
 struct MemInfo;
 
+struct MemConflictContext {
+  // Limit rotation to this period and skip pairs selecting the same event.
+  // The offsets shift the relative phase of the two buffers.
+  std::optional<int64_t> lcmLen;
+  std::optional<int64_t> eventIdNum;
+  std::optional<std::pair<int64_t, int64_t>> offsetPair;
+
+  explicit MemConflictContext(
+      std::optional<int64_t> lcmLen = std::nullopt,
+      std::optional<int64_t> eventIdNum = std::nullopt,
+      std::optional<std::pair<int64_t, int64_t>> offsetPair = std::nullopt)
+      : lcmLen(lcmLen), eventIdNum(eventIdNum), offsetPair(offsetPair) {}
+
+  // Aligned buffers rotate without a relative phase shift.
+  MemConflictContext(int64_t lcmLen, int64_t eventIdNum)
+      : MemConflictContext(lcmLen, eventIdNum, std::make_pair(0, 0)) {}
+};
+
 struct FuncArgInfo {
   func::FuncOp funcOp{nullptr};
   BlockArgument funcArg{nullptr};
@@ -53,8 +71,10 @@ struct FuncArgInfo {
 
   static std::optional<FuncArgInfo> tryGet(Value value);
 
-  static bool checkConflict(const FuncArgInfo &funcArgInfo1,
-                            const FuncArgInfo &funcArgInfo2);
+  static bool
+  checkConflict(const FuncArgInfo &funcArgInfo1,
+                const FuncArgInfo &funcArgInfo2,
+                const MemConflictContext &context = MemConflictContext());
 };
 
 struct PointerLikeInfo {
@@ -94,9 +114,7 @@ struct PointerLikeInfo {
   static bool
   checkConflict(const PointerLikeInfo &pointerLikeInfo1,
                 const PointerLikeInfo &pointerLikeInfo2,
-                std::optional<int64_t> lcmLen = {},
-                std::optional<int64_t> eventIdNum = {},
-                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+                const MemConflictContext &context = MemConflictContext());
 };
 
 struct AllocLikeInfo {
@@ -121,9 +139,7 @@ struct AllocLikeInfo {
   static bool
   checkConflict(const AllocLikeInfo &allocLikeInfo1,
                 const AllocLikeInfo &allocLikeInfo2,
-                std::optional<int64_t> lcmLen = {},
-                std::optional<int64_t> eventIdNum = {},
-                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+                const MemConflictContext &context = MemConflictContext());
 };
 
 struct SubviewInfo {
@@ -158,9 +174,7 @@ struct SubviewInfo {
   /// Compare two subviews after checking their backing storage.
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
-                std::optional<int64_t> lcmLen = {},
-                std::optional<int64_t> eventIdNum = {},
-                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+                const MemConflictContext &context = MemConflictContext());
 };
 
 /// A slot is identified by its pool_slot result or the address returned
@@ -189,9 +203,7 @@ struct PoolSlotInfo {
   /// Compare accesses when at least one operand selects a pool slot.
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
-                std::optional<int64_t> lcmLen = {},
-                std::optional<int64_t> eventIdNum = {},
-                std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+                const MemConflictContext &context = MemConflictContext());
 };
 
 struct MemInfo {
@@ -282,9 +294,7 @@ struct MemInfo {
 
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
-                std::optional<int64_t> lcmLen = {},
-                std::optional<int64_t> eventIdNum = {},
-                std::optional<std::pair<int64_t, int64_t>> offsetPair = {},
+                const MemConflictContext &context = MemConflictContext(),
                 bool enableSubviewConflictRefinement = true);
 };
 

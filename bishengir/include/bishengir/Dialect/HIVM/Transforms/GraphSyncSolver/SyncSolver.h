@@ -363,42 +363,31 @@ protected:
   // constraints.
   bool checkMemInfoConflict(
       RWOperation *rwOp1, RWOperation *rwOp2, const MemInfo &memInfo1,
-      const MemInfo &memInfo2, std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemInfo &memInfo2,
+      const MemConflictContext &context = MemConflictContext());
 
   bool checkMemInfoConflict(
       RWOperation *rwOp1, RWOperation *rwOp2,
       const llvm::SmallVector<MemInfo, 0> &memInfoList1,
       const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemConflictContext &context = MemConflictContext());
 
   // Whether two RW ops have any memory conflict (cached yes/no).
   bool checkMemoryConflicts(
       RWOperation *rwOp1, RWOperation *rwOp2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemConflictContext &context = MemConflictContext());
 
   // Return conflicting MemInfo pairs between two RW ops (or explicit MemInfo
   // lists).
   llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
-  getMemInfoConflict(
-      RWOperation *rwOp1, RWOperation *rwOp2,
-      const llvm::SmallVector<MemInfo, 0> &memInfoList1,
-      const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+  getMemInfoConflict(RWOperation *rwOp1, RWOperation *rwOp2,
+                     const llvm::SmallVector<MemInfo, 0> &memInfoList1,
+                     const llvm::SmallVector<MemInfo, 0> &memInfoList2,
+                     const MemConflictContext &context = MemConflictContext());
 
   llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
-  getMemInfoConflict(
-      RWOperation *rwOp1, RWOperation *rwOp2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+  getMemInfoConflict(RWOperation *rwOp1, RWOperation *rwOp2,
+                     const MemConflictContext &context = MemConflictContext());
 
   // Whether two RW ops conflict specifically via CV-pipelining buffers.
   bool checkCVPipeliningMemConflict(RWOperation *rwOp1, RWOperation *rwOp2);

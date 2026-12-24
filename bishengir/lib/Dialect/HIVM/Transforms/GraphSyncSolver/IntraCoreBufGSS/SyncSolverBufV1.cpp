@@ -144,8 +144,8 @@ int64_t SyncSolverBufV1::validateSlotNum(RWOperation *rwOp1, RWOperation *rwOp2,
   for (int64_t n = candidate; n >= 2; --n) {
     // Conflicting iterations must select the same slot to share a release
     // chain. Check a full period of both address sequences and the rotation.
-    if (!checkMemInfoConflict(rwOp1, rwOp2, *memInfo1, *memInfo2,
-                              std::lcm(lcm, n), n, std::nullopt))
+    MemConflictContext context(std::lcm(lcm, n), n);
+    if (!checkMemInfoConflict(rwOp1, rwOp2, *memInfo1, *memInfo2, context))
       return n;
   }
   return 1;

@@ -132,7 +132,9 @@ std::optional<AllocLikeInfo> AllocLikeInfo::tryGet(Value value) {
 }
 
 bool FuncArgInfo::checkConflict(const FuncArgInfo &funcArgInfo1,
-                                const FuncArgInfo &funcArgInfo2) {
+                                const FuncArgInfo &funcArgInfo2,
+                                const MemConflictContext &context) {
+  (void)context;
   if (funcArgInfo1.funcOp == funcArgInfo2.funcOp) {
     return funcArgInfo1.funcArg == funcArgInfo2.funcArg;
   }
@@ -146,11 +148,9 @@ bool FuncArgInfo::checkConflict(const FuncArgInfo &funcArgInfo1,
   return false;
 }
 
-bool PointerLikeInfo::checkConflict(
-    const PointerLikeInfo &pointerLikeInfo1,
-    const PointerLikeInfo &pointerLikeInfo2, std::optional<int64_t> lcmLen,
-    std::optional<int64_t> eventIdNum,
-    std::optional<std::pair<int64_t, int64_t>> offsetPair) {
+bool PointerLikeInfo::checkConflict(const PointerLikeInfo &pointerLikeInfo1,
+                                    const PointerLikeInfo &pointerLikeInfo2,
+                                    const MemConflictContext &context) {
   if (!pointerLikeInfo1.addressSpace.has_value() ||
       !pointerLikeInfo2.addressSpace.has_value()) {
     return false;
@@ -167,21 +167,22 @@ bool PointerLikeInfo::checkConflict(
 
   int64_t len1 = sz1;
   int64_t len2 = sz2;
-  if (lcmLen.has_value()) {
-    len1 = lcmLen.value();
-    len2 = lcmLen.value();
+  if (context.lcmLen.has_value()) {
+    len1 = context.lcmLen.value();
+    len2 = context.lcmLen.value();
   }
 
   int64_t offsetPairI = 0;
   int64_t offsetPairJ = 0;
-  if (offsetPair.has_value()) {
-    std::tie(offsetPairI, offsetPairJ) = offsetPair.value();
+  if (context.offsetPair.has_value()) {
+    std::tie(offsetPairI, offsetPairJ) = context.offsetPair.value();
   }
 
   for (int64_t i = 0; i < len1; i++) {
     for (int64_t j = 0; j < len2; j++) {
-      if (eventIdNum.has_value()) {
-        if ((i % eventIdNum.value()) == (j % eventIdNum.value())) {
+      if (context.eventIdNum.has_value()) {
+        if ((i % context.eventIdNum.value()) ==
+            (j % context.eventIdNum.value())) {
           continue;
         }
       }
@@ -213,13 +214,10 @@ bool PointerLikeInfo::checkConflict(
   return false;
 }
 
-bool AllocLikeInfo::checkConflict(
-    const AllocLikeInfo &allocLikeInfo1, const AllocLikeInfo &allocLikeInfo2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
-    std::optional<std::pair<int64_t, int64_t>> offsetPair) {
-  (void)lcmLen;
-  (void)eventIdNum;
-  (void)offsetPair;
+bool AllocLikeInfo::checkConflict(const AllocLikeInfo &allocLikeInfo1,
+                                  const AllocLikeInfo &allocLikeInfo2,
+                                  const MemConflictContext &context) {
+  (void)context;
   return allocLikeInfo1.op == allocLikeInfo2.op;
 }
 
@@ -247,25 +245,22 @@ std::optional<SubviewInfo> SubviewInfo::tryGet(Value value) {
 }
 
 // Compare the backing storage independently of how each view selects it.
-static bool checkSourceConflict(
-    const MemInfo &memInfo1, const MemInfo &memInfo2,
-    std::optional<int64_t> lcmLen = {}, std::optional<int64_t> eventIdNum = {},
-    std::optional<std::pair<int64_t, int64_t>> offsetPair = {}) {
+static bool
+checkSourceConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                    const MemConflictContext &context = MemConflictContext()) {
   if (memInfo1.funcArgInfo && memInfo2.funcArgInfo) {
     return FuncArgInfo::checkConflict(*memInfo1.funcArgInfo,
-                                      *memInfo2.funcArgInfo);
+                                      *memInfo2.funcArgInfo, context);
   }
 
   if (memInfo1.pointerLikeInfo && memInfo2.pointerLikeInfo) {
     return PointerLikeInfo::checkConflict(*memInfo1.pointerLikeInfo,
-                                          *memInfo2.pointerLikeInfo, lcmLen,
-                                          eventIdNum, offsetPair);
+                                          *memInfo2.pointerLikeInfo, context);
   }
 
   if (memInfo1.allocLikeInfo && memInfo2.allocLikeInfo) {
     return AllocLikeInfo::checkConflict(*memInfo1.allocLikeInfo,
-                                        *memInfo2.allocLikeInfo, lcmLen,
-                                        eventIdNum, offsetPair);
+                                        *memInfo2.allocLikeInfo, context);
   }
 
   // Unclassified sources can still share the same backing SSA value.
@@ -273,12 +268,10 @@ static bool checkSourceConflict(
   return source && source == memInfo2.getSourceValue();
 }
 
-bool SubviewInfo::checkConflict(
-    const MemInfo &memInfo1, const MemInfo &memInfo2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
-    std::optional<std::pair<int64_t, int64_t>> offsetPair) {
-  if (!checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                           offsetPair)) {
+bool SubviewInfo::checkConflict(const MemInfo &memInfo1,
+                                const MemInfo &memInfo2,
+                                const MemConflictContext &context) {
+  if (!checkSourceConflict(memInfo1, memInfo2, context)) {
     return false;
   }
 
@@ -317,10 +310,9 @@ std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
   return std::nullopt;
 }
 
-bool PoolSlotInfo::checkConflict(
-    const MemInfo &memInfo1, const MemInfo &memInfo2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
-    std::optional<std::pair<int64_t, int64_t>> offsetPair) {
+bool PoolSlotInfo::checkConflict(const MemInfo &memInfo1,
+                                 const MemInfo &memInfo2,
+                                 const MemConflictContext &context) {
   const auto &slot1 = memInfo1.poolSlotInfo;
   const auto &slot2 = memInfo2.poolSlotInfo;
 
@@ -331,29 +323,23 @@ bool PoolSlotInfo::checkConflict(
   }
 
   // TCB bindings can reuse addresses. Preserve the pool's rotation rules.
-  return checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                             offsetPair);
+  return checkSourceConflict(memInfo1, memInfo2, context);
 }
 
-bool MemInfo::checkConflict(
-    const MemInfo &memInfo1, const MemInfo &memInfo2,
-    std::optional<int64_t> lcmLen, std::optional<int64_t> eventIdNum,
-    std::optional<std::pair<int64_t, int64_t>> offsetPair,
-    bool enableSubviewConflictRefinement) {
+bool MemInfo::checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                            const MemConflictContext &context,
+                            bool enableSubviewConflictRefinement) {
   if (enableSubviewConflictRefinement) {
     if (memInfo1.subviewInfo && memInfo2.subviewInfo) {
-      return SubviewInfo::checkConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                                        offsetPair);
+      return SubviewInfo::checkConflict(memInfo1, memInfo2, context);
     }
   }
 
   if (memInfo1.poolSlotInfo || memInfo2.poolSlotInfo) {
-    return PoolSlotInfo::checkConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                                       offsetPair);
+    return PoolSlotInfo::checkConflict(memInfo1, memInfo2, context);
   }
 
-  return checkSourceConflict(memInfo1, memInfo2, lcmLen, eventIdNum,
-                             offsetPair);
+  return checkSourceConflict(memInfo1, memInfo2, context);
 }
 
 bool MemInfo::verify(Value originalValue) const {
