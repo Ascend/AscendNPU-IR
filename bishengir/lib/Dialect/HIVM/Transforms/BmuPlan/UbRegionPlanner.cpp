@@ -337,6 +337,12 @@ private:
     }
     if (members.accesses.empty())
       return reason;
+    // Vector operations already execute in order. Keep looking for a loop
+    // with cross-pipe overlap, but retain vector scratch in mixed regions.
+    if (llvm::all_of(members.accesses, [](const MemberAccess &access) {
+          return access.vectorOnly;
+        }))
+      return RejectReason::None;
     return members;
   }
 

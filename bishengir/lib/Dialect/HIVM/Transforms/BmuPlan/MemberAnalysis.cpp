@@ -161,6 +161,27 @@ bool readsRootThroughInputs(Operation *op, Value root) {
   return false;
 }
 
+/// The pipe an operation runs on, when the operation states one.
+///
+/// The dialect exposes this through `OpPipeInterface`, the same interface the
+/// synchronization analyses use, which answers `PIPE_UNASSIGNED` for operations
+/// that do not run on one pipe. `outputSide` selects the producing side of a
+/// macro operation, which writes its result on the output pipe, instead of the
+/// consuming side.
+std::optional<BmuPipe> getOpPipe(Operation *op, bool outputSide) {
+  auto pipeOp = dyn_cast<hivm::OpPipeInterface>(op);
+  if (!pipeOp)
+    return std::nullopt;
+  hivm::PIPE pipe = pipeOp.getPipe();
+  if (pipeOp.isMacroOp())
+    pipe = outputSide ? pipeOp.getOutPipe() : pipeOp.getInPipe();
+  // `PIPE_ALL` is a synchronization placeholder rather than a queue to order
+  // an allocation on.
+  if (pipe == hivm::PIPE::PIPE_UNASSIGNED || pipe == hivm::PIPE::PIPE_ALL)
+    return std::nullopt;
+  return static_cast<BmuPipe>(pipe);
+}
+
 /// Fold only when every reader is dominated by a writer in the same iteration.
 /// Ring rotation then replaces multi-buffer slot rotation. Trace through views
 /// and require known VF argument effects; direct users alone cannot prove this.
@@ -201,6 +222,46 @@ bool isFoldableMultiBuffer(memref::AllocOp alloc, DominanceInfo &dominance,
   return true;
 }
 
+struct Writer {
+  Operation *op;
+  BmuPipe pipe;
+};
+
+/// Check each enclosing branch once, up to the allocation block.
+bool hasBranchPipeConflict(Block *anchor, ArrayRef<Writer> accesses,
+                           DominanceInfo &dominance) {
+  // A writer in an earlier conditional may not run. Only a dominating
+  // writer can anchor both arms when the branch writes on different pipes.
+  DenseSet<Operation *> checked;
+  for (const Writer &access : accesses) {
+    for (Operation *parent = access.op->getParentOp();
+         parent && parent != anchor->getParentOp();
+         parent = parent->getParentOp()) {
+      auto branch = dyn_cast<scf::IfOp>(parent);
+      if (!branch || !branch.elseBlock() || !checked.insert(parent).second)
+        continue;
+      if (llvm::any_of(accesses, [&](const Writer &writer) {
+            return dominance.dominates(writer.op, parent);
+          }))
+        continue;
+      bool thenWrites = false, elseWrites = false, mixed = false;
+      for (const Writer &other : accesses) {
+        Region *region = other.op->getParentRegion();
+        if (branch.getThenRegion().isAncestor(region))
+          thenWrites = true;
+        else if (branch.getElseRegion().isAncestor(region))
+          elseWrites = true;
+        else
+          continue;
+        mixed |= other.pipe != access.pipe;
+      }
+      if (thenWrites && elseWrites && mixed)
+        return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 MemberAnalyzer::MemberAnalyzer(MemLivenessAnalysis &liveness,
@@ -239,6 +300,74 @@ bool MemberAnalyzer::isRecordedWriter(Operation *op, Value root) const {
     return gen == root ||
            llvm::is_contained(mlir::utils::tracebackMemRefVec(gen), root);
   });
+}
+
+/// Track both the earliest writer and the first unconditional writer.
+/// Opposite branch pipes need an earlier writer to order allocation.
+std::optional<MemberAnalyzer::AllocationBoundary>
+MemberAnalyzer::analyzeAllocationBoundary(Block *anchor,
+                                          ArrayRef<Operation *> writers,
+                                          RejectReason &reason) {
+  auto pipeOfWriter = [](Operation *writer) -> std::optional<BmuPipe> {
+    if (isa<func::CallOp>(writer))
+      return BmuPipe::PIPE_V;
+    return getOpPipe(writer, /*outputSide=*/true);
+  };
+  SmallVector<Writer> accesses;
+  std::optional<std::pair<int64_t, BmuPipe>> first;
+  std::optional<std::pair<int64_t, BmuPipe>> unconditional;
+  bool vectorOnly = true;
+  for (Operation *writer : writers) {
+    auto *info = opInfo.lookup(writer);
+    auto pipe = pipeOfWriter(writer);
+    if (!info || !pipe) {
+      reason = info && isa<hivm::OpPipeInterface>(writer)
+                   ? RejectReason::UnlocatableWriterPipe
+                   : RejectReason::UnpipedWriter;
+      return std::nullopt;
+    }
+    accesses.push_back({writer, *pipe});
+    vectorOnly &= *pipe == BmuPipe::PIPE_V;
+    if (!first || info->index < first->first)
+      first.emplace(info->index, *pipe);
+    if (writer->getBlock() == anchor &&
+        (!unconditional || info->index < unconditional->first))
+      unconditional.emplace(info->index, *pipe);
+  }
+
+  if (hasBranchPipeConflict(anchor, accesses, dominance)) {
+    reason = RejectReason::BranchPipeConflict;
+    return std::nullopt;
+  }
+  return AllocationBoundary{first->first, first->second, vectorOnly,
+                            unconditional};
+}
+
+/// Validate every reader and select the last reader for release.
+std::optional<MemberAnalyzer::ReleaseBoundary>
+MemberAnalyzer::analyzeReleaseBoundary(ArrayRef<Operation *> readers,
+                                       RejectReason &reason) {
+  auto pipeOfReader = [](Operation *reader) -> std::optional<BmuPipe> {
+    if (isa<func::CallOp>(reader))
+      return BmuPipe::PIPE_V;
+    return getOpPipe(reader, /*outputSide=*/false);
+  };
+  ReleaseBoundary last{-1, BmuPipe::PIPE_V, true, false};
+  for (Operation *reader : readers) {
+    auto *info = opInfo.lookup(reader);
+    auto pipe = pipeOfReader(reader);
+    if (!info || !pipe) {
+      reason = RejectReason::UnlocatableReaderPipe;
+      return std::nullopt;
+    }
+    last.hasStoreReader |= *pipe == BmuPipe::PIPE_MTE3;
+    last.vectorOnly &= *pipe == BmuPipe::PIPE_V;
+    if (info->index > last.lastAccess) {
+      last.lastAccess = info->index;
+      last.pipe = *pipe;
+    }
+  }
+  return last;
 }
 
 /// Classify accesses once for both slot folding and pipe selection.
@@ -295,8 +424,21 @@ MemberAnalyzer::analyzeAccesses(memref::AllocOp alloc,
     reason = RejectReason::NoReader;
     return std::nullopt;
   }
-  reason = RejectReason::Structural;
-  return std::nullopt;
+  auto allocation =
+      analyzeAllocationBoundary(alloc->getBlock(), writers, reason);
+  if (!allocation)
+    return std::nullopt;
+  auto release = analyzeReleaseBoundary(readers, reason);
+  if (!release)
+    return std::nullopt;
+  return MemberAccess{alloc,
+                      allocation->pipe,
+                      release->pipe,
+                      allocation->firstAccess,
+                      release->lastAccess,
+                      allocation->vectorOnly && release->vectorOnly,
+                      release->hasStoreReader,
+                      allocation->unconditionalWriter};
 }
 
 /// Screen one UB allocation and resolve its accesses.

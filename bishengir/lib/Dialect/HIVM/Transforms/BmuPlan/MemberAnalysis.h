@@ -57,6 +57,7 @@ struct MemberAccess {
   int64_t firstAccess{0};
   int64_t lastAccess{0};
   bool vectorOnly;
+  bool hasStoreReader;
   std::optional<std::pair<int64_t, BmuPipe>> unconditionalWriter;
 };
 
@@ -107,9 +108,31 @@ public:
                                       RejectReason &reason);
 
 private:
+  /// The first writer's order and the pipe that orders region allocation.
+  struct AllocationBoundary {
+    int64_t firstAccess;
+    BmuPipe pipe;
+    bool vectorOnly;
+    std::optional<std::pair<int64_t, BmuPipe>> unconditionalWriter;
+  };
+
+  /// The last reader's order and release pipe.
+  struct ReleaseBoundary {
+    int64_t lastAccess;
+    BmuPipe pipe;
+    bool vectorOnly;
+    bool hasStoreReader;
+  };
+
   std::optional<MemberAccess> analyzeAccesses(memref::AllocOp alloc,
                                               ArrayRef<OpOperand *> accessSites,
                                               RejectReason &reason);
+  std::optional<AllocationBoundary>
+  analyzeAllocationBoundary(Block *anchor, ArrayRef<Operation *> writers,
+                            RejectReason &reason);
+  std::optional<ReleaseBoundary>
+  analyzeReleaseBoundary(ArrayRef<Operation *> readers, RejectReason &reason);
+
   std::optional<ArgumentAccess> getCallAccess(OpOperand &use);
   bool isRecordedWriter(Operation *op, Value root) const;
   DenseMap<Operation *, OpInfo *> opInfo;

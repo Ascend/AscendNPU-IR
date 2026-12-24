@@ -7,6 +7,26 @@
 
 // -----
 
+// An allocation with no writer has no pipe to be ordered with.
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"UB_SIZE", 3080192 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>} {
+  // CHECK-LABEL: func.func @no_writer
+  // CHECK-NOT: bmu.region_alloc
+  // expected-remark@+1 {{bmu plan: the allocation has no writer pipe for the ubuf buffer; keeping the static plan for it}}
+  func.func @no_writer(%dst : memref<16x16x16xf16, #hivm.address_space<gm>>) attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>} {
+    %lbWar = arith.constant 0 : index
+    %stepWar = arith.constant 1 : index
+    %ubWar = arith.constant 8 : index
+    scf.for %iterWar = %lbWar to %ubWar step %stepWar {
+      %ub = memref.alloc() : memref<16x16x16xf16, #hivm.address_space<ub>>
+      hivm.hir.store ins(%ub : memref<16x16x16xf16, #hivm.address_space<ub>>)
+                     outs(%dst : memref<16x16x16xf16, #hivm.address_space<gm>>)
+    }
+    return
+  }
+}
+
+// -----
+
 // An allocation that escapes its block through a terminator is not structurally
 // claimable: the release would free memory that is read after the loop.
 module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<#dlti.dl_entry<"UB_SIZE", 3080192 : i32>, #dlti.dl_entry<"L1_SIZE", 4194304 : i32>, #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>, #dlti.dl_entry<"UB_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L1_ALIGN_SIZE", 256 : i32>, #dlti.dl_entry<"L0C_ALIGN_SIZE", 4096 : i32>>>} {
