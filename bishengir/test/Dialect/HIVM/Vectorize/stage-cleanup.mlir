@@ -15,9 +15,9 @@ module {
 }
 
 // CHECK-LABEL: func.func private @flatten_fused_0(
-// CHECK: vector.transfer_read {{.*}} : tensor<4x8xf32>, vector<4x8xf32>
-// CHECK: vector.shape_cast {{.*}} : vector<4x8xf32> to vector<32xf32>
-// CHECK: arith.addf {{.*}} : vector<32xf32>
+// CHECK: vector.transfer_read {{.*}} : tensor<1x8xf32>, vector<1x64xf32>
+// CHECK: vector.shape_cast {{.*}} : vector<1x64xf32> to vector<64xf32>
+// CHECK: arith.addf {{.*}} : vector<64xf32>
 
 // -----
 
