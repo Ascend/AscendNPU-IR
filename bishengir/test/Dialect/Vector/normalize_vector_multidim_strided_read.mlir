@@ -16,7 +16,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // AVE-LABEL: func.func @rank2_row_gap
   // AVE-NOT: arith.constant dense
   // AVE: ave.hir.vci
-  // AVE: ave.hir.vdiv
+  // AVE: ave.hir.vshrs
   // AVE: ave.hir.vgather
   func.func @rank2_row_gap(
       %src: memref<2x32xf32, strided<[64, 1]>, #hivm.address_space<ub>>,
@@ -97,8 +97,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // a further gap between the outer slabs (128 != 2 * 32).  The index vector
 // then has two distinct jumps, so the closed form needs two staircase terms:
 //   offset(k) = k + 16 * (k / 16) + 64 * (k / 32)
-// A single-term form cannot express this, so it must be lowered with two
-// vdiv/vadd pairs rather than being rejected.
+// Both segment lengths are powers of two, so each quotient uses a shift.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // NORMALIZE-LABEL: func.func @rank3_multi_gap
   // NORMALIZE-NOT: vector.transfer_read
@@ -106,8 +105,10 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // AVE-LABEL: func.func @rank3_multi_gap
   // AVE-NOT: arith.constant dense
   // AVE: ave.hir.vci
-  // AVE: ave.hir.vdiv
-  // AVE: ave.hir.vdiv
+  // AVE: %[[S4:.*]] = arith.constant 4 : i32
+  // AVE: ave.hir.vshrs {{.*}}, %[[S4]],
+  // AVE: %[[S5:.*]] = arith.constant 5 : i32
+  // AVE: ave.hir.vshrs {{.*}}, %[[S5]],
   // AVE: ave.hir.vgather
   func.func @rank3_multi_gap(
       %src: memref<2x2x16xf32, strided<[128, 32, 1]>, #hivm.address_space<ub>>,

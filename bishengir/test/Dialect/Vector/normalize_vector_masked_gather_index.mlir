@@ -31,12 +31,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // NORMALIZE: vector.constant_mask [8] : vector<12xi1>
   // NORMALIZE: vector.gather {{.*}}[%[[IDX]]]
 
-  // The dense index constant must be gone, replaced by vci + vdiv arithmetic
+  // The dense index constant must be gone, replaced by vci + vshrs arithmetic
   // and a select that restores the zero tail.
   // AVE-LABEL: func.func @prefix_mask_segmented_index
   // AVE-NOT: arith.constant dense<[0, 1, 2, 3, 7, 8, 9, 10, 0, 0, 0, 0]>
   // AVE: %[[VCI:.*]] = ave.hir.vci
-  // AVE: ave.hir.vdiv
+  // AVE: ave.hir.vshrs
   // AVE: %[[SEQ:.*]] = ave.hir.vadd
   // AVE: %[[ZERO:.*]] = ave.hir.broadcast %{{.*}} : i32, vector<12xi1> -> vector<12xi32>
   // AVE: %[[PRED:.*]] = ave.hir.pge <VL8> : vector<12xi1>
@@ -75,7 +75,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // AVE-LABEL: func.func @prefix_mask_segmented_index_4x16
   // AVE-NOT: arith.constant dense<[0, 1
   // AVE: ave.hir.vci
-  // AVE: ave.hir.vdiv
+  // AVE: ave.hir.vshrs
   // AVE: %[[SEQ:.*]] = ave.hir.vadd
   // AVE: %[[ZERO:.*]] = ave.hir.broadcast %{{.*}} : i32, vector<64xi1> -> vector<64xi32>
   // AVE: %[[PRED:.*]], %{{.*}} = ave.hir.plt %{{.*}} : vector<64xi1>, index
@@ -107,7 +107,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // AVE-LABEL: func.func @full_mask_segmented_index_no_select
   // AVE: ave.hir.vci
-  // AVE: ave.hir.vdiv
+  // AVE: ave.hir.vshrs
   // AVE-NOT: ave.hir.vsel
   // AVE: ave.hir.vgather
   func.func @full_mask_segmented_index_no_select(
@@ -130,13 +130,12 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
-// A plain arithmetic prefix with a zero tail must stay with the cheaper
-// VCI/VCP pattern: the segmented matcher declines it (no staircase term), so
-// no vdiv appears.  This guards the hand-off between the two sibling patterns,
-// which is what review comment #14 found inconsistent.
+// A plain arithmetic prefix with a zero tail stays on the VCI/VCP path.
+// It has no staircase term, so it needs neither division nor a shift.
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // AVE-LABEL: func.func @plain_arithmetic_prefix_stays_vcivcp
   // AVE-NOT: ave.hir.vdiv
+  // AVE-NOT: ave.hir.vshrs
   // AVE: ave.hir.vmuls
   // AVE: ave.hir.vsel
   // AVE: ave.hir.vgather
