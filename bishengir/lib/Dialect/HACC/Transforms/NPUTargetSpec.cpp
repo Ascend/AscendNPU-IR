@@ -36,5 +36,17 @@ std::optional<const TargetSpec *> lookupTargetSpec(TargetDevice target) {
   return getTargetSpec(target);
 }
 
+int resolveSimtVFDynamicSize(TargetDevice target, int sizeKiB,
+                             bool isExplicit) {
+  if (isExplicit)
+    return sizeKiB;
+
+  auto spec = lookupTargetSpec(target);
+  if (!spec || !(*spec)->DefaultSimtVFDynamicSize)
+    return sizeKiB;
+
+  return (*spec)->DefaultSimtVFDynamicSize;
+}
+
 } // namespace hacc
 } // namespace mlir

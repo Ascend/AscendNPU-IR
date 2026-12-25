@@ -29,6 +29,7 @@
 
 #include "bishengir/Conversion/LowerMemRefExt/LowerMemRefExt.h"
 #include "bishengir/Conversion/TensorViewToHIVM/TensorViewToHIVM.h"
+#include "bishengir/Dialect/HACC/Targets/NPUTargetSpecUtils.h"
 #include "bishengir/Dialect/HACC/Transforms/Passes.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/Pipelines/HIVMBufferizationPipeline.h"
@@ -252,10 +253,15 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
   addFuncPass(pm, createHIVMOptSinglePointPass());
   canonicalizationHIVMPipeline(pm);
 
+  const auto &size = options.simtVFDynamicSize;
+  const int simtSize = hacc::resolveSimtVFDynamicSize(resolveTarget(options),
+                                                      size, size.hasValue());
+
   // GLOBAL workspace plan on the unsplit MIX.
   pm.addPass(createHIVMVectorizePhasePass("buffers"));
   PlanMemoryOptions globalPlanOptions;
   globalPlanOptions.memMode = MemPlanMode::GLOBAL_WORKSPACE_PLAN;
+  globalPlanOptions.simtVFDynamicSize = simtSize;
   pm.addPass(createPlanMemoryPass(globalPlanOptions));
 
   // Mark multi-buffer before the local plan allocates slots.
@@ -267,6 +273,7 @@ void buildV2PostBufferizationPhase(OpPassManager &pm,
 
   // LOCAL plan on the unsplit MIX.
   PlanMemoryOptions localPlanOptions;
+  localPlanOptions.simtVFDynamicSize = simtSize;
   localPlanOptions.planMemoryUBCopyBankMode = options.planMemoryUBCopyBankMode;
   pm.addPass(createPlanMemoryPass(localPlanOptions));
 
