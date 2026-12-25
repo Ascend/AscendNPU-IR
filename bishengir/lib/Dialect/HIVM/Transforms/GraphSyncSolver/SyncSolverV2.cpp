@@ -462,7 +462,7 @@ void SyncSolverV2::processOrder(Occurrence *occ1, Occurrence *occ2,
   }
 
   this->perfInfo.conflictsProcessedNum += 1;
-  for (auto [corePipeSrc, corePipeDst] : getMemoryConflicts(occ1, occ2)) {
+  for (auto [corePipeSrc, corePipeDst] : getMemoryConflicts(rwOp1, rwOp2)) {
     this->perfInfo.memoryConflictsFoundNum += 1;
     auto [corePipeInfo1, corePipeInfo2] =
         getFixedCorePipeInfoPair(corePipeSrc, corePipeDst);
@@ -476,9 +476,7 @@ void SyncSolverV2::processOrder(Occurrence *occ1, Occurrence *occ2,
   }
 }
 
-bool SyncSolverV2::processOrder(ProcessingOrderV2 processingOrder,
-                                const MemInfo &memInfo1,
-                                const MemInfo &memInfo2) {
+bool SyncSolverV2::processOrder(ProcessingOrderV2 processingOrder) {
   auto [lcaOcc1, lcaOcc2, occ1, occ2, rwOp1, rwOp2, corePipeSrc, corePipeDst,
         isUseless] = processingOrder;
 
@@ -507,12 +505,6 @@ bool SyncSolverV2::processOrder(ProcessingOrderV2 processingOrder,
     this->perfInfo.failedInitialChecksNum += 1;
     return false;
   }
-
-  // The tree scan used an unknown iteration relation. Refine only this
-  // candidate so other occurrences on the same pipes remain eligible.
-  if (!checkMemInfoConflict(rwOp1, rwOp2, memInfo1, memInfo2,
-                            getIterationRelation(occ1, occ2)))
-    return false;
 
   bool lcaOcc1IsAncestorLcaOcc2 = lcaOcc1->isProperAncestor(lcaOcc2);
   bool lcaOcc2IsAncestorLcaOcc1 = lcaOcc2->isProperAncestor(lcaOcc1);
@@ -727,8 +719,7 @@ void SyncSolverV2::generateProcessingOrders(
     ProcessingOrderV2 processingOrder(lcaOcc1, lcaOcc2, occ1, occ2, rwOp1,
                                       rwOp2, corePipeSrc, corePipeDst,
                                       isUseless);
-    if (!processOrder(processingOrder, queueElement.node1->rootMemInfo,
-                      queueElement.node2->rootMemInfo)) {
+    if (!processOrder(processingOrder)) {
       return false;
     }
 

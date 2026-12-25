@@ -144,8 +144,8 @@ int64_t SyncSolverBufV1::validateSlotNum(RWOperation *rwOp1, RWOperation *rwOp2,
   for (int64_t n = candidate; n >= 2; --n) {
     // Conflicting iterations must select the same slot to share a release
     // chain. Check a full period of both address sequences and the rotation.
-    if (!checkMemInfoConflict(rwOp1, rwOp2, *memInfo1, *memInfo2, {},
-                              std::lcm(lcm, n), n))
+    if (!checkMemInfoConflict(rwOp1, rwOp2, *memInfo1, *memInfo2,
+                              std::lcm(lcm, n), n, std::nullopt))
       return n;
   }
   return 1;
@@ -230,7 +230,7 @@ void SyncSolverBufV1::emitPipeBarrier(Occurrence *beforeOcc, hivm::PIPE pipe,
 void SyncSolverBufV1::processConflict(Occurrence *occ1, Occurrence *occ2,
                                       RWOperation *rwOp1, RWOperation *rwOp2,
                                       bool isUseless) {
-  auto memConflicts = getMemoryConflicts(occ1, occ2);
+  auto memConflicts = getMemoryConflicts(rwOp1, rwOp2);
   LLVM_DEBUG(if (!memConflicts.empty()) {
     llvm::dbgs() << "buf-sync: conflict occ" << occ1->syncIrIndex << " "
                  << rwOp1->str(0, false) << " -> occ" << occ2->syncIrIndex
