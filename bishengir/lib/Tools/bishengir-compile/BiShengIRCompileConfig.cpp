@@ -401,7 +401,7 @@ applyArchDependentCompileDefaults(BiShengIRCompileMainConfig &config) {
   // tuned for other platforms that the plan rejects, so force the A6
   // default instead of trusting the CLI value.
   if (mlir::hacc::utils::isAscend960(config.getTarget()))
-    config.setSimtVFDynamicSize(256);
+    config.setSimtVFDynamicSize(344);
   if (!hasExplicitCLOption("set-workspace-multibuffer"))
     config.setSetWorkspaceMultibuffer(2);
   if (!hasExplicitCLOption("limit-auto-multi-buffer-buffer"))
