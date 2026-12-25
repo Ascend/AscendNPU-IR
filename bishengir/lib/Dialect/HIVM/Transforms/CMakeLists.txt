@@ -182,6 +182,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   RemoveHIVMDataLayoutAnnotation.cpp
   RemoveCopyOps.cpp
   SetBufferSize.cpp
+  PrefetchMmadInputs.cpp
   RepositionPreloadWork.cpp
   SinkOpToConsumerInLoop.cpp
   SinkScalarReadback.cpp
