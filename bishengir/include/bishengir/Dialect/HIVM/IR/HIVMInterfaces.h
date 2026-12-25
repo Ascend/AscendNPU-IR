@@ -114,6 +114,9 @@ LogicalResult verifyStructuredOpInterface(Operation *op);
 
 LogicalResult verifyUnitFlagEnabledInterface(UnitFlagEnabledInterface op);
 
+/// Verify that an atomic store-like op targets global memory.
+LogicalResult verifyStoreLikeOpInterface(Operation *op);
+
 Value getUnitFlagModeLibValueImpl(UnitFlagEnabledInterface op,
                                   PatternRewriter &rewriter);
 

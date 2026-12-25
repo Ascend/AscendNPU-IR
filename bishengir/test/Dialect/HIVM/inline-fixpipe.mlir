@@ -1264,10 +1264,28 @@ func.func @test_mmadL1_fixpipe_atomic(%ma : tensor<256x128xi8>, %mb : tensor<128
   %N = arith.constant 256 : index
   %ret = hivm.hir.mmadL1 ins(%ma, %mb, %true, %M, %K, %N: tensor<256x128xi8>, tensor<128x256xi8>, i1, index, index, index)
                               outs(%mc: tensor<256x256xi32>) -> tensor<256x256xi32>
-  // CHECK: hivm.hir.set_atomic kind = <add>[type = i32]
-  // CHECK: hivm.hir.fixpipe
+  // The atomic kind is kept on the fused fixpipe; the fixpipe-to-library-call
+  // conversion programs the control registers from it.
+  // CHECK: hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, dma_mode = #hivm.dma_mode<nz2nd>} ins({{.*}} : tensor<256x256xi32>) outs(%arg2 : memref<256x256xi32>)
   hivm.hir.store ins(%ret : tensor<256x256xi32>) outs(%dst : memref<256x256xi32>) atomic = <add>
-  // CHECK: hivm.hir.set_atomic kind = <none>[type = i32]
+  return
+}
+}
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
+// CHECK-LABEL: func.func @test_mmadL1_fixpipe_atomic_none
+func.func @test_mmadL1_fixpipe_atomic_none(%ma : tensor<256x128xi8>, %mb : tensor<128x256xi8>, %dst : memref<256x256xi32>){
+  %mc = tensor.empty() : tensor<256x256xi32>
+  %true = arith.constant true
+  %M = arith.constant 256 : index
+  %K = arith.constant 128 : index
+  %N = arith.constant 256 : index
+  %ret = hivm.hir.mmadL1 ins(%ma, %mb, %true, %M, %K, %N: tensor<256x128xi8>, tensor<128x256xi8>, i1, index, index, index)
+                              outs(%mc: tensor<256x256xi32>) -> tensor<256x256xi32>
+  // NONE is kept as well: the conversion emits set_ctrl that disables the
+  // atomic type bits, so a non-atomic write cannot inherit them.
+  // CHECK: hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<none>, dma_mode = #hivm.dma_mode<nz2nd>} ins({{.*}} : tensor<256x256xi32>) outs(%arg2 : memref<256x256xi32>)
+  hivm.hir.store ins(%ret : tensor<256x256xi32>) outs(%dst : memref<256x256xi32>) atomic = <none>
   return
 }
 
@@ -1284,7 +1302,6 @@ func.func @test_mmadL1_no_fixpipe_atomic(%ma : tensor<256x128xi8>, %mb : tensor<
   %N = arith.constant 256 : index
   %ret = hivm.hir.mmadL1 ins(%ma, %mb, %true, %M, %K, %N: tensor<256x128xi8>, tensor<128x256xi8>, i1, index, index, index)
                               outs(%mc: tensor<256x256xi32>) -> tensor<256x256xi32>
-  // CHECK-NOT: hivm.hir.set_atomic
   // CHECK: hivm.hir.fixpipe
   // CHECK: hivm.hir.store
   hivm.hir.store ins(%ret : tensor<256x256xi32>) outs(%dst : memref<256x256xi32>) atomic = <xor>

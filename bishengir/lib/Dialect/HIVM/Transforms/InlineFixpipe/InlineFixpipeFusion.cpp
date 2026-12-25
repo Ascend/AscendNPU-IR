@@ -222,9 +222,8 @@ void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
   LDBG("InlineFixpipeWithPreRelu");
 }
 
-bool inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
-                            hivm::FixpipeOp op, hivm::StoreOp storeOp,
-                            Value fixpipeSrcTensor) {
+bool inlineFixpipeWithStore(PatternRewriter &rewriter, hivm::FixpipeOp op,
+                            hivm::StoreOp storeOp, Value fixpipeSrcTensor) {
   assert(storeOp->getNumResults() == 0 && "StoreOp must have 0 results");
   // The fused fixpipe writes `dst`. A dim that `dst` does not dominate can
   // move only when its users are after the store, where the fixpipe lands.
@@ -235,23 +234,16 @@ bool inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
     return false;
   }
   rewriter.setInsertionPointAfter(storeOp);
-  auto storeAttr = storeOp.getAtomicKindAttr();
-  auto noneAtomicAttr =
-      AtomicKindAttr::get(op->getContext(), ::mlir::hivm::AtomicKind::NONE);
   // The fused fixpipe writes the store destination and has no tensor result.
   // Mark and debug users follow that buffer. tensor.dim of the old result
   // becomes memref.dim of it when the buffer dominates the dim.
   auto newFixpipeOp = FixpipeOp::clone(rewriter, op, fixpipeSrcTensor, dst);
-  Operation *after = newFixpipeOp;
-  if (storeAttr) {
-    auto typeAttr =
-        TypeAttr::get(mlir::cast<ShapedType>(dst.getType()).getElementType());
-    rewriter.setInsertionPoint(newFixpipeOp);
-    rewriter.create<SetAtomicOp>(loc, storeAttr, typeAttr);
-    rewriter.setInsertionPointAfter(newFixpipeOp);
-    after = rewriter.create<SetAtomicOp>(loc, noneAtomicAttr, typeAttr);
-  }
-  if (failed(retargetNonConsumingUsers(rewriter, oldResult, dst, after))) {
+  // Keep the store's atomic kind on the fused fixpipe: the fixpipe-to-library-
+  // call conversion materializes the control-register ops right before it.
+  if (auto storeAtomicKind = storeOp.getAtomicKindAttr())
+    newFixpipeOp.setAtomicKindAttr(storeAtomicKind);
+  if (failed(
+          retargetNonConsumingUsers(rewriter, oldResult, dst, newFixpipeOp))) {
     LDBG("store fusion retarget diverged from preflight");
     return true;
   }
