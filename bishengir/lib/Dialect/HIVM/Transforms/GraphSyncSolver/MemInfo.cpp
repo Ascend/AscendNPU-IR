@@ -223,7 +223,8 @@ bool AllocLikeInfo::checkConflict(
 }
 
 SubviewInfo::SubviewInfo(memref::SubViewOp subviewOp)
-    : source(subviewOp.getViewSource()), rank(subviewOp.getMixedSizes().size()) {
+    : source(subviewOp.getViewSource()),
+      rank(subviewOp.getMixedSizes().size()) {
   assert(source.getDefiningOp<hivm::PointerCastOp>() &&
          "expected subview to be directly backed by a pointer_cast");
   auto mixedOffsets = subviewOp.getMixedOffsets();
@@ -271,9 +272,9 @@ static bool checkUnderlyingMemoryConflict(
   }
   if (memInfo1.pointerLikeInfo.has_value() &&
       memInfo2.pointerLikeInfo.has_value()) {
-    return PointerLikeInfo::checkConflict(
-        memInfo1.pointerLikeInfo.value(), memInfo2.pointerLikeInfo.value(),
-        lcmLen, eventIdNum, offsetPair);
+    return PointerLikeInfo::checkConflict(memInfo1.pointerLikeInfo.value(),
+                                          memInfo2.pointerLikeInfo.value(),
+                                          lcmLen, eventIdNum, offsetPair);
   }
   if (memInfo1.allocLikeInfo.has_value() &&
       memInfo2.allocLikeInfo.has_value()) {
@@ -286,8 +287,7 @@ static bool checkUnderlyingMemoryConflict(
 
 static bool checkSubviewConflict(const MemInfo &memInfo1,
                                  const MemInfo &memInfo2) {
-  if (!memInfo1.subviewInfo.has_value() ||
-      !memInfo2.subviewInfo.has_value()) {
+  if (!memInfo1.subviewInfo.has_value() || !memInfo2.subviewInfo.has_value()) {
     return true;
   }
   return SubviewInfo::checkConflict(memInfo1.subviewInfo.value(),

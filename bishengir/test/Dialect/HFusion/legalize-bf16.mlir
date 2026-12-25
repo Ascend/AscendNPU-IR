@@ -137,14 +137,9 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
     // CHECK: %[[VAL_5:.*]] = hfusion.elemwise_unary {fun = #hfusion.unary_fn<sqrt>} ins(%[[VAL_2]] : tensor<6x4xf32>) outs(%[[VAL_4]] : tensor<6x4xf32>) -> tensor<6x4xf32>
     // CHECK: %[[VAL_6:.*]] = tensor.empty() : tensor<6x4xbf16>
     // CHECK: %[[VAL_7:.*]] =  hfusion.cast {{.*}} ins(%[[VAL_5]] : tensor<6x4xf32>) outs(%[[VAL_6]] : tensor<6x4xbf16>) -> tensor<6x4xbf16>
-    // CHECK: %[[VAL_8:.*]] = tensor.empty() : tensor<6x4xf32>
-    // CHECK: %[[VAL_9:.*]] =  hfusion.cast {{.*}} ins(%[[VAL_7]] : tensor<6x4xbf16>) outs(%[[VAL_8]] : tensor<6x4xf32>) -> tensor<6x4xf32>
-    // CHECK: %[[VAL_11:.*]] = tensor.empty() : tensor<6x4x3xf32>
     // CHECK-NOT: hfusion.cast
-    // CHECK: %[[VAL_BRC:.*]] = linalg.broadcast ins(%[[VAL_9]] : tensor<6x4xf32>) outs(%[[VAL_11]] : tensor<6x4x3xf32>) dimensions = [2]
-    // CHECK: %[[VAL_12:.*]] = tensor.empty() : tensor<6x4x3xbf16>
-    // CHECK: %[[VAL_13:.*]] =  hfusion.cast {{.*}} ins(%[[VAL_BRC]] : tensor<6x4x3xf32>) outs(%[[VAL_12]] : tensor<6x4x3xbf16>) -> tensor<6x4x3xbf16>
-    // CHECK: return %[[VAL_13]] : tensor<6x4x3xbf16>
+    // CHECK: %[[VAL_BRC:.*]] = linalg.broadcast ins(%[[VAL_7]] : tensor<6x4xbf16>) outs(%arg1 : tensor<6x4x3xbf16>) dimensions = [2]
+    // CHECK: return %[[VAL_BRC]] : tensor<6x4x3xbf16>
 	%0 = tensor.empty() : tensor<6x4xbf16>
     %1 = hfusion.elemwise_unary {fun = #hfusion.unary_fn<sqrt>} ins(%src : tensor<6x4xbf16>) outs(%0 : tensor<6x4xbf16>) -> tensor<6x4xbf16>
 	%res = linalg.broadcast ins(%1 : tensor<6x4xbf16>) outs(%dst : tensor<6x4x3xbf16>) dimensions = [2]

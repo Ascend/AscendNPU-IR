@@ -318,7 +318,9 @@ static Value lowerCountersInBlock(RewriterBase &rewriter, Block *block,
 
   OpBuilder::InsertionGuard guard(rewriter);
   Location loc = counters.front().getLoc();
-  rewriter.setInsertionPoint(counters.front());
+  // Multi-buffer casts can precede the first explicit counter. Their
+  // expansion also reads this value, so it must dominate the whole block.
+  rewriter.setInsertionPointToStart(block);
   Value val = loadCounter(rewriter, loc, alloca);
   for (MultiBufferCounterOp counter : counters)
     rewriter.replaceOp(counter, val);

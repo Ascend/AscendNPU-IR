@@ -17,6 +17,7 @@
 
 #include "bishengir/Dialect/HFusion/Transforms/Flattener/Flattener.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
+#include "bishengir/Dialect/HFusion/Transforms/FlattenAttributes.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/TensorView/IR/TensorViewDialect.h"
@@ -178,7 +179,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
     propagateBroken();
     dumpIsConnected();
   }
-  breakSubByteI1CollapseBoundaries();
+  breakI1CollapseBoundaries();
   propagateBroken();
   dumpIsConnected();
   // Other users can introduce source boundaries after a slice was visited.
@@ -208,7 +209,7 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
   return success();
 }
 
-void Flattener::breakSubByteI1CollapseBoundaries() {
+void Flattener::breakI1CollapseBoundaries() {
   if (!options.registerBased)
     return;
 
@@ -238,6 +239,14 @@ void Flattener::breakSubByteI1CollapseBoundaries() {
     ArrayRef<int64_t> shape = shapedTy.getShape();
     if (args.size() < 2 || shape.size() != args.size())
       continue;
+
+    if (llvm::any_of(val.getUsers(),
+                     [](Operation *user) {
+                       return user->hasAttrOfType<UnitAttr>(
+                           kPreventFullI1CollapseAttr);
+                     }) &&
+        hasCollapseGroup(val) && getCollapseGroup(val).size() == 1)
+      disconnect(args[args.size() - 2], args.back());
 
     int64_t innerAxis = shape.back();
     if (!ShapedType::isDynamic(innerAxis) &&

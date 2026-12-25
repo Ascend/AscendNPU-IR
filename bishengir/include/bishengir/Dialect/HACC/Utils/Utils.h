@@ -153,6 +153,15 @@ bool isAscend910_95(ModuleOp op);
 
 std::optional<TargetDevice> getTargetDevice(ModuleOp op);
 
+/// Look up the nearest enclosing module that specifies a target. An explicit
+/// unknown target shadows outer modules, while an absent target is inherited.
+ModuleOp getEnclosingTargetModule(Operation *op);
+std::optional<bishengir::npu::NPUArchitectureKind>
+getEnclosingArchitecture(Operation *op);
+
+/// Whether this operation's target supports vector SIMT execution.
+bool supportsSIMT(Operation *op);
+
 /// Default AIC:AIV ratio from the target spec, reduced
 /// (CubeCoreCount : VectorCoreCount). Empty when the spec has no usable
 /// counts.
@@ -182,6 +191,9 @@ bool isRegBasedArch(llvm::StringRef targetDevice);
 /// This is narrower than register-based execution: M300 is not included.
 bool supportsRegBaseVectorLowering(TargetDevice targetDevice);
 bool supportsRegBaseVectorLowering(ModuleOp op);
+
+/// Explicit DMA cache control requires a known target with this feature.
+bool supportsDmaL2CacheControl(ModuleOp op);
 
 bool isFFTSSupportedArch(TargetDevice targetDevice);
 

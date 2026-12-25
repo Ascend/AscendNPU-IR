@@ -1,4 +1,6 @@
 // RUN: bishengir-opt -convert-hivm-to-std %s -split-input-file | FileCheck %s
+// RUN: sed 's/Ascend950PR_9579/Ascend910B1/g' %s | not bishengir-opt -convert-hivm-to-std -split-input-file 2>&1 | FileCheck %s --check-prefix=NO-SCALE-ABI
+// NO-SCALE-ABI: this Fixpipe ABI does not support quant_scale
 
 // Test that FixpipeOp's quant_scale operand is unified to f32 type in the
 // library function declaration regardless of the original quant_scale type.

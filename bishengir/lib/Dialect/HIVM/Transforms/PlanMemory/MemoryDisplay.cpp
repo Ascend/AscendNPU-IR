@@ -18,6 +18,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/MemoryDisplay.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace mlir {
 namespace hivm {
@@ -169,24 +170,26 @@ void collectMemoryInfoForDebug(
     if (isFail) {
       memoryDisplayInfo.errorInfo = errorInfo[it.first];
     }
-    auto rootStorageEntry = it.second;
-    assert(rootStorageEntry && "Root StorageEntry should not be null");
-    assert(rootStorageEntry->bufInfo != nullptr);
-    Operation *rootOper = rootStorageEntry->bufInfo->operation;
-    MemoryInfo memoryRootInfo =
-        generateMemoryInfo(rootStorageEntry, buffer2Offsets, rootOper);
-    memoryDisplayInfo.memoryInfoArray.emplace_back(memoryRootInfo);
-    for (auto &childrenStorageEntry : rootStorageEntry->mergedChildren) {
-      for (auto &buffer : childrenStorageEntry->inplaceBuffers) {
-        if (buffer.getDefiningOp()) {
-          if (auto allocOp =
-                  dyn_cast<memref::AllocOp>(buffer.getDefiningOp())) {
-            MemoryInfo memoryLeafInfo = generateMemoryInfo(
-                childrenStorageEntry, buffer2Offsets, allocOp);
-            memoryDisplayInfo.memoryInfoArray.emplace_back(memoryLeafInfo);
+    llvm::DenseSet<Value> visitedBuffers;
+    auto collectFromEntry = [&](const StorageEntry *entry) {
+      for (Value buffer : entry->inplaceBuffers) {
+        if (!visitedBuffers.insert(buffer).second)
+          continue;
+        if (Operation *defOp = buffer.getDefiningOp()) {
+          if (auto allocOp = dyn_cast<memref::AllocOp>(defOp)) {
+            MemoryInfo info =
+                generateMemoryInfo(entry, buffer2Offsets, allocOp);
+            memoryDisplayInfo.memoryInfoArray.emplace_back(std::move(info));
           }
         }
       }
+    };
+    auto rootStorageEntry = it.second;
+    assert(rootStorageEntry && "Root StorageEntry should not be null");
+    assert(rootStorageEntry->bufInfo != nullptr);
+    collectFromEntry(rootStorageEntry);
+    for (auto &childrenStorageEntry : rootStorageEntry->mergedChildren) {
+      collectFromEntry(childrenStorageEntry);
     }
     memoryDisplayInfoList.emplace_back(memoryDisplayInfo);
   }

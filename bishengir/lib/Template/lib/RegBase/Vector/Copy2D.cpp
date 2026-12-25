@@ -577,7 +577,8 @@ check_inputs_of_store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
-                         memref_t<__gm__ T, 2> *dst, AtomicKind atomic_kind) {
+                         memref_t<__gm__ T, 2> *dst, AtomicKind atomic_kind,
+                         uint8_t l2_cache_ctl = 0) {
   if (is_no_op<2>(src->sizes)) {
     return;
   }
@@ -628,7 +629,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
       set_store_atomic_none(atomic_kind);
       return;
     }
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(src, dst);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(src, dst,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
@@ -656,7 +658,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
                                      src->offset,
                                      {size0 * size1, 1},
                                      {stride1_ub, 1}};
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
@@ -679,7 +682,8 @@ store_ubuf_to_gm_2d_core(memref_t<__ubuf__ T, 2> *src,
                                      src->offset + i * stride0_ub,
                                      {size1, 1},
                                      {stride1_ub, 1}};
-    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+    store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
   }
 }

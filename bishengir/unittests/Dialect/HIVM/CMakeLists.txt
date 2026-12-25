@@ -181,3 +181,30 @@ target_link_options(BiShengIRHIVMCustomOpMemoryEffectsTests PRIVATE -fuse-ld=lld
 if(TARGET check-bishengir)
   add_dependencies(check-bishengir run-BiShengIRHIVMCustomOpMemoryEffectsTests)
 endif()
+
+add_bishengir_unittest(BiShengIRHIVMPlanMemoryNamespaceTests
+  PARTIAL_SOURCES_INTENDED
+  ../../../test/Dialect/HIVM/PlanMemory/PlanMemoryNamespaceTest.cpp
+)
+
+target_link_libraries(BiShengIRHIVMPlanMemoryNamespaceTests PRIVATE
+  BiShengIRHIVMTransforms
+  BiShengIRHIVMDialect
+  BiShengIRHACCDialect
+  BiShengIRAnnotationDialect
+  MLIRArithDialect
+  MLIRDLTIDialect
+  MLIRFuncDialect
+  MLIRIR
+  MLIRMemRefDialect
+  MLIRParser
+  MLIRSCFDialect
+)
+
+# The default bishengir link flags use lld-only options; keep this target
+# linkable when the test binary is built directly from CMake.
+target_link_options(BiShengIRHIVMPlanMemoryNamespaceTests PRIVATE -fuse-ld=lld)
+
+if(TARGET check-bishengir)
+  add_dependencies(check-bishengir run-BiShengIRHIVMPlanMemoryNamespaceTests)
+endif()

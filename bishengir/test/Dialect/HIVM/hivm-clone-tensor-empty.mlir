@@ -1,4 +1,5 @@
 // RUN: bishengir-opt %s -hivm-clone-tensor-empty -split-input-file | FileCheck %s
+// RUN: bishengir-opt %s -hivm-clone-tensor-empty -split-input-file --mlir-print-debuginfo | FileCheck %s --check-prefix=LOC
 // RUN: bishengir-opt -one-shot-bufferize="allow-return-allocs-from-loops" %s | FileCheck %s --check-prefix=NO-CLONE
 // RUN: bishengir-opt -hivm-clone-tensor-empty -one-shot-bufferize="allow-return-allocs-from-loops" %s | FileCheck %s --check-prefix=CLONE
 
@@ -198,3 +199,21 @@ module {
     return %1 : tensor<16x16xf16>
   }
 }
+
+// -----
+// LOC-LABEL: func.func @test_clone_tensor_empty_loc
+func.func @test_clone_tensor_empty_loc(%arg0: tensor<16xf32>) -> (tensor<16xf32>, tensor<16xf32>) {
+  // Both ops consume the same tensor.empty (as CSE would leave it); the cloned
+  // empties must carry the location of their own consumer.
+  %0 = tensor.empty() : tensor<16xf32> loc("a")
+  // LOC: %[[EMPTY_A:.*]] = tensor.empty() : tensor<16xf32> loc(#[[LA:loc[0-9]+]])
+  // LOC: hivm.hir.vmul{{.*}}outs(%[[EMPTY_A]] : tensor<16xf32>) -> tensor<16xf32> loc(#[[LA]])
+  %1 = hivm.hir.vmul ins(%arg0, %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32> loc("a")
+  // LOC: %[[EMPTY_B:.*]] = tensor.empty() : tensor<16xf32> loc(#[[LB:loc[0-9]+]])
+  // LOC: hivm.hir.vadd{{.*}}outs(%[[EMPTY_B]] : tensor<16xf32>) -> tensor<16xf32> loc(#[[LB]])
+  %2 = hivm.hir.vadd ins(%arg0, %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32> loc("b")
+  // LOC: return %{{.*}} : tensor<16xf32>, tensor<16xf32>
+  return %1, %2 : tensor<16xf32>, tensor<16xf32>
+}
+// LOC-DAG: #[[LA]] = loc("a")
+// LOC-DAG: #[[LB]] = loc("b")

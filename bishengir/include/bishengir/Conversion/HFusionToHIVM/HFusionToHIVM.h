@@ -35,8 +35,7 @@
 namespace mlir {
 class RewritePatternSet;
 
-// Legacy annotation mark for packed s4-in-i8 matmul inputs; kept until packed
-// input formats are unified under a generalized matmul data-format attribute.
+// Legacy annotation requesting packed signed i4 inputs.
 inline constexpr llvm::StringLiteral kEnableI4AttrName = "enable_i4";
 
 /// Resolved pass options and execution model for HFusion-to-HIVM lowering.
@@ -64,7 +63,7 @@ void populateReductionPatternsAndLegality(
 
 void populateMatmulPatternsAndLegality(
     RewritePatternSet &patterns, ConversionTarget &target,
-    const HFusionToHIVMLoweringConfig &config);
+    const ConvertHFusionToHIVMOptions &options);
 
 } // namespace mlir
 

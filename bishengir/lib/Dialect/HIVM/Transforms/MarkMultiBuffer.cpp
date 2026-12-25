@@ -18,6 +18,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+#include "PipelineV2/Util.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
@@ -301,10 +302,7 @@ getMinConsumerPreloadNum(SmallVector<scope::ScopeOp> &consumerScopes) {
 static std::optional<int32_t>
 getConsumerPreloadNum(Value scopeResult, int32_t producerPreloadNum) {
   SmallVector<scope::ScopeOp> consumerScopes;
-  DenseSet<Operation *> visited;
-  for (Operation *user : scopeResult.getUsers()) {
-    traceToScopes(user, consumerScopes, visited);
-  }
+  collectPreloadConsumerScopes(scopeResult, consumerScopes);
 
   std::optional<int32_t> consumerPreloadNum =
       getMinConsumerPreloadNum(consumerScopes);
@@ -361,6 +359,33 @@ struct MarkScopeTightlyMultiBuffer : public OpRewritePattern<memref::AllocOp> {
   }
 };
 
+static Value traceNestedScope(Value value, scope::ScopeOp stage) {
+  while (auto result = dyn_cast<OpResult>(value)) {
+    auto inner = dyn_cast<scope::ScopeOp>(result.getOwner());
+    if (!inner || !stage->isProperAncestor(inner))
+      break;
+    Region &region = inner.getRegion();
+    if (region.empty())
+      break;
+    auto innerRet = dyn_cast<scope::ReturnOp>(region.front().getTerminator());
+    unsigned idx = result.getResultNumber();
+    if (!innerRet || idx >= innerRet.getNumOperands())
+      break;
+    value = innerRet.getOperand(idx);
+  }
+  return value;
+}
+
+static std::optional<memref::AllocOp>
+traceScopeReturnToAlloc(Value returnOperand, scope::ScopeOp stage) {
+  Value value = traceNestedScope(returnOperand, stage);
+  if (auto toTensor = value.getDefiningOp<bufferization::ToTensorOp>())
+    return utils::tracebackMemRefToAlloc(toTensor.getMemref());
+  if (isa<BaseMemRefType>(value.getType()))
+    return utils::tracebackMemRefToAlloc(value);
+  return std::nullopt;
+}
+
 struct MarkScopeMultiBuffer : public OpRewritePattern<scope::ScopeOp> {
   using OpRewritePattern<scope::ScopeOp>::OpRewritePattern;
 
@@ -387,13 +412,8 @@ struct MarkScopeMultiBuffer : public OpRewritePattern<scope::ScopeOp> {
       if (!maybeConsumerPreloadNum)
         continue;
 
-      std::optional<memref::AllocOp> maybeAllocOp;
-      if (auto toTensor =
-              returnOperand.getDefiningOp<bufferization::ToTensorOp>()) {
-        maybeAllocOp = utils::tracebackMemRefToAlloc(toTensor.getMemref());
-      } else if (isa<BaseMemRefType>(returnOperand.getType())) {
-        maybeAllocOp = utils::tracebackMemRefToAlloc(returnOperand);
-      }
+      std::optional<memref::AllocOp> maybeAllocOp =
+          traceScopeReturnToAlloc(returnOperand, scopeOp);
 
       if (!maybeAllocOp)
         continue;

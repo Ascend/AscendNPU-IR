@@ -85,6 +85,8 @@ struct CreatePreloadPass : public impl::CreatePreloadBase<CreatePreloadPass> {
 };
 
 static std::optional<hivm::PointerCastOp> getLocalBuffer(Value v) {
+  if (!isa<MemRefType>(v.getType()))
+    return std::nullopt;
   if (auto pointerCastOp = v.getDefiningOp<hivm::PointerCastOp>()) {
     if (utils::getAnnotateOpWithAttr(v, hivm::PreloadLocalBufferAttr::name)
             .has_value())
@@ -227,7 +229,7 @@ static Value cloneWorkspaceSubview(memref::SubViewOp subviewOp,
   return adaptorOp->getResult(0);
 }
 
-static Value lookThroughScopeResult(Value value);
+static Value lookThroughScopeResult(Value value, Region *boundary = nullptr);
 
 static Value
 preprocessLoopArgs(scf::ForOp forOp, SmallVector<Value> &newInitArgs,
@@ -345,8 +347,10 @@ static void rewriteBody(Block *body, PreloadInfo &info, OpBuilder &b) {
   }
 }
 
-static Value lookThroughScopeResult(Value value) {
+static Value lookThroughScopeResult(Value value, Region *boundary) {
   while (auto scopeOp = value.getDefiningOp<scope::ScopeOp>()) {
+    if (boundary && !boundary->isAncestor(scopeOp->getParentRegion()))
+      break;
     auto returnOp =
         cast<scope::ReturnOp>(scopeOp.getRegion().front().getTerminator());
     value = returnOp.getResults()[cast<OpResult>(value).getResultNumber()];
@@ -374,7 +378,8 @@ rematerializeViewLikeResult(Value value, scope::ScopeOp scopeOp,
   if (Value mapped = viewMapping.lookupOrNull(value))
     return mapped;
 
-  Value source = lookThroughScopeResult(value);
+  // External scope results must use this stage's mapping, not their old body.
+  Value source = lookThroughScopeResult(value, &scopeOp.getRegion());
   if (source != value) {
     auto rematerialized = rematerializeViewLikeResult(
         source, scopeOp, preloadMapping, viewMapping, builder);

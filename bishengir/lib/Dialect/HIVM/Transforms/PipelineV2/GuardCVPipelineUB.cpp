@@ -198,25 +198,6 @@ bool isUbTightlyCoupled(memref::AllocOp alloc) {
   return space && *space == AddressSpace::UB;
 }
 
-void collectConsumerScopes(Value value, ScopeOp producer,
-                           SmallVectorImpl<ScopeOp> &consumers) {
-  DenseSet<Operation *> seen;
-  SmallVector<Operation *> worklist(value.getUsers().begin(),
-                                    value.getUsers().end());
-  while (!worklist.empty()) {
-    Operation *user = worklist.pop_back_val();
-    if (!seen.insert(user).second || isa<annotation::MarkOp>(user))
-      continue;
-    if (ScopeOp scope = parentPreloadScope(user)) {
-      if (scope != producer)
-        consumers.push_back(scope);
-      continue;
-    }
-    for (Value result : user->getResults())
-      worklist.append(result.getUsers().begin(), result.getUsers().end());
-  }
-}
-
 int64_t estimateLoopUbBits(scf::ForOp loop) {
   int64_t total = 0;
   DenseSet<Operation *> countedAllocs;
@@ -249,7 +230,7 @@ int64_t estimateLoopUbBits(scf::ForOp loop) {
         if (countedAllocs.contains(alloc))
           continue;
       SmallVector<ScopeOp> consumers;
-      collectConsumerScopes(result, scope, consumers);
+      collectPreloadConsumerScopes(result, consumers);
       if (consumers.empty())
         continue;
       auto bits = staticBitSize(result.getType());

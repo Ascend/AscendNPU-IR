@@ -322,8 +322,13 @@ void mlir::hivm::populateHIVMToLLVMConversionPatterns(
   patterns.add<BitcastOpLowering>(converter);
   populateFinalizeMemRefToLLVMConversionPatterns(
       converter, patterns, [](Operation *op, unsigned space) {
-        if (space != static_cast<unsigned>(hivm::AddressSpace::UB) ||
-            !hacc::utils::isAscend950(op->getParentOfType<ModuleOp>()))
+        if (space != static_cast<unsigned>(hivm::AddressSpace::UB))
+          return false;
+        auto target =
+            hacc::utils::getTargetDevice(op->getParentOfType<ModuleOp>());
+        if (!target || !(hacc::utils::isAscend910B(*target) ||
+                         hacc::utils::isAscend910_93(*target) ||
+                         hacc::utils::isAscend950(*target)))
           return false;
         // Scalar AIV stores can update individual bits by a byte
         // read/modify/write. SIMT lanes can write adjacent bits concurrently

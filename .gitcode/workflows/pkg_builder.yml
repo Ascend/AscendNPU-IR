@@ -16,6 +16,7 @@ name: PKG Builder
 #   cann_version     CANN 版本号，用于拼安装包文件名
 #   package_version  交付制品版本号
 #   upload_obs       是否执行 obs-upload（'true' / 'false'，默认 'true'）
+#   run_ut           是否在构建后执行 check-bishengir（true / false，默认 false）
 #
 # 依赖: 自托管 runner，且 image 已在 runner 本地存在或可从 registry 拉取
 # （镜像需自带 clang/lld/cmake/ninja/python3/ccache/git）。
@@ -96,6 +97,11 @@ on:
         required: false
         type: string
         default: 'gitlink'
+      run_ut:
+        description: '是否在构建后执行 check-bishengir（UT），取值 true / false'
+        required: false
+        type: string
+        default: 'false'
     outputs:
       pkg_name:
         description: '构建产物（ascendnpu-ir run 包）的制品名'
@@ -312,6 +318,17 @@ jobs:
             --build-shmem-template \
             --bishengir-publish ON \
             ${COLLECT_BINARY}
+
+      - name: Run check-bishengir
+        if: ${{ inputs.run_ut == 'true' }}
+        run: |
+          set -euxo pipefail
+          # 先取仓库根的绝对路径，避免 cd 到 build 后相对路径失效
+          REPO_ROOT="$(pwd)"
+          export PATH="${REPO_ROOT}/bishengir-output/bin:${PATH}"
+          export LD_LIBRARY_PATH="${REPO_ROOT}/bishengir-output/lib:${LD_LIBRARY_PATH:-}"
+          cd "${REPO_ROOT}/build"
+          ninja -j 16 check-bishengir
 
       - name: Package binaries
         id: package

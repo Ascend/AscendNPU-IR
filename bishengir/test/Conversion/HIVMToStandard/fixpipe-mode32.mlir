@@ -15,9 +15,9 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @single
   // CHECK-SAME: %[[S:[a-zA-Z0-9_]+]]: f32
   // CHECK: %[[Q:.*]] = arith.constant 32 : i64
-  // CHECK: call @fixpipe_normal_float_to_half_4d_to_4d_ubuf({{.*}}, %[[Q]], %[[S]],
+  // CHECK: call @fixpipe_normal_float_to_half_4d_to_4d_ubuf({{.*}}, %[[Q]], %[[S]], {{.*}}) : ({{.*}}, i1) -> ()
   func.func @single(%src: memref<16x4x16x16xf32, #hivm.address_space<cc>>, %dst: memref<16x4x16x16xf16, #hivm.address_space<ub>>, %scale: f32) {
-    hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<QF322F16_PRE>} ins(%src : memref<16x4x16x16xf32, #hivm.address_space<cc>>) outs(%dst : memref<16x4x16x16xf16, #hivm.address_space<ub>>) quant_scale = %scale : f32
+    hivm.hir.fixpipe {pre_quant = #hivm.fixpipe_pre_quant_mode<QF322F16_PRE>} ins(%src : memref<16x4x16x16xf32, #hivm.address_space<cc>>) outs(%dst : memref<16x4x16x16xf16, #hivm.address_space<ub>>) quant_scale = %scale : f32 dual_dst_mode = <NO_DUAL>
     return
   }
 }

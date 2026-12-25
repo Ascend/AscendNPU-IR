@@ -15,9 +15,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "bishengir/Dialect/HFusion/Transforms/FlattenAttributes.h"
 #include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizePatterns.h"
-#include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizeUtils.h"
 #include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizeTraitsBase.h"
+#include "bishengir/Dialect/HFusion/Transforms/regbase/NormalizeUtils.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Transforms/regbase/Normalize/NormalizeTypeConversionTemplate.h"
 
@@ -1600,6 +1601,39 @@ struct HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>
   }
 };
 
+struct NormalizeI1Flip : OpRewritePattern<hfusion::FlipOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(hfusion::FlipOp op,
+                                PatternRewriter &rewriter) const override {
+    Value input = op.getInput();
+    auto type = cast<RankedTensorType>(input.getType());
+    if (!type.getElementType().isSignlessInteger(1) || op.getType() != type)
+      return failure();
+
+    Location loc = op.getLoc();
+    auto sizes = tensor::getMixedSizes(rewriter, loc, input);
+    auto byteType = rewriter.getI8Type();
+    Value buffer = rewriter.create<tensor::EmptyOp>(loc, sizes, byteType,
+                                                    type.getEncoding());
+    Value bytes = hfusion::castTo(rewriter, input, byteType, RoundMode::RINT,
+                                  buffer, false, TypeFn::cast_unsigned);
+    if (op.getFlipAxis() + 1 < type.getShape().size())
+      bytes.getDefiningOp<hfusion::CastOp>()->setAttr(
+          kPreventFullI1CollapseAttr, rewriter.getUnitAttr());
+    auto flip = rewriter.create<hfusion::FlipOp>(loc, bytes.getType(), bytes,
+                                                 op.getFlipAxisAttr());
+    flip->setAttrs(op->getAttrs());
+    Value zero = rewriter.create<arith::ConstantIntOp>(loc, 0, 8);
+    Value output = rewriter.create<tensor::EmptyOp>(
+        loc, sizes, type.getElementType(), type.getEncoding());
+    rewriter.replaceOpWithNewOp<hfusion::CompareOp>(
+        op, type, ValueRange{flip.getResult(), zero}, ValueRange{output},
+        rewriter.getAttr<CompareFnAttr>(CompareFn::vne));
+    return success();
+  }
+};
+
 void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
   if (NormalizeTraitsBase::isAscend950())
     addTypeConversionPatterns<mlir::ReduceI1AddToSelectCompareTemplate<
@@ -1610,7 +1644,8 @@ void populateNormalizeI1ToTargetPatterns(RewritePatternSet &patterns) {
   addTypeConversionPatterns<mlir::NormalizeReduceBoolToLogicalTemplate<
       linalg::ReduceOp, HFusionNormalizeReduceBoolToLogicalTraits>>(patterns);
   if (NormalizeTraitsBase::isRegbasedArch()) {
-    patterns.add<NormalizeI1Deinterleave>(patterns.getContext());
+    patterns.add<NormalizeI1Deinterleave, NormalizeI1Flip>(
+        patterns.getContext());
     addTypeConversionPatterns<
         mlir::NormalizeToTargetTypeI1SelectTemplate<
             hfusion::SelectOp, HFusionNormalizeToTargetTypeTraits<bool, hfusion::SelectOp>>,

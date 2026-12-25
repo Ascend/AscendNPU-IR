@@ -417,6 +417,8 @@ public:
 
   void build();
 
+  func::FuncOp getFunction() const { return func_; }
+
   /// linear operation info.
   SmallVector<std::unique_ptr<OpInfo>> linearOperation;
 
@@ -735,6 +737,19 @@ public:
   virtual ~MemPlan() = default;
 
   LogicalResult plan(bool emitErrors = true);
+
+  /// Plan a subset of the buffer set instead of the whole function.
+  ///
+  /// The subset entry `PlanNamespaceOfLocalBuffer` fills the analysis results
+  /// for the members of one BMU region and switches this on, so the stages that
+  /// need the whole function's buffer set are skipped. It is false for every
+  /// call of the pass, so the pass keeps planning exactly as before.
+  void setSubsetMode(bool enable) { subsetMode = enable; }
+
+  /// Ignore the "the required size fits, so no reuse is needed" shortcut and
+  /// always look for a reuse layout. The subset entry sets it because a region
+  /// is sized by reuse: without it the members would be laid out end to end.
+  void setForceReuse(bool enable) { forceReuse = enable; }
   /// Report whether allocation failed only in UB.
   bool failedOnlyInUB() const;
   /// Emit final allocation diagnostics and populate memory-display errors.
@@ -751,10 +766,11 @@ public:
     return preloadLocalBuffers;
   }
 
-  inline void
-  SetLinearOperation(SmallVector<std::unique_ptr<OpInfo>> &linearOp) {
-    linearOperation = std::move(linearOp);
-  };
+  /// Borrow the operation order and preserve the OpInfo keys in genKillMap.
+  /// The analysis must outlive this plan.
+  void SetLinearOperation(llvm::ArrayRef<std::unique_ptr<OpInfo>> linearOp) {
+    linearOperation = linearOp;
+  }
 
   inline void SetBufferInfos(llvm::MapVector<Value, BufferInfo> bufsInfo) {
     bufferInfos = bufsInfo;
@@ -845,6 +861,11 @@ protected:
   LogicalResult SpecAlloc(MemBoundList &outline, PlanRecHis &history,
                           StorageEntry *entry, const SpecInfo &si, int level,
                           UBCopyBankAllocStrategy strategy);
+
+  /// Subset planning mode and the reuse override of the subset entry; both are
+  /// false for a whole-function plan.
+  bool subsetMode{false};
+  bool forceReuse{false};
 
 private:
   friend class MemPlanPreferUBConflict;
@@ -1256,8 +1277,8 @@ private:
   }
 
 private:
-  /// The buffer corresponding to each operation.
-  SmallVector<std::unique_ptr<OpInfo>> linearOperation;
+  /// Operation order borrowed from the liveness analysis.
+  llvm::ArrayRef<std::unique_ptr<OpInfo>> linearOperation;
 
   /// map from buffer value to its buffer information.
   llvm::MapVector<Value, BufferInfo> bufferInfos;
@@ -1432,6 +1453,31 @@ protected:
   void buildBankGraph() override;
   void PlanBuffersWithoutReuse(StorageEntry *root, size_t align) override;
 };
+
+/// The result of planning the addresses of a subset of the local allocations.
+struct NamespacePlanResult {
+  /// Byte offset the planner gave each member.
+  llvm::DenseMap<Value, uint64_t> offsetsBytes;
+  /// Bits from the plan memory start to the end of the last member.
+  uint64_t footprintBits{0};
+};
+
+/// Plan a subset of local allocations in UB, L1 or L0C within budgetBits.
+/// The result contains hardware-aligned byte offsets and the footprint in
+/// bits, including hardware alignment padding. The caller may round the
+/// total footprint to its allocation unit while preserving member offsets.
+///
+/// Pass a completed local liveness analysis of the unchanged function.
+/// Each attempt has independent allocation state. Unsupported members, missing
+/// device information, SIMT sizing on regbase and layouts exceeding budgetBits
+/// return std::nullopt. Whole-function analysis retains its usual diagnostics.
+/// Multi-buffer members require more than one offset and are rejected.
+/// The subset skips DMA ordering, preload grouping, bank graph construction
+/// and VF inplace analysis.
+std::optional<NamespacePlanResult>
+PlanNamespaceOfLocalBuffer(const MemLivenessAnalysis &liveness,
+                           hivm::AddressSpace space,
+                           llvm::ArrayRef<Value> members, uint64_t budgetBits);
 
 } // namespace hivm
 } // namespace mlir

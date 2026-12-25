@@ -1907,9 +1907,8 @@ class ElementwiseAddStrategy : public DecomposeStrategyBase {
     } else {
       rewriter.setInsertionPointAfter(ctx.insertPointOp);
       Location loc = ctx.insertPointOp->getLoc();
-      auto addOp = createVadd(rewriter, loc,
-                              ctx.insertPointOp->getResults()[0].getType(),
-                              ctx.insertPointOp->getResults()[0], ctx.ccfInVal);
+      auto addOp = createVadd(rewriter, loc, ctx.ccfOutVal.getType(),
+                              ctx.ccfOutVal, ctx.ccfInVal);
       mlir::DominanceInfo domInfo(ctx.op->getParentOp());
       for (auto &use : llvm::make_early_inc_range(ctx.ccfOutVal.getUses())) {
         Operation *userOp = use.getOwner();

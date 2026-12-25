@@ -242,3 +242,22 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
     return %result : tensor<8xbf16>
   }
 }
+
+// -----
+
+// Broadcast is a shape-only operation and keeps its BF16 element type on the
+// regbase path.
+// DISABLED-LABEL: func.func @test_broadcast_bf16_stays_bf16
+// DISABLED-NOT: hfusion.cast
+// DISABLED: linalg.broadcast ins(%arg0 : tensor<8xbf16>) outs(%arg1 : tensor<8x4xbf16>) dimensions = [1]
+// ENABLED-LABEL: func.func @test_broadcast_bf16_stays_bf16
+// ENABLED-NOT: hfusion.cast
+// ENABLED: linalg.broadcast ins(%arg0 : tensor<8xbf16>) outs(%arg1 : tensor<8x4xbf16>) dimensions = [1]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_957b">} {
+  func.func @test_broadcast_bf16_stays_bf16(
+      %src: tensor<8xbf16>, %dst: tensor<8x4xbf16>) -> tensor<8x4xbf16> {
+    %result = linalg.broadcast ins(%src : tensor<8xbf16>)
+        outs(%dst : tensor<8x4xbf16>) dimensions = [1]
+    return %result : tensor<8x4xbf16>
+  }
+}

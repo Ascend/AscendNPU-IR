@@ -224,6 +224,12 @@ TEST_F(FixpipeCapabilityTest, PartialMissIsUnknown) {
   constexpr int64_t kNoDual = 0;
   constexpr int64_t kRowSplit = 1;
   constexpr int64_t kColumnSplit = 2;
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, i32, f16, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 0, kRowSplit),
+            NativeSupport::Native);
+  EXPECT_EQ(query(NPUArchitectureKind::kDavC310, i32, f16, kNz2nd, kNoQuant,
+                  kNoRelu, 0, kL0C, kUB, 1, kRowSplit),
+            NativeSupport::Unknown);
   EXPECT_EQ(query(NPUArchitectureKind::kDavC220, f32, f32, kNz2nd, kNoQuant,
                   kNoRelu, 0, kL0C, kGM, 0, kNoDual),
             NativeSupport::Native);
@@ -421,11 +427,11 @@ protected:
                               hivm::FixpipeDMAModeAttr dma,
                               hivm::FixpipePreQuantModeAttr preQuant,
                               hivm::FixpipePreReluModeAttr preRelu,
-                              BoolAttr channelSplit) {
+                              BoolAttr channelSplit, Value scale = {}) {
     return builder.create<hivm::FixpipeOp>(
         builder.getUnknownLoc(), TypeRange{}, src, dst, dma,
         hivm::FixpipeDualDstModeAttr{}, hivm::FixpipeSubBlockAttr{}, preQuant,
-        preRelu, channelSplit, BoolAttr{}, Value{});
+        preRelu, channelSplit, BoolAttr{}, scale);
   }
 
   MLIRContext context;
@@ -466,6 +472,45 @@ TEST_F(FixpipeBindingTest, TensorAndMemrefElementTypesMatchCreate) {
   EXPECT_NE(slotType(fromOp, 1), dst.getType());
   EXPECT_TRUE(isCapabilityRequestWellFormed(fromOp.getRequest()));
   EXPECT_EQ(printOp(op), before);
+}
+
+TEST_F(FixpipeBindingTest, I32ToF16BindsPreQuantAndScaleIndependently) {
+  context.loadDialect<arith::ArithDialect>();
+  auto srcType = MemRefType::get(
+      {1, 1, 16, 16}, i32, MemRefLayoutAttrInterface(),
+      hivm::AddressSpaceAttr::get(&context, hivm::AddressSpace::L0C));
+  Value src = builder.create<memref::AllocOp>(builder.getUnknownLoc(), srcType);
+  Value dst = memrefValue(f16);
+  Value scale = builder.create<arith::ConstantOp>(builder.getUnknownLoc(),
+                                                  builder.getF32FloatAttr(1.0));
+  auto dma =
+      hivm::FixpipeDMAModeAttr::get(&context, hivm::FixpipeDMAMode::NZ2ND);
+  auto deq = hivm::FixpipePreQuantModeAttr::get(
+      &context, hivm::FixpipePreQuantMode::DEQF16);
+  auto check = [&](hivm::FixpipePreQuantModeAttr mode, Value operand,
+                   NativeSupport expected) {
+    auto op = makeFixpipe(src, dst, dma, mode, {}, {}, operand);
+    auto bound = FixpipeCapabilityRequestBuilder::from(op);
+    ASSERT_TRUE(bound);
+    auto request = bound->build();
+    EXPECT_EQ(rawParameter(request, Parameter::PreQuantMode),
+              mode ? static_cast<int64_t>(mode.getValue()) : kNoQuant);
+    EXPECT_EQ(rawParameter(request, Parameter::QuantScalePresent),
+              operand ? 1 : 0);
+    EXPECT_EQ(
+        queryNativeSupport(NPUArchitectureKind::kDavC310, request.getRequest()),
+        expected);
+    if (mode) {
+      for (auto arch :
+           {NPUArchitectureKind::kDavC220, NPUArchitectureKind::kDav920R1})
+        EXPECT_NE(queryNativeSupport(arch, request.getRequest()),
+                  NativeSupport::Native);
+    }
+  };
+  check(deq, scale, NativeSupport::Native);
+  check(deq, {}, NativeSupport::Unknown);
+  check({}, scale, NativeSupport::Unknown);
+  check({}, {}, NativeSupport::Native);
 }
 
 TEST_F(FixpipeBindingTest, OverrideQueriesCandidateAndDoesNotModifyOp) {

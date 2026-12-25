@@ -75,16 +75,37 @@ TEST(NPUArchitectureFeatureTest, ProfilesAreKeyedByArchitecture) {
     ExecutionModel executionModel;
     CubeVectorMode cubeVectorMode;
     CubeVectorDataExchange cubeVectorDataExchange;
+    SIMTSupport simt;
+    MatmulTransposeFolding transposeFolding;
+    VectorIntegerMode vectorIntegerMode;
+    VectorReductionIndices vectorReductionIndices;
+    VectorGather vectorGather;
+    VectorScan vectorScan;
   };
   const ExpectedProfile expectedProfiles[] = {
       {NPUArchitectureKind::kDavC220, ExecutionModel::kMemBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kGlobalMemoryOnly},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kGlobalMemoryOnly,
+       SIMTSupport::kUnsupported, MatmulTransposeFolding::kDuringConversion,
+       VectorIntegerMode::kSignedOnly, VectorReductionIndices::kSupplied,
+       VectorGather::kLastAxis, VectorScan::kBasic},
       {NPUArchitectureKind::kDavM300, ExecutionModel::kRegBased,
-       CubeVectorMode::kCoupled, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kCoupled, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kUnsupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kUnavailable,
+       VectorScan::kBasic},
       {NPUArchitectureKind::kDavC310, ExecutionModel::kRegBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kSupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kSIMT,
+       VectorScan::kExtended},
       {NPUArchitectureKind::kDav920R1, ExecutionModel::kRegBased,
-       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported},
+       CubeVectorMode::kSeparated, CubeVectorDataExchange::kOnChipSupported,
+       SIMTSupport::kSupported, MatmulTransposeFolding::kDuringNormalization,
+       VectorIntegerMode::kSignedAndUnsigned,
+       VectorReductionIndices::kPositional, VectorGather::kSIMT,
+       VectorScan::kExtended},
   };
   for (const ExpectedProfile &expected : expectedProfiles) {
     SCOPED_TRACE(stringifyNPUArchitecture(expected.architecture).str());
@@ -101,10 +122,28 @@ TEST(NPUArchitectureFeatureTest, ProfilesAreKeyedByArchitecture) {
     EXPECT_EQ(profile->cubeVectorDataExchange, expected.cubeVectorDataExchange);
     EXPECT_EQ(getCubeVectorDataExchange(expected.architecture),
               expected.cubeVectorDataExchange);
+    EXPECT_EQ(getSIMTSupport(expected.architecture), expected.simt);
+    EXPECT_EQ(getMatmulTransposeFolding(expected.architecture),
+              expected.transposeFolding);
+    EXPECT_EQ(getVectorIntegerMode(expected.architecture),
+              expected.vectorIntegerMode);
+    EXPECT_EQ(getVectorReductionIndices(expected.architecture),
+              expected.vectorReductionIndices);
+    EXPECT_EQ(getVectorGather(expected.architecture), expected.vectorGather);
+    EXPECT_EQ(getVectorScan(expected.architecture), expected.vectorScan);
     EXPECT_EQ(profile->defaultHivmPipeline, DefaultHIVMPipeline::kV1);
     EXPECT_EQ(getDefaultHIVMPipeline(expected.architecture),
               DefaultHIVMPipeline::kV1);
   }
+}
+
+TEST(NPUArchitectureFeatureTest, UnknownVectorFeatures) {
+  constexpr auto unknown = NPUArchitectureKind::kUnknown;
+  EXPECT_EQ(getVectorIntegerMode(unknown), VectorIntegerMode::kUnknown);
+  EXPECT_EQ(getVectorReductionIndices(unknown),
+            VectorReductionIndices::kUnknown);
+  EXPECT_EQ(getVectorGather(unknown), VectorGather::kUnknown);
+  EXPECT_EQ(getVectorScan(unknown), VectorScan::kUnknown);
 }
 
 TEST(NPUArchitectureFeatureTest, EveryDeviceHasReviewedCubeVectorFeatures) {
@@ -123,6 +162,9 @@ TEST(NPUArchitectureFeatureTest, EveryDeviceHasReviewedCubeVectorFeatures) {
     ASSERT_TRUE(isM300 || isC310 || isC220 || is920R1)
         << "unreviewed target family";
     NPUArchitectureKind architecture = getArchitecture(device);
+    EXPECT_EQ(getDmaL2CacheControl(architecture),
+              isC310 ? DmaL2CacheControl::kSupported
+                     : DmaL2CacheControl::kUnsupported);
     EXPECT_EQ(getCubeVectorMode(architecture),
               isM300 ? CubeVectorMode::kCoupled : CubeVectorMode::kSeparated);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
@@ -178,9 +220,13 @@ TEST(NPUArchitectureFeatureTest, UnknownDoesNotSelectFeatures) {
        {NPUArchitectureKind::kUnknown, static_cast<NPUArchitectureKind>(-1)}) {
     EXPECT_EQ(lookupArchitectureFeatureProfile(architecture), nullptr);
     EXPECT_EQ(getExecutionModel(architecture), ExecutionModel::kUnknown);
+    EXPECT_EQ(getDmaL2CacheControl(architecture), DmaL2CacheControl::kUnknown);
     EXPECT_EQ(getCubeVectorMode(architecture), CubeVectorMode::kUnknown);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
               CubeVectorDataExchange::kUnknown);
+    EXPECT_EQ(getSIMTSupport(architecture), SIMTSupport::kUnknown);
+    EXPECT_EQ(getMatmulTransposeFolding(architecture),
+              MatmulTransposeFolding::kUnknown);
     EXPECT_EQ(getDefaultHIVMPipeline(architecture),
               DefaultHIVMPipeline::kUnknown);
   }
@@ -198,6 +244,7 @@ TEST(NPUArchitectureFeatureTest, MissingTargetRetainsLegacyModuleDefault) {
   OwningOpRef<ModuleOp> module = ModuleOp::create(builder.getUnknownLoc());
 
   EXPECT_FALSE(hacc::utils::getTargetDevice(*module).has_value());
+  EXPECT_FALSE(hacc::utils::supportsDmaL2CacheControl(*module));
   EXPECT_TRUE(hacc::utils::isMemBasedArch(*module));
   EXPECT_FALSE(hacc::utils::isRegBasedArch(*module));
 }
@@ -210,6 +257,7 @@ TEST(NPUArchitectureFeatureTest, PresentUnknownTargetDoesNotUseModuleDefault) {
 
   // A present but unknown target is not the same as an absent hacc.target.
   hacc::utils::setTargetDevice(*module, TargetDevice::Unknown);
+  EXPECT_FALSE(hacc::utils::supportsDmaL2CacheControl(*module));
   EXPECT_EQ(hacc::utils::getTargetDevice(*module), TargetDevice::Unknown);
   EXPECT_FALSE(hacc::utils::isMemBasedArch(*module));
   EXPECT_FALSE(hacc::utils::isRegBasedArch(*module));

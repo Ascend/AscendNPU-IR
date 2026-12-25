@@ -392,9 +392,21 @@ void getInvalidScalarOperands(HIVMStructuredOp *hivmOp,
   // TODO: remove the vsub and vdiv special process and support scalar operands
   // for hivm ops
   if (auto *vsubOp = dyn_cast<hivm::VSubOp>(hivmOp)) {
-    Type scalarSrc0Type = vsubOp->getSrc()[0].getType();
-    Type scalarSrc1Type = vsubOp->getSrc()[0].getType();
-    if (scalarSrc0Type.isIntOrFloat() && scalarSrc1Type.isIntOrFloat()) {
+    Value lhs = vsubOp->getSrc()[0];
+    Value rhs = vsubOp->getSrc()[1];
+    // Regbase can splat the original signed zero directly in a vector register.
+    // Keep the subtraction scalar so +0 - +0 still produces +0 instead of
+    // turning the zero minuend into a broadcast operand.
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (moduleOp && hacc::utils::isAscend950(moduleOp) &&
+        vsubOp->hasPureTensorSemantics() &&
+        isa<RankedTensorType>(rhs.getType()) &&
+        lhs.getType() == getElementTypeOrSelf(rhs.getType())) {
+      auto constant = lhs.getDefiningOp<arith::ConstantFloatOp>();
+      if (constant && constant.value().isZero())
+        return;
+    }
+    if (lhs.getType().isIntOrFloat()) {
       scalarOperands.push_back(0);
       return;
     }
@@ -1768,7 +1780,7 @@ public:
 
     populateLowerHFusionToHIVMPatterns(patterns, config);
     populateReductionPatternsAndLegality(patterns, target, config);
-    populateMatmulPatternsAndLegality(patterns, target, config);
+    populateMatmulPatternsAndLegality(patterns, target, passOptions);
     if (failed(applyPartialConversion(rootOp, target, std::move(patterns)))) {
       signalPassFailure();
     }

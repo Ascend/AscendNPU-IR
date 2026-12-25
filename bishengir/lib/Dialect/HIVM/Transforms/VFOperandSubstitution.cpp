@@ -237,6 +237,17 @@ struct VFOperandSubstitutionPass
         if (crossesSyncSet) {
           continue;
         }
+        DominanceInfo dominance(call->getParentOfType<func::FuncOp>());
+        bool allUsesDominated = true;
+        for (Operation *user : dstOperand.getUsers()) {
+          if (!dominance.properlyDominates(srcOperand, user)) {
+            allUsesDominated = false;
+            break;
+          }
+        }
+        if (!allUsesDominated) {
+          continue;
+        }
         candidates.push_back({call, dstIdx, srcIdx, dstAlloc});
         LDBG("substitution candidate: call " << call.getCallee() << " dst arg "
                                              << dstIdx << " <- src arg "

@@ -227,6 +227,165 @@ func.func @negative_source_is_not_select(
 }
 
 // -----
+// CHECK-LABEL: func.func @negative_dst_use_not_dominated_by_select
+// The rewrite redirects EVERY use of the destination buffer to the selected
+// source buffer. A destination user that sits BEFORE the select's definition
+// would turn into a use before def ("operand does not dominate this use",
+// seen on the SWA backward kernels), so such candidates must be rejected.
+// CHECK: %[[LEFT:.+]] = memref.alloc()
+// CHECK: %[[RIGHT:.+]] = memref.alloc()
+// CHECK: %[[DST:.+]] = memref.alloc()
+// CHECK: hivm.hir.load
+// CHECK: %[[SELECTED:.+]] = arith.select %{{.+}}, %[[LEFT]], %[[RIGHT]]
+// CHECK: call @vf_reuse_non_dominated(%[[SELECTED]], %[[DST]])
+// CHECK: hivm.hir.store ins(%[[DST]]
+func.func @vf_reuse_non_dominated(
+    %arg0: memref<64x128xf32, #hivm.address_space<ub>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<ub>>)
+    attributes {hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %arg0[%c0, %c0], %cst {in_bounds = [true, true]} :
+      memref<64x128xf32, #hivm.address_space<ub>>, vector<1x64xf32>
+  vector.transfer_write %0, %arg1[%c0, %c0] {in_bounds = [true, true]} :
+      vector<1x64xf32>, memref<64x128xf32, #hivm.address_space<ub>>
+  return
+}
+
+func.func @negative_dst_use_not_dominated_by_select(
+    %arg0: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg2: memref<64x128xf32, #hivm.address_space<gm>>,
+    %cond: i1)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vf_mode = #hivm.vf_mode<SIMD>} {
+  %left = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  %right = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  // This use of the destination is not dominated by the select result below.
+  hivm.hir.load ins(%arg1 : memref<64x128xf32, #hivm.address_space<gm>>)
+      outs(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+  %selected = arith.select %cond, %left, %right :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  func.call @vf_reuse_non_dominated(%selected, %dst) {hivm.vector_function, no_inline} :
+      (memref<64x128xf32, #hivm.address_space<ub>>,
+       memref<64x128xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+      outs(%arg2 : memref<64x128xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+// CHECK-LABEL: func.func @negative_dst_feeds_select_source
+// The destination itself feeds the arith.select that produces the candidate
+// source. Substituting would replace the select's own input with the select's
+// result, creating a self-referential select, so the candidate must be
+// rejected as well.
+// CHECK: %[[LEFT:.+]] = memref.alloc()
+// CHECK: %[[RIGHT:.+]] = memref.alloc()
+// CHECK: %[[DST:.+]] = memref.alloc()
+// CHECK: %[[SELECTED:.+]] = arith.select %{{.+}}, %[[DST]], %[[RIGHT]]
+// CHECK: call @vf_reuse_non_dominated(%[[SELECTED]], %[[DST]])
+// CHECK: hivm.hir.store ins(%[[DST]]
+func.func @vf_reuse_non_dominated(
+    %arg0: memref<64x128xf32, #hivm.address_space<ub>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<ub>>)
+    attributes {hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %arg0[%c0, %c0], %cst {in_bounds = [true, true]} :
+      memref<64x128xf32, #hivm.address_space<ub>>, vector<1x64xf32>
+  vector.transfer_write %0, %arg1[%c0, %c0] {in_bounds = [true, true]} :
+      vector<1x64xf32>, memref<64x128xf32, #hivm.address_space<ub>>
+  return
+}
+
+func.func @negative_dst_feeds_select_source(
+    %arg0: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg2: memref<64x128xf32, #hivm.address_space<gm>>,
+    %cond: i1)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vf_mode = #hivm.vf_mode<SIMD>} {
+  %left = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  %right = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%arg1 : memref<64x128xf32, #hivm.address_space<gm>>)
+      outs(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+  %selected = arith.select %cond, %dst, %right :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  func.call @vf_reuse_non_dominated(%selected, %dst) {hivm.vector_function, no_inline} :
+      (memref<64x128xf32, #hivm.address_space<ub>>,
+       memref<64x128xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+      outs(%arg2 : memref<64x128xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+// CHECK-LABEL: func.func @negative_dst_feeds_select_source_no_other_use
+// Same as above, but the destination has no user besides the select that
+// defines the candidate source, the call, and the post-call store. The select
+// result does not *properly* dominate its own defining op, so the candidate
+// must still be rejected: substituting would rewrite the select's own input
+// to its result ("operand #2 does not dominate this use").
+// CHECK: %[[LEFT:.+]] = memref.alloc()
+// CHECK: %[[DST:.+]] = memref.alloc()
+// CHECK: hivm.hir.load
+// CHECK: %[[SELECTED:.+]] = arith.select %{{.+}}, %[[LEFT]], %[[DST]]
+// CHECK: call @vf_reuse_non_dominated(%[[SELECTED]], %[[DST]])
+// CHECK: hivm.hir.store ins(%[[DST]]
+func.func @vf_reuse_non_dominated(
+    %arg0: memref<64x128xf32, #hivm.address_space<ub>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<ub>>)
+    attributes {hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %0 = vector.transfer_read %arg0[%c0, %c0], %cst {in_bounds = [true, true]} :
+      memref<64x128xf32, #hivm.address_space<ub>>, vector<1x64xf32>
+  vector.transfer_write %0, %arg1[%c0, %c0] {in_bounds = [true, true]} :
+      vector<1x64xf32>, memref<64x128xf32, #hivm.address_space<ub>>
+  return
+}
+
+func.func @negative_dst_feeds_select_source_no_other_use(
+    %arg0: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg1: memref<64x128xf32, #hivm.address_space<gm>>,
+    %arg2: memref<64x128xf32, #hivm.address_space<gm>>,
+    %cond: i1)
+    attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>,
+                hivm.func_core_type = #hivm.func_core_type<AIV>,
+                hivm.vf_mode = #hivm.vf_mode<SIMD>} {
+  %left = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  %dst = memref.alloc() {alignment = 64 : i64} :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  hivm.hir.load ins(%arg1 : memref<64x128xf32, #hivm.address_space<gm>>)
+      outs(%left : memref<64x128xf32, #hivm.address_space<ub>>)
+  // The destination feeds the select and has no other user except the call
+  // and the post-call store, so only the select itself disqualifies it.
+  %selected = arith.select %cond, %left, %dst :
+      memref<64x128xf32, #hivm.address_space<ub>>
+  func.call @vf_reuse_non_dominated(%selected, %dst) {hivm.vector_function, no_inline} :
+      (memref<64x128xf32, #hivm.address_space<ub>>,
+       memref<64x128xf32, #hivm.address_space<ub>>) -> ()
+  hivm.hir.store ins(%dst : memref<64x128xf32, #hivm.address_space<ub>>)
+      outs(%arg2 : memref<64x128xf32, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
 
 // CHECK-LABEL: func.func @drop_multibuffer_mark_on_store_source(
 // CHECK-NOT: hivm.multi_buffer

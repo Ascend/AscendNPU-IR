@@ -550,7 +550,8 @@ check_inputs_of_store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
 template <typename T>
 __aiv__ __attribute__((always_inline)) void
 store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
-                         memref_t<__gm__ T, 3> *dst, AtomicKind atomic_kind) {
+                         memref_t<__gm__ T, 3> *dst, AtomicKind atomic_kind,
+                         uint8_t l2_cache_ctl = 0) {
   if (is_no_op<3>(src->sizes)) {
     return;
   }
@@ -583,7 +584,8 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
       set_store_atomic_none(atomic_kind);
       return;
     }
-    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(src, dst);
+    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(src, dst,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
@@ -620,7 +622,8 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
                                     src->offset,
                                     {size0 * size1 * size2, 1},
                                     {stride2_ub, 1}};
-      store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d);
+      store_ubuf_to_gm_2d_core_with_contiguous_last_dim<T>(&ub_2d, &gm_2d,
+                                                           l2_cache_ctl);
       set_store_atomic_none(atomic_kind);
       return;
     }
@@ -642,7 +645,8 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
       set_store_atomic_none(atomic_kind);
       return;
     }
-    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(&ub_3d, &gm_3d);
+    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(&ub_3d, &gm_3d,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
@@ -666,7 +670,8 @@ store_ubuf_to_gm_3d_core(memref_t<__ubuf__ T, 3> *src,
       set_store_atomic_none(atomic_kind);
       return;
     }
-    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(&ub_3d, &gm_3d);
+    store_ubuf_to_gm_3d_core_with_contiguous_last_dim<T>(&ub_3d, &gm_3d,
+                                                         l2_cache_ctl);
     set_store_atomic_none(atomic_kind);
     return;
   }
