@@ -504,7 +504,7 @@ def GraphSyncSolver : HIVMPass<"hivm-graph-sync-solver", "func::FuncOp"> {
        Option<"enableSubviewConflictRefinement",
               "enable-subview-conflict-refinement", "bool",
               /*default=*/"true",
-              "Use disjoint pointer-backed subviews to refine memory conflicts">,
+              "Use disjoint direct subviews to refine memory conflicts">,
        Option<"enableSiblingIfSync", "enable-sibling-if-sync", "bool",
               /*default=*/"true",
               "Keep same-level if synchronization at conflict operations and "
