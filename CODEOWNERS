@@ -240,10 +240,17 @@
 # Pass
 ###########################################################
 
+# Common
+/bishengir/include/bishengir/Dialect/HIVM/Transforms/Passes.h @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/CacheModuleTarget.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InferFuncCoreType.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InferHIVMMemScope.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
+
 # Bufferization helper
 /bishengir/**/NormalizeTmpBufferInVf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Decompose op
+/bishengir/lib/Dialect/HIVM/Transforms/HIVMAggregatedDecomposeOp.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/HIVMDecomposeOp.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 
 # Memory planning
@@ -326,6 +333,7 @@
 
 # Split mix kernel
 /bishengir/**/SplitMixKernel.* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/V2/SplitKernel.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/SplitKernelUtils.* @hocky @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/**/split-mix-kernel* @danielcm585 @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
@@ -336,7 +344,10 @@
 /bishengir/**/InsertLoadStoreForScalar.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertCVTightCoupledBuffer.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/MarkTightlyCoupledBuffer.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/HoistTightlyCoupledAlloc.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/InsertWorkSpaceForMixCV.cpp @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/BindWorkSpaceArg.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/InsertInferWorkSpaceSizeFunc.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/**/*insert-fixpipe* @kresna @devoperator @cathychan0027 @guorunzhi @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/enable-cv-tight-communication.mlir @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/test/Dialect/HIVM/insert-load-store-for-mix-cv-legacy.mlir @kresna @devoperator @cathychan0027 @hid90099092 @tanshengshun
@@ -661,6 +672,9 @@
 ###########################################################
 
 # Common
+/bishengir/include/bishengir/Dialect/HFusion/Transforms/Passes.h @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HFusion/Transforms/AddFFTSAddr.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HFusion/Transforms/Decompose.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/**/HoistTensorEmpty.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/ReorderOpsByBFS.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/UpliftWhileToFor.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
@@ -835,7 +849,7 @@
 ###########################################################
 # HIVM canonicalization pipeline
 ###########################################################
-/bishengir/lib/Dialect/HIVM/Transforms/HIVMCanonicalizationPipeline.cpp @AmmarDab3an @hid90099092 @tanshengshun
+/bishengir/lib/Dialect/HIVM/Transforms/HIVMCanonicalizationPipeline.cpp @AmmarDab3an @devoperator @cathychan0027 @hid90099092 @tanshengshun
 
 ###########################################################
 # Bufferization pipeline override
