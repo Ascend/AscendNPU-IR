@@ -1318,47 +1318,6 @@ func.func @test_decompose_vsub_i32(%src: memref<1024xi32>, %cst: i32, %dst: memr
 
 // -----
 
-// On Ascend950 a floating-point scalar is negated instead of computing
-// 0.0 - cst, because the subtraction maps a -0.0 operand to +0.0 and changes
-// the result for a -0.0 operand.
-// CHECK-LABEL:   func.func @test_decompose_vsub_f16_ascend950(
-// CHECK-SAME:                                       %[[VAL_0:.*]]: memref<1024xf16>,
-// CHECK-SAME:                                       %[[VAL_1:.*]]: f16,
-// CHECK-SAME:                                       %[[VAL_2:.*]]: memref<1024xf16>) {
-// CHECK:           %[[VAL_3:.*]] = arith.negf %[[VAL_1]] : f16
-// CHECK:           hivm.hir.vadd ins(%[[VAL_0]], %[[VAL_3]] : memref<1024xf16>, f16) outs(%[[VAL_2]] : memref<1024xf16>)
-// CHECK:           return
-// CHECK:         }
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9599">} {
-  func.func @test_decompose_vsub_f16_ascend950(%src: memref<1024xf16>, %cst: f16, %dst: memref<1024xf16>) {
-    hivm.hir.vsub ins(%src, %cst : memref<1024xf16>, f16)
-                  outs(%dst : memref<1024xf16>)
-    return
-  }
-}
-
-// -----
-
-// negf(-0.0) is +0.0. The distinguishing RHS is +0.0: for lhs = -0.0,
-// lhs + negf(+0.0) is -0.0, but lhs + (+0.0 - +0.0) is +0.0.
-// CHECK-LABEL:   func.func @test_decompose_vsub_f32_negative_zero_ascend950(
-// CHECK-SAME:                                       %[[VAL_0:.*]]: memref<1024xf32>,
-// CHECK-SAME:                                       %[[VAL_1:.*]]: f32,
-// CHECK-SAME:                                       %[[VAL_2:.*]]: memref<1024xf32>) {
-// CHECK:           %[[VAL_3:.*]] = arith.negf %[[VAL_1]] : f32
-// CHECK:           hivm.hir.vadd ins(%[[VAL_0]], %[[VAL_3]] : memref<1024xf32>, f32) outs(%[[VAL_2]] : memref<1024xf32>)
-// CHECK:           return
-// CHECK:         }
-module attributes {hacc.target = #hacc.target<"Ascend950PR_9599">} {
-  func.func @test_decompose_vsub_f32_negative_zero_ascend950(%src: memref<1024xf32>, %cst: f32, %dst: memref<1024xf32>) {
-    hivm.hir.vsub ins(%src, %cst : memref<1024xf32>, f32)
-                  outs(%dst : memref<1024xf32>)
-    return
-  }
-}
-
-// -----
-
 // CHECK-LABEL: func @test_log_scalar_f32
 func.func @test_log_scalar_f32(%src : f32, %out : memref<16xf32>) {
   // CHECK-SAME: %[[src:.*]]: f32,

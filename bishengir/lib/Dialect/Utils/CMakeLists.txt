@@ -4,7 +4,6 @@ endif()
 
 add_bishengir_library(BiShengIRDialectUtils
   BytecodeDialectExtensions.cpp
-  FloatZeroFold.cpp
   IndexBoundAnalyzer.cpp
   OpInterfaceUtils.cpp
   ReachabilityAnalyzer.cpp

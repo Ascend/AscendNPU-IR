@@ -1323,23 +1323,14 @@ struct DecomposeVSubScalarOp : public OpRewritePattern<hivm::VSubOp> {
       return failure();
 
     Location loc = op.getLoc();
-    auto moduleOp = op->getParentOfType<ModuleOp>();
-    bool strictFloatZero = moduleOp && hacc::utils::isAscend950(moduleOp);
     auto zeroAttr = rewriter.getZeroAttr(scalarType);
+    auto zero = rewriter.create<arith::ConstantOp>(loc, zeroAttr);
     auto newSrc =
         llvm::TypeSwitch<Type, Value>(scalarType)
             .Case([&](IntegerType) {
-              Value zero = rewriter.create<arith::ConstantOp>(loc, zeroAttr);
               return rewriter.create<arith::SubIOp>(loc, zero, scalarSrc);
             })
-            .Case([&](FloatType) -> Value {
-              if (strictFloatZero) {
-                // Negation is exact for every input and keeps the sign of
-                // zero, while `0.0 - s` maps -0.0 to +0.0 and changes the
-                // result for a -0.0 operand.
-                return rewriter.create<arith::NegFOp>(loc, scalarSrc);
-              }
-              Value zero = rewriter.create<arith::ConstantOp>(loc, zeroAttr);
+            .Case([&](FloatType) {
               return rewriter.create<arith::SubFOp>(loc, zero, scalarSrc);
             })
             .Default([](Type) {
