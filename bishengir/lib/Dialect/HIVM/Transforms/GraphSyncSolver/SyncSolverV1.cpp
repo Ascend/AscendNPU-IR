@@ -565,7 +565,7 @@ void SyncSolverV1::processConflict(Occurrence *occ1, Occurrence *occ2,
                                    RWOperation *rwOp1, RWOperation *rwOp2,
                                    bool isUseless) {
   this->perfInfo.conflictsProcessedNum += 1;
-  for (auto [corePipeSrc, corePipeDst] : getMemoryConflicts(occ1, occ2)) {
+  for (auto [corePipeSrc, corePipeDst] : getMemoryConflicts(rwOp1, rwOp2)) {
     this->perfInfo.memoryConflictsFoundNum += 1;
     auto [corePipeInfo1, corePipeInfo2] =
         getFixedCorePipeInfoPair(corePipeSrc, corePipeDst);
