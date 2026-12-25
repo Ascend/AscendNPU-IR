@@ -1,6 +1,7 @@
 add_bishengir_conversion_library(MLIRHIVMToLLVM
   ConvertMemRefToBarePtr.cpp
   HIVMToLLVM.cpp
+  InsertProtonKernelExitDrain.cpp
   TritonGlobalKernelArgsToLLVM.cpp
   AppendUsePrintDebugData.cpp
   AppendSanitizerData.cpp

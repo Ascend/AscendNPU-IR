@@ -221,6 +221,8 @@ void buildHIREpiloguePipeline(OpPassManager &pm,
 
   if (config.shouldCompileTriton()) {
     pm.addPass(createTritonGlobalKernelArgsToLLVMPass());
+    if (config.shouldEnableProtonCollectionGuards())
+      pm.addPass(createInsertProtonKernelExitDrainPass());
   }
   if (config.shouldEnableSanitizer()) {
     pm.addPass(createAppendSanitizerDataPass());
@@ -281,6 +283,7 @@ public:
 #if (!BISHENGIR_PUBLISH)
     enableCpuTraceIntrinsic = pass.enableCpuTraceIntrinsic;
 #endif
+    protonEnableCollectionGuards = pass.protonEnableCollectionGuards;
     enableSanitizer = pass.enableSanitizer;
     enableDebugVariables = pass.enableDebugVariables;
     enableDebugInfo = pass.enableDebugInfo;
@@ -342,6 +345,7 @@ public:
         // DFX control options
         .cpuTraceIntrinsic(enableCpuTraceIntrinsic)
 #endif
+        .enableProtonCollectionGuards(protonEnableCollectionGuards)
         .enableSanitizer(enableSanitizer)
         .enableDebugVariables(enableDebugVariables)
         .enableDebugInfo(enableDebugInfo);
@@ -447,6 +451,11 @@ protected:
                      "special traits"),
       llvm::cl::init(false)};
 #endif
+  Pass::Option<bool> protonEnableCollectionGuards{
+      *this, "proton-enable-collection-guards",
+      llvm::cl::desc("Emit experimental A5 Proton collector drains (delays and "
+                     "reserved markers)."),
+      llvm::cl::init(true)};
   Pass::Option<bool> enableSanitizer{*this, "enable-sanitizer",
                                      llvm::cl::desc("Enable ascend sanitizer"),
                                      llvm::cl::init(false)};

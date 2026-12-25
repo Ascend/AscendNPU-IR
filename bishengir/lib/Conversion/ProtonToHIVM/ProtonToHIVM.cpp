@@ -245,6 +245,8 @@ void attachMetadata(ModuleOp module, ArrayRef<ScopeDescriptor> scopes) {
 class ConvertProtonToHIVMPass
     : public impl::ConvertProtonToHIVMBase<ConvertProtonToHIVMPass> {
 public:
+  using Base::Base;
+
   void runOnOperation() override;
 };
 
@@ -282,7 +284,8 @@ void ConvertProtonToHIVMPass::runOnOperation() {
     auto scopeId =
         plan->getRegionId(record) & (hivm::proton::kMaxScopeCount - 1);
     // The validated plan assigns every record a logical ID within scopes.
-    if (!record.getIsStart() && plan->getScopes()[scopeId].parentId < 0) {
+    if (enableCollectionGuards && !record.getIsStart() &&
+        plan->getScopes()[scopeId].parentId < 0) {
       Value drain = builder.create<arith::ConstantIntOp>(
           record.getLoc(), hivm::proton::kOuterScopeDrain, 32);
       builder.clone(*boundary)->setOperand(0, drain);
@@ -372,8 +375,9 @@ void GetProtonMetadataPass::runOnOperation() {
 
 } // unnamed namespace
 
-std::unique_ptr<mlir::Pass> createConvertProtonToHIVMPass() {
-  return std::make_unique<ConvertProtonToHIVMPass>();
+std::unique_ptr<mlir::Pass>
+createConvertProtonToHIVMPass(const ConvertProtonToHIVMOptions &options) {
+  return std::make_unique<ConvertProtonToHIVMPass>(options);
 }
 
 std::unique_ptr<mlir::Pass>

@@ -158,6 +158,8 @@ void buildV2HIRPipeline(OpPassManager &pm,
         std::make_unique<hivm::ConvertToHIVMPipelineOptions>();
     convertOptions->enableTritonKernelCompile =
         config.getEnableTritonKernelCompile();
+    convertOptions->protonEnableCollectionGuards =
+        config.getProtonEnableCollectionGuards();
     convertOptions->enableRegBaseHIVMPipe = true;
     auto options = std::make_unique<hivm::HIVMPipelineOptions>();
     setupHIVMPipelineOptions(*options, config);

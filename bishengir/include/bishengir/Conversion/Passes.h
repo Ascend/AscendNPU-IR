@@ -36,6 +36,7 @@
 #include "bishengir/Conversion/HIVMToLLVM/AppendUsePrintDebugData.h"
 #include "bishengir/Conversion/HIVMToLLVM/ConvertMemRefToBarePtr.h"
 #include "bishengir/Conversion/HIVMToLLVM/HIVMToLLVM.h"
+#include "bishengir/Conversion/HIVMToLLVM/InsertProtonKernelExitDrain.h"
 #include "bishengir/Conversion/HIVMToLLVM/TritonGlobalKernelArgsToLLVM.h"
 #include "bishengir/Conversion/HIVMToStandard/HIVMToStandard.h"
 #include "bishengir/Conversion/HIVMToTritonGPU/HIVMToTritonGPU.h"
