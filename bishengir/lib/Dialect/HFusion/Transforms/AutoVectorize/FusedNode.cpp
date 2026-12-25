@@ -39,6 +39,7 @@ namespace hfusion {
 //===----------------------------------------------------------------------===//
 
 void FusedNode::addProducer(Operation *op) {
+  ctx.logger().dump("Planned: add {0} to {1} as a producer", op, *this);
   // Restore contiguity while op is still a standalone ordering unit; reorder()
   // can then move the pair's intervening successors without resolving op
   // to an erased key.
@@ -53,6 +54,8 @@ void FusedNode::addProducer(Operation *op) {
 }
 
 void FusedNode::addLeaf(Operation *op) {
+  if (size() != 0)
+    ctx.logger().dump("Planned: add {0} to {1} as a leaf", op, *this);
   consolidateToTail(op);
   // Contract op's ordering unit into this node's unit BEFORE committing
   // membership, so getUnit(op) above still resolves to the standalone op.
@@ -74,13 +77,14 @@ void FusedNode::insertOrdered(Operation *op) {
   assert(opsOrdered.size() == size());
 }
 
-bool FusedNode::hasCommonAxis(Operation *op) const {
+bool FusedNode::hasCommonAxis(Operation *op, FusionRejection &rejection) const {
   const auto &shape1 = ctx.getInfo(op).shape;
   const auto &shape2 = ctx.getInfo(*leaf.begin()).shape;
-  if (shape1 == shape2)
+  if (shape1 == shape2 ||
+      (shape1.size() > 1 && shape2.size() > 1 && shape1[0] == shape2[0]))
     return true;
-  if (shape1.size() > 1 && shape2.size() > 1 && shape1[0] == shape2[0])
-    return true;
+
+  rejection = {FusionRejectReason::ShapeMismatch};
   return false;
 }
 
@@ -101,36 +105,46 @@ bool FusedNode::hasRankReducing() const {
   return llvm::any_of(ops(), hasRankReducingIndexingMap);
 }
 
-bool FusedNode::conflictsWith(Operation *candidate) const {
-  const FusableOpInfo &otherInfo = ctx.getInfo(candidate);
-  // Copy/sync conflicts are still tracked as op sets (op-level Cartesian
-  // product); op/group conflicts are the ordering constraint at unit level.
-  if (llvm::any_of(ops(), [&](Operation *op) {
-        return otherInfo.copyConflicts.contains(op) ||
-               otherInfo.syncConflicts.contains(op);
-      }))
-    return true;
-  return !ctx.constraint().canAccept(FusionUnit(this), ctx.getUnit(candidate));
-}
+bool FusedNode::canAccept(Operation *candidate, FusionType type,
+                          FusionRejection &rejection) const {
+  if (size() >= ctx.getMaxFusedOps()) {
+    rejection = {FusionRejectReason::GroupSizeLimit};
+    return false;
+  }
+  if (type == FusionType::Sibling && isMemref()) {
+    rejection = {FusionRejectReason::MemrefGroup};
+    return false;
+  }
+  if (!canFitStack(candidate)) {
+    rejection = {FusionRejectReason::StackLimit};
+    return false;
+  }
+  if (hasVsstb() && hasRankReducingIndexingMap(candidate)) {
+    rejection = {FusionRejectReason::RankReducingWithVsstb};
+    return false;
+  }
+  if (hasRankReducing() && analysis::isVsstbPatternTransposeOp(candidate)) {
+    rejection = {FusionRejectReason::VsstbWithRankReducing};
+    return false;
+  }
+  if (!hasCommonAxis(candidate, rejection))
+    return false;
 
-bool FusedNode::canAccept(Operation *candidate, AcceptContext actx) const {
-  // TODO: Unify per-call-site flags after verifying no regression.
-  // checkReverseVsstb and countAllOpsForSize are pure bugfixes;
-  // checkIsMemref needs investigation (may be a legitimate distinction).
-  // See AcceptContext doc in FusedNode.h.
-  bool checkIsMemref = (actx != AcceptContext::Producer);
+  const FusableOpInfo &info = ctx.getInfo(candidate);
+  for (Operation *op : ops()) {
+    if (info.copyConflicts.contains(op) || info.syncConflicts.contains(op)) {
+      rejection = {FusionRejectReason::OrderingBarrier, op};
+      return false;
+    }
+  }
 
-  if (size() >= ctx.getMaxFusedOps())
+  // Fusion must preserve the order that SSA uses and memory accesses require.
+  if (!ctx.constraint().canAccept(FusionUnit(this), ctx.getUnit(candidate))) {
+    rejection = {FusionRejectReason::OrderingCycle};
     return false;
-  if (checkIsMemref && isMemref())
-    return false;
-  if (!canFitStack(candidate))
-    return false;
-  if (hasVsstb() && hasRankReducingIndexingMap(candidate))
-    return false;
-  if (hasRankReducing() && analysis::isVsstbPatternTransposeOp(candidate))
-    return false;
-  return hasCommonAxis(candidate) && !conflictsWith(candidate);
+  }
+
+  return true;
 }
 
 //===----------------------------------------------------------------------===//
@@ -243,13 +257,26 @@ bool FusedNode::hasNestedProducerUse(Operation *producer) const {
   });
 }
 
-bool FusedNode::canFuseProducer(Operation *producer) const {
-  if (useAsDpsInits(producer) || hasNestedProducerUse(producer))
+bool FusedNode::canFuseProducer(Operation *producer,
+                                FusionRejection &rejection) const {
+  if (useAsDpsInits(producer)) {
+    rejection = {FusionRejectReason::DpsInit};
     return false;
+  }
+
+  if (hasNestedProducerUse(producer)) {
+    rejection = {FusionRejectReason::NestedUse};
+    return false;
+  }
 
   SmallVector<int64_t> estimatedTileSize;
-  return !wouldBecomeTileLocal(producer, estimatedTileSize) ||
-         !reductionConsumerNeedsFullDomain(producer, estimatedTileSize);
+  if (wouldBecomeTileLocal(producer, estimatedTileSize) &&
+      reductionConsumerNeedsFullDomain(producer, estimatedTileSize)) {
+    rejection = {FusionRejectReason::ReductionDomain};
+    return false;
+  }
+
+  return true;
 }
 
 bool FusedNode::wouldBecomeTileLocal(
