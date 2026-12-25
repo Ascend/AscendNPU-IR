@@ -249,12 +249,11 @@ func.func @test_NormalizeVPowi_hivm_vpow_i8(%arg0 : tensor<4x2x32xi8>, %arg1 : t
 // -----
 
 // CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_zero_scalar_ascend950
-// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
-// CHECK-NOT: hivm.hir.vmul
+// CHECK: %[[NEG1:.*]] = arith.constant -1.000000e+00 : f32
+// CHECK: %[[EMPTY:.*]] = tensor.empty() : tensor<16xf32>
+// CHECK: %[[MUL:.*]] = hivm.hir.vmul ins(%arg0, %[[NEG1]] : tensor<16xf32>, f32) outs(%[[EMPTY]] : tensor<16xf32>) -> tensor<16xf32>
 // CHECK-NOT: hivm.hir.vadd
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[ZERO]] : f32)
-// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%[[BRC]], %arg0 : tensor<16xf32>, tensor<16xf32>)
-// CHECK-NEXT: return %[[SUB]]
+// CHECK: return %[[MUL]]
   func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
     %c0 = arith.constant 0.000000e+00 : f32
     %0 = tensor.empty() : tensor<16xf32>
@@ -262,25 +261,7 @@ func.func @test_NormalizeVPowi_hivm_vpow_i8(%arg0 : tensor<4x2x32xi8>, %arg1 : t
     %2 = hivm.hir.vbrc ins(%c0 : f32) outs(%1 : tensor<16xf32>) -> tensor<16xf32>
     %3 = hivm.hir.vsub ins(%2, %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
     return %3 : tensor<16xf32>
-  }
-
-// -----
-
-// CHECK-LABEL: func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_negative_zero_scalar_ascend950
-// CHECK: %[[NEG_ZERO:.*]] = arith.constant -0.000000e+00 : f32
-// CHECK-NOT: hivm.hir.vmul
-// CHECK-NOT: hivm.hir.vadd
-// CHECK: %[[BRC:.*]] = hivm.hir.vbrc ins(%[[NEG_ZERO]] : f32)
-// CHECK: %[[SUB:.*]] = hivm.hir.vsub ins(%[[BRC]], %arg0 : tensor<16xf32>, tensor<16xf32>)
-// CHECK-NEXT: return %[[SUB]]
-  func.func @test_NormalizeSubVSToVMulAndVAdd_hivm_negative_zero_scalar_ascend950(%arg0: tensor<16xf32>) -> tensor<16xf32> {
-    %c0 = arith.constant -0.000000e+00 : f32
-    %0 = tensor.empty() : tensor<16xf32>
-    %1 = tensor.empty() : tensor<16xf32>
-    %2 = hivm.hir.vbrc ins(%c0 : f32) outs(%1 : tensor<16xf32>) -> tensor<16xf32>
-    %3 = hivm.hir.vsub ins(%2, %arg0 : tensor<16xf32>, tensor<16xf32>) outs(%0 : tensor<16xf32>) -> tensor<16xf32>
-    return %3 : tensor<16xf32>
-  }
+}
 
 // -----
 

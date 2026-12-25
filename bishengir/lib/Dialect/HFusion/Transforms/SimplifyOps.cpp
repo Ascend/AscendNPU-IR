@@ -19,7 +19,6 @@
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
 #include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Dialect/HFusion/Utils/Utils.h"
-#include "bishengir/Dialect/Utils/FloatZeroFold.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -880,41 +879,13 @@ bool isConstZero(Value v) {
   return false;
 }
 
-/// Return true when zero folding on \p op must use the strict value-exact
-/// predicate rather than the historical isConstZero() check. Only Ascend950
-/// adopts the strict predicate; other targets keep their existing IR.
-static bool usesStrictZeroFold(Operation *op) {
-  auto moduleOp = op->getParentOfType<ModuleOp>();
-  return moduleOp && hacc::utils::isAscend950(moduleOp);
-}
-
 template <typename AddOP>
 LogicalResult simplifyAdd(PatternRewriter &rewriter, AddOP addOp) {
-  if (!usesStrictZeroFold(addOp)) {
-    if (isConstZero(addOp.getOperand(0))) {
-      rewriter.replaceOp(addOp, addOp.getOperand(1));
-      return success();
-    }
-    if (isConstZero(addOp.getOperand(1))) {
-      rewriter.replaceOp(addOp, addOp.getOperand(0));
-      return success();
-    }
-    return failure();
-  }
-  if (!addOp.hasPureTensorSemantics() || addOp->getNumResults() != 1)
-    return failure();
-  // The surviving operand must already have the result type: implicit
-  // promotion and scalar broadcasting have to stay explicit.
-  Type resultType = addOp->getResult(0).getType();
-  if (addOp.getOperand(1).getType() == resultType &&
-      utils::isIdentityZeroOperand(addOp.getOperand(0), resultType,
-                                   /*isAdd=*/true)) {
+  if (isConstZero(addOp.getOperand(0))) {
     rewriter.replaceOp(addOp, addOp.getOperand(1));
     return success();
   }
-  if (addOp.getOperand(0).getType() == resultType &&
-      utils::isIdentityZeroOperand(addOp.getOperand(1), resultType,
-                                   /*isAdd=*/true)) {
+  if (isConstZero(addOp.getOperand(1))) {
     rewriter.replaceOp(addOp, addOp.getOperand(0));
     return success();
   }
@@ -923,21 +894,7 @@ LogicalResult simplifyAdd(PatternRewriter &rewriter, AddOP addOp) {
 
 template <typename SubOP>
 LogicalResult simplifySub(PatternRewriter &rewriter, SubOP subOp) {
-  if (!usesStrictZeroFold(subOp)) {
-    if (isConstZero(subOp.getOperand(1))) {
-      rewriter.replaceOp(subOp, subOp.getOperand(0));
-      return success();
-    }
-    return failure();
-  }
-  if (!subOp.hasPureTensorSemantics() || subOp->getNumResults() != 1)
-    return failure();
-  // `x - +0.0` and `x - 0` are identities; a signed zero or a promoted scalar
-  // is not, and the surviving operand must already have the result type.
-  Type resultType = subOp->getResult(0).getType();
-  if (subOp.getOperand(0).getType() == resultType &&
-      utils::isIdentityZeroOperand(subOp.getOperand(1), resultType,
-                                   /*isAdd=*/false)) {
+  if (isConstZero(subOp.getOperand(1))) {
     rewriter.replaceOp(subOp, subOp.getOperand(0));
     return success();
   }
@@ -1329,8 +1286,7 @@ struct CollapseElemwiseAddTreeToMul
 
   LogicalResult matchAndRewrite(linalg::ElemwiseBinaryOp root,
                                 PatternRewriter &rewriter) const override {
-    if (root.getFun() != linalg::BinaryFn::add ||
-        !root.hasPureTensorSemantics() || root->getNumResults() != 1)
+    if (root.getFun() != linalg::BinaryFn::add || root.getNumDpsInits() != 1)
       return failure();
     auto tensorTy = dyn_cast<RankedTensorType>(root->getResult(0).getType());
     if (!tensorTy || !tensorTy.hasStaticShape() ||
@@ -1471,23 +1427,8 @@ getScaledOperand(linalg::ElemwiseBinaryOp elemOp) {
       }
     }
   } else if (elemOp.getFun() == linalg::BinaryFn::sub) {
-    Value zeroOperand = elemOp.getInputs()[0];
-    if (usesStrictZeroFold(elemOp)) {
-      // Look-through casts may expose an integer attribute for a floating sub,
-      // and linalg implicitly promotes an integer zero into a floating sub. The
-      // negate sentinel below is exact only inside one modular integer domain.
-      Type elementType = getElementTypeOrSelf(elemOp.getResult(0));
-      if (!utils::hasIntegerDomain(elemOp, elementType))
-        return {nullptr, std::nullopt};
-      auto constAttr = extractScalarConstAttr(zeroOperand);
-      if (constAttr.has_value()) {
-        if (auto intAttr = dyn_cast<IntegerAttr>(constAttr.value());
-            intAttr && intAttr.getValue().isZero())
-          return {elemOp.getInputs()[1], std::nullopt}; // sentinel: negate
-      }
-    } else if (isConstZero(zeroOperand)) {
+    if (isConstZero(elemOp.getInputs()[0]))
       return {elemOp.getInputs()[1], std::nullopt}; // sentinel: negate
-    }
   }
   return {nullptr, std::nullopt};
 }
@@ -1512,8 +1453,6 @@ struct HoistScalarMulFromMatmulPattern
 
   LogicalResult matchAndRewrite(linalg::ElemwiseBinaryOp elemOp,
                                 PatternRewriter &rewriter) const override {
-    if (!elemOp.hasPureTensorSemantics() || elemOp->getNumResults() != 1)
-      return failure();
     auto [producerMatmulResult, scalarConstAttr] = getScaledOperand(elemOp);
     if (!producerMatmulResult)
       return failure();
@@ -1533,9 +1472,6 @@ struct HoistScalarMulFromMatmulPattern
       return failure();
 
     auto consumerMatmul = cast<linalg::LinalgOp>(consumerOp);
-    if (!consumerMatmul.hasPureTensorSemantics() ||
-        consumerOp->getNumResults() != 1)
-      return failure();
     Value consumerResult = consumerOp->getResult(0);
 
     // Check which input of the consumer matmul uses the scaled value
@@ -1559,16 +1495,6 @@ struct HoistScalarMulFromMatmulPattern
     if (!isConstZero(producerInit) || !isConstZero(consumerInit))
       return failure();
 
-    // A negate sentinel (zero lhs, passed as nullopt) turns the scaled value
-    // into mul(x, -1). On targets with strict zero folding that is exact only
-    // inside one modular integer domain, not across an implicit promotion.
-    if (!scalarConstAttr.has_value() && usesStrictZeroFold(elemOp)) {
-      Type elementType = getElementTypeOrSelf(elemOp.getResult(0));
-      if (!utils::hasIntegerDomain(producerMatmul, elementType) ||
-          !utils::hasIntegerDomain(consumerMatmul, elementType))
-        return failure();
-    }
-
     Location loc = elemOp.getLoc();
     OpBuilder::InsertionGuard guard(rewriter);
 
@@ -1588,7 +1514,7 @@ struct HoistScalarMulFromMatmulPattern
     Value scalarConstToUse;
     if (!scalarConstAttr.has_value()) {
       // For sub(0, x) case, create -1 constant
-      if (!usesStrictZeroFold(elemOp) && isa<FloatType>(elemType)) {
+      if (isa<FloatType>(elemType)) {
         scalarConstToUse = rewriter.create<arith::ConstantOp>(
             loc, rewriter.getFloatAttr(elemType, -1.0));
       } else {
