@@ -20,6 +20,7 @@
 #include "bishengir/Dialect/HIVM/Utils/RegbaseUtils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -107,7 +108,7 @@ getTerminatorSuccessorRegions(Operation *terminator,
     termIface.getSuccessorRegions(operandAttrs, successors);
     return;
   }
-  branchOp.getSuccessorRegions(terminator->getParentRegion(), successors);
+  branchOp.getSuccessorRegions(*terminator->getParentRegion(), successors);
 }
 
 static bool userCanReachMatmulOuts(Value current,
@@ -149,7 +150,7 @@ static bool userCanReachMatmulOuts(Value current,
       SmallVector<RegionSuccessor> successors;
       getTerminatorSuccessorRegions(user, branchOp, successors);
       for (const RegionSuccessor &successor : successors) {
-        ValueRange inputs = successor.getSuccessorInputs();
+        ValueRange inputs = compat::getSuccessorInputs(branchOp, successor);
         if (static_cast<size_t>(idx.value()) >= inputs.size())
           continue;
         if (userCanReachMatmulOuts(inputs[idx.value()], visited))

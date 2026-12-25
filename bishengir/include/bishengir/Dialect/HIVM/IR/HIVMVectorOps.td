@@ -26,6 +26,13 @@ include "bishengir/Dialect/HIVM/IR/HIVMBase.td"
 include "bishengir/Dialect/HIVM/IR/HIVMAttrs.td"
 include "bishengir/Dialect/HIVM/IR/HIVMTraits.td"
 
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+// LLVM 24+: keep defaulted bool attrs non-optional for property codegen.
+defvar HIVMBoolDefaultFalse = DefaultValuedAttr<BoolAttr, "false">;
+#else
+defvar HIVMBoolDefaultFalse = DefaultValuedOptionalAttr<BoolAttr, "false">;
+#endif
+
 //===----------------------------------------------------------------------===//
 // HIVM Vector Operations.
 //===----------------------------------------------------------------------===//
@@ -85,9 +92,15 @@ class HIVM_ElementwiseNaryOp<string mnemonic, list<Trait> traits = [], Type srcT
       (`transpose` `=` $transpose^)?
       (`->` type($result)^)?
   }];
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  // Match the by-value FlattenInterface signature on LLVM 24.
+  string flattenOptionsArg = "options";
+#else
+  string flattenOptionsArg = "&options";
+#endif
   code elementwiseDeclaration = [{
     /// Elementwise reassociation group is not included in redistribute like because it has transpose
-    FailureOr<mlir::hivm::FlattenResult> getFlattened(mlir::hivm::FlattenOptions &options) {
+    FailureOr<mlir::hivm::FlattenResult> getFlattened(mlir::hivm::FlattenOptions }] # flattenOptionsArg # [{) {
       return mlir::hivm::detail::getFlattenedElementwise(*this, options);
     }
     SmallVector<int64_t> getLimitedAxes() {
@@ -1993,7 +2006,7 @@ def VCumprodOp : HIVM_VectorOp<"vcumprod",
                        Optional<AnyMemRef>:$temp_buffer,
                        ConfinedAttr<DenseI64ArrayAttr,
                        [DenseArrayStrictlySorted<DenseI64ArrayAttr>]>:$cum_dims,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reverse
+                       HIVMBoolDefaultFalse:$reverse
   );
   let builders = [
     OpBuilder<(ins "TypeRange":$result, "Value":$src, "Value":$dst,
@@ -2063,7 +2076,7 @@ def VCumsumOp : HIVM_VectorOp<"vcumsum",
                        Optional<AnyMemRef>:$temp_buffer,
                        ConfinedAttr<DenseI64ArrayAttr,
                        [DenseArrayStrictlySorted<DenseI64ArrayAttr>]>:$cum_dims,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reverse
+                       HIVMBoolDefaultFalse:$reverse
   );
   let builders = [
     OpBuilder<(ins "TypeRange":$result, "Value":$src, "Value":$dst,
@@ -2274,7 +2287,7 @@ def VSortOp : HIVM_VectorOp<"vsort",
   let arguments = (ins TensorOrMemref:$src,
                        Variadic<TensorOrMemref>:$dst,
                        Optional<AnyMemRef>:$temp_buffer,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$descending,
+                       HIVMBoolDefaultFalse:$descending,
                        DefaultValuedAttr<I64Attr, "-1">:$sort_axis
   );
   let results = (outs Variadic<AnyRankedTensor>:$result);

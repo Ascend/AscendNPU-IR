@@ -20,6 +20,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/FixpipeCapabilityQuery.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 #include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -492,7 +493,8 @@ static void collectRegionFlowEdges(RegionBranchOpInterface branch,
   branch.getSuccessorRegions(RegionBranchPoint::parent(), entrySuccessors);
   for (RegionSuccessor &entrySuccessor : entrySuccessors) {
     appendRegionFlowEdges(branch.getEntrySuccessorOperands(entrySuccessor),
-                          entrySuccessor.getSuccessorInputs(), edges);
+                          compat::getSuccessorInputs(branch, entrySuccessor),
+                          edges);
   }
 
   for (Region &region : branch->getRegions()) {
@@ -504,8 +506,9 @@ static void collectRegionFlowEdges(RegionBranchOpInterface branch,
             dyn_cast<RegionBranchTerminatorOpInterface>(block.getTerminator());
         if (!terminator)
           continue;
-        appendRegionFlowEdges(terminator.getSuccessorOperands(successorRegion),
-                              successorRegion.getSuccessorInputs(), edges);
+        appendRegionFlowEdges(
+            terminator.getSuccessorOperands(successorRegion),
+            compat::getSuccessorInputs(branch, successorRegion), edges);
       }
     }
   }

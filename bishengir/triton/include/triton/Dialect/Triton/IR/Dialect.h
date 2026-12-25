@@ -25,7 +25,12 @@ namespace mlir {
 namespace triton {
 
 struct GlobalMemory : public SideEffects::Resource::Base<GlobalMemory> {
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  // LLVM 24+: SideEffects::Resource::getName() is const-qualified.
+  StringRef getName() const final { return "<GlobalMemory>"; }
+#else
   StringRef getName() final { return "<GlobalMemory>"; }
+#endif
 };
 
 class DialectInferLayoutInterface

@@ -22,7 +22,11 @@
 
 namespace llvm {
 class Record;
+class StringRef;
 } // namespace llvm
+
+/// Check for C++ keywords when validating generated identifiers.
+bool isCppKeyword(llvm::StringRef name);
 
 /// Derive a C++ enumerator from a TD record name, e.g. Dav_C220 -> kDavC220.
 std::string getNPUArchitectureEnumerator(const llvm::Record *architecture);

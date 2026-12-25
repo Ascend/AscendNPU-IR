@@ -3,12 +3,8 @@ if(BISHENGIR_BUILD_STANDALONE_IR_ONLY)
   list(APPEND tblgen_feat_list -DBISHENGIR_BUILD_STANDALONE_IR_ONLY)
 endif()
 
-if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
-  list(APPEND tblgen_feat_list -D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-endif()
-if(LLVM_MAJOR_VERSION_22_COMPATIBLE)
-  list(APPEND tblgen_feat_list -D__LLVM_MAJOR_VERSION_22_COMPATIBLE__)
-endif()
+list(APPEND tblgen_feat_list ${BISHENGIR_TABLEGEN_LLVM_21})
+list(APPEND tblgen_feat_list ${BISHENGIR_TABLEGEN_LLVM_22})
 
 # Declare a function to generate ODS with bishengir-hfusion-ods-yaml-gen
 function(add_hfusion_ods_yaml_gen yaml_ast_file output_file)

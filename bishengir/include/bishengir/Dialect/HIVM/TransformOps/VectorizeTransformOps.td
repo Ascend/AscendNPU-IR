@@ -56,9 +56,15 @@ def HIVMPartitionOp
       TransformParamTypeInterface:$options, StrArrayAttr:$models);
   let results = (outs TransformParamTypeInterface:$groups);
 
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  let assemblyFormat = [{
+    $root `,` $options attr-dict prop-dict `:` functional-type(operands, results)
+  }];
+#else
   let assemblyFormat = [{
     $root `,` $options attr-dict `:` functional-type(operands, results)
   }];
+#endif
 
   let hasVerifier = 1;
 }
@@ -74,9 +80,15 @@ def HIVMAgglomerateOp
       StrAttr:$selector, StrArrayAttr:$cost);
   let results = (outs TransformParamTypeInterface:$plan);
 
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  let assemblyFormat = [{
+    $root `,` $options `,` $groups attr-dict prop-dict `:` functional-type(operands, results)
+  }];
+#else
   let assemblyFormat = [{
     $root `,` $options `,` $groups attr-dict `:` functional-type(operands, results)
   }];
+#endif
 
   let hasVerifier = 1;
 }
@@ -149,9 +161,15 @@ def HIVMVectorizeOp
       DefaultValuedAttr<I64Attr, "-1">:$max_vectorize_axes);
   let results = (outs TransformHandleTypeInterface:$result);
 
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  let assemblyFormat = [{
+    $vfs attr-dict prop-dict `:` functional-type(operands, results)
+  }];
+#else
   let assemblyFormat = [{
     $vfs attr-dict `:` functional-type(operands, results)
   }];
+#endif
 }
 
 def HIVMCleanupOp : Op<Transform_Dialect, "hivm.cleanup",

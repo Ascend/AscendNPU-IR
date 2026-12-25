@@ -485,7 +485,11 @@ namespace detail {
 /// implicit type-name fallback is not valid for anonymous-namespace types and
 /// asserts in assertions-enabled builds.
 struct BMUStateResource : public SideEffects::Resource::Base<BMUStateResource> {
-  StringRef getName() final { return "BMUState"; };
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  StringRef getName() const final { return "BMUState"; }
+#else
+  StringRef getName() final { return "BMUState"; }
+#endif
 };
 } // namespace detail
 } // namespace bmu

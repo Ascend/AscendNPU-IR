@@ -20,6 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Utils/IndexBoundAnalyzer.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -45,7 +46,8 @@ static std::optional<int64_t> computeConstantBound(OpFoldResult value,
   auto bound = ValueBoundsConstraintSet::computeConstantBound(
       type, ValueBoundsConstraintSet::Variable(value),
       /*stopCondition=*/nullptr,
-      /*closedUB=*/type == presburger::BoundType::UB);
+      mlir::compat::getValueBoundsOptions(/*closedUB=*/type ==
+                                          presburger::BoundType::UB));
   if (succeeded(bound)) {
     return *bound;
   }

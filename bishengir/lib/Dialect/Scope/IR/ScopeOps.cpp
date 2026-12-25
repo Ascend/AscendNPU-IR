@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/Scope/IR/Scope.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
@@ -68,12 +69,20 @@ void ScopeOp::print(OpAsmPrinter &p) {
 void ScopeOp::getSuccessorRegions(RegionBranchPoint point,
                                   SmallVectorImpl<RegionSuccessor> &regions) {
   if (!point.isParent()) {
-    regions.push_back(RegionSuccessor(getResults()));
+    regions.push_back(compat::getParentSuccessor(getOperation()));
     return;
   }
 
   regions.push_back(RegionSuccessor(&getRegion()));
 }
+
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+ValueRange ScopeOp::getSuccessorInputs(RegionSuccessor successor) {
+  // LLVM 24: the parent successor is represented as a successor operation;
+  // report its inputs here so scope.return operands match the parent successor.
+  return successor.isOperation() ? getResults() : ValueRange();
+}
+#endif
 
 void ScopeOp::getEntrySuccessorRegions(
     ArrayRef<Attribute> operands, SmallVectorImpl<RegionSuccessor> &regions) {
