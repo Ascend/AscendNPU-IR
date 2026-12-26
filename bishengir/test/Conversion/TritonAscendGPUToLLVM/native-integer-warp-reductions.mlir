@@ -486,3 +486,91 @@ module attributes {
     tt.return
   }
 }
+
+// -----
+
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [16, 1], order = [1, 0]}>
+#slice = #ttg.slice<{dim = 1, parent = #blocked}>
+module attributes {
+    hacc.target = #hacc.target<"Ascend950PR_9579">, "ttg.simt-optimization-mode" = 900100 : i32,
+    "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 16 : i32,
+    "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @row_umax
+  // CHECK: ascend_dpx.reduce.umax
+  // CHECK-NOT: ascend_dpx.shfl.bfly
+  tt.func @row_umax(%arg0: tensor<16x32xi32, #blocked>, %out: tensor<16x!tt.ptr<i32>, #slice>) {
+    %r = "tt.reduce"(%arg0) ({
+    ^bb0(%a: i32, %b: i32):
+      %v = arith.maxui %a, %b : i32
+      tt.reduce.return %v : i32
+    }) {axis = 1 : i32, allocation.offset = 0 : i32} : (tensor<16x32xi32, #blocked>) -> tensor<16xi32, #slice>
+    tt.store %out, %r : tensor<16x!tt.ptr<i32>, #slice>
+    tt.return
+  }
+}
+
+// -----
+
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [8, 1], order = [1, 0]}>
+#slice = #ttg.slice<{dim = 1, parent = #blocked}>
+module attributes {
+    hacc.target = #hacc.target<"Ascend950PR_9579">, "ttg.simt-optimization-mode" = 900100 : i32,
+    "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 8 : i32,
+    "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @row_min
+  // CHECK: ascend_dpx.reduce.min
+  // CHECK-NOT: ascend_dpx.shfl.bfly
+  tt.func @row_min(%arg0: tensor<8x32xi32, #blocked>, %out: tensor<8x!tt.ptr<i32>, #slice>) {
+    %r = "tt.reduce"(%arg0) ({
+    ^bb0(%a: i32, %b: i32):
+      %v = arith.minsi %a, %b : i32
+      tt.reduce.return %v : i32
+    }) {axis = 1 : i32, allocation.offset = 0 : i32} : (tensor<8x32xi32, #blocked>) -> tensor<8xi32, #slice>
+    tt.store %out, %r : tensor<8x!tt.ptr<i32>, #slice>
+    tt.return
+  }
+}
+
+// -----
+
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [8, 1], order = [1, 0]}>
+#slice = #ttg.slice<{dim = 1, parent = #blocked}>
+module attributes {
+    hacc.target = #hacc.target<"Ascend950PR_9579">, "ttg.simt-optimization-mode" = 900100 : i32,
+    "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 8 : i32,
+    "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @row_repeated_fallback
+  // CHECK-NOT: ascend_dpx.reduce
+  // CHECK: ascend_dpx.shfl.bfly
+  tt.func @row_repeated_fallback(%arg0: tensor<16x32xi32, #blocked>, %out: tensor<16x!tt.ptr<i32>, #slice>) {
+    %r = "tt.reduce"(%arg0) ({
+    ^bb0(%a: i32, %b: i32):
+      %v = arith.maxui %a, %b : i32
+      tt.reduce.return %v : i32
+    }) {axis = 1 : i32, allocation.offset = 0 : i32} : (tensor<16x32xi32, #blocked>) -> tensor<16xi32, #slice>
+    tt.store %out, %r : tensor<16x!tt.ptr<i32>, #slice>
+    tt.return
+  }
+}
+
+// -----
+
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [8, 2], order = [1, 0]}>
+#slice = #ttg.slice<{dim = 1, parent = #blocked}>
+module attributes {
+    hacc.target = #hacc.target<"Ascend950PR_9579">, "ttg.simt-optimization-mode" = 900100 : i32,
+    "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 16 : i32,
+    "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @row_split_fallback
+  // CHECK-NOT: ascend_dpx.reduce
+  // CHECK: ascend_dpx.shfl.bfly
+  tt.func @row_split_fallback(%arg0: tensor<8x64xi32, #blocked>, %out: tensor<8x!tt.ptr<i32>, #slice>) {
+    %r = "tt.reduce"(%arg0) ({
+    ^bb0(%a: i32, %b: i32):
+      %v = arith.minsi %a, %b : i32
+      tt.reduce.return %v : i32
+    }) {axis = 1 : i32, allocation.offset = 0 : i32} : (tensor<8x64xi32, #blocked>) -> tensor<8xi32, #slice>
+    tt.store %out, %r : tensor<8x!tt.ptr<i32>, #slice>
+    tt.return
+  }
+}
