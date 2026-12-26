@@ -2,12 +2,13 @@
 // RUN: bishengir-opt %s -save-cv-pipeline-snapshot | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -outline-cv-scopes | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -merge-cv-scopes | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
+// RUN: bishengir-opt %s -guard-cv-pipeline-eligibility | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -intra-stage-scheduling | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -pipeline-staging="max-pipeline-multibuffer=3" | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -cv-lazy-load | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -guard-cv-pipeline-ub="simt-vf-dynamic-size=1" | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 // RUN: bishengir-opt %s -wrap-cv-preload-scopes | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
-// RUN: bishengir-opt %s -normalize-workspace-store -save-cv-pipeline-snapshot -outline-cv-scopes -merge-cv-scopes -intra-stage-scheduling -pipeline-staging="max-pipeline-multibuffer=3" -cv-lazy-load -guard-cv-pipeline-ub="simt-vf-dynamic-size=1" -wrap-cv-preload-scopes | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
+// RUN: bishengir-opt %s -normalize-workspace-store -save-cv-pipeline-snapshot -outline-cv-scopes -merge-cv-scopes -guard-cv-pipeline-eligibility -intra-stage-scheduling -pipeline-staging="max-pipeline-multibuffer=3" -cv-lazy-load -guard-cv-pipeline-ub="simt-vf-dynamic-size=1" -wrap-cv-preload-scopes | FileCheck %s --implicit-check-not=cv_pipeline_snapshot --implicit-check-not=vf-scope
 
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
