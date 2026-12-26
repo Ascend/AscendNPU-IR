@@ -3,8 +3,8 @@
 // By translation time the MIX kernel has already been split and every
 // device function carries the authoritative hivm.func_core_type attribute,
 // which alone determines the -cube/-vec core suffix appended to the
-// function's target-cpu. The rule applies to all dav targets, including
-// dav-c310.
+// function's target-cpu. Only dav-920r1 is suffixed; other targets (e.g.
+// dav-c310) keep their bare target-cpu.
 
 module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
   // AIC copy of a MIX kernel.
@@ -20,7 +20,7 @@ module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
     llvm.return
   }
 
-  // A5 targets get the same treatment.
+  // A5 targets are not suffixed and keep the bare target-cpu.
   // CHECK: define void @simt_kernel() #[[A5:[0-9]+]] {
   llvm.func @simt_kernel() attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm_regbaseintrins.target = #hivm_regbaseintrins.target<"dav-c310">} {
     llvm.return
@@ -35,5 +35,5 @@ module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
 
 // CHECK-DAG: attributes #[[AIC]] = { "target-cpu"="dav-920r1-cube" "target-features"="+dav-920r1-cube" }
 // CHECK-DAG: attributes #[[AIV]] = { "target-cpu"="dav-920r1-vec" "target-features"="+dav-920r1-vec" }
-// CHECK-DAG: attributes #[[A5]] = { "target-cpu"="dav-c310-vec" "target-features"="+dav-c310-vec" }
+// CHECK-DAG: attributes #[[A5]] = { "target-cpu"="dav-c310" "target-features"="+dav-c310" }
 // CHECK-DAG: attributes #[[PLAIN]] = { "target-cpu"="dav-920r1" "target-features"="+dav-920r1" }
