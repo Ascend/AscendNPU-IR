@@ -371,6 +371,7 @@ static void buildCVPipelineV2(OpPassManager &pm,
   pm.addPass(createSaveCVPipelineSnapshotPass());
   pm.addPass(createOutlineCVScopesPass());
   pm.addPass(createMergeCVScopesPass());
+  pm.addPass(createGuardCVPipelineEligibilityPass());
   pm.addPass(createIntraStageSchedulingPass());
   PipelineStagingOptions options;
   options.maxPipelineMultibuffer = maxPipelineMultibuffer;

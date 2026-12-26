@@ -1780,8 +1780,8 @@ def SaveCVPipelineSnapshot
   let summary = "Clone a function before OutlineCVScopes";
   let description = [{
     Runs immediately before OutlineCVScopes. Stores a private clone of each
-    function that contains a loop. GuardCVPipelineUB restores that clone when
-    the cross-scope UB estimate exceeds capacity. The clone is marked with
+    function that contains a loop. The eligibility and UB guards can restore
+    the clone if either rejects a loop. The clone is marked with
     `hivm.cv_pipeline_snapshot` and is skipped by the PipelineV2 passes.
   }];
   let constructor = "mlir::hivm::createSaveCVPipelineSnapshotPass()";
@@ -1792,12 +1792,26 @@ def EraseCVPipelineSnapshots
     : HIVMPass<"erase-cv-pipeline-snapshots", "ModuleOp"> {
   let summary = "Erase PipelineV2 function snapshots";
   let description = [{
-    Runs after GuardCVPipelineUB. Deletes the private clones created by
-    SaveCVPipelineSnapshot once the guard has either kept preload or copied
-    a clone back into its function.
+    Deletes the private clones created by SaveCVPipelineSnapshot after
+    both PipelineV2 guards have run.
   }];
   let constructor = "mlir::hivm::createEraseCVPipelineSnapshotsPass()";
   let dependentDialects = ["func::FuncDialect"];
+}
+
+def GuardCVPipelineEligibility
+    : HIVMPass<"guard-cv-pipeline-eligibility", "func::FuncOp"> {
+  let summary = "Skip PipelineV2 for a lone merged CV scope";
+  let description = [{
+    Runs after MergeCVScopes and before IntraStageScheduling. If the only
+    direct scope of a pipelined loop is marked cv_merged_scope, restore the
+    function saved before OutlineCVScopes. Nested scopes belong to the same
+    stage. Without a snapshot, inline the rejected loops' scopes and remove
+    preload attributes.
+  }];
+  let constructor = "mlir::hivm::createGuardCVPipelineEligibilityPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "scf::SCFDialect",
+                           "mlir::scope::ScopeDialect"];
 }
 
 def GuardCVPipelineUB

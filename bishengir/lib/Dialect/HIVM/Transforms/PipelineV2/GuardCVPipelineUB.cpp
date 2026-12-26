@@ -27,7 +27,6 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "llvm/ADT/DenseSet.h"
@@ -264,59 +263,6 @@ int64_t estimateLoopUbBits(scf::ForOp loop) {
   return total;
 }
 
-void inlineScope(ScopeOp scope) {
-  if (!scope.getRegion().hasOneBlock())
-    return;
-  Block &block = scope.getRegion().front();
-  Operation *terminator = block.getTerminator();
-  scope.setNoInline(false);
-  for (auto [result, operand] :
-       llvm::zip_equal(scope.getResults(), terminator->getOperands()))
-    result.replaceAllUsesWith(operand);
-  scope->getBlock()->getOperations().splice(
-      Block::iterator(scope), block.getOperations(), block.begin(),
-      std::prev(block.end()));
-  scope.erase();
-}
-
-void stripPreloadAttrs(Operation *op) {
-  op->removeAttr(PreloadNumAttr::name);
-  op->removeAttr(MaxPreloadNumAttr::name);
-  op->removeAttr(PreloadLocalBufferAttr::name);
-  op->removeAttr(PreloadWorkspaceAttr::name);
-  op->removeAttr(CVPipelinedLoopAttr::name);
-  op->removeAttr(LegacyCVPipelineAttr::name);
-}
-
-func::FuncOp findSnapshot(func::FuncOp func) {
-  ModuleOp module = func->getParentOfType<ModuleOp>();
-  if (!module)
-    return nullptr;
-  for (func::FuncOp candidate : module.getOps<func::FuncOp>()) {
-    auto ref = candidate->getAttrOfType<FlatSymbolRefAttr>(
-        kCVPipelineSnapshotAttrName);
-    if (ref && ref.getValue() == func.getSymName())
-      return candidate;
-  }
-  return nullptr;
-}
-
-void restoreFromSnapshot(func::FuncOp func, func::FuncOp snapshot) {
-  func.getBody().dropAllReferences();
-  func.getBody().getBlocks().clear();
-  IRMapping mapping;
-  snapshot.getBody().cloneInto(&func.getBody(), mapping);
-}
-
-void dropPreload(scf::ForOp loop) {
-  SmallVector<ScopeOp> scopes;
-  loop.walk([&](ScopeOp scope) { scopes.push_back(scope); });
-  for (ScopeOp scope : llvm::reverse(scopes))
-    inlineScope(scope);
-  loop.walk([&](Operation *op) { stripPreloadAttrs(op); });
-  stripPreloadAttrs(loop);
-}
-
 void GuardCVPipelineUBPass::runOnOperation() {
   func::FuncOp func = getOperation();
   if (isCVPipelineSnapshot(func) || hasLegacyCVPipelinedLoop(func))
@@ -325,28 +271,17 @@ void GuardCVPipelineUBPass::runOnOperation() {
   if (!available)
     return;
   int64_t budget = *available * kCubeVectorSplit;
-  SmallVector<scf::ForOp> loops;
+  SmallVector<scf::ForOp> rejected;
   func.walk([&](scf::ForOp loop) {
-    if (loop->hasAttr(CVPipelinedLoopAttr::name))
-      loops.push_back(loop);
-  });
-  bool overflow = false;
-  for (scf::ForOp loop : loops) {
+    if (!loop->hasAttr(CVPipelinedLoopAttr::name))
+      return;
     int64_t estimated = estimateLoopUbBits(loop);
     LLVM_DEBUG(llvm::dbgs() << "[guard-cv-pipeline-ub] estimated " << estimated
                             << " budget " << budget << "\n");
     if (estimated > budget)
-      overflow = true;
-  }
-  if (!overflow)
-    return;
-  if (func::FuncOp snapshot = findSnapshot(func)) {
-    restoreFromSnapshot(func, snapshot);
-    return;
-  }
-  for (scf::ForOp loop : loops)
-    if (estimateLoopUbBits(loop) > budget)
-      dropPreload(loop);
+      rejected.push_back(loop);
+  });
+  rollbackCVPipeline(func, rejected);
 }
 
 } // namespace
