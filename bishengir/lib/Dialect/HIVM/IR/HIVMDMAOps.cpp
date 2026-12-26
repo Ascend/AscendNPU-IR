@@ -1227,12 +1227,13 @@ void FixpipeOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                       FixpipeSubBlockAttr sub_block_idx,
                       FixpipePreQuantModeAttr pre_quant,
                       FixpipePreReluModeAttr pre_relu, BoolAttr channel_split,
-                      BoolAttr c0_pad_en, Value quant_scale) {
+                      BoolAttr c0_pad_en, Value quant_scale,
+                      AtomicKindAttr atomic_kind) {
   build(odsBuilder, odsState, result, src, dst, /*unit_flag_cond=*/ValueRange{},
         dma_mode, /*dual_dst_mode=*/dual_dst_mode, sub_block_idx, pre_quant,
         pre_relu, channel_split, c0_pad_en, quant_scale,
-        /*unit_flag_mode=*/ArrayAttr{},
-        /*unit_flag_group_id=*/IntegerAttr{});
+        /*unit_flag_mode=*/ArrayAttr{}, /*unit_flag_group_id=*/IntegerAttr{},
+        atomic_kind);
 }
 
 void FixpipeOp::build(OpBuilder &odsBuilder, OperationState &odsState,
@@ -1242,12 +1243,13 @@ void FixpipeOp::build(OpBuilder &odsBuilder, OperationState &odsState,
                       FixpipeSubBlockAttr sub_block_idx,
                       FixpipePreQuantModeAttr pre_quant,
                       FixpipePreReluModeAttr pre_relu, BoolAttr channel_split,
-                      BoolAttr c0_pad_en, Value quant_scale) {
+                      BoolAttr c0_pad_en, Value quant_scale,
+                      AtomicKindAttr atomic_kind) {
   build(odsBuilder, odsState, result, src, dst, /*unit_flag_cond=*/ValueRange{},
         dma_mode, /*dual_dst_mode=*/dual_dst_mode, sub_block_idx, pre_quant,
         pre_relu, channel_split, c0_pad_en, quant_scale,
-        /*unit_flag_mode=*/ArrayAttr{},
-        /*unit_flag_group_id=*/IntegerAttr{});
+        /*unit_flag_mode=*/ArrayAttr{}, /*unit_flag_group_id=*/IntegerAttr{},
+        atomic_kind);
 }
 
 void FixpipeOp::getEffects(
@@ -1727,6 +1729,16 @@ LogicalResult FixpipeOp::verify() {
   // Target support is checked by hivm-verify-capability.
   if (failed(verifyFixpipePreQuantSignature(*this)))
     return failure();
+
+  // Reject atomic kinds that the write path cannot express instead of
+  // failing during lowering.
+  if (std::optional<AtomicKind> atomicKind = getAtomicKind();
+      atomicKind && *atomicKind != AtomicKind::NONE &&
+      *atomicKind != AtomicKind::ADD && *atomicKind != AtomicKind::MAX &&
+      *atomicKind != AtomicKind::MIN) {
+    return emitOpError("atomic_kind must be none, add, max or min, but got ")
+           << stringifyAtomicKind(*atomicKind);
+  }
 
   auto dualDstModeAttr = getDualDstModeAttr();
   if (dualDstModeAttr &&

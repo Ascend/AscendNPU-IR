@@ -54,11 +54,6 @@ using hivm::detail::queryCoreTypeHelper;
 
 namespace {
 
-struct AtomicEffect {
-  AtomicKind kind;
-  TypeAttr type;
-};
-
 struct WorkspaceAllocParams {
   unsigned multibuffer;
   annotation::MarkOp marker;
@@ -309,34 +304,6 @@ Value CVPipelineRegbaseImpl::createSubview(OpBuilder &builder, Location loc,
   Value subview = builder.create<memref::SubViewOp>(loc, finalTy, from, offsets,
                                                     sizes, strides);
   return subview;
-}
-
-/// Walk the pipeline loop body and record which store-like ops (FixpipeOp,
-/// StoreOp) are under an active atomic effect.
-void CVPipelineRegbaseImpl::collectAtomicEffects() {
-  std::optional<AtomicEffect> current;
-  for (Operation &op : *pipelineLoop.getBody()) {
-    if (auto setAtomic = dyn_cast<SetAtomicOp>(&op)) {
-      if (setAtomic.getKind() != AtomicKind::NONE)
-        current = AtomicEffect{setAtomic.getKind(), setAtomic.getTypeAttr()};
-      else
-        current = std::nullopt;
-      continue;
-    }
-    if (current && isa<FixpipeOp, StoreOp>(&op))
-      atomicEffectMap[&op] = *current;
-  }
-  trailingAtomicEffect = current;
-  LLVM_DEBUG({
-    dbgs() << "[collectAtomicEffects] Ops under atomic effect:\n";
-    for (auto &[op, effect] : atomicEffectMap) {
-      dbgs() << "\t" << stringifyAtomicKind(effect.kind) << " ";
-      if (effect.type)
-        dbgs() << effect.type;
-      dbgs() << ": ";
-      op->dump();
-    }
-  });
 }
 
 /// Walk backward from every loop-yield operand through non-core ops that
@@ -1079,16 +1046,7 @@ LogicalResult CVPipelineRegbaseImpl::migrateOps() {
     }
     for (WorkItem *target : it->getSecond()) {
       builder.setInsertionPointToEnd(target->forOp.getBody());
-      auto atomicIt = atomicEffectMap.find(&op);
-      if (atomicIt != atomicEffectMap.end()) {
-        auto &effect = atomicIt->getSecond();
-        builder.create<SetAtomicOp>(op.getLoc(), effect.kind, effect.type);
-      }
       builder.clone(op, target->irMap);
-      if (atomicIt != atomicEffectMap.end()) {
-        builder.create<SetAtomicOp>(op.getLoc(), AtomicKind::NONE,
-                                    atomicIt->getSecond().type);
-      }
     }
   }
   LLVM_DEBUG(dbgs() << "\n\n[migrateOps] After cloning:\n";
@@ -1309,11 +1267,6 @@ LogicalResult CVPipelineRegbaseImpl::migrateOps() {
     yieldVals.clear();
   }
   builder.setInsertionPointToEnd(newLoop.getBody());
-  if (trailingAtomicEffect) {
-    builder.create<SetAtomicOp>(pipelineLoop->getLoc(),
-                                trailingAtomicEffect->kind,
-                                trailingAtomicEffect->type);
-  }
   builder.clone(*pipelineLoop.getBody()->getTerminator(), globalIRMap);
   return success();
 }
@@ -1630,7 +1583,6 @@ LogicalResult CVPipelineRegbaseImpl::preprocessCounterAllocas() {
 
 /// Main method of the pass
 LogicalResult CVPipelineRegbaseImpl::run() {
-  collectAtomicEffects();
   if (failed(preprocessCounterAllocas())) {
     revert();
     return failure();

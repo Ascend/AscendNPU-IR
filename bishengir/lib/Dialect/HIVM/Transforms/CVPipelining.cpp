@@ -79,11 +79,6 @@ enum class LazyLoadHint {
   Disable,
 };
 
-struct AtomicEffect {
-  AtomicKind kind;
-  TypeAttr type;
-};
-
 static bool computeAllowShapeHeuristics(bool bypass, bool enablePreload,
                                         int64_t workspaceMultiBuffer,
                                         Operation *op) {
@@ -135,8 +130,6 @@ struct CVPipelineImpl {
   bool sawMsFallback() const { return msFallbackSeen; }
 
 private:
-  void collectAtomicEffects();
-
   LogicalResult markOutputs();
   /// For each marked counter alloca whose value is incremented inside a
   /// regioned op and read outside that op (e.g. by the post-scf.if fallback),
@@ -314,13 +307,6 @@ private:
   // physical backing allocation. Rebuild the view in each consumer scope so
   // its dynamic sizes remain local to that scope.
   DenseMap<Value, Value> viewedTCBOutputStorage;
-
-  // Mapping from each op under atomic effect to its atomic kind and data type
-  DenseMap<Operation *, AtomicEffect> atomicEffectMap;
-
-  // If the atomic effect is still active at the end of the loop body, this
-  // holds that trailing state so it can be restored after the pipelined loops.
-  std::optional<AtomicEffect> trailingAtomicEffect;
 
   // Mapping from the original pipelineLoop to the newLoop to guide the cloning
   // process
@@ -1012,33 +998,6 @@ LogicalResult CVPipelineImpl::absorbMergerOpsIntoWorkItems() {
   return success();
 }
 
-/// Walk the pipeline loop body and record which store-like ops (FixpipeOp,
-/// StoreOp) are under an active atomic effect.
-void CVPipelineImpl::collectAtomicEffects() {
-  std::optional<AtomicEffect> current;
-  for (Operation &op : *pipelineLoop.getBody()) {
-    if (auto setAtomic = dyn_cast<SetAtomicOp>(&op)) {
-      if (setAtomic.getKind() != AtomicKind::NONE)
-        current = AtomicEffect{setAtomic.getKind(), setAtomic.getTypeAttr()};
-      else
-        current = std::nullopt;
-      continue;
-    }
-    if (current && isa<FixpipeOp, StoreOp>(&op))
-      atomicEffectMap[&op] = *current;
-  }
-  trailingAtomicEffect = current;
-  LLVM_DEBUG({
-    dbgs() << "[collectAtomicEffects] Ops under atomic effect:\n";
-    for (auto &[op, effect] : atomicEffectMap) {
-      dbgs() << "\t" << stringifyAtomicKind(effect.kind) << " ";
-      if (effect.type)
-        dbgs() << effect.type;
-      dbgs() << ": ";
-      op->dump();
-    }
-  });
-}
 LogicalResult CVPipelineImpl::collectWorkspaceAllocsForPreload() {
   workspaceAllocs.clear();
   if (worklist.empty())
@@ -1925,16 +1884,7 @@ LogicalResult CVPipelineImpl::migrateOps() {
     }
     for (WorkItem *target : it->getSecond()) {
       builder.setInsertionPointToEnd(target->forOp.getBody());
-      auto atomicIt = atomicEffectMap.find(&op);
-      if (atomicIt != atomicEffectMap.end()) {
-        auto &effect = atomicIt->getSecond();
-        builder.create<SetAtomicOp>(op.getLoc(), effect.kind, effect.type);
-      }
       builder.clone(op, target->irMap);
-      if (atomicIt != atomicEffectMap.end()) {
-        builder.create<SetAtomicOp>(op.getLoc(), AtomicKind::NONE,
-                                    atomicIt->getSecond().type);
-      }
     }
   }
   LLVM_DEBUG(dbgs() << "\n\n[migrateOps] After cloning:\n";
@@ -2206,11 +2156,6 @@ LogicalResult CVPipelineImpl::migrateOps() {
                               expandedWorkspaceMap, newLoop, numMultibuffer);
 
   builder.setInsertionPointToEnd(newLoop.getBody());
-  if (trailingAtomicEffect) {
-    builder.create<SetAtomicOp>(pipelineLoop->getLoc(),
-                                trailingAtomicEffect->kind,
-                                trailingAtomicEffect->type);
-  }
   builder.clone(*pipelineLoop.getBody()->getTerminator(), globalIRMap);
   return success();
 }
@@ -2348,10 +2293,6 @@ LogicalResult CVPipelineImpl::privatizeSharedCounterIterArgs() {
 }
 
 LogicalResult CVPipelineImpl::createNewLoopsForPreloadWithScopes() {
-  for (Operation &op : *pipelineLoop.getBody())
-    if (isa<SetAtomicOp>(op))
-      toErase.insert(&op);
-
   // SMS mode: preload coordinates come from the verified partition and
   // override the Default loop-carried heuristic below.  Default mode keeps
   // the loop-carried-aware scheme untouched.
@@ -2497,15 +2438,7 @@ LogicalResult CVPipelineImpl::createNewLoopsForPreloadWithScopes() {
       });
       if (remapResult.wasInterrupted())
         return failure();
-      auto atomicIt = atomicEffectMap.find(&op);
-      if (atomicIt != atomicEffectMap.end()) {
-        const AtomicEffect &effect = atomicIt->getSecond();
-        builder.create<SetAtomicOp>(op.getLoc(), effect.kind, effect.type);
-      }
       builder.clone(op, scopeMap);
-      if (atomicIt != atomicEffectMap.end())
-        builder.create<SetAtomicOp>(op.getLoc(), AtomicKind::NONE,
-                                    atomicIt->getSecond().type);
     }
     for (Value output : scopeViewedTCBOutputs)
       scopeMap.erase(output);
@@ -2591,13 +2524,6 @@ LogicalResult CVPipelineImpl::createNewLoopsForPreloadWithScopes() {
       preloadNum--;
   }
 
-  if (trailingAtomicEffect) {
-    builder.setInsertionPoint(pipelineLoop.getBody()->getTerminator());
-    builder.create<SetAtomicOp>(pipelineLoop->getLoc(),
-                                trailingAtomicEffect->kind,
-                                trailingAtomicEffect->type);
-  }
-
   return success();
 }
 
@@ -2626,7 +2552,12 @@ static bool isStorePriorityCBuf(Value value) {
 /// Callers must first pass `allowShapeHeuristics` (registry + preload +
 /// non-zero workspace multibuffer, or LIT bypass).
 static void prioritizePreloadCrossCoreCopy(Block &body, bool sameIteration) {
-  if (llvm::any_of(body, [](Operation &op) { return isa<SetAtomicOp>(op); }))
+  // Atomic writes must not be reordered with the copy; the atomic kind is
+  // carried by the store-like op itself, so read it from the attribute.
+  if (llvm::any_of(body, [](Operation &op) {
+        auto storeLikeOp = dyn_cast<StoreLikeOpInterface>(&op);
+        return storeLikeOp && storeLikeOp.isAtomic();
+      }))
     return;
 
   SmallVector<StoreOp> stores(body.getOps<StoreOp>());
@@ -3271,7 +3202,6 @@ LogicalResult CVPipelineImpl::duplicateExtractScalarForCube() {
 LogicalResult CVPipelineImpl::run() {
   if (failed(duplicateExtractScalarForCube()))
     return failure();
-  collectAtomicEffects();
   if (failed(preprocessCounterAllocas())) {
     revert();
     return failure();

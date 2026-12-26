@@ -1624,6 +1624,19 @@ def EnableSIMTDeviceDebug : SIMTOptimizationControlOptions<
   bit isSharedWithDownstreamToolchain = 0;
 }
 
+//===----------------------------------------------------------------------===//
+// Proton Options
+//===----------------------------------------------------------------------===//
+
+def ProtonEnableCollectionGuards
+    : BiShengIRCompileOpt<"Emit experimental A5 Proton collector drains "
+                          "(delays and reserved markers).",
+                          "bool", "true"> {
+  let compileOptionCategories = ["protonCategory"];
+  let passGroup = ["HFUSION_TO_HIVM"];
+  bit isSharedWithDownstreamToolchain = 1;
+}
+
 #ifdef BISHENGIR_ENABLE_TRITON_COMPILE
 def ProtonMetricType : ProtonFieldOption<
   "The performance counter metric type we are profiling",

@@ -260,12 +260,11 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
   // CHECK-LABEL: func.func @preload_outputless_atomic
   // CHECK: scf.for
-  // CHECK-NOT: hivm.hir.set_atomic
   // CHECK: scope.scope : () -> () {
   // CHECK:   hivm.hir.mmadL1
-  // CHECK:   hivm.hir.set_atomic kind = <add>[type = f32]
-  // CHECK:   hivm.hir.fixpipe
-  // CHECK-NEXT:   hivm.hir.set_atomic kind = <none>[type = f32]
+  // The atomic kind rides on the fixpipe, so cloning it into the work-item
+  // scope is all CVP has to do.
+  // CHECK:   hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>
   // CHECK:   scope.return
   // CHECK: } {hivm.loop_core_type = #hivm.tcore_type<CUBE>, hivm.max_preload_num = 2 : i32, hivm.preload_num = 1 : i32, no_inline}
   // CHECK: scope.scope : () -> () {
@@ -292,9 +291,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
     scf.for %i = %c0 to %bound step %step : i32 {
       %dot_init = tensor.empty() : tensor<16x16xf32>
       %dot = hivm.hir.mmadL1 ins(%a, %b, %true, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index) outs(%dot_init : tensor<16x16xf32>) -> tensor<16x16xf32>
-      hivm.hir.set_atomic kind = <add>[type = f32]
-      hivm.hir.fixpipe ins(%dot : tensor<16x16xf32>) outs(%cube_out : memref<16x16xf32>)
-      hivm.hir.set_atomic kind = <none>[type = f32]
+      hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>} ins(%dot : tensor<16x16xf32>) outs(%cube_out : memref<16x16xf32>)
 
       %vector_init = tensor.empty() : tensor<16x16xf32>
       %vector = hivm.hir.vexp ins(%vector_in : tensor<16x16xf32>) outs(%vector_init : tensor<16x16xf32>) -> tensor<16x16xf32>

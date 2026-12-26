@@ -252,10 +252,10 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // CHECK-LABEL: func.func @fuse_atomic_add_store(
-  // CHECK: hivm.hir.set_atomic kind = <add>[type = f32]
-  // CHECK-NEXT: hivm.hir.fixpipe
+  // The atomic kind is kept on the fused fixpipe; convert-hivm-to-std turns it
+  // into the atomic control registers later.
+  // CHECK: hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, dma_mode = #hivm.dma_mode<nz2nd>}
   // CHECK-SAME: ins(%arg0 : tensor<16x16xf32>) outs(%arg2 : memref<16x16xf32>)
-  // CHECK-NEXT: hivm.hir.set_atomic kind = <none>[type = f32]
   // CHECK-NEXT: return
   func.func @fuse_atomic_add_store(
       %arg0: tensor<16x16xf32>, %arg1: tensor<16x16xf32>,

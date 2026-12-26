@@ -61,16 +61,15 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/bit.h"
-#include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
-
-#define DEBUG_TYPE "hfusion-auto-vectorize-v2"
 
 namespace mlir {
 #define GEN_PASS_DEF_AUTOVECTORIZEV2
@@ -128,6 +127,26 @@ static SmallVector<unsigned> getTreeReductionParallelDims(Operation *op,
   SmallVector<unsigned> parallelDims;
   cast<linalg::LinalgOp>(op).getParallelDims(parallelDims);
   return parallelDims;
+}
+
+// A register tree reduction needs its own loop. Adding a producer must
+// also leave at most one split reduction tree in the group.
+static bool canShareTreeReductionProducerLoop(Operation *producer,
+                                              const FusedNode &node,
+                                              bool treeReduce) {
+  bool producerUsesRegisterTree =
+      treeReduce && hfusion::shouldUseRegisterTreeReduction(producer);
+  bool nodeUsesRegisterTree =
+      treeReduce && llvm::any_of(node.ops(), [](Operation *op) {
+        return hfusion::shouldUseRegisterTreeReduction(op);
+      });
+  if (producerUsesRegisterTree || nodeUsesRegisterTree ||
+      (!getTreeReductionParallelDims(producer, treeReduce).empty() &&
+       llvm::any_of(node.ops(), [&](Operation *fusedOp) {
+         return !getTreeReductionParallelDims(fusedOp, treeReduce).empty();
+       })))
+    return false;
+  return true;
 }
 
 /// Tree reduction first tiles only its parallel dimensions and returns that
@@ -250,6 +269,75 @@ static bool isProducerConsumed(Operation *target, Operation *source) {
   return isProducerConsumedImpl(source, target, visited);
 }
 
+// Siblings must be independent. Check for dependencies in both directions.
+static Operation *findDependentLeaf(Operation *candidate,
+                                    const FusedNode &node) {
+  auto leaves = node.leafOps();
+  auto it = llvm::find_if(leaves, [&](Operation *leaf) {
+    return isProducerConsumed(candidate, leaf);
+  });
+  return it != leaves.end() ? *it : nullptr;
+}
+
+static std::optional<FusionRejection>
+shouldRejectSiblingFusion(Operation *candidate,
+                          const std::shared_ptr<FusedNode> &node,
+                          PlanContext &ctx, bool treeReduce) {
+  FusionRejection rejection{};
+  if (!node->canAccept(candidate, FusionType::Sibling, rejection))
+    return rejection;
+
+  if (!canShareTreeReductionSiblingLoop(candidate, node, ctx, treeReduce))
+    return FusionRejection{FusionRejectReason::TreeReductionLoop};
+
+  if (Operation *leaf = findDependentLeaf(candidate, *node))
+    return FusionRejection{FusionRejectReason::SiblingDependency, leaf};
+
+  return std::nullopt;
+}
+
+static std::shared_ptr<FusedNode> findFusedNodeForSibling(Operation *candidate,
+                                                          PlanContext &ctx,
+                                                          bool treeReduce) {
+  auto _ = ctx.logger().indent();
+  for (const auto &node : ctx.nodes()) {
+    if (auto rejection =
+            shouldRejectSiblingFusion(candidate, node, ctx, treeReduce)) {
+      ctx.logger().reportRejection(*rejection, candidate, node.get());
+      continue;
+    }
+
+    ctx.logger().dump("{0} accepted", *node);
+    return node;
+  }
+
+  ctx.logger().dump("No eligible group found");
+  return nullptr;
+}
+
+static void planSiblingFusion(Operation *candidate, PlanContext &ctx,
+                              bool treeReduce) {
+  auto _ = ctx.logger().indent();
+  ctx.logger().dump("Search for an eligible group:");
+  auto node = findFusedNodeForSibling(candidate, ctx, treeReduce);
+
+  if (!node) {
+    ctx.add(candidate);
+    return;
+  }
+
+  node->addLeaf(candidate);
+}
+
+static Operation *findUnprocessedUser(Operation *producer,
+                                      const PlanContext &ctx) {
+  auto users = producer->getUsers();
+  auto it = llvm::find_if(users, [&](Operation *user) {
+    return isFusableOp(user) && !ctx.getInfo(user).processed;
+  });
+  return it != users.end() ? *it : nullptr;
+}
+
 /// Returns true if an op's results are used by "many" distinct users.
 /// We count distinct owning operations across all result values.
 static bool hasManyUsers(Operation *op, unsigned threshold = 2) {
@@ -285,137 +373,204 @@ static bool hasFusionOpportunity(Operation *producer, PlanContext &ctx) {
     return false;
   }
 
-  LLVM_DEBUG(llvm::dbgs() << "======== FusionOpportunity ========\n");
-  LLVM_DEBUG(llvm::dbgs() << "producer: " << *producer << "\n");
   // If all consumers share the same fusedNode (loop), producer can fuse there.
   std::set<std::string> consumerLabels;
   llvm::for_each(tileableProducer->getUsers(), [&](Operation *user) {
     const std::string &fusedNodeLabel = ctx.getInfo(user).fusedNode->getLabel();
-    LLVM_DEBUG(llvm::dbgs() << "fusedNodeLabel: " << fusedNodeLabel << "\n");
     consumerLabels.insert(fusedNodeLabel);
   });
   return consumerLabels.size() == 1;
 }
 
-// Among the producer's fusable users, pick the FusedNode whose ops
-// appear earliest in the block and that passes all plan-level checks.
-// Choosing the earliest minimizes disruption to the original op order;
-// skipping non-fusable users avoids missing any viable fusion chance.
-static std::shared_ptr<FusedNode>
-findBestFusedNodeForProducer(Block *block, Operation *producer,
-                             PlanContext &ctx, int64_t vectorLength) {
-  // Since the producers and consumers of a transpose op have opposite axes, we
-  // cannot fuse them into the same fusedNode. For vsstb pattern transpose, we
-  // fuse the producers into this transpose op; for other pattern transpose, we
-  // fuse this transpose op into its consumer ops. For example: if we have user
-  // chain: op1 -> vsstb transpose -> op2, we will fuse op1 into transpose op;
-  // if we have user chain: op1 -> normal transpose -> op2, we will fuse
-  // transpose op into op2
-  if (isVsstbPatternTransposeOp(producer))
+// Both the reduction and the broadcast must use the last axis to avoid
+// memref.alloc in the outlined vector function.
+// https://codehub-y.huawei.com/CompilerKernel/BiShengCompiler/AscendNPU-IR/issues/638
+static Operation *findUnsupportedReductionBroadcastUser(Operation *producer,
+                                                        const FusedNode &node) {
+  auto producerLinalgOp = dyn_cast<linalg::LinalgOp>(producer);
+  if (!producerLinalgOp)
     return nullptr;
 
-  // Multi-consumer fusion (hasManyUsers && !hasFusionOpportunity) requires the
-  // containing loop to yield the tiled result back to outside consumers, but
-  // upstream replaceForWithNewSignature only supports linalg::GenericOp.
-  //
-  // Allowing fusion for a non-GenericOp producer leaves both the untiled
-  // original and the tiled clone alive with the same label, causing vectorize
-  // to abort on the untiled one (its iteration space no longer matches the tile
-  // sizes).
-  //
-  // So bail out for non-GenericOp. Remove this guard once
-  // replaceForWithNewSignature supports more producer types. The producer
-  // stays in place regardless.
+  SmallVector<unsigned> reductionDims;
+  producerLinalgOp.getReductionDims(reductionDims);
+  if (reductionDims.empty())
+    return nullptr;
+
+  bool producerIsNonLastAxisReduce =
+      reductionDims[0] != producerLinalgOp.getNumLoops() - 1;
+
+  for (OpOperand &use : producer->getUses()) {
+    Operation *user = use.getOwner();
+    if (!node.contains(user))
+      continue;
+    auto consumerLinalgOp = dyn_cast<linalg::LinalgOp>(user);
+    if (!consumerLinalgOp)
+      continue;
+    AffineMap map = consumerLinalgOp.getMatchingIndexingMap(&use);
+    if (map.getNumResults() >= map.getNumDims())
+      continue;
+
+    // In two dimensions, (d0, d1) -> (d0) broadcasts along the last axis.
+    // The map (d0, d1) -> (d1) broadcasts along the first axis.
+    for (auto indexAndResult : llvm::enumerate(map.getResults()))
+      if (auto d = dyn_cast<AffineDimExpr>(indexAndResult.value()))
+        if (d.getPosition() != indexAndResult.index())
+          return user;
+    if (producerIsNonLastAxisReduce)
+      return user;
+  }
+  return nullptr;
+}
+
+// The caller checks that the group has at least two users of the producer.
+// A single user may read the same result through different indexing maps.
+static Operation *findInconsistentIndexingMapUser(Operation *producer,
+                                                  const FusedNode &node) {
+  AffineMap map;
+  for (OpOperand &use : producer->getUses()) {
+    Operation *user = use.getOwner();
+    if (node.contains(user)) {
+      if (auto consumerLinalgOp = dyn_cast<linalg::LinalgOp>(user)) {
+        if (!map) {
+          map = consumerLinalgOp.getMatchingIndexingMap(&use);
+        } else if (map != consumerLinalgOp.getMatchingIndexingMap(&use)) {
+          return user;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+static Operation *findNonVsstbTransposeUser(Operation *producer,
+                                            const FusedNode &node) {
+  auto users = producer->getUsers();
+  auto it = llvm::find_if(users, [&](Operation *user) {
+    return node.contains(user) && isa<linalg::TransposeOp>(user) &&
+           !isVsstbPatternTransposeOp(user);
+  });
+  return it != users.end() ? *it : nullptr;
+}
+
+static std::optional<FusionRejection>
+shouldRejectProducerFusion(Operation *producer, PlanContext &ctx) {
+  // A transpose changes the axis order, so its producers and consumers
+  // cannot share a group. Fuse a VSSTB transpose with its producers and
+  // other transposes with their consumers.
+  if (isVsstbPatternTransposeOp(producer))
+    return FusionRejection{FusionRejectReason::VsstbProducer};
+
+  // If consumers use the result outside the fused loop, the loop must yield
+  // the tiled result. replaceForWithNewSignature supports this only for
+  // linalg::GenericOp. For other producers, the original operation and its
+  // tiled clone keep the same label. Vectorization then fails because the
+  // tile sizes do not match the original iteration space.
+  // Remove the type check when the helper supports other producers.
   if ((!ctx.getEnableMultipleConsumerFusion() ||
        !isa<linalg::GenericOp>(producer)) &&
-      hasManyUsers(producer) && !hasFusionOpportunity(producer, ctx)) {
-    return nullptr;
-  }
+      hasManyUsers(producer) && !hasFusionOpportunity(producer, ctx))
+    return FusionRejection{FusionRejectReason::MultipleUsers};
 
-  std::shared_ptr<FusedNode> bestFusedNode = nullptr;
-  // Returns true when bestFusedNode is unset (first candidate) or `user` is in
-  // a node appearing earlier in the block.
-  // Relies on ops within a node being contiguous after consolidation, so any op
-  // from bestFusedNode serves as a valid proxy for its block position.
-  auto isBetter = [&bestFusedNode](auto *user) {
-    if (!bestFusedNode)
+  return std::nullopt;
+}
+
+static std::shared_ptr<FusedNode>
+findBestFusedNodeForProducer(Block *block, Operation *producer,
+                             PlanContext &ctx) {
+  auto _ = ctx.logger().indent();
+
+  llvm::SmallPtrSet<FusedNode *, 4> seen;
+  std::shared_ptr<FusedNode> bestNode;
+  // Prefer the earliest eligible group in the block. Consolidation keeps
+  // each group's operations together, so we can compare the user with
+  // the first operation in the current group.
+  auto isBetter = [&bestNode](auto *user) {
+    if (!bestNode)
       return true;
-    return !bestFusedNode->contains(user) &&
-           user->isBeforeInBlock(*bestFusedNode->ops().begin());
+    return !bestNode->contains(user) &&
+           user->isBeforeInBlock(*bestNode->ops().begin());
   };
+
   for (auto *user : producer->getUsers()) {
-    if (!isOpInBlock(user, block) || !isFusableOp(user) || !isBetter(user))
+    if (!isOpInBlock(user, block) || !isFusableOp(user))
       continue;
-    // A user the planner left standalone has no node to host the producer.
-    if (auto node = ctx.getInfo(user).fusedNode;
-        node && node->canAccept(producer, AcceptContext::Producer) &&
-        node->canFuseProducer(producer))
-      bestFusedNode = node;
+
+    auto node = ctx.getInfo(user).fusedNode;
+    if (!node || !seen.insert(node.get()).second)
+      continue;
+
+    if (!isBetter(user)) {
+      ctx.logger().dump(
+          "Skipped {0}: an eligible group occurs earlier in the block", *node);
+      continue;
+    }
+
+    FusionRejection rejection{};
+    if (!node->canAccept(producer, FusionType::ProducerConsumer, rejection) ||
+        !node->canFuseProducer(producer, rejection)) {
+      ctx.logger().reportRejection(rejection, producer, node.get());
+      continue;
+    }
+
+    ctx.logger().dump("{0} is eligible", *node);
+    bestNode = node;
   }
-  if (!bestFusedNode)
+
+  return bestNode;
+}
+
+static unsigned countUsersInFusedNode(Operation *producer,
+                                      const FusedNode &node) {
+  DenseSet<Operation *> users(producer->getUsers().begin(),
+                              producer->getUsers().end());
+  return llvm::count_if(users,
+                        [&](Operation *user) { return node.contains(user); });
+}
+
+static std::optional<FusionRejection>
+shouldRejectProducerIntoNode(Operation *producer, const FusedNode &node,
+                             bool treeReduce) {
+  if (Operation *user = findNonVsstbTransposeUser(producer, node))
+    return FusionRejection{FusionRejectReason::TransposeConsumer, user};
+
+  if (countUsersInFusedNode(producer, node) > 1) {
+    if (Operation *user = findInconsistentIndexingMapUser(producer, node))
+      return FusionRejection{FusionRejectReason::IndexingMapMismatch, user};
+  }
+
+  if (Operation *user = findUnsupportedReductionBroadcastUser(producer, node))
+    return FusionRejection{FusionRejectReason::ReductionBroadcast, user};
+
+  if (!canShareTreeReductionProducerLoop(producer, node, treeReduce))
+    return FusionRejection{FusionRejectReason::TreeReductionLoop};
+
+  return std::nullopt;
+}
+
+static std::shared_ptr<FusedNode> findProducerFusionTarget(Block *block,
+                                                           Operation *producer,
+                                                           PlanContext &ctx,
+                                                           bool treeReduce) {
+  if (auto rejection = shouldRejectProducerFusion(producer, ctx)) {
+    ctx.logger().reportRejection(*rejection, producer);
+    return nullptr;
+  }
+
+  ctx.logger().dump("Search for an eligible consumer group:");
+  auto node = findBestFusedNodeForProducer(block, producer, ctx);
+  if (!node)
     return nullptr;
 
-  FusableOpInfo &producerInfo = ctx.getInfo(producer);
-  int numUsersInBestFusedNode = 0;
-  for (auto *user : DenseSet<Operation *>(producer->getUsers().begin(),
-                                          producer->getUsers().end())) {
-    if (bestFusedNode->contains(user)) {
-      numUsersInBestFusedNode++;
-      if (isa<linalg::TransposeOp>(user) && !isVsstbPatternTransposeOp(user))
-        return nullptr;
-    }
+  ctx.logger().dump("Selected {0}", *node);
+  ctx.logger().dump("Validate the selected group:");
+  if (auto rejection =
+          shouldRejectProducerIntoNode(producer, *node, treeReduce)) {
+    auto _ = ctx.logger().indent();
+    ctx.logger().reportRejection(*rejection, producer, node.get());
+    return nullptr;
   }
 
-  if (numUsersInBestFusedNode > 1) {
-    AffineMap map;
-    for (OpOperand &use : producer->getUses()) {
-      Operation *user = use.getOwner();
-      if (bestFusedNode->contains(user)) {
-        if (auto consumerLinalgOp = dyn_cast<linalg::LinalgOp>(user)) {
-          if (!map) {
-            map = consumerLinalgOp.getMatchingIndexingMap(&use);
-          } else if (map != consumerLinalgOp.getMatchingIndexingMap(&use)) {
-            return nullptr;
-          }
-        }
-      }
-    }
-  }
-  // If producer is reduction and user is broadcast, only fuse last-axis
-  // reduction producer into last-axis broadcast op. Other fusion context will
-  // generate memref.alloc inside VF and cannot be outlined, so give up fusing,
-  // see issue:
-  // https://codehub-y.huawei.com/CompilerKernel/BiShengCompiler/AscendNPU-IR/issues/638
-  if (producerInfo.numReductionLoops > 0) {
-    bool producerIsNonLastAxisReduce = false;
-    auto producerLinalgOp = dyn_cast<linalg::LinalgOp>(producer);
-    SmallVector<unsigned> reductionDims;
-    producerLinalgOp.getReductionDims(reductionDims);
-    if (reductionDims[0] != producerInfo.numLoops - 1)
-      producerIsNonLastAxisReduce = true;
-
-    for (OpOperand &use : producer->getUses()) {
-      Operation *user = use.getOwner();
-      if (bestFusedNode->contains(user)) {
-        if (auto consumerLinalgOp = dyn_cast<linalg::LinalgOp>(user)) {
-          AffineMap map = consumerLinalgOp.getMatchingIndexingMap(&use);
-          if (map.getNumResults() < map.getNumDims()) {
-            // last-axis broadcast, the affine map will be
-            // `affine_map<(d0,d1)->(d0)>` non-last-axis broadcast, the affine
-            // map will be `affine_map<(d0,d1)->(d1)>`
-            for (auto indexAndResult : llvm::enumerate(map.getResults()))
-              if (auto d = dyn_cast<AffineDimExpr>(indexAndResult.value()))
-                if (d.getPosition() != indexAndResult.index())
-                  return nullptr;
-            if (producerIsNonLastAxisReduce)
-              return nullptr;
-          }
-        }
-      }
-    }
-  }
-
-  return bestFusedNode;
+  return node;
 }
 
 // Fold the tail into partial results with a power-of-two reduction dimension
@@ -894,55 +1049,39 @@ private:
   void sortFunc(func::FuncOp func);
   transform::SequenceOp buildTransformSequence(func::FuncOp func,
                                                RetriedOptions &retryCtx,
-                                               OpBuilder &builder);
+                                               OpBuilder &builder,
+                                               StringRef originalName,
+                                               unsigned attempt);
   void emitTransformSequenceIR(func::FuncOp func, RetriedOptions &retryCtx,
                                OpBuilder &builder);
   LogicalResult runAttempt(func::FuncOp func, RetriedOptions &retryCtx,
-                           OpBuilder &builder, IRRewriter &rewriter);
+                           OpBuilder &builder, IRRewriter &rewriter,
+                           unsigned attempt);
   LogicalResult vectorize(func::FuncOp func, RetriedOptions &retryCtx,
-                          OpBuilder &builder);
+                          transform::SequenceOp seqOp, unsigned attempt);
 };
 
 void AutoVectorizeV2::planFuseSiblingForLeafNodes(Block *block,
                                                   PlanContext &ctx) {
-  // Collect leafNodes in the block
+  auto _ = ctx.logger().indent();
+
   SmallVector<Operation *> leafNodes;
   block->walk([&](Operation *op) {
     if (isOpInBlock(op, block) && isFusableOutputNode(op, ctx)) {
       leafNodes.push_back(op);
     }
   });
-  if (leafNodes.empty())
-    return;
-  // Group leafNodes, all leafNodes in the same group will be fused siblings
+
   for (auto *leafNode : leafNodes) {
-    if (ctx.size() == 0) {
-      ctx.add(leafNode);
-      continue;
-    }
+    ctx.logger().dump("Try to fuse {0} as a sibling", leafNode);
+
     if (isMemrefLinalgOp(leafNode)) {
+      ctx.logger().dump("Skip sibling search for {0}: memref output", leafNode);
       ctx.add(leafNode);
       continue;
     }
 
-    bool isInserted = false;
-    for (auto &node : ctx.nodes()) {
-      if (!node->canAccept(leafNode))
-        continue;
-      if (!canShareTreeReductionSiblingLoop(leafNode, node, ctx, treeReduce))
-        continue;
-      if (llvm::any_of(node->leafOps(), [&](Operation *otherLeafNode) {
-            return isProducerConsumed(leafNode, otherLeafNode);
-          }))
-        continue;
-      node->addLeaf(leafNode);
-      isInserted = true;
-      break;
-    }
-
-    if (!isInserted) {
-      ctx.add(leafNode);
-    }
+    planSiblingFusion(leafNode, ctx, treeReduce);
   }
 }
 
@@ -955,30 +1094,32 @@ void AutoVectorizeV2::planFuseProducersIntoConsumers(Block *block,
       queue.push(leafNode);
     }
   }
+
+  auto _ = ctx.logger().indent();
   while (!queue.empty()) {
     auto *consumer = queue.front();
     queue.pop();
     for (Value operand : consumer->getOperands()) {
       Operation *producer = operand.getDefiningOp();
-      if (isFusableOp(producer)) {
-        // This producer has already been processed in the traversal.
-        if (!isOpInBlock(producer, block) || ctx.getInfo(producer).processed)
-          continue;
+      if (!isFusableOp(producer) || !isOpInBlock(producer, block))
+        continue;
 
-        // Traverse only after every fusable user has been processed, whether
-        // it was merged into a node or deliberately left standalone.
-        if (llvm::all_of(producer->getUsers(), [&](Operation *user) {
-              if (isFusableOp(user))
-                return ctx.getInfo(user).processed;
-              return true;
-            })) {
-          planFuseProducerIntoFusedNode(block, producer, ctx);
-          // Record that the traversal handled this producer, regardless of
-          // whether it was merged into a node.
-          ctx.getInfo(producer).processed = true;
-          queue.push(producer);
-        }
+      // Several consumers may share a producer. Plan it only once.
+      if (ctx.getInfo(producer).processed)
+        continue;
+
+      ctx.logger().dump("Try to fuse {0} as a producer through consumer {1}",
+                        producer, consumer);
+      if (Operation *waitingOn = findUnprocessedUser(producer, ctx)) {
+        auto _ = ctx.logger().indent();
+        ctx.logger().dump("Deferred: user {0} has not been processed yet",
+                          waitingOn);
+        continue;
       }
+
+      planFuseProducerIntoFusedNode(block, producer, ctx);
+      ctx.getInfo(producer).processed = true;
+      queue.push(producer);
     }
   }
 }
@@ -986,75 +1127,51 @@ void AutoVectorizeV2::planFuseProducersIntoConsumers(Block *block,
 void AutoVectorizeV2::planFuseProducerIntoFusedNode(Block *block,
                                                     Operation *producer,
                                                     PlanContext &ctx) {
-  FusableOpInfo &producerInfo = ctx.getInfo(producer);
-  std::shared_ptr<FusedNode> bestFusedNode =
-      findBestFusedNodeForProducer(block, producer, ctx, vectorLength);
-  // Apply the same one-tree-per-node invariant when a reduction is accepted as
-  // a producer rather than entering the fallback-leaf path below.
-  if (bestFusedNode) {
-    bool producerUsesRegisterTree =
-        treeReduce && hfusion::shouldUseRegisterTreeReduction(producer);
-    bool nodeUsesRegisterTree =
-        treeReduce && llvm::any_of(bestFusedNode->ops(), [](Operation *op) {
-          return hfusion::shouldUseRegisterTreeReduction(op);
-        });
-    if (producerUsesRegisterTree || nodeUsesRegisterTree ||
-        (!getTreeReductionParallelDims(producer, treeReduce).empty() &&
-         llvm::any_of(bestFusedNode->ops(), [&](Operation *fusedOp) {
-           return !getTreeReductionParallelDims(fusedOp, treeReduce).empty();
-         })))
-      bestFusedNode.reset();
-  }
-  if (bestFusedNode) {
-    bestFusedNode->addProducer(producer);
+  auto _ = ctx.logger().indent();
 
-    // consumer leafNodes should interchange when tiling because of reduction
-    // producer.
-    if (producerInfo.numReductionLoops) {
-      for (OpOperand &use : producer->getUses()) {
-        Operation *user = use.getOwner();
-        if (bestFusedNode->containsLeaf(user)) {
-          // FIXME: here only find common axis for LinalgOp, also should find
-          // for non LinalgOp(interleave, deinterleave...)
-          if (auto consumer = dyn_cast<linalg::LinalgOp>(user)) {
-            SmallVector<int64_t> commonAxis;
-            AffineMap indexingMap = consumer.getMatchingIndexingMap(&use);
-            for (AffineExpr e : indexingMap.getResults()) {
-              if (auto d = dyn_cast<AffineDimExpr>(e)) {
-                commonAxis.push_back(d.getPosition());
-              }
+  FusableOpInfo &producerInfo = ctx.getInfo(producer);
+  auto targetFuseNode =
+      findProducerFusionTarget(block, producer, ctx, treeReduce);
+
+  if (!targetFuseNode) {
+    ctx.logger().dump("No producer fusion target");
+
+    // AV2 can tile this expand_shape only as part of a VSSTB transpose.
+    if (isExpandShapeOpCanFuseIntoVsstbPatternTranspose(producer)) {
+      ctx.logger().dump("Planned: leave {0} unfused. Reason: "
+                        "expand_shape requires VSSTB fusion",
+                        producer);
+      return;
+    }
+
+    ctx.logger().dump("Fallback to sibling fusion for {0}", producer);
+    planSiblingFusion(producer, ctx, treeReduce);
+    return;
+  }
+
+  targetFuseNode->addProducer(producer);
+
+  // For a reduction, use the consumer's indexing map to put the shared
+  // axes first in the tiling order of every leaf.
+  if (producerInfo.numReductionLoops) {
+    for (OpOperand &use : producer->getUses()) {
+      Operation *user = use.getOwner();
+      if (targetFuseNode->containsLeaf(user)) {
+        // FIXME: Find the shared axes for consumers outside Linalg too,
+        // including interleave and deinterleave.
+        if (auto consumer = dyn_cast<linalg::LinalgOp>(user)) {
+          SmallVector<int64_t> commonAxis;
+          AffineMap indexingMap = consumer.getMatchingIndexingMap(&use);
+          for (AffineExpr e : indexingMap.getResults()) {
+            if (auto d = dyn_cast<AffineDimExpr>(e)) {
+              commonAxis.push_back(d.getPosition());
             }
-            for (Operation *leafNode : bestFusedNode->leafOps())
-              interchangeForLeafNodes(commonAxis, ctx.getInfo(leafNode));
-            break;
           }
+          for (Operation *leafNode : targetFuseNode->leafOps())
+            interchangeForLeafNodes(commonAxis, ctx.getInfo(leafNode));
+          break;
         }
       }
-    }
-  } else {
-    // expand_shape has no tile transform of its own — only vsstb-fused paths
-    // can tile it.
-    // Leaving it standalone is fine: the caller marks it processed, so it no
-    // longer blocks its producers.
-    if (isExpandShapeOpCanFuseIntoVsstbPatternTranspose(producer))
-      return;
-
-    bool isInserted = false;
-    for (auto &node : ctx.nodes()) {
-      if (!node->canAccept(producer, AcceptContext::FallbackLeaf))
-        continue;
-      if (!canShareTreeReductionSiblingLoop(producer, node, ctx, treeReduce))
-        continue;
-      if (llvm::any_of(node->leafOps(), [&](Operation *otherLeafNode) {
-            return isProducerConsumed(producer, otherLeafNode);
-          }))
-        continue;
-      node->addLeaf(producer);
-      isInserted = true;
-      break;
-    }
-    if (!isInserted) {
-      ctx.add(producer);
     }
   }
 }
@@ -1221,40 +1338,6 @@ void AutoVectorizeV2::buildTileAndFuseTransformSequenceForBlock(
       failed(verify(block->getParentOp())))
     llvm::report_fatal_error("AV2 fusion planning produced invalid IR");
   ctx.computeTileSize();
-#ifndef NDEBUG
-  LLVM_DEBUG(llvm::dbgs() << "========Dumping LeafNodeGroups begin========\n");
-  for (auto &node : ctx.nodes()) {
-    LLVM_DEBUG(llvm::dbgs() << "========Dumping group========\n");
-    for (auto op : node->leafOps()) {
-      LLVM_DEBUG(llvm::dbgs() << *op);
-      LLVM_DEBUG(llvm::dbgs() << "\n");
-      LLVM_DEBUG(llvm::dbgs() << "----shape:[");
-      for (auto i : ctx.getInfo(op).shape)
-        LLVM_DEBUG(llvm::dbgs() << i << ",");
-      LLVM_DEBUG(llvm::dbgs() << "]----\n");
-      LLVM_DEBUG(llvm::dbgs() << "----tilesize:[");
-      for (auto i : ctx.getInfo(op).tileSize)
-        LLVM_DEBUG(llvm::dbgs() << i << ",");
-      LLVM_DEBUG(llvm::dbgs() << "]----\n");
-    }
-    LLVM_DEBUG(llvm::dbgs() << "\n");
-  }
-  LLVM_DEBUG(llvm::dbgs() << "====Dumping ProducersToBeFusedInto begin====\n");
-  for (auto &node : ctx.nodes()) {
-    for (auto op : node->producerOps()) {
-      LLVM_DEBUG(llvm::dbgs() << *op);
-      LLVM_DEBUG(llvm::dbgs() << "\n");
-      LLVM_DEBUG(llvm::dbgs() << "----shape:[");
-      for (auto i : ctx.getInfo(op).shape)
-        LLVM_DEBUG(llvm::dbgs() << i << ",");
-      LLVM_DEBUG(llvm::dbgs() << "]----\n");
-      LLVM_DEBUG(llvm::dbgs() << "----tilesize:[");
-      for (auto i : ctx.getInfo(op).tileSize)
-        LLVM_DEBUG(llvm::dbgs() << i << ",");
-      LLVM_DEBUG(llvm::dbgs() << "]----\n");
-    }
-  }
-#endif
   tileAndFuseSiblingForLeafNodes(builder, seqOp, ctx, otherVectorizableOps);
   fuseProducersIntoConsumers(builder, seqOp, ctx, otherVectorizableOps);
 }
@@ -1332,10 +1415,15 @@ void AutoVectorizeV2::applyCleanUp(OpBuilder &builder,
 }
 
 transform::SequenceOp AutoVectorizeV2::buildTransformSequence(
-    func::FuncOp func, RetriedOptions &retryCtx, OpBuilder &builder) {
+    func::FuncOp func, RetriedOptions &retryCtx, OpBuilder &builder,
+    StringRef originalName, unsigned attempt) {
   analysis::VFStackInfoBuilder vfStack{retryCtx.enableVFStackLimit};
   PlanContext ctx(retryCtx, vfStack);
   ctx.initFusableOpInfoFrom(func);
+  ctx.logger().dump("Labeled IR:\n{0}", *func);
+  ctx.logger().dump("AV2 plan for @{0} (attempt {1}, MCF={2})", originalName,
+                    attempt,
+                    retryCtx.enableMultipleConsumerFusion ? "on" : "off");
   SmallVector<std::pair<std::string, SmallVector<int64_t>>>
       otherVectorizableOps;
 
@@ -1351,6 +1439,7 @@ transform::SequenceOp AutoVectorizeV2::buildTransformSequence(
                                                 otherVectorizableOps, ctx);
   });
   buildVectorizeTransformSequence(builder, seqOp, otherVectorizableOps, ctx);
+  ctx.logger().finalPlan();
   return seqOp;
 }
 
@@ -1360,20 +1449,28 @@ void AutoVectorizeV2::emitTransformSequenceIR(func::FuncOp func,
   // Emit mode materializes the payload tags and transform sequence for
   // debugging/replay only. It intentionally does not call the transform
   // interpreter, so the payload IR is left unvectorized.
-  transform::SequenceOp seqOp = buildTransformSequence(func, retryCtx, builder);
   StringRef funcName = func.getSymName();
+  transform::SequenceOp seqOp =
+      buildTransformSequence(func, retryCtx, builder, funcName, /*attempt=*/1);
   func->setAttr(transform::TransformDialect::kTargetTagAttrName,
                 builder.getStringAttr(
                     hfusion::auto_vectorize::getPayloadRootTag(funcName)));
   seqOp->setAttr(transform::TransformDialect::kTargetTagAttrName,
                  builder.getStringAttr(
                      hfusion::auto_vectorize::getTransformRootTag(funcName)));
+  FusionLogger::reportAttemptResult(
+      /*attempt=*/1, "skipped transform application (emit-only)");
 }
 
 LogicalResult AutoVectorizeV2::vectorize(func::FuncOp func,
                                          RetriedOptions &retryCtx,
-                                         OpBuilder &builder) {
-  transform::SequenceOp seqOp = buildTransformSequence(func, retryCtx, builder);
+                                         transform::SequenceOp seqOp,
+                                         unsigned attempt) {
+  auto discard = [&](const char *reason) {
+    FusionLogger::reportAttemptResult(
+        attempt, llvm::Twine("discarded. Reason: ") + reason);
+    return failure();
+  };
 
   transform::TransformOptions transformOptions;
   transformOptions.enableExpensiveChecks(false);
@@ -1381,17 +1478,18 @@ LogicalResult AutoVectorizeV2::vectorize(func::FuncOp func,
       func, seqOp, func->getParentOfType<ModuleOp>(), transformOptions);
   seqOp->erase();
   if (failed(result))
-    return failure();
+    return discard("Transform application failed");
 
   if (failed(hfusion::liftScalarProducers(func)))
-    return failure();
+    return discard("Scalar producer lifting failed");
 
   hfusion::AutoVectorizeVerifier verifier;
   // Report the offending operation when no further AV2 retry is available.
-  return failure(
-      failed(verifier.verifyFreeVectorRegion(true)
+  if (failed(verifier.verifyFreeVectorRegion(true)
                  .emitDiagnostics(!retryCtx.enableMultipleConsumerFusion)
-                 .check(func)));
+                 .check(func)))
+    return discard("Vector region verification failed");
+  return success();
 }
 
 void AutoVectorizeV2::sortFunc(func::FuncOp func) {
@@ -1405,21 +1503,24 @@ void AutoVectorizeV2::sortFunc(func::FuncOp func) {
 LogicalResult AutoVectorizeV2::runAttempt(func::FuncOp func,
                                           RetriedOptions &retryCtx,
                                           OpBuilder &builder,
-                                          IRRewriter &rewriter) {
+                                          IRRewriter &rewriter,
+                                          unsigned attempt) {
   std::string funcName = func.getSymName().str();
 
   builder.setInsertionPointAfter(func);
   func::FuncOp cloned = cast<func::FuncOp>(builder.clone(*func));
   SymbolTable::setSymbolName(cloned, "cloned_" + funcName);
 
-  if (succeeded(vectorize(cloned, retryCtx, builder))) {
+  transform::SequenceOp seqOp =
+      buildTransformSequence(cloned, retryCtx, builder, funcName, attempt);
+  if (succeeded(vectorize(cloned, retryCtx, seqOp, attempt))) {
     rewriter.eraseOp(func);
     SymbolTable::setSymbolName(cloned, funcName);
     sortFunc(cloned);
+    FusionLogger::reportAttemptResult(attempt, "committed");
     return success();
   }
 
-  LLVM_DEBUG(llvm::dbgs() << "========Failed========\n");
   rewriter.eraseOp(cloned);
   return failure();
 }
@@ -1533,7 +1634,8 @@ void AutoVectorizeV2::runOnOperation() {
       continue;
     }
 
-    LogicalResult result = runAttempt(func, retryCtx, builder, rewriter);
+    LogicalResult result =
+        runAttempt(func, retryCtx, builder, rewriter, /*attempt=*/1);
     // FIXME: Simplification during fuse removes the extract_slice, which
     // prevents the tile_and_fuse path that relies on multiple-consumer fusion
     // dependencies, causing errors. Remove this workaround once the root cause
@@ -1542,7 +1644,7 @@ void AutoVectorizeV2::runOnOperation() {
       func.emitWarning() << "AutoVectorizeV2 failed; "
                             "retrying with enableMultipleConsumerFusion=false";
       retryCtx.enableMultipleConsumerFusion = false;
-      result = runAttempt(func, retryCtx, builder, rewriter);
+      result = runAttempt(func, retryCtx, builder, rewriter, /*attempt=*/2);
     }
     if (failed(result)) {
       func.emitWarning() << "AutoVectorizeV2 failed;";

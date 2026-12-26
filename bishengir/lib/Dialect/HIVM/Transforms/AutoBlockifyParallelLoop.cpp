@@ -362,19 +362,6 @@ static void replaceBlockIdUsers(IRRewriter &rewriter,
   rewriter.replaceAllUsesExcept(getBlockIdxOp, castedMulOp, castedBlockID);
 }
 
-static bool isInAtomicMode(Operation *op) {
-  for (Operation *cur = op; cur != nullptr && !isa<func::FuncOp>(cur);
-       cur = cur->getParentOp()) {
-    for (Operation *prev = cur->getPrevNode(); prev != nullptr;
-         prev = prev->getPrevNode()) {
-      if (auto setAtomicOp = dyn_cast<hivm::SetAtomicOp>(prev)) {
-        return setAtomicOp.getKind() != hivm::AtomicKind::NONE;
-      }
-    }
-  }
-  return false;
-}
-
 /// Whether `dst` is a view of a kernel argument at a block-indexed offset.
 static bool isBlockIndexedDst(func::FuncOp funcOp, Value dst, Value blockId,
                               const SetVector<Operation *> &blockIdUsers) {
@@ -413,7 +400,7 @@ static void markBlockifyDMAs(func::FuncOp funcOp, scf::ForOp forOp) {
   auto unit = UnitAttr::get(forOp->getContext());
   forOp.walk([&](Operation *op) {
     if (!isa<hivm::StoreOp, hivm::FixpipeOp>(op) ||
-        cast<hivm::StoreLikeOpInterface>(op).isAtomic() || isInAtomicMode(op)) {
+        cast<hivm::StoreLikeOpInterface>(op).isAtomic()) {
       return;
     }
     auto dsts = cast<DestinationStyleOpInterface>(op).getDpsInits();

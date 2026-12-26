@@ -9,6 +9,7 @@ add_bishengir_translation_library(MLIRHIVMRegbaseIntrinsToLLVMIRTranslation
 
   LINK_LIBS PUBLIC
   BiShengIRHACCUtils
+  BiShengIRHIVMDialect
   MLIRHIVMRegbaseIntrinsDialect
   MLIRLLVMDialect
   MLIRTargetLLVMIRExport

@@ -234,7 +234,7 @@ void buildAffinityPipeline(OpPassManager &pm,
   pm.nest<func::FuncOp>().addPass(hivmave::createAVENormalizeOpsPass());
   pm.nest<func::FuncOp>().addPass(hivmave::createRemoveVectorLayoutAttrPass());
 
-  // Decompose explicit HIVM operations, including set_atomic into set_ctrl.
+  // Decompose explicit HIVM operations into their intrinsic form.
   pm.nest<func::FuncOp>().addPass(hivm::createHIVMDecomposeOpPass());
 
   // Frontend ttadapter codegen does not yet mark kernel memref arguments as GM.
@@ -263,6 +263,7 @@ void buildAffinityPipeline(OpPassManager &pm,
   planMemoryOptions.enableTLAmode = config.getEnableTlaMode();
   planMemoryOptions.planMemoryUBCopyBankMode =
       config.getPlanMemoryUBCopyBankMode();
+  planMemoryOptions.simtVFDynamicSize = config.getSimtVFDynamicSize();
   pm.addPass(hivm::createPlanMemoryPass(planMemoryOptions));
 
   if (!config.getDisableAutoInjectBlockSync()) {
@@ -715,6 +716,8 @@ void buildBiShengHIRPipeline(OpPassManager &pm,
         std::make_unique<hivm::ConvertToHIVMPipelineOptions>();
     convertOptions->enableTritonKernelCompile =
         config.getEnableTritonKernelCompile();
+    convertOptions->protonEnableCollectionGuards =
+        config.getProtonEnableCollectionGuards();
     convertOptions->enableRegBaseHIVMPipe =
         hacc::utils::isRegBasedArch(config.getTarget());
     auto options = std::make_unique<hivm::HIVMPipelineOptions>();

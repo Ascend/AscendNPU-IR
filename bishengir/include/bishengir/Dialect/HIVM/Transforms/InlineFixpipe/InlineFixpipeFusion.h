@@ -41,9 +41,8 @@ void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
                            FixpipeOp op, VReluOp reluOp);
 /// Returns false, and does not rewrite, when a non-consuming user cannot be
 /// retargeted onto the fused fixpipe.
-bool inlineFixpipeWithStore(PatternRewriter &rewriter, Location loc,
-                            FixpipeOp op, StoreOp storeOp,
-                            Value fixpipeSrcTensor);
+bool inlineFixpipeWithStore(PatternRewriter &rewriter, FixpipeOp op,
+                            StoreOp storeOp, Value fixpipeSrcTensor);
 /// Returns false, and does not rewrite, when a non-consuming user cannot be
 /// retargeted onto the fused fixpipe.
 bool inlineFixpipeWithQuantScale(PatternRewriter &rewriter, FixpipeOp op,

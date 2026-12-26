@@ -429,6 +429,24 @@ LogicalResult verifyUnitFlagEnabledInterface(UnitFlagEnabledInterface op) {
   return llvm::success();
 }
 
+LogicalResult verifyStoreLikeOpInterface(Operation *op) {
+  auto storeLikeOp = dyn_cast<StoreLikeOpInterface>(op);
+  if (!storeLikeOp || !storeLikeOp.isAtomic())
+    return success();
+  // Atomic accumulation is only available for global memory, so an atomic
+  // store-like op may not target a local buffer.
+  auto memrefType =
+      dyn_cast<MemRefType>(storeLikeOp.getDpsInitOperand(0)->get().getType());
+  if (!memrefType)
+    return success();
+  auto addressSpace =
+      dyn_cast_or_null<AddressSpaceAttr>(memrefType.getMemorySpace());
+  if (!addressSpace || addressSpace.getAddressSpace() == AddressSpace::GM)
+    return success();
+  return op->emitOpError("an atomic destination must be in GM, but got ")
+         << addressSpace;
+}
+
 Value getUnitFlagModeLibValueImpl(UnitFlagEnabledInterface op,
                                   PatternRewriter &rewriter) {
   OpBuilder::InsertionGuard guard(rewriter);

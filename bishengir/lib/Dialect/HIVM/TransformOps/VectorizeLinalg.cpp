@@ -287,8 +287,7 @@ SmallVector<int64_t> computeTileSizes(linalg::LinalgOp op,
                                       ArrayRef<Operation *> scope,
                                       const VectorizeOptions &options) {
   unsigned elemBitWidth = std::max(getMaxElemBitWidth(op.getOperation()), 1u);
-  if (elemBitWidth == 64 &&
-      hacc::utils::isRegBasedArch(op->getParentOfType<ModuleOp>())) {
+  if (elemBitWidth == 64) {
     SmallVector<int64_t> tiles(op.getNumLoops(), 1);
     if (!tiles.empty())
       tiles.back() = 64;
@@ -302,8 +301,7 @@ SmallVector<int64_t> computeTileSizes(linalg::LinalgOp op,
   }
   int64_t elemWidthInBytes =
       std::max<int64_t>(llvm::divideCeil(elemBitWidth, kBitsPerByte), 1);
-  if (elemBitWidth == 32 && !hasReductionIterator(op) &&
-      hacc::utils::isRegBasedArch(op->getParentOfType<ModuleOp>())) {
+  if (elemBitWidth == 32 && !hasReductionIterator(op)) {
     auto generic = dyn_cast<linalg::GenericOp>(op.getOperation());
     if (!generic || !findTransposedInput(generic))
       return computeSingleAxisTileSize(op.getNumLoops(), options.vectorLength,

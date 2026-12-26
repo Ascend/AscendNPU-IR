@@ -16,6 +16,7 @@ add_bishengir_dialect_library(BiShengIRHFusionTransforms
   SelectHIVMVectorize.cpp
   AutoVectorize/AutoVectorizeInterpreter.cpp
   AutoVectorize/FusedNode.cpp
+  AutoVectorize/FusionLogger.cpp
   AutoVectorize/FusionUtils.cpp
   AutoVectorize/LiftScalarProducer.cpp
   AutoVectorize/PlanContext.cpp

@@ -249,6 +249,13 @@ struct HIVMCMainConfigCLOptions : public HIVMCMainConfig {
 	cl::desc("Save intermediate compilation results to specified directory"),
         cl::location(saveTempsFlag), cl::init(""),
         cl::cat(dfxCtrlCategory));
+    static cl::opt<bool, /*ExternalStorage=*/true> protonEnableCollectionGuards(
+        "proton-enable-collection-guards",
+        cl::desc("Emit experimental A5 Proton collector drains (delays and "
+                 "reserved markers)."),
+        cl::location(protonEnableCollectionGuardsFlag), cl::init(true),
+        cl::cat(dfxCtrlCategory));
+
     static cl::opt<bool, /*ExternalStorage=*/true> enableSanitizer(
         "enable-sanitizer", cl::desc("Enable ascend sanitizer"),
         cl::location(enableSanitizerFlag), cl::init(false),

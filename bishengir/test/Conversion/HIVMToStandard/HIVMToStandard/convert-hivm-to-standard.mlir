@@ -180,6 +180,90 @@ module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
 
 // -----
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
+  // The atomic kind on the fixpipe programs the atomic control bits directly
+  // around the library call.
+  func.func @test_fixpipe_atomic_kind() {
+    %gmC = memref.alloc() : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>
+    %l0c = memref.alloc() : memref<2x2x16x16xf32, #hivm.address_space<cc>>
+    // CHECK-LABEL: func.func @test_fixpipe_atomic_kind
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl true at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[9]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[10]
+    // CHECK: call @fixpipe_nz2nd_float_to_half_4d_to_2d_gm
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
+      ins(%l0c : memref<2x2x16x16xf32, #hivm.address_space<cc>>)
+      outs(%gmC : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>)
+    return
+ }
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
+  // An explicit <none> still disables the atomic type bits before the call,
+  // without emitting a redundant reset after it.
+  func.func @test_fixpipe_atomic_kind_none() {
+    %gmC = memref.alloc() : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>
+    %l0c = memref.alloc() : memref<2x2x16x16xf32, #hivm.address_space<cc>>
+    // CHECK-LABEL: func.func @test_fixpipe_atomic_kind_none
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    // CHECK: call @fixpipe_nz2nd_float_to_half_4d_to_2d_gm
+    // CHECK-NOT: hivm.hir.set_ctrl
+    // CHECK: return
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<none>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
+      ins(%l0c : memref<2x2x16x16xf32, #hivm.address_space<cc>>)
+      outs(%gmC : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>)
+    return
+ }
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
+  // Membase path: atomic_kind programs set_ctrl around the fixpipe call.
+  func.func @test_fixpipe_atomic_kind_membase() attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+    %gmC = memref.alloc() : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>
+    %l0c = memref.alloc() : memref<2x2x16x16xf32, #hivm.address_space<cc>>
+    // CHECK-LABEL: func.func @test_fixpipe_atomic_kind_membase
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl true at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[9]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[10]
+    // CHECK: call @fixpipe_nz2nd_float_to_half_4d_to_2d(
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
+      ins(%l0c : memref<2x2x16x16xf32, #hivm.address_space<cc>>)
+      outs(%gmC : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>)
+    return
+  }
+
+  func.func @test_fixpipe_atomic_kind_none_membase() attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>} {
+    %gmC = memref.alloc() : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>
+    %l0c = memref.alloc() : memref<2x2x16x16xf32, #hivm.address_space<cc>>
+    // CHECK-LABEL: func.func @test_fixpipe_atomic_kind_none_membase
+    // CHECK: hivm.hir.set_ctrl false at ctrl[6]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[7]
+    // CHECK: hivm.hir.set_ctrl false at ctrl[8]
+    // CHECK: call @fixpipe_nz2nd_float_to_half_4d_to_2d(
+    // CHECK-NOT: hivm.hir.set_ctrl
+    // CHECK: return
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<none>, pre_quant = #hivm.fixpipe_pre_quant_mode<F322F16>, dma_mode = #hivm.dma_mode<nz2nd>}
+      ins(%l0c : memref<2x2x16x16xf32, #hivm.address_space<cc>>)
+      outs(%gmC : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {
   func.func @test_fixpipe_nz2nd_row_split() {
     %ubC = memref.alloc() : memref<32x32xf16, strided<[32, 1], offset: 0>, #hivm.address_space<ub>>
     %l0c = memref.alloc() : memref<2x2x16x16xf32, #hivm.address_space<cc>>

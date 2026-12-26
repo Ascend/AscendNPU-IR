@@ -682,6 +682,13 @@ VectorType trimNonScalableUnitDims(VectorType oldType);
 
 /// check if a vector type is of Vector<dtype> or Vector<1x...xdtype>
 bool isOneDimLikeVecType(VectorType vecType);
+
+/// Emit the hivm.set_ctrl ops that program the atomic control bits for a write
+/// of element type \p type with atomic kind \p kind. `AtomicKind::NONE`
+/// disables the atomic type bits, which keeps a non-atomic write from
+/// inheriting the bits of an enclosing atomic region.
+void emitAtomicCtrlOps(OpBuilder &builder, Location loc, AtomicKind kind,
+                       Type type);
 } // namespace util
 } // namespace hivm
 } // namespace mlir

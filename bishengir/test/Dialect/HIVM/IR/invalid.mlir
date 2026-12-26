@@ -898,3 +898,34 @@ func.func @test_l12ub_negative_sub_block_idx(
     outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>)
   return
 }
+
+// -----
+
+// CHECK-LABEL: test_store_atomic_non_gm_dst
+func.func @test_store_atomic_non_gm_dst(%src : memref<16x16xf32>, %dst : memref<16x16xf32, #hivm.address_space<ub>>) {
+  // expected-error@+1 {{an atomic destination must be in GM, but got #hivm.address_space<ub>}}
+  hivm.hir.store ins(%src : memref<16x16xf32>) outs(%dst : memref<16x16xf32, #hivm.address_space<ub>>) atomic = <add>
+  return
+}
+
+// -----
+
+// CHECK-LABEL: test_fixpipe_atomic_non_gm_dst
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_fixpipe_atomic_non_gm_dst(%l0c : memref<16x16xf32, #hivm.address_space<cc>>, %ub : memref<16x16xf32, #hivm.address_space<ub>>) {
+    // expected-error@+1 {{an atomic destination must be in GM, but got #hivm.address_space<ub>}}
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<add>} ins(%l0c : memref<16x16xf32, #hivm.address_space<cc>>) outs(%ub : memref<16x16xf32, #hivm.address_space<ub>>)
+    return
+  }
+}
+
+// -----
+
+// CHECK-LABEL: test_fixpipe_invalid_atomic_kind
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_fixpipe_invalid_atomic_kind(%l0c : memref<16x16xi32, #hivm.address_space<cc>>, %gm : memref<16x16xi32, #hivm.address_space<gm>>) {
+    // expected-error@+1 {{atomic_kind must be none, add, max or min, but got xor}}
+    hivm.hir.fixpipe {atomic_kind = #hivm.atomic_kind<xor>} ins(%l0c : memref<16x16xi32, #hivm.address_space<cc>>) outs(%gm : memref<16x16xi32, #hivm.address_space<gm>>)
+    return
+  }
+}

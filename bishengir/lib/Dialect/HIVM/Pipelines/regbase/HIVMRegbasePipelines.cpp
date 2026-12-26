@@ -359,6 +359,7 @@ hivmWorkspacePipeline(OpPassManager &pm,
   planMemoryOption.enableMemoryDisplay =
       hivmPipelineOptions.enableMemoryDisplay ||
       hivmPipelineOptions.enablePrintMemoryAllocatedSize;
+  planMemoryOption.simtVFDynamicSize = hivmPipelineOptions.simtVFDynamicSize;
   pm.addPass(createPlanMemoryPass(planMemoryOption));
   if (hivmPipelineOptions.enableTritonKernelCompile)
     // Must place after plan-workspace-memory
@@ -602,6 +603,13 @@ static void hivmPreBufferizationOptimizationPipeline(
     pm.nest<func::FuncOp>().addPass(
         std::make_unique<SelectCVPipelinePass>(hivmPipelineOptions));
     pm.addPass(createEraseCVPipelineSnapshotsPass());
+    // Operand preparation outside pipeline scopes benefits both routes and
+    // does not change the loop placement selected by either scheduler.
+    // Preserve the previous behavior when workspace pipelining is disabled,
+    // including the SSBuffer route.
+    if (hivmPipelineOptions.enablePreload &&
+        hivmPipelineOptions.setWorkspaceMultibuffer != 0)
+      pm.addPass(createPrefetchMmadInputsPass());
     // Reposition runs on the default v1 route, before buffer-count marking
     // sees the split scopes. Explicit v2 skips this pass. Inside the pass, a
     // function whose loop PipelineV2 already marked is left unchanged.
@@ -626,6 +634,7 @@ static void hivmPreBufferizationOptimizationPipeline(
   planMemoryOption.memMode = MemPlanMode::GLOBAL_WORKSPACE_PLAN;
   planMemoryOption.enableGlobalReuse =
       hivmPipelineOptions.enableHIVMGlobalWorkspaceReuse;
+  planMemoryOption.simtVFDynamicSize = hivmPipelineOptions.simtVFDynamicSize;
   pm.addPass(createPlanMemoryPass(planMemoryOption));
 
   // Tag L1/UB allocs with tightly-coupled-buffer ids on the single MIX

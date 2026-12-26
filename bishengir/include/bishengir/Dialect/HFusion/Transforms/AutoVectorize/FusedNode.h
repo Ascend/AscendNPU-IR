@@ -35,27 +35,37 @@ class Operation;
 namespace hfusion {
 
 class PlanContext;
-struct FusableOpInfo;
+enum class FusionType;
 
-/// Per-call-site guard subsets, preserved exactly to keep behavioral
-/// equivalence during refactoring. The three flags differ because the old
-/// code was inconsistent; the gaps are intentionally not fixed here.
-///
-/// TODO: Unify the three flags after verifying no regression:
-/// - isMemref:       investigate whether Producer context also needs it.
-/// - reverse vsstb:  enable in Producer/FallbackLeaf (pure bugfix).
-/// - all-ops cap:    enable in Sibling/FallbackLeaf (pure bugfix).
-///
-/// planFuseSiblingForLeafNodes:
-/// isMemref, reverse vsstb, leaf cap.
-/// findBestFusedNodeForProducer:
-/// no isMemref, no reverse vsstb, all-ops cap.
-/// planFuseProducerIntoFusedNode fallback:
-/// isMemref, no reverse vsstb, leaf cap.
-enum class AcceptContext {
-  Sibling,
-  Producer,
-  FallbackLeaf,
+enum class FusionRejectReason {
+  // Checks that compare the candidate with a specific group.
+  GroupSizeLimit,
+  MemrefGroup,
+  StackLimit,
+  RankReducingWithVsstb,
+  VsstbWithRankReducing,
+  ShapeMismatch,
+  OrderingBarrier,
+  OrderingCycle,
+  TreeReductionLoop,
+  SiblingDependency,
+
+  // Reasons that apply to the producer regardless of the group.
+  VsstbProducer,
+  MultipleUsers,
+
+  // Checks for fusing a producer into a consumer group.
+  DpsInit,
+  NestedUse,
+  ReductionDomain,
+  TransposeConsumer,
+  IndexingMapMismatch,
+  ReductionBroadcast,
+};
+
+struct FusionRejection {
+  FusionRejectReason reason;
+  Operation *relatedOp = nullptr;
 };
 
 /// A fusion group that simulates the fused result as a single operator.
@@ -101,8 +111,9 @@ public:
   void addProducer(Operation *op);
   void addLeaf(Operation *op);
 
-  bool canAccept(Operation *candidate,
-                 AcceptContext actx = AcceptContext::Sibling) const;
+  /// On failure, `rejection` identifies the first check that failed.
+  bool canAccept(Operation *candidate, FusionType type,
+                 FusionRejection &rejection) const;
 
   bool hasVsstb() const {
     return llvm::any_of(ops(), analysis::isVsstbPatternTransposeOp);
@@ -114,9 +125,9 @@ public:
                              SmallVectorImpl<int64_t> &tileSize,
                              SmallVectorImpl<int64_t> &tileInterchange) const;
 
-  // Whether `producer` can be legally fused into this node (tile-local +
-  // reduction-domain checks).
-  bool canFuseProducer(Operation *producer) const;
+  /// Call this after canAccept succeeds to check for conflicts with the
+  /// producer's uses and tiling requirements.
+  bool canFuseProducer(Operation *producer, FusionRejection &rejection) const;
 
 private:
   // Whether `producer` would become tile-local if fused into this node.
@@ -129,8 +140,7 @@ private:
   reductionConsumerNeedsFullDomain(Operation *producer,
                                    ArrayRef<int64_t> estimatedTileSize) const;
 
-  bool conflictsWith(Operation *candidate) const;
-  bool hasCommonAxis(Operation *op) const;
+  bool hasCommonAxis(Operation *op, FusionRejection &rejection) const;
   bool canFitStack(Operation *candidate) const;
   bool hasRankReducing() const;
 

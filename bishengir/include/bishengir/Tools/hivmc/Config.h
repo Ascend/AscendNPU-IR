@@ -292,6 +292,14 @@ public:
   }
   std::string shouldSaveTemps() const { return saveTempsFlag; }
 
+  HIVMCMainConfig &enableProtonCollectionGuards(bool enable) {
+    protonEnableCollectionGuardsFlag = enable;
+    return *this;
+  }
+  bool shouldEnableProtonCollectionGuards() const {
+    return protonEnableCollectionGuardsFlag;
+  }
+
   HIVMCMainConfig &enableSanitizer(bool enable) {
     enableSanitizerFlag = enable;
     return *this;
@@ -909,6 +917,9 @@ protected:
 
   /// Save intermediate compilation results to specified directory.
   std::string saveTempsFlag{""};
+
+  /// Emit experimental A5 Proton collector drains.
+  bool protonEnableCollectionGuardsFlag{true};
 
   /// Enable ascend sanitizer.
   ///

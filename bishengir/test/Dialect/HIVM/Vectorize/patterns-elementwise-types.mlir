@@ -1,8 +1,8 @@
 // RUN: bishengir-opt %s --hivm-vectorize --verify-each -split-input-file \
 // RUN:   | FileCheck %s
 
-// Elementwise dtype matrix. 32-bit-or-narrower values use 64-lane rows; i64
-// uses the 32-lane register-pair ABI. Integer and floating operations keep
+// Elementwise dtype matrix. These inputs use 64-lane rows, including i64
+// with its register-pair ABI. Integer and floating operations keep
 // their native arithmetic form after lifting and vectorization.
 
 module {
@@ -88,9 +88,7 @@ module {
 }
 
 // CHECK-LABEL: func.func private @add_i64_fused_0
-// CHECK: arith.constant 32 : index
-// CHECK: scf.for {{.*}} step %{{.*}}32
-// CHECK: arith.addi {{.*}} : vector<32xi64>
+// CHECK: arith.addi {{.*}} : vector<64xi64>
 
 // -----
 
@@ -168,5 +166,5 @@ module {
 }
 
 // CHECK-LABEL: func.func private @mod_fused_0
-// CHECK: arith.remsi {{.*}} : vector<32xi64>
-// CHECK: arith.remui {{.*}} : vector<32xi64>
+// CHECK: arith.remsi {{.*}} : vector<64xi64>
+// CHECK: arith.remui {{.*}} : vector<64xi64>

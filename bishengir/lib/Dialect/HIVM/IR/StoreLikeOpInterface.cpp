@@ -28,17 +28,18 @@ using namespace mlir::hivm;
 //===----------------------------------------------------------------------===//
 
 bool FixpipeOp::isAtomic() {
-  // FixpipeOp unsupports atomic in c220
-  return false;
+  // The atomic kind is applied by the fixpipe itself and travels on the op.
+  auto atomicKind = getAtomicKind();
+  return atomicKind.has_value() && *atomicKind != AtomicKind::NONE;
 }
 
 bool FixpipeOp::isHWAtomic() {
-  // FixpipeOp unsupports atomic implemented by hardware in c220
-  return false;
+  // Every kind a fixpipe may carry (add/max/min) is implemented by hardware.
+  return isAtomic();
 }
 
 bool FixpipeOp::isSWAtomic() {
-  // FixpipeOp unsupports atomic implemented by software in c220
+  // FixpipeOp has no software-emulated atomic path.
   return false;
 }
 

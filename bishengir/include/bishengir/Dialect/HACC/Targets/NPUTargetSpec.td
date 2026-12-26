@@ -568,7 +568,7 @@ def Ascend950DT_95A2_Spec : Ascend950_BaseSpec<"Ascend950DT_95A2"> {
 //===----------------------------------------------------------------------===//
 
 class Ascend960_BaseSpec<string name> : TargetSpec<name> {
-  let UbSize = 2555904; // bits = 312KB, reserve 8KB for compiler
+  let UbSize = 3080192; // bits = 376KB (384KB - 8KB reserved for compiler)
   let MinimalDCacheSize = 262144; // bits = 32KB
   let MaximumDCacheSize = 983040; // bits = 120KB
   let L1Size = 4194304;           // bits = 512KB
