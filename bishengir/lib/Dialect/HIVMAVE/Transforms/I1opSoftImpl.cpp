@@ -397,7 +397,7 @@ linearizeSingleElementI1Access(PatternRewriter &rewriter, Location loc,
 static FailureOr<Value> buildRawLinearI1View(PatternRewriter &rewriter,
                                              Location loc,
                                              LinearizedI1Access &access,
-                                             bool useBitIndices) {
+                                             bool foldRootOffset) {
   auto &[rootMemref, linearBitOffset, linearBitSize] = access;
   auto rootTy = dyn_cast<MemRefType>(rootMemref.getType());
   if (!rootTy)
@@ -448,7 +448,7 @@ static FailureOr<Value> buildRawLinearI1View(PatternRewriter &rewriter,
     }
 
     OpFoldResult viewOffset = getAsOpFoldResult(metadata.getOffset());
-    if (useBitIndices) {
+    if (foldRootOffset) {
       // Split the physical bit address into a block and lane, even when the
       // root descriptor starts partway through a predicate block. A traced
       // reinterpret_cast already supplied its own absolute offset and span.
@@ -634,10 +634,11 @@ struct loadBroadcastPattern : public OpRewritePattern<hivmave::VFLoadOp> {
         rewriter, loc, loadOp.getBase(), loadOp.getIndices());
     if (failed(linearized))
       return failure();
-    bool useBitIndices =
-        hacc::utils::isAscend960(loadOp->getParentOfType<ModuleOp>());
+    auto module = loadOp->getParentOfType<ModuleOp>();
+    bool useBitIndices = hacc::utils::isAscend960(module);
+    bool foldRootOffset = useBitIndices || hacc::utils::isAscend950(module);
     auto rawLinearView =
-        buildRawLinearI1View(rewriter, loc, *linearized, useBitIndices);
+        buildRawLinearI1View(rewriter, loc, *linearized, foldRootOffset);
     if (failed(rawLinearView))
       return failure();
 
@@ -730,10 +731,11 @@ struct storeBroadcastPattern
         rewriter, loc, store.getBase(), store.getIndices());
     if (failed(linearized))
       return failure();
-    bool useBitIndices =
-        hacc::utils::isAscend960(store->getParentOfType<ModuleOp>());
+    auto module = store->getParentOfType<ModuleOp>();
+    bool useBitIndices = hacc::utils::isAscend960(module);
+    bool foldRootOffset = useBitIndices || hacc::utils::isAscend950(module);
     auto rawLinearView =
-        buildRawLinearI1View(rewriter, loc, *linearized, useBitIndices);
+        buildRawLinearI1View(rewriter, loc, *linearized, foldRootOffset);
     if (failed(rawLinearView))
       return failure();
 
