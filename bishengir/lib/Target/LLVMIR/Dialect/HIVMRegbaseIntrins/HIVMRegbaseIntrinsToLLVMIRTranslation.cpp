@@ -54,8 +54,12 @@ namespace {
 /// derived from the authoritative hivm.func_core_type attribute (set by
 /// SplitMixKernel when splitting the MIX kernel). Functions without the
 /// attribute keep the bare target unchanged.
+/// Only dav-920r1 is suffixed: applying the suffix to dav-c310 regressed
+/// A5 performance, so other targets keep their bare target-cpu.
 std::string getTargetCpuWithCoreSuffix(LLVM::LLVMFuncOp func,
                                        llvm::StringRef targetCpu) {
+  if (!targetCpu.starts_with("dav-920r1"))
+    return targetCpu.str();
   auto attr = func->getAttrOfType<hivm::TFuncCoreTypeAttr>(
       hivm::TFuncCoreTypeAttr::name);
   if (!attr)
