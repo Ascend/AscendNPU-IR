@@ -179,11 +179,14 @@ struct ConvertHIVMToLLVM
       if (!isLLVMLoadStoreOnSsbuf(loadOp)) {
         return WalkResult::advance();
       };
+      // Do not gate on the memref_ext.volatile annotation: annotation-lowering
+      // erases annotation.mark before HIVMToLLVM runs, so gating on it leaves
+      // ssbuf loads non-volatile. Mark them unconditionally like stores below.
+      loadOp.setVolatile_(true);
       auto markOpOpt = utils::getAnnotateOpWithAttr(loadOp, kMemrefExtVolatile);
       if (!markOpOpt.has_value()) {
         return WalkResult::advance();
       }
-      loadOp.setVolatile_(true);
       auto markOp = markOpOpt.value();
       markOp->removeAttr(kMemrefExtVolatile);
       if (llvm::all_of(markOp->getAttrs(), [](NamedAttribute attr) {

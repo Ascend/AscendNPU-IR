@@ -447,6 +447,23 @@ module {
   }
 }
 
+// -----
+module {
+  // CHECK-LABEL: llvm.func @test_ssbuf_load_volatile_without_mark
+  // CHECK-SAME: (%[[ARG0:.*]]: i64)
+  func.func @test_ssbuf_load_volatile_without_mark(%arg0: i64) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>} {
+    // CHECK: %[[RAW_PTR:.*]] = llvm.inttoptr %[[ARG0]] : i64 to !llvm.ptr<11>
+    %ptr = hivm.hir.pointer_cast(%arg0) : memref<i32, #hivm.address_space<ssbuf>>
+    // CHECK: %[[VAL:.*]] = llvm.load volatile %{{.*}} : !llvm.ptr<11> -> i32
+    %val = memref.load %ptr[] : memref<i32, #hivm.address_space<ssbuf>>
+    %c1 = arith.constant 1 : i32
+    %next = arith.addi %val, %c1 : i32
+    // CHECK: llvm.store volatile %{{.*}}, %{{.*}} : i32, !llvm.ptr<11>
+    memref.store %next, %ptr[] : memref<i32, #hivm.address_space<ssbuf>>
+    return
+  }
+}
+
 // CHECK-LABEL: test_ub_poison_scalar
 // CHECK-NOT: ub.poison
 // CHECK: %[[P:.*]] = llvm.mlir.poison : i32
