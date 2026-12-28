@@ -1,11 +1,11 @@
 // RUN: bishengir-opt %s -hivm-fuse-transpose-into-load --split-input-file | FileCheck %s
 
-// Dst subview offset %arg2 becomes last-dim offset after last-two permute.
-// DMA pad cannot write [0, %arg2); the fill must follow the new dest, but
-// only when that offset is not 0 (runtime skip recovers last-dim-only kda).
+// Legacy pad_mode does not initialize [offset + size, rootLast) or zero-sized
+// loads, so keep the fill with its original guard without offset != 0 gating
+// and without expanding dest.
 // CHECK-LABEL: func.func @fuse_load_with_dyn_size
 // CHECK:       %[[NEW:.*]] = memref.alloc() : memref<256x128xbf16>
-// CHECK:       arith.cmpi ne
+// CHECK-NOT:   arith.cmpi ne
 // CHECK:       scf.if
 // CHECK:         linalg.fill ins(%{{.*}} : bf16) outs(%[[NEW]] : memref<256x128xbf16>)
 // Dynamic last-dim offset: keep fill, do not expand dest to rootLast-offset.
@@ -36,12 +36,14 @@ func.func @fuse_load_with_dyn_size(%arg0: memref<?xbf16>, %arg1: index, %arg2: i
 
 // -----
 
-// Same last-dim-only pad as fuse_load_with_dyn_size, but the dest row offset is
-// IndexBound-proven 0 (`%arg2 - %arg2`). Drop fill, do not expand last dim.
+// Same last-dim-only pad as fuse_load_with_dyn_size, with dest row offset
+// IndexBound-proven 0 (`%arg2 - %arg2`). Dynamic %arg3 can still be < 128 or
+// 0, so keep the fill with its original guard and do not expand last dim.
 // CHECK-LABEL: func.func @fuse_load_last_dim_proven_zero_offset
 // CHECK:       %[[NEW:.*]] = memref.alloc() : memref<256x128xbf16>
 // CHECK-NOT:   arith.cmpi ne
-// CHECK-NOT:   linalg.fill
+// CHECK:       scf.if
+// CHECK:         linalg.fill ins(%{{.*}} : bf16) outs(%[[NEW]] : memref<256x128xbf16>)
 // CHECK:       hivm.hir.load ins(%{{.*}} : memref<256x?xbf16, strided<[1, 256], offset: ?>>)
 // CHECK-SAME:                outs(%{{.*}} : memref<256x?xbf16, strided<[128, 1], offset: ?>>)
 // CHECK-NOT:   transpose
@@ -305,10 +307,12 @@ func.func @no_fuse_multi_use_to_tensor(%arg0: memref<?xf16>, %arg1: index, %arg2
 
 // -----
 
-// Same last-dim offset hole as fuse_load_with_dyn_size; unique CHECKs are the
-// unlikely hint and transferred multi_buffer mark (pad gate lives on dyn_size).
+// Same partial last-dim case as fuse_load_with_dyn_size; keep the fill with
+// its original unlikely guard and transfer the multi_buffer mark without
+// gating on offset != 0.
 // CHECK-LABEL: func.func @fuse_load_with_multibuffer_annotation
 // CHECK:       %[[NEW:.*]] = memref.alloc() : memref<128x32xbf16>
+// CHECK-NOT:   arith.cmpi ne
 // CHECK:       scf.if
 // CHECK:         linalg.fill ins(%{{.*}} : bf16) outs(%[[NEW]] : memref<128x32xbf16>)
 // CHECK:       } {hivm.unlikely_condition}
@@ -340,7 +344,8 @@ func.func @fuse_load_with_multibuffer_annotation(%arg0: memref<?xbf16>, %arg1: i
 
 // -----
 
-// Last-dim-only static offset 0: drop fill, no expand, no runtime offset gate.
+// Full static tile (src and dst both cover the 32x16 root): drop fill, no
+// expand, no runtime offset gate.
 // CHECK-LABEL: func.func @fuse_load_transfer_multi_buffer_mark
 // CHECK:       %[[NEW_ALLOC:.*]] = memref.alloc() : memref<32x16xf16>
 // CHECK:       annotation.mark %[[NEW_ALLOC]] {hivm.multi_buffer = 2 : i32} : memref<32x16xf16>
@@ -704,4 +709,250 @@ func.func @no_fuse_no_target_inner(%arg0: memref<?xf32>, %off: index) -> tensor<
   %empty = tensor.empty() : tensor<32x13x3xf32>
   %tr = linalg.transpose ins(%t : tensor<13x32x3xf32>) outs(%empty : tensor<32x13x3xf32>) permutation = [1, 0, 2]
   return %tr : tensor<32x13x3xf32>
+}
+
+// -----
+
+// Static offset 0 with dynamic last-dim size (wall_attn dq tail shape):
+// legacy pad_mode leaves [size, 32) (and all lanes when size == 0) unwritten.
+// Keep the unlikely-guarded fill on the new alloc and do not expand dest.
+// CHECK-LABEL: func.func @fuse_load_static_zero_offset_partial_last_dim
+// CHECK:       %[[NEW:.*]] = memref.alloc() : memref<32x32xbf16>
+// CHECK-NOT:   arith.cmpi ne
+// CHECK:       scf.if %{{.*}} {
+// CHECK:         linalg.fill ins(%{{.*}} : bf16) outs(%[[NEW]] : memref<32x32xbf16>)
+// CHECK:       } {hivm.unlikely_condition}
+// CHECK:       hivm.hir.load ins(%{{.*}} : memref<32x?xbf16, strided<[1, 32], offset: ?>>)
+// CHECK-SAME:                outs(%{{.*}} : memref<32x?xbf16, strided<[32, 1]>>)
+// CHECK-NOT:   linalg.transpose
+// CHECK:       return %{{.*}} : tensor<32x32xbf16>
+func.func @fuse_load_static_zero_offset_partial_last_dim(%arg0: memref<?xbf16>, %arg1: index, %arg2: index) -> tensor<32x32xbf16> {
+  %c32 = arith.constant 32 : index
+  %cst = arith.constant 0.000000e+00 : bf16
+  %alloc = memref.alloc() : memref<32x32xbf16>
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%arg1], sizes: [32, 32], strides: [32, 1] : memref<?xbf16> to memref<32x32xbf16, strided<[32, 1], offset: ?>>
+  %subview = memref.subview %reinterpret_cast[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16, strided<[32, 1], offset: ?>> to memref<?x32xbf16, strided<[32, 1], offset: ?>>
+  %subview_0 = memref.subview %alloc[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16> to memref<?x32xbf16, strided<[32, 1]>>
+  %0 = arith.cmpi slt, %arg2, %c32 : index
+  scf.if %0 {
+    linalg.fill ins(%cst : bf16) outs(%alloc : memref<32x32xbf16>)
+  } {hivm.unlikely_condition}
+  hivm.hir.load ins(%subview : memref<?x32xbf16, strided<[32, 1], offset: ?>>) outs(%subview_0 : memref<?x32xbf16, strided<[32, 1]>>) pad_mode = <PadValue> pad_value = %cst : bf16
+  %1 = bufferization.to_tensor %alloc restrict writable : memref<32x32xbf16>
+  %2 = tensor.empty() : tensor<32x32xbf16>
+  %transposed = linalg.transpose ins(%1 : tensor<32x32xbf16>) outs(%2 : tensor<32x32xbf16>) permutation = [1, 0]
+  return %transposed : tensor<32x32xbf16>
+}
+
+// -----
+
+// Static offset 0 with static partial last-dim size (16 < 32): legacy pad_mode
+// does not initialize [16, 32), so keep the fill and do not expand dest.
+// CHECK-LABEL: func.func @fuse_load_static_partial_last_dim_keep_fill
+// CHECK:       %[[NEW:.*]] = memref.alloc() : memref<32x32xbf16>
+// CHECK:       linalg.fill ins(%{{.*}} : bf16) outs(%[[NEW]] : memref<32x32xbf16>)
+// CHECK:       hivm.hir.load ins(%{{.*}} : memref<32x16xbf16, strided<[1, 32], offset: ?>>)
+// CHECK-SAME:                outs(%{{.*}} : memref<32x16xbf16, strided<[32, 1]>>)
+// CHECK-NOT:   linalg.transpose
+// CHECK:       return %{{.*}} : tensor<32x32xbf16>
+func.func @fuse_load_static_partial_last_dim_keep_fill(%arg0: memref<?xbf16>, %arg1: index) -> tensor<32x32xbf16> {
+  %cst = arith.constant 0.000000e+00 : bf16
+  %alloc = memref.alloc() : memref<32x32xbf16>
+  linalg.fill ins(%cst : bf16) outs(%alloc : memref<32x32xbf16>)
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%arg1], sizes: [16, 32], strides: [32, 1] : memref<?xbf16> to memref<16x32xbf16, strided<[32, 1], offset: ?>>
+  %subview = memref.subview %alloc[0, 0] [16, 32] [1, 1] : memref<32x32xbf16> to memref<16x32xbf16, strided<[32, 1]>>
+  hivm.hir.load ins(%reinterpret_cast : memref<16x32xbf16, strided<[32, 1], offset: ?>>) outs(%subview : memref<16x32xbf16, strided<[32, 1]>>) pad_mode = <PadValue> pad_value = %cst : bf16
+  %0 = bufferization.to_tensor %alloc restrict writable : memref<32x32xbf16>
+  %1 = tensor.empty() : tensor<32x32xbf16>
+  %transposed = linalg.transpose ins(%0 : tensor<32x32xbf16>) outs(%1 : tensor<32x32xbf16>) permutation = [1, 0]
+  return %transposed : tensor<32x32xbf16>
+}
+
+// -----
+
+// A pad scalar defined inside the guard must not escape its region.
+// CHECK-LABEL: func.func @branch_local_pad
+// CHECK: %[[PARTIAL:.*]] = arith.cmpi slt
+// CHECK: %[[DST:.*]] = memref.alloc()
+// CHECK: scf.if %[[PARTIAL]] {
+// CHECK:   %[[PAD:.*]] = arith.truncf
+// CHECK:   linalg.fill ins(%[[PAD]] : bf16) outs(%[[DST]] : memref<32x32xbf16>)
+// CHECK: } {hivm.unlikely_condition}
+// CHECK: hivm.hir.load ins(%{{.*}} : memref<32x?xbf16, strided<[1, 32], offset: ?>>)
+// CHECK-NOT: linalg.transpose
+// CHECK: return
+func.func @branch_local_pad(%arg0: memref<?xbf16>, %arg1: index, %arg2: index, %v: f32) -> tensor<32x32xbf16> {
+  %c32 = arith.constant 32 : index
+  %cst = arith.truncf %v : f32 to bf16
+  %alloc = memref.alloc() : memref<32x32xbf16>
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%arg1], sizes: [32, 32], strides: [32, 1] : memref<?xbf16> to memref<32x32xbf16, strided<[32, 1], offset: ?>>
+  %subview = memref.subview %reinterpret_cast[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16, strided<[32, 1], offset: ?>> to memref<?x32xbf16, strided<[32, 1], offset: ?>>
+  %subview_0 = memref.subview %alloc[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16> to memref<?x32xbf16, strided<[32, 1]>>
+  %0 = arith.cmpi slt, %arg2, %c32 : index
+  scf.if %0 {
+    %branchval = arith.truncf %v : f32 to bf16
+    linalg.fill ins(%branchval : bf16) outs(%alloc : memref<32x32xbf16>)
+  } {hivm.unlikely_condition}
+  hivm.hir.load ins(%subview : memref<?x32xbf16, strided<[32, 1], offset: ?>>) outs(%subview_0 : memref<?x32xbf16, strided<[32, 1]>>) pad_mode = <PadValue> pad_value = %cst : bf16
+  %1 = bufferization.to_tensor %alloc restrict writable : memref<32x32xbf16>
+  %2 = tensor.empty() : tensor<32x32xbf16>
+  %transposed = linalg.transpose ins(%1 : tensor<32x32xbf16>) outs(%2 : tensor<32x32xbf16>) permutation = [1, 0]
+  return %transposed : tensor<32x32xbf16>
+}
+
+// -----
+
+// Empty and non-empty partial tiles have separate initialization paths.
+// CHECK-LABEL: func.func @two_guarded_fills
+// CHECK: %[[EMPTY:.*]] = arith.cmpi eq
+// CHECK: %[[SOME:.*]] = arith.andi
+// CHECK: %[[DST:.*]] = memref.alloc()
+// CHECK: scf.if %[[EMPTY]] {
+// CHECK:   linalg.fill ins(%{{.*}} : bf16) outs(%[[DST]] : memref<32x32xbf16>)
+// CHECK: scf.if %[[SOME]] {
+// CHECK:   linalg.fill ins(%{{.*}} : bf16) outs(%[[DST]] : memref<32x32xbf16>)
+// CHECK: } {hivm.unlikely_condition}
+// CHECK: hivm.hir.load ins(%{{.*}} : memref<32x?xbf16, strided<[1, 32], offset: ?>>)
+// CHECK-NOT: linalg.transpose
+// CHECK: return
+func.func @two_guarded_fills(%arg0: memref<?xbf16>, %arg1: index, %arg2: index) -> tensor<32x32xbf16> {
+  %c32 = arith.constant 32 : index
+  %cst = arith.constant 0.000000e+00 : bf16
+  %alloc = memref.alloc() : memref<32x32xbf16>
+  %reinterpret_cast = memref.reinterpret_cast %arg0 to offset: [%arg1], sizes: [32, 32], strides: [32, 1] : memref<?xbf16> to memref<32x32xbf16, strided<[32, 1], offset: ?>>
+  %subview = memref.subview %reinterpret_cast[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16, strided<[32, 1], offset: ?>> to memref<?x32xbf16, strided<[32, 1], offset: ?>>
+  %subview_0 = memref.subview %alloc[0, 0] [%arg2, 32] [1, 1] : memref<32x32xbf16> to memref<?x32xbf16, strided<[32, 1]>>
+  %0 = arith.cmpi slt, %arg2, %c32 : index
+  %z = arith.constant 0 : index
+  %empty = arith.cmpi eq, %arg2, %z : index
+  %positive = arith.cmpi sgt, %arg2, %z : index
+  %some = arith.andi %0, %positive : i1
+  scf.if %empty {
+    linalg.fill ins(%cst : bf16) outs(%alloc : memref<32x32xbf16>)
+  }
+  scf.if %some {
+    linalg.fill ins(%cst : bf16) outs(%alloc : memref<32x32xbf16>)
+  } {hivm.unlikely_condition}
+  hivm.hir.load ins(%subview : memref<?x32xbf16, strided<[32, 1], offset: ?>>) outs(%subview_0 : memref<?x32xbf16, strided<[32, 1]>>) pad_mode = <PadValue> pad_value = %cst : bf16
+  %1 = bufferization.to_tensor %alloc restrict writable : memref<32x32xbf16>
+  %2 = tensor.empty() : tensor<32x32xbf16>
+  %transposed = linalg.transpose ins(%1 : tensor<32x32xbf16>) outs(%2 : tensor<32x32xbf16>) permutation = [1, 0]
+  return %transposed : tensor<32x32xbf16>
+}
+
+// -----
+
+// A fill that overwrites the load is not a pad initialization.
+// CHECK-LABEL: func.func @no_fuse_after_load_fill
+// CHECK: hivm.hir.load
+// CHECK: linalg.fill
+// CHECK: linalg.transpose
+func.func @no_fuse_after_load_fill(%src: memref<?xf16>) -> tensor<32x16xf16> {
+  %zero = arith.constant 0.0 : f16
+  %dst = memref.alloc() : memref<16x32xf16>
+  %gm = memref.reinterpret_cast %src to offset: [0], sizes: [16, 32], strides: [32, 1] : memref<?xf16> to memref<16x32xf16>
+  hivm.hir.load ins(%gm : memref<16x32xf16>) outs(%dst : memref<16x32xf16>)
+  linalg.fill ins(%zero : f16) outs(%dst : memref<16x32xf16>)
+  %t = bufferization.to_tensor %dst restrict writable : memref<16x32xf16>
+  %init = tensor.empty() : tensor<32x16xf16>
+  %r = linalg.transpose ins(%t : tensor<16x32xf16>) outs(%init : tensor<32x16xf16>) permutation = [1, 0]
+  return %r : tensor<32x16xf16>
+}
+
+// -----
+
+// The second iteration writes only 15 columns after permutation. Its last
+// column must survive from the first iteration, so initialize only once.
+// CHECK-LABEL: func.func @fuse_loop_outer_fill
+// CHECK: %[[BUF:.*]] = memref.alloc() : memref<32x16xf16>
+// CHECK: linalg.fill ins(%{{.*}} : f16) outs(%[[BUF]] : memref<32x16xf16>)
+// CHECK: scf.for
+// CHECK-NOT: memref.alloc
+// CHECK-NOT: linalg.fill
+// CHECK: %[[OUT:.*]] = memref.subview %[[BUF]][0, 0] [32, %{{.*}}] [1, 1]
+// CHECK: %[[T:.*]] = bufferization.to_tensor %[[BUF]]
+// CHECK-NOT: linalg.fill
+// CHECK: hivm.hir.load ins(%{{.*}} : memref<32x?xf16, strided<[1, 32], offset: ?>>)
+// CHECK-SAME: outs(%[[OUT]] : memref<32x?xf16, strided<[16, 1]>>)
+// CHECK-NOT: linalg.transpose
+// CHECK: scf.yield %[[T]] : tensor<32x16xf16>
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @fuse_loop_outer_fill(%src: memref<?xf16>, %seed: tensor<32x16xf16>) -> tensor<32x16xf16> {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c16 = arith.constant 16 : index
+    %pad = arith.constant 0.0 : f16
+    %buf = memref.alloc() : memref<16x32xf16>
+    linalg.fill ins(%pad : f16) outs(%buf : memref<16x32xf16>)
+    %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%prev = %seed) -> (tensor<32x16xf16>) {
+      %n = arith.subi %c16, %i : index
+      %gm = memref.reinterpret_cast %src to offset: [%i], sizes: [16, 32], strides: [32, 1] : memref<?xf16> to memref<16x32xf16, strided<[32, 1], offset: ?>>
+      %in = memref.subview %gm[0, 0] [%n, 32] [1, 1] : memref<16x32xf16, strided<[32, 1], offset: ?>> to memref<?x32xf16, strided<[32, 1], offset: ?>>
+      %out = memref.subview %buf[0, 0] [%n, 32] [1, 1] : memref<16x32xf16> to memref<?x32xf16, strided<[32, 1]>>
+      hivm.hir.load ins(%in : memref<?x32xf16, strided<[32, 1], offset: ?>>) outs(%out : memref<?x32xf16, strided<[32, 1]>>) pad_mode = <PadValue> pad_value = %pad : f16
+      %t = bufferization.to_tensor %buf restrict writable : memref<16x32xf16>
+      %tr = linalg.transpose ins(%t : tensor<16x32xf16>) outs(%prev : tensor<32x16xf16>) permutation = [1, 0]
+      scf.yield %tr : tensor<32x16xf16>
+    }
+    return %result : tensor<32x16xf16>
+  }
+}
+
+// -----
+
+// Full writes make even an outer initialization redundant.
+// CHECK-LABEL: func.func @fuse_loop_outer_fill_full_load
+// CHECK-NOT: linalg.fill
+// CHECK: scf.for
+// CHECK-NOT: linalg.fill
+// CHECK: hivm.hir.load ins(%{{.*}} : memref<32x16xf16, strided<[1, 32], offset: ?>>)
+// CHECK-SAME: outs(%{{.*}} : memref<32x16xf16>)
+// CHECK-NOT: linalg.transpose
+// CHECK: scf.yield
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @fuse_loop_outer_fill_full_load(%src: memref<?xf16>, %seed: tensor<32x16xf16>) -> tensor<32x16xf16> {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %pad = arith.constant 0.0 : f16
+    %buf = memref.alloc() : memref<16x32xf16>
+    linalg.fill ins(%pad : f16) outs(%buf : memref<16x32xf16>)
+    %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%prev = %seed) -> (tensor<32x16xf16>) {
+      %gm = memref.reinterpret_cast %src to offset: [%i], sizes: [16, 32], strides: [32, 1] : memref<?xf16> to memref<16x32xf16, strided<[32, 1], offset: ?>>
+      hivm.hir.load ins(%gm : memref<16x32xf16, strided<[32, 1], offset: ?>>) outs(%buf : memref<16x32xf16>) pad_mode = <PadValue> pad_value = %pad : f16
+      %t = bufferization.to_tensor %buf restrict writable : memref<16x32xf16>
+      %tr = linalg.transpose ins(%t : tensor<16x32xf16>) outs(%prev : tensor<32x16xf16>) permutation = [1, 0]
+      scf.yield %tr : tensor<32x16xf16>
+    }
+    return %result : tensor<32x16xf16>
+  }
+}
+
+// -----
+
+// A fill after the loop is not an initialization of the loop's load.
+// CHECK-LABEL: func.func @no_fuse_fill_after_loop
+// CHECK: scf.for
+// CHECK: hivm.hir.load
+// CHECK: linalg.transpose
+// CHECK: scf.yield
+// CHECK: linalg.fill
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @no_fuse_fill_after_loop(%src: memref<?xf16>, %seed: tensor<32x16xf16>) -> tensor<32x16xf16> {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %pad = arith.constant 0.0 : f16
+    %buf = memref.alloc() : memref<16x32xf16>
+    %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%prev = %seed) -> (tensor<32x16xf16>) {
+      %gm = memref.reinterpret_cast %src to offset: [%i], sizes: [16, 32], strides: [32, 1] : memref<?xf16> to memref<16x32xf16, strided<[32, 1], offset: ?>>
+      hivm.hir.load ins(%gm : memref<16x32xf16, strided<[32, 1], offset: ?>>) outs(%buf : memref<16x32xf16>) pad_mode = <PadValue> pad_value = %pad : f16
+      %t = bufferization.to_tensor %buf restrict writable : memref<16x32xf16>
+      %tr = linalg.transpose ins(%t : tensor<16x32xf16>) outs(%prev : tensor<32x16xf16>) permutation = [1, 0]
+      scf.yield %tr : tensor<32x16xf16>
+    }
+    linalg.fill ins(%pad : f16) outs(%buf : memref<16x32xf16>)
+    return %result : tensor<32x16xf16>
+  }
 }
