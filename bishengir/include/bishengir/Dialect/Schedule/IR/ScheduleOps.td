@@ -11,7 +11,6 @@
 #ifndef BISHENGIR_DIALECT_SCHEDULE_IR_SCHEDULEOPS_TD
 #define BISHENGIR_DIALECT_SCHEDULE_IR_SCHEDULEOPS_TD
 
-include "mlir/IR/OpAsmInterface.td"
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/LoopLikeInterface.td"
 
@@ -35,41 +34,80 @@ def Sched_PipelineOp : Sched_Op<"pipeline", [
     SingleBlock, NoTerminator,
     DeclareOpInterfaceMethods<LoopLikeOpInterface,
       ["getLoopInductionVars", "getLoopLowerBounds", "getLoopUpperBounds",
-       "getLoopSteps"]>]> {
+       "getLoopSteps", "getInitsMutable", "getRegionIterArgs",
+       "getYieldedValuesMutable", "getLoopResults"]>]> {
   let summary = "Logical iteration domain for timed or untimed stages";
   let description = [{
-    The body consists of one or more `sched.stage` operations. Each stage
-    executes once per logical iteration in the range `[0, trip_count)`
-    with unit step.
+    Each stage executes once per logical iteration in `[0, trip_count)`.
+    Scalar iter_args and results follow scf.for semantics. The initial values
+    are returned for zero trips. Otherwise sched.yield supplies the next
+    iteration's arguments and, on the last iteration, the pipeline results.
+
+    ```mlir
+    %last = sched.pipeline %iv in %n iter_args(%count = %init) -> (i32) {
+      %next = sched.stage inputs(%count : i32) reads() writes() -> (i32) {
+        %one = arith.constant 1 : i32
+        %inc = arith.addi %count, %one : i32
+        sched.yield %inc : i32
+      }
+      sched.yield %next : i32
+    }
+    ```
 
     All stages in a pipeline either specify an `offset` or omit it.
     Omitting offsets leaves the issue rounds unspecified. Only stages with
     offsets may specify `issue_order`. If any stage specifies a rank, the
     ranks of all N stages must form a permutation of 0 through N-1.
   }];
-  let arguments = (ins Index:$trip_count);
+  let arguments = (ins Index:$trip_count, Variadic<Sched_Scalar>:$init_args);
+  let results = (outs Variadic<Sched_Scalar>:$results);
   let regions = (region SizedRegion<1>:$body);
-  let assemblyFormat = "$trip_count attr-dict-with-keyword $body";
+  let hasCustomAssemblyFormat = 1;
   let hasVerifier = 1;
   let hasRegionVerifier = 1;
 }
 
 def Sched_StageOp : Sched_Op<"stage", [
     HasParent<"PipelineOp">, IsolatedFromAbove, AttrSizedOperandSegments,
-    SingleBlock, NoTerminator,
-    DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmBlockArgumentNames"]>]> {
+    SingleBlock, NoTerminator]> {
   let summary = "Isolated stage with explicit inputs and buffer accesses";
   let description = [{
-    The block arguments are the stage's logical iteration index, followed
-    by its scalar inputs, read buffers, and write buffers. A pipeline IV
-    passed as a scalar input has the same value as the stage index.
-    In this buffer form, the stage makes its outputs available through
-    its `writes` operands. For a read-modify-write access, list the buffer
-    once in each port list. Both block arguments refer to the same storage.
+    A stage is an isolated task executed once per logical pipeline iteration.
+    Its body can use the logical iteration index and the values declared by
+    its ports. It cannot capture other external values.
+
+    `inputs` only accepts scalars. All external memrefs used by the stage
+    must declare their
+    accesses via `reads` and `writes`. List a read-modify-write buffer in
+    both. Use a buffer for tensors and recover a tensor view in the stage.
+    Buffers allocated inside the stage itself do not need ports.
+
+    ```mlir
+    sched.pipeline %iv in %n {
+      sched.stage
+        reads(%a : memref<?xi32>)
+        writes(%a : memref<?xi32>)
+        inputs(%step : i32) {
+        %old = memref.load %a[%iv] : memref<?xi32>
+        %new = arith.addi %old, %step : i32
+        memref.store %new, %a[%iv] : memref<?xi32>
+      }
+    }
+    ```
+
+    A stage may yield scalar results. A scalar SSA dependency between stages
+    requires matching offsets, including when one or more pipeline iter_args
+    forward the value across iterations. Different offsets require a buffer
+    declared in the producer's `writes` and the consumer's `reads`.
+
+    Within one iteration the producer must precede the consumer in issue
+    order. With explicit ranks the producer must have a smaller `issue_order`.
+    Otherwise the stages issue in IR order. A loop-carried dependency does
+    not constrain issue order within the current iteration.
 
     Each buffer in `reads` must have a Read effect in the body, and each
-    buffer in `writes` must have a Write effect. Each such effect on a port
-    must also be declared. Effects in conditional regions count as possible
+    buffer in `writes` must have a Write effect. All reads and writes must be
+    declared. Effects in conditional regions count as possible
     accesses. An operation that only constructs a view contributes no data
     access. Effects through views count against the source buffer. An access
     through an `arith.select` of memrefs counts against both candidates. Buffers
@@ -93,17 +131,34 @@ def Sched_StageOp : Sched_Op<"stage", [
                        Variadic<AnyMemRef>:$writes,
                        OptionalAttr<ConfinedAttr<I64Attr, [IntNonNegative]>>:$offset,
                        OptionalAttr<ConfinedAttr<I64Attr, [IntNonNegative]>>:$issue_order);
+  let results = (outs Variadic<Sched_Scalar>:$results);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = [{
     (`offset` $offset^)?
     (`issue_order` $issue_order^)?
-    `inputs` `(` ($inputs^ `:` type($inputs))? `)`
-    `reads` `(` ($reads^ `:` type($reads))? `)`
-    `writes` `(` ($writes^ `:` type($writes))? `)`
-    attr-dict-with-keyword $body
+    `` custom<StagePorts>($reads, type($reads), $writes, type($writes),
+                         $inputs, type($inputs))
+    (`->` `(` type($results)^ `)`)?
+    `` custom<StageAttrs>(attr-dict)
+    custom<StageBody>($body)
+  }];
+  let extraClassDeclaration = [{
+    /// Return the external value corresponding to each entry block argument.
+    ::llvm::SmallVector<::mlir::Value> getBodyBindings();
+
+    /// Find the stage producing a scalar input, following forwarded iter_args.
+    /// Returns null if the value has no producer in this pipeline.
+    StageOp getScalarProducer(::mlir::Value input);
   }];
   let hasVerifier = 1;
   let hasRegionVerifier = 1;
+}
+
+def Sched_YieldOp : Sched_Op<"yield", [
+    Terminator, ParentOneOf<["PipelineOp", "StageOp"]>]> {
+  let summary = "Return scalar values from a stage or pipeline";
+  let arguments = (ins Variadic<Sched_Scalar>:$values);
+  let assemblyFormat = "attr-dict ($values^ `:` type($values))?";
 }
 
 #endif // BISHENGIR_DIALECT_SCHEDULE_IR_SCHEDULEOPS_TD

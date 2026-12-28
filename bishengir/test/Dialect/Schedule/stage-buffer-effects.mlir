@@ -260,3 +260,60 @@ func.func @select_with_undeclared_buffer(%n: index, %cond: i1, %src: memref<i32>
   }
   return
 }
+
+// -----
+
+func.func @write_only_store(%n: index, %state: memref<i32>) {
+  sched.pipeline %iv in %n {
+    // expected-error @+1 {{reads operand #0 has no Read effect}}
+    sched.stage inputs() reads(%state : memref<i32>) writes(%state : memref<i32>) {
+      %zero = arith.constant 0 : i32
+      memref.store %zero, %state[] : memref<i32>
+    }
+  }
+  return
+}
+
+// -----
+
+// GM operands are visible on the ports, including writes through a cast.
+func.func @external_io(%n: index, %src: memref<?xi32>, %dst: memref<8xi32>) {
+  sched.pipeline %iv in %n {
+    sched.stage reads(%src : memref<?xi32>) writes(%dst : memref<8xi32>) inputs() {
+      %v = memref.load %src[%iv] : memref<?xi32>
+      %view = memref.cast %dst : memref<8xi32> to memref<?xi32>
+      memref.store %v, %view[%iv] : memref<?xi32>
+    }
+  }
+  return
+}
+
+// -----
+
+// A write-only DPS destination cannot justify a read port.
+func.func @overwrite(%n: index, %src: memref<16xf32>, %dst: memref<16xf32>) {
+  sched.pipeline %iv in %n {
+    // expected-error @+1 {{reads operand #1 has no Read effect}}
+    sched.stage reads(%src, %dst : memref<16xf32>, memref<16xf32>) writes(%dst : memref<16xf32>) inputs() {
+      hivm.hir.vabs ins(%src : memref<16xf32>) outs(%dst : memref<16xf32>)
+    }
+  }
+  return
+}
+
+// -----
+
+// Nested stage effects are checked at the outer stage boundary.
+func.func @nested_input(%n: index, %buf: memref<index>) {
+  sched.pipeline %iv in %n {
+    sched.stage inputs() reads(%buf : memref<index>) writes() {
+      sched.pipeline %j in %iv {
+        // expected-error @+1 {{requires a writes declaration}}
+        sched.stage reads() writes(%buf : memref<index>) inputs() {
+          memref.store %j, %buf[] : memref<index>
+        }
+      }
+    }
+  }
+  return
+}
