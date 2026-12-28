@@ -21,6 +21,7 @@
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "bishengir/Dialect/TensorView/IR/TensorViewDialect.h"
+#include "mlir/Interfaces/DestinationStyleOpInterface.h"
 
 using namespace mlir;
 using namespace mlir::hfusion;
@@ -228,6 +229,22 @@ void Flattener::breakI1CollapseBoundaries() {
     });
   };
 
+  auto isOutlinedFunctionArg = [](Value v) -> bool {
+    auto arg = dyn_cast<BlockArgument>(v);
+    if (!arg)
+      return false;
+    auto func = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+    if (!func || !func.isPrivate())
+      return false;
+    // Arguments used only as write destinations (e.g. outs buffers) must stay
+    // eligible for flattening; only read uses need the row boundary.
+    return llvm::any_of(arg.getUses(), [](OpOperand &use) -> bool {
+      if (auto dps = dyn_cast<DestinationStyleOpInterface>(use.getOwner()))
+        return dps.isDpsInput(&use);
+      return true;
+    });
+  };
+
   for (const auto &valAndIdx : valueToDimIndicesIndex_) {
     Value val = valAndIdx.first;
     auto shapedTy = dyn_cast<ShapedType>(val.getType());
@@ -253,34 +270,43 @@ void Flattener::breakI1CollapseBoundaries() {
         innerAxis % utils::kBitsToByte == 0)
       continue;
 
-    if (!isCallOrReturnOperand(val)) {
-      // Only prevent a local select mask from collapsing entirely to 1D.
-      // A partial collapse (e.g. 2x...x2 -> 64x2) is still allowed.
-      if (!isSelectMask(val) || !hasCollapseGroup(val) ||
-          getCollapseGroup(val).size() != 1)
-        continue;
-      // Collapsing a shape with at most one non-unit dimension is a pure rank
-      // reduction and does not merge elements from distinct sub-byte rows,
-      // e.g. tensor<2048x1xi1> -> tensor<2048xi1>. Keep flattening it.
-      bool hasNonUnitDim = false;
-      bool mergesNonUnitDims = false;
-      for (int64_t dim : shape) {
-        if (ShapedType::isDynamic(dim) || dim != 1) {
-          if (hasNonUnitDim) {
-            mergesNonUnitDims = true;
-            break;
-          }
-          hasNonUnitDim = true;
-        }
-      }
-      if (!mergesNonUnitDims)
-        continue;
-      disconnect(args[args.size() - 2], args[args.size() - 1]);
+    const bool crossesFuncBoundary = isCallOrReturnOperand(val);
+    if (crossesFuncBoundary) {
+      for (size_t j = 1; j < args.size(); ++j)
+        disconnect(args[j - 1], args[j]);
       continue;
     }
 
-    for (size_t j = 1; j < args.size(); ++j)
-      disconnect(args[j - 1], args[j]);
+    // For a local select mask or an outlined-function argument, keep the
+    // row boundary when flattening would merge the innermost dimension into
+    // its neighbor. Outer dimensions may still collapse: e.g. 2x...x2 ->
+    // 64x2 keeps the last dim separate and remains allowed.
+    if (!isSelectMask(val) && !isOutlinedFunctionArg(val))
+      continue;
+    if (!hasCollapseGroup(val))
+      continue;
+
+    // Collapsing a shape with at most one non-unit dimension is a pure rank
+    // reduction and does not merge elements from distinct sub-byte rows,
+    // e.g. tensor<2048x1xi1> -> tensor<2048xi1>. Keep flattening it.
+    bool hasNonUnitDim = false;
+    bool mergesNonUnitDims = false;
+    for (int64_t dim : shape) {
+      if (ShapedType::isDynamic(dim) || dim != 1) {
+        if (hasNonUnitDim) {
+          mergesNonUnitDims = true;
+          break;
+        }
+        hasNonUnitDim = true;
+      }
+    }
+    if (!mergesNonUnitDims)
+      continue;
+
+    const auto groups = getCollapseGroup(val);
+    if (groups.empty() || groups.back().size() <= 1)
+      continue;
+    disconnect(args[args.size() - 2], args[args.size() - 1]);
   }
 }
 

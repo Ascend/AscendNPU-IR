@@ -153,3 +153,35 @@ func.func private @local_subbyte_select_mask_unit_inner_dim(%arg0: tensor<64x1xi
   %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<64x1xi1>, tensor<64x1xi32>, i32) outs(%arg3 : tensor<64x1xi32>) -> tensor<64x1xi32>
   return %1 : tensor<64x1xi32>
 }
+
+// -----
+
+// A sub-byte i1 mask passed as an argument to an outlined (private) function
+// still has to preserve its row boundary. Merge outer dimensions, but keep the
+// innermost non-byte-aligned dimension separate.
+// CHECK-LABEL: func.func private @outlined_subbyte_mask_arg(
+// CHECK: %[[MASK:.*]] = tensor.collapse_shape %{{.*}} {{\[\[}}0, 1], [2]] : tensor<4x10x2xi1> into tensor<40x2xi1>
+// CHECK: hfusion.elemwise_binary {{.*}} tensor<40x2xi1>, tensor<40x2xi1>) outs({{.*}} : tensor<40x2xi1>)
+// CHECK: hfusion.cast {{.*}} ins({{.*}} : tensor<40x2xi1>) outs({{.*}} : tensor<40x2xi8>) -> tensor<40x2xi8>
+// CHECK-NOT: tensor<4x20xi1>
+// CHECK-NOT: tensor<80xi1>
+func.func private @outlined_subbyte_mask_arg(
+    %mask: tensor<4x10x2xi1>, %other: tensor<4x10x2xi1>,
+    %out16: tensor<4x10x2xi1>, %out8: tensor<4x10x2xi8>) -> tensor<4x10x2xi8> {
+  %0 = hfusion.elemwise_binary {fun = #hfusion.binary_fn<vand>} ins(%mask, %other : tensor<4x10x2xi1>, tensor<4x10x2xi1>) outs(%out16 : tensor<4x10x2xi1>) -> tensor<4x10x2xi1>
+  %1 = hfusion.cast {cast = #hfusion.type_fn<cast_unsigned>, round_mode = #hfusion.round_mode<rint>} ins(%0 : tensor<4x10x2xi1>) outs(%out8 : tensor<4x10x2xi8>) -> tensor<4x10x2xi8>
+  return %1 : tensor<4x10x2xi8>
+}
+
+// -----
+
+// A byte-aligned i1 mask argument should still be allowed to collapse fully.
+// CHECK-LABEL: func.func private @outlined_byte_aligned_mask_arg(
+// CHECK: hfusion.elemwise_binary {{.*}} tensor<64xi1>, tensor<64xi1>) outs({{.*}} : tensor<64xi1>)
+func.func private @outlined_byte_aligned_mask_arg(
+    %mask: tensor<8x8xi1>, %other: tensor<8x8xi1>,
+    %out16: tensor<8x8xi1>, %out8: tensor<8x8xi8>) -> tensor<8x8xi8> {
+  %0 = hfusion.elemwise_binary {fun = #hfusion.binary_fn<vand>} ins(%mask, %other : tensor<8x8xi1>, tensor<8x8xi1>) outs(%out16 : tensor<8x8xi1>) -> tensor<8x8xi1>
+  %1 = hfusion.cast {cast = #hfusion.type_fn<cast_unsigned>, round_mode = #hfusion.round_mode<rint>} ins(%0 : tensor<8x8xi1>) outs(%out8 : tensor<8x8xi8>) -> tensor<8x8xi8>
+  return %1 : tensor<8x8xi8>
+}
