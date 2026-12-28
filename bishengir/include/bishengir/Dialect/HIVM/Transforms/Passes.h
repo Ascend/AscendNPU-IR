@@ -479,6 +479,9 @@ std::unique_ptr<Pass> createCVLazyLoadPass();
 /// Clone functions before OutlineCVScopes so preload can be rolled back.
 std::unique_ptr<Pass> createSaveCVPipelineSnapshotPass();
 
+/// Reject a loop whose only top-level scope is a merged CV scope.
+std::unique_ptr<Pass> createGuardCVPipelineEligibilityPass();
+
 /// Restore or inline PipelineV2 when the cross-scope UB estimate exceeds
 /// budget.
 std::unique_ptr<Pass>

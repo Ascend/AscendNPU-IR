@@ -26,6 +26,7 @@
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "llvm/ADT/ArrayRef.h"
 
 namespace mlir {
 namespace hivm {
@@ -42,6 +43,11 @@ constexpr llvm::StringLiteral kCVPipelineSnapshotAttrName =
 inline bool isCVPipelineSnapshot(Operation *op) {
   return op && op->hasAttr(kCVPipelineSnapshotAttrName);
 }
+
+/// Restore the pre-outline function if any loop was rejected. Without a
+/// snapshot, inline only the rejected loops' scopes and strip preload marks.
+/// A successful restore invalidates all operations in the old function body.
+void rollbackCVPipeline(func::FuncOp func, ArrayRef<scf::ForOp> rejected);
 
 /// Return true if any loop in `funcOp` carries LegacyCVPipelineAttr.
 bool hasLegacyCVPipelinedLoop(func::FuncOp funcOp);

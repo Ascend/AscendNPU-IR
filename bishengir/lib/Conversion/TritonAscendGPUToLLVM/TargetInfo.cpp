@@ -62,7 +62,7 @@ namespace mlir::triton::ascend {
 
 static Operation *getSimpleI32Combiner(triton::ReduceOp op) {
   if (op.getNumOperands() != 1 || op.getNumResults() != 1 ||
-      !op->getResult(0).getType().isSignlessInteger(32))
+      !getElementTypeOrSelf(op->getResult(0).getType()).isSignlessInteger(32))
     return nullptr;
   Region &body = op.getCombineOp();
   if (!body.hasOneBlock() || body.front().getNumArguments() != 2 ||
@@ -91,6 +91,20 @@ static bool isZeroExtendedPredicate(Value input) {
   return srcType && srcType.getElementType().isInteger(1);
 }
 
+// One independent result per warp, with exactly one input per lane.
+// In particular, do not extend the scalar reduction heuristic to rows
+// split across warps or to layouts that replicate rows.
+static bool isOneRowPerWarp(RankedTensorType type, unsigned axis,
+                            unsigned numWarps, unsigned warpSize) {
+  if (type.getRank() != 2 || axis != 1 || type.getDimSize(0) != numWarps ||
+      type.getDimSize(1) != warpSize)
+    return false;
+  auto layout = dyn_cast_or_null<gpu::BlockedEncodingAttr>(type.getEncoding());
+  return layout && layout.getSizePerThread() == ArrayRef<unsigned>({1, 1}) &&
+         layout.getThreadsPerWarp() == ArrayRef<unsigned>({1, warpSize}) &&
+         layout.getWarpsPerCTA() == ArrayRef<unsigned>({numWarps, 1});
+}
+
 bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
                             SmallVector<Value> &acc, triton::ReduceOp op,
                             unsigned numLaneToReduce,
@@ -101,24 +115,31 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
       numLaneToReduce != kWarpSize || interleave != 1 ||
       gpu::TritonGPUDialect::getThreadsPerWarp(module) != kWarpSize)
     return false;
-  // Keep the butterfly outside the profitable range in A5 sampler tests.
   // Packing many CTAs together can regress even a one-warp reduction.
   auto numWarps = gpu::maybeLookupNumWarps(op);
-  if (!numWarps || *numWarps <= 0 || *numWarps > 4)
+  if (!numWarps || *numWarps <= 0)
     return false;
   auto factor = module->getAttrOfType<IntegerAttr>(gpu::AttrSuperBlockFactor);
   if (factor && factor.getUInt() > 2)
     return false;
   constexpr int kMaxElementsPerLane = 16;
   auto type = dyn_cast<RankedTensorType>(op.getOperand(0).getType());
-  if (!type || !type.hasStaticShape() || type.getRank() != 1 ||
-      !llvm::isPowerOf2_64(type.getNumElements()) || op.getAxis() != 0 ||
-      type.getNumElements() > *numWarps * kWarpSize * kMaxElementsPerLane ||
+  if (!type || !type.hasStaticShape() ||
       !acc.front().getType().isSignlessInteger(32))
     return false;
   Operation *combine = getSimpleI32Combiner(op);
   if (!combine)
     return false;
+  if (type.getRank() == 1) {
+    // Keep the butterfly outside the profitable range in A5 sampler tests.
+    if (*numWarps > 4 || op.getAxis() != 0 ||
+        !llvm::isPowerOf2_64(type.getNumElements()) ||
+        type.getNumElements() > *numWarps * kWarpSize * kMaxElementsPerLane)
+      return false;
+  } else if (!isOneRowPerWarp(type, op.getAxis(), *numWarps, kWarpSize) ||
+             isa<arith::AddIOp>(combine)) {
+    return false;
+  }
   Value value = acc.front();
   Type scalarType = value.getType();
   if (auto add = dyn_cast<arith::AddIOp>(combine)) {
