@@ -31,10 +31,18 @@ include "mlir/Interfaces/SideEffectInterfaces.td"
 // Scope Dialect operations.
 //===----------------------------------------------------------------------===//
 
-def ScopeOp : Scope_Op<"scope", [
-    DeclareOpInterfaceMethods<RegionBranchOpInterface, [
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+defvar ScopeRegionBranchMethods = [
     "getNumRegionInvocations", "getRegionInvocationBounds",
-    "getEntrySuccessorRegions"]>,
+    "getEntrySuccessorRegions", "getSuccessorInputs"];
+#else
+defvar ScopeRegionBranchMethods = [
+    "getNumRegionInvocations", "getRegionInvocationBounds",
+    "getEntrySuccessorRegions"];
+#endif
+
+def ScopeOp : Scope_Op<"scope", [
+    DeclareOpInterfaceMethods<RegionBranchOpInterface, ScopeRegionBranchMethods>,
     NoRegionArguments,
     SingleBlockImplicitTerminator<"scope::ReturnOp">,
     SingleBlock,

@@ -27,6 +27,7 @@
 #include "bishengir/Dialect/HIVMAVE/Utils/Utils.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/IR/HIVMRegbaseIntrins.h"
 #include "bishengir/Dialect/HIVMRegbaseIntrins/Utils/RegbaseUtils.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 #include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Analysis/AliasAnalysis.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
@@ -5268,7 +5269,8 @@ static bool areDisjointAtCallSites(StorePayload first, Operation *other,
   auto bound = [map, &operands](presburger::BoundType type) {
     return ValueBoundsConstraintSet::computeConstantBound(
         type, ValueBoundsConstraintSet::Variable(map, operands),
-        /*stopCondition=*/nullptr, /*closedUB=*/true);
+        /*stopCondition=*/nullptr,
+        compat::getValueBoundsOptions(/*closedUB=*/true));
   };
   auto deltaLo = bound(presburger::BoundType::LB);
   auto deltaHi = bound(presburger::BoundType::UB);

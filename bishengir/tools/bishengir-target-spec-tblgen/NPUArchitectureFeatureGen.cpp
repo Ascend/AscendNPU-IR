@@ -23,7 +23,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TableGen/Error.h"
@@ -45,29 +44,7 @@ static bool isValidCppIdentifier(StringRef name) {
       return false;
   // Feature type and accessor names are emitted verbatim, unlike prefixed
   // enumerators. Reject language keywords as well as malformed identifiers.
-  return !StringSwitch<bool>(name)
-              .Cases("alignas", "alignof", "and", "and_eq", "asm", true)
-              .Cases("auto", "bitand", "bitor", "bool", "break", true)
-              .Cases("case", "catch", "char", "char8_t", "char16_t", true)
-              .Cases("char32_t", "class", "compl", "concept", "const", true)
-              .Cases("consteval", "constexpr", "constinit", "const_cast", true)
-              .Cases("continue", "co_await", "co_return", "co_yield", true)
-              .Cases("decltype", "default", "delete", "do", "double", true)
-              .Cases("dynamic_cast", "else", "enum", "explicit", "export", true)
-              .Cases("extern", "false", "float", "for", "friend", true)
-              .Cases("goto", "if", "inline", "int", "long", "mutable", true)
-              .Cases("namespace", "new", "noexcept", "not", "not_eq", true)
-              .Cases("nullptr", "operator", "or", "or_eq", "private", true)
-              .Cases("protected", "public", "register", "reinterpret_cast",
-                     true)
-              .Cases("requires", "return", "short", "signed", "sizeof", true)
-              .Cases("static", "static_assert", "static_cast", "struct", true)
-              .Cases("switch", "template", "this", "thread_local", "throw",
-                     true)
-              .Cases("true", "try", "typedef", "typeid", "typename", true)
-              .Cases("union", "unsigned", "using", "virtual", "void", true)
-              .Cases("volatile", "wchar_t", "while", "xor", "xor_eq", true)
-              .Default(false);
+  return !isCppKeyword(name);
 }
 
 static std::string getSpelling(const Record *record) {

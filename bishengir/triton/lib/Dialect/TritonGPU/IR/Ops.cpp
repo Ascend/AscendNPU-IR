@@ -875,8 +875,14 @@ void WarpSpecializeOp::getSuccessorRegions(
     return;
   }
   // And the default region branches transparently back to the parent.
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  assert(src.getTerminatorPredecessorOrNull()->getParentRegion() ==
+         &getDefaultRegion());
+  successors.push_back(RegionSuccessor(getOperation()));
+#else
   assert(src.getRegionOrNull() == &getDefaultRegion());
   successors.push_back(RegionSuccessor(getResults()));
+#endif
 }
 
 LogicalResult WarpSpecializeOp::verify() {

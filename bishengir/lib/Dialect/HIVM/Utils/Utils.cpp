@@ -1968,8 +1968,8 @@ getContinuousReassociation(const SmallVectorImpl<MemRefType> &memrefTypes,
   return continuousReassociations;
 }
 
-void mlir::hivm::util::emitAtomicCtrlOps(OpBuilder &builder, Location loc,
-                                         AtomicKind kind, Type type) {
+void emitAtomicCtrlOps(OpBuilder &builder, Location loc, AtomicKind kind,
+                       Type type) {
   std::map<int64_t, bool> ctrlIdxEnableMap;
 
   const int64_t kAtomicTypeBit0 = 6;

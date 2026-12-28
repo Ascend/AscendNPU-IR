@@ -20,6 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Transforms/AffineMinMaxValueBounds.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -55,7 +56,7 @@ static std::optional<int64_t> getCollapsedConstantIndexValue(Value v) {
   auto ub = ValueBoundsConstraintSet::computeConstantBound(
       presburger::BoundType::UB, v,
       /*stopCondition=*/nullptr,
-      /*closedUB=*/true);
+      mlir::compat::getValueBoundsOptions(/*closedUB=*/true));
   if (failed(ub) || *lb != *ub)
     return std::nullopt;
   return *lb;
@@ -122,7 +123,7 @@ static FailureOr<bool> getSingleIterationTripCount(scf::ForOp forOp,
   auto ivUB = ValueBoundsConstraintSet::computeConstantBound(
       presburger::BoundType::UB, iv,
       /*stopCondition=*/nullptr,
-      /*closedUB=*/true);
+      mlir::compat::getValueBoundsOptions(/*closedUB=*/true));
   if (failed(ivLB) || failed(ivUB))
     return false;
   if (*ivLB != *ivUB)
@@ -276,11 +277,11 @@ static IndexValueConstantBounds computeIndexValueConstantBounds(Value value) {
       ValueBoundsConstraintSet::computeConstantBound(
           presburger::BoundType::LB, value,
           /*stopCondition=*/nullptr,
-          /*closedUB=*/true),
+          mlir::compat::getValueBoundsOptions(/*closedUB=*/true)),
       ValueBoundsConstraintSet::computeConstantBound(
           presburger::BoundType::UB, value,
           /*stopCondition=*/nullptr,
-          /*closedUB=*/true),
+          mlir::compat::getValueBoundsOptions(/*closedUB=*/true)),
   };
 }
 

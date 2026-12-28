@@ -147,9 +147,17 @@ def CacheWriteOp : Op<Transform_Dialect, "structured.cache_write", [
 
   let results = (outs TransformHandleTypeInterface:$cached);
 
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  // LLVM 24 strict properties require every inherent attribute to be bound in
+  // the assembly format or covered by `prop-dict`.
+  let assemblyFormat = [{
+    $targets prop-dict attr-dict `:` functional-type(operands, results)
+  }];
+#else
   let assemblyFormat = [{
     $targets attr-dict `:` functional-type(operands, results)
   }];
+#endif
 
   let extraClassDeclaration = [{
     ::mlir::DiagnosedSilenceableFailure apply(

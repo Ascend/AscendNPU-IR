@@ -6,9 +6,7 @@ add_dependencies(BiShengIRHACCBaseIncGen BiShengIRNPUTargetSpecIncGen)
 
 # Collect TableGen feature flags
 set(tblgen_feat_list)
-if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
-  list(APPEND tblgen_feat_list -D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-endif()
+list(APPEND tblgen_feat_list ${BISHENGIR_TABLEGEN_LLVM_21})
 
 set(LLVM_TARGET_DEFINITIONS HACCAttrs.td)
 mlir_tablegen(HACCEnums.h.inc -gen-enum-decls ${tblgen_feat_list})

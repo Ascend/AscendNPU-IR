@@ -2158,8 +2158,8 @@ LLVM::LLVMFuncOp createLLVMFuncDecl(OpBuilder &b, Location loc, StringRef name,
       hacc::HACCToLLVMIRTranslateAttr::ALWAYS_INLINE);
   decl->setAttr(haccAlwaysInlineAttr, b.getUnitAttr());
   decl->setAttr(LLVM::LLVMDialect::getEmitCWrapperAttrName(), b.getUnitAttr());
-  decl->setAttr(mlir::SymbolTable::getVisibilityAttrName(),
-                b.getStringAttr("private"));
+  mlir::SymbolTable::setSymbolVisibility(
+      decl, mlir::SymbolTable::Visibility::Private);
   MLIRContext *ctx = decl.getContext();
   decl->setAttr(mlir::hivm::TFuncCoreTypeAttr::name,
                 hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIV));

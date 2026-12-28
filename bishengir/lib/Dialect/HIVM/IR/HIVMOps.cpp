@@ -960,7 +960,12 @@ void ScatterTOp::getEffects(
 
 struct AnchorResource
     : public mlir::SideEffects::Resource::Base<AnchorResource> {
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  // LLVM 24+: SideEffects::Resource::getName() is const-qualified.
+  mlir::StringRef getName() const final { return "<Anchor>"; }
+#else
   mlir::StringRef getName() final { return "<Anchor>"; }
+#endif
 };
 
 void mlir::hivm::AnchorOp::getEffects(
