@@ -1304,6 +1304,8 @@ def ThreadsPerWarp : FeatureControlOptions<
   bit isSharedWithDownstreamToolchain = 1;
 }
 
+#endif
+
 def SharedMemDynamicSize : FeatureControlOptions<
   "Dynamic size of shared memory (in bytes)",
   "int32_t",
@@ -1311,7 +1313,6 @@ def SharedMemDynamicSize : FeatureControlOptions<
 > {
   bit isSharedWithDownstreamToolchain = 1;
 }
-#endif
 
 def EnableSimdSimtMixCompile : HIVMOptimizationControlOptions<
   "Enable simd-simt mix kernel compile",

@@ -236,7 +236,7 @@ class Ascend950_BaseSpec <string name> : TargetSpec<name> {
   let ThreadsPerWarp = 32;
   let UbSize = 2031616; // bits = 248KB, reserve 8KB for compiler
   let MinimalDCacheSize = 262144; // bits = 32KB
-  let MaximumDCacheSize = 983040; // bits = 120KB
+  let MaximumDCacheSize = 1048576; // bits = 128KB
   let DefaultSimtVFDynamicSize = 216;
   let L1Size = 4194304; // bits = 512KB
   let L0aSize = 524288; // bits = 64KB

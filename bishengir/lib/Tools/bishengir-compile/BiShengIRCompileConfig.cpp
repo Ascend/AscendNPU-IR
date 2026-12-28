@@ -410,6 +410,12 @@ applyArchDependentCompileDefaults(BiShengIRCompileMainConfig &config) {
     config.setEnablePreload(true);
   if (!hasExplicitCLOption("enable-lib-call-no-inline"))
     config.setEnableLibCallNoInline(true);
+  // Use the target's SIMT VF default budget (A5: 216 KiB, A6: 344 KiB)
+  // as the shared-memory default when the CLI option is unset.
+  if (!hasExplicitCLOption("shared-mem-dynamic-size"))
+    config.setSharedMemDynamicSize(
+        mlir::hacc::resolveSimtVFDynamicSize(config.getTarget(), 216, false) *
+        1024);
 }
 
 /// Validate --multibuffer-mode, emit deprecation warnings for the legacy
