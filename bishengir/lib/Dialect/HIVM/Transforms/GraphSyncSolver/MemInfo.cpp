@@ -24,7 +24,6 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/Value.h"
-#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "llvm/Support/ErrorHandling.h"
 #include <cstdint>
 #include <optional>
@@ -221,33 +220,9 @@ bool AllocLikeInfo::checkConflict(const AllocLikeInfo &allocLikeInfo1,
   return allocLikeInfo1.op == allocLikeInfo2.op;
 }
 
-SubviewInfo::SubviewInfo(memref::SubViewOp subviewOp)
-    : source(subviewOp.getViewSource()),
-      rank(subviewOp.getMixedSizes().size()) {
-  assert(source.getDefiningOp<hivm::PointerCastOp>() &&
-         "expected subview to be directly backed by a pointer_cast");
-  auto mixedOffsets = subviewOp.getMixedOffsets();
-  auto mixedSizes = subviewOp.getMixedSizes();
-  auto mixedStrides = subviewOp.getMixedStrides();
-  parameters.reserve(3 * rank);
-  parameters.append(mixedOffsets.begin(), mixedOffsets.end());
-  parameters.append(mixedSizes.begin(), mixedSizes.end());
-  parameters.append(mixedStrides.begin(), mixedStrides.end());
-}
-
-std::optional<SubviewInfo> SubviewInfo::tryGet(Value value) {
-  if (auto subviewOp = value.getDefiningOp<memref::SubViewOp>()) {
-    if (subviewOp.getViewSource().getDefiningOp<hivm::PointerCastOp>()) {
-      return SubviewInfo(subviewOp);
-    }
-  }
-  return {};
-}
-
-// Compare the backing storage independently of how each view selects it.
-static bool
-checkSourceConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
-                    const MemConflictContext &context = MemConflictContext()) {
+bool MemInfo::checkSourceConflict(const MemInfo &memInfo1,
+                                  const MemInfo &memInfo2,
+                                  const MemConflictContext &context) {
   if (memInfo1.funcArgInfo && memInfo2.funcArgInfo) {
     return FuncArgInfo::checkConflict(*memInfo1.funcArgInfo,
                                       *memInfo2.funcArgInfo, context);
@@ -266,31 +241,6 @@ checkSourceConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
   // Unclassified sources can still share the same backing SSA value.
   auto source = memInfo1.getSourceValue();
   return source && source == memInfo2.getSourceValue();
-}
-
-bool SubviewInfo::checkConflict(const MemInfo &memInfo1,
-                                const MemInfo &memInfo2,
-                                const MemConflictContext &context) {
-  if (!checkSourceConflict(memInfo1, memInfo2, context)) {
-    return false;
-  }
-
-  // Slice coordinates are comparable only within the same source.
-  const auto &subviewInfo1 = *memInfo1.subviewInfo;
-  const auto &subviewInfo2 = *memInfo2.subviewInfo;
-  if (subviewInfo1.source != subviewInfo2.source) {
-    return true;
-  }
-
-  HyperrectangularSlice slice1(subviewInfo1.getOffsets(),
-                               subviewInfo1.getSizes(),
-                               subviewInfo1.getStrides());
-  HyperrectangularSlice slice2(subviewInfo2.getOffsets(),
-                               subviewInfo2.getSizes(),
-                               subviewInfo2.getStrides());
-  FailureOr<bool> overlapping = areOverlappingStaticSlices(slice1, slice2);
-  // Unknown or dynamic bounds deliberately remain conflicting.
-  return failed(overlapping) || *overlapping;
 }
 
 std::optional<PoolSlotInfo> PoolSlotInfo::tryGet(Value value) {
@@ -319,11 +269,11 @@ bool PoolSlotInfo::checkConflict(const MemInfo &memInfo1,
   // An explicit index selects a slot independently of loop rotation.
   // Compare full tables even when only one access uses an explicit slot.
   if ((slot1 && slot1->isExplicitSlot) || (slot2 && slot2->isExplicitSlot)) {
-    return checkSourceConflict(memInfo1, memInfo2);
+    return MemInfo::checkSourceConflict(memInfo1, memInfo2);
   }
 
   // TCB bindings can reuse addresses. Preserve the pool's rotation rules.
-  return checkSourceConflict(memInfo1, memInfo2, context);
+  return MemInfo::checkSourceConflict(memInfo1, memInfo2, context);
 }
 
 bool MemInfo::checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
@@ -398,6 +348,23 @@ MemInfo MemInfo::getMemInfo(Value value, std::optional<PIPE> pipe,
                             std::optional<hivm::TCoreType> coreType) {
   auto memInfo = getMemInfoImpl(value, pipe, coreType);
   assert(memInfo.verify(value) && "invalid memory access metadata");
+  return memInfo;
+}
+
+MemInfo MemInfo::getMemInfo(Value value, Value source, ArrayRef<Value> path) {
+  auto memInfo = getMemInfo(source);
+
+  // Pool accesses cover the whole slot. Keep the slot result as the
+  // access identity so buffer-pool lookup uses the binding key.
+  if (memInfo.poolSlotInfo) {
+    return memInfo;
+  }
+
+  if (auto subviewInfo = SubviewInfo::tryGet(source, path)) {
+    memInfo.value = value;
+    memInfo.subviewInfo = subviewInfo.value();
+    assert(memInfo.verify(value) && "invalid traced memory access");
+  }
   return memInfo;
 }
 

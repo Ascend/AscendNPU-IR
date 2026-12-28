@@ -501,10 +501,6 @@ def GraphSyncSolver : HIVMPass<"hivm-graph-sync-solver", "func::FuncOp"> {
               /*default=*/"false", "Ignore workspace function arguments.">,
        Option<"enableTesterMode", "enable-tester-mode", "bool",
               /*default=*/"false", "Enable sync-tester mode">,
-       Option<"enableSubviewConflictRefinement",
-              "enable-subview-conflict-refinement", "bool",
-              /*default=*/"true",
-              "Use disjoint direct subviews to refine memory conflicts">,
        Option<"enableSiblingIfSync", "enable-sibling-if-sync", "bool",
               /*default=*/"true",
               "Keep same-level if synchronization at conflict operations and "

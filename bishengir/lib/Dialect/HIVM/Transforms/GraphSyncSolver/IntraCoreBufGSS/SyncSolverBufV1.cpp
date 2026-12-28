@@ -230,7 +230,7 @@ void SyncSolverBufV1::emitPipeBarrier(Occurrence *beforeOcc, hivm::PIPE pipe,
 void SyncSolverBufV1::processConflict(Occurrence *occ1, Occurrence *occ2,
                                       RWOperation *rwOp1, RWOperation *rwOp2,
                                       bool isUseless) {
-  auto memConflicts = getMemoryConflicts(rwOp1, rwOp2);
+  auto memConflicts = getMemoryConflicts(occ1, occ2);
   LLVM_DEBUG(if (!memConflicts.empty()) {
     llvm::dbgs() << "buf-sync: conflict occ" << occ1->syncIrIndex << " "
                  << rwOp1->str(0, false) << " -> occ" << occ2->syncIrIndex

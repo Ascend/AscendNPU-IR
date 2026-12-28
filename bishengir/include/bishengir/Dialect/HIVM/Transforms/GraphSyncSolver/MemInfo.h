@@ -29,7 +29,28 @@ class OperationBase;
 class Scope;
 struct MemInfo;
 
+// The same operation pair can be compared across several nested loops.
+// Without occurrence context, symbolic bindings are independent.
+struct IterationRelation {
+  enum Kind { Same, Carried };
+  Kind kind;
+  Operation *loop = nullptr;
+
+  explicit IterationRelation(Kind kind, Operation *loop = nullptr)
+      : kind(kind), loop(loop) {}
+
+  bool canCancel(Value symbol) const {
+    return kind == Same ||
+           (kind == Carried && loop &&
+            cast<LoopLikeOpInterface>(loop).isDefinedOutsideOfLoop(symbol));
+  }
+};
+
+// Conflict checks may use known facts to rule out conflicts. Omitting a fact
+// must never hide a possible conflict.
 struct MemConflictContext {
+  std::optional<IterationRelation> relation;
+
   // Limit rotation to this period and skip pairs selecting the same event.
   // The offsets shift the relative phase of the two buffers.
   std::optional<int64_t> lcmLen;
@@ -37,14 +58,20 @@ struct MemConflictContext {
   std::optional<std::pair<int64_t, int64_t>> offsetPair;
 
   explicit MemConflictContext(
+      std::optional<IterationRelation> relation = std::nullopt,
       std::optional<int64_t> lcmLen = std::nullopt,
       std::optional<int64_t> eventIdNum = std::nullopt,
       std::optional<std::pair<int64_t, int64_t>> offsetPair = std::nullopt)
-      : lcmLen(lcmLen), eventIdNum(eventIdNum), offsetPair(offsetPair) {}
+      : relation(relation), lcmLen(lcmLen), eventIdNum(eventIdNum),
+        offsetPair(offsetPair) {}
+
+  explicit MemConflictContext(IterationRelation relation)
+      : MemConflictContext(relation, std::nullopt) {}
 
   // Aligned buffers rotate without a relative phase shift.
   MemConflictContext(int64_t lcmLen, int64_t eventIdNum)
-      : MemConflictContext(lcmLen, eventIdNum, std::make_pair(0, 0)) {}
+      : MemConflictContext(std::nullopt, lcmLen, eventIdNum,
+                           std::make_pair(0, 0)) {}
 };
 
 struct FuncArgInfo {
@@ -143,35 +170,55 @@ struct AllocLikeInfo {
 };
 
 struct SubviewInfo {
-  Value source{nullptr};
-  unsigned rank{0};
-  // Stored consecutively as offsets, sizes, and strides to keep MemInfo small.
-  llvm::SmallVector<OpFoldResult, 0> parameters;
+  // Coordinates are relative to the source memref, including dropped axes.
+  struct Dimension {
+    int64_t offset = 0;
+    int64_t size = ShapedType::kDynamic;
+    int64_t stride = 1;
+    llvm::SmallVector<std::pair<Value, int64_t>, 0> terms;
 
-  SubviewInfo() = default;
-  explicit SubviewInfo(memref::SubViewOp subviewOp);
+    bool operator==(const Dimension &other) const {
+      return std::tie(offset, size, stride, terms) ==
+             std::tie(other.offset, other.size, other.stride, other.terms);
+    }
+
+    Dimension compose(OpFoldResult start, OpFoldResult count, OpFoldResult step,
+                      bool isLeaf) const;
+    bool isDisjoint(const Dimension &other,
+                    const MemConflictContext &context) const;
+  };
+
+  // Keep the leaf-first path because a select can have several alternatives.
+  using Chain = llvm::SmallVector<memref::SubViewOp, 0>;
+  Chain chain;
+  Value source;
+  llvm::SmallVector<Dimension, 0> dimensions;
 
   bool operator==(const SubviewInfo &other) const {
-    return std::tie(source, rank, parameters) ==
-           std::tie(other.source, other.rank, other.parameters);
+    return std::tie(chain, source, dimensions) ==
+           std::tie(other.chain, other.source, other.dimensions);
   }
   bool operator!=(const SubviewInfo &other) const { return !(*this == other); }
 
   std::string str();
 
-  ArrayRef<OpFoldResult> getOffsets() const {
-    return ArrayRef(parameters).take_front(rank);
-  }
-  ArrayRef<OpFoldResult> getSizes() const {
-    return ArrayRef(parameters).slice(rank, rank);
-  }
-  ArrayRef<OpFoldResult> getStrides() const {
-    return ArrayRef(parameters).take_back(rank);
-  }
+  /// Check whether both accesses can use the same source coordinates
+  /// across the given iterations.
+  bool canCompareSourceCoordinates(const MemInfo &memInfo,
+                                   const MemConflictContext &context) const;
 
+  /// Compose a direct chain or one leaf-first path resolved by alias tracing.
+  /// The outermost view must use the supplied source coordinate system.
   static std::optional<SubviewInfo> tryGet(Value value);
+  static std::optional<SubviewInfo> tryGet(Value source, ArrayRef<Value> path);
 
-  /// Compare two subviews after checking their backing storage.
+  /// For comparable source coordinates, return false only when the views
+  /// are provably disjoint. Different sources imply a possible conflict.
+  static bool
+  checkConflict(const SubviewInfo &lhs, const SubviewInfo &rhs,
+                const MemConflictContext &context = MemConflictContext());
+
+  /// Check the backing storage before comparing the access footprints.
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
                 const MemConflictContext &context = MemConflictContext());
@@ -249,10 +296,15 @@ struct MemInfo {
     this->allocLikeInfo = allocLikeInfo;
   }
 
+  bool isSameAccess(const MemInfo &other) const {
+    // One operand can reach multiple slices. Reads and writes are traced
+    // separately. V2 groups accesses by effect, core and pipe before
+    // comparing slices within each group.
+    return value && value == other.value && subviewInfo == other.subviewInfo;
+  }
+
   bool operator==(const MemInfo &other) const {
-    // The memory tree groups accesses to the same SSA value. For different
-    // values, include the view so separate bindings keep distinct nodes.
-    return (value != nullptr && value == other.value) ||
+    return isSameAccess(other) ||
            (std::tie(pipe, coreType, funcArgInfo, pointerLikeInfo,
                      allocLikeInfo, subviewInfo, poolSlotInfo) ==
             std::tie(other.pipe, other.coreType, other.funcArgInfo,
@@ -289,8 +341,15 @@ struct MemInfo {
   static MemInfo getMemInfo(Value val, std::optional<PIPE> pipe = {},
                             std::optional<hivm::TCoreType> coreType = {});
 
+  static MemInfo getMemInfo(Value value, Value source, ArrayRef<Value> path);
+
   static MemInfo getMemInfo(Scope *counterScope,
                             const llvm::SmallVector<int64_t> &addrs);
+
+  /// Compare backing storage independently of how each view selects it.
+  static bool
+  checkSourceConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,
+                      const MemConflictContext &context = MemConflictContext());
 
   static bool
   checkConflict(const MemInfo &memInfo1, const MemInfo &memInfo2,

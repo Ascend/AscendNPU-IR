@@ -29,6 +29,7 @@
 #include "bishengir/Dialect/Scope/IR/Scope.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -36,11 +37,12 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/LogicalResult.h"
@@ -89,6 +91,24 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemValsStep(Value val) {
     }
     if (blockArgAliases.contains(val)) {
       llvm::append_range(collectedVals, blockArgAliases[val]);
+    }
+
+    // funcIrBuilder already collected the caller's branch operands.
+    auto *block = blockArg.getOwner();
+    if (block->getParent()->getParentOfType<func::FuncOp>() == funcOp) {
+      return collectedVals;
+    }
+
+    // Two edges from one callee block can pass different values.
+    for (auto pred = block->pred_begin(); pred != block->pred_end(); ++pred) {
+      auto branch = dyn_cast<BranchOpInterface>((*pred)->getTerminator());
+      if (!branch) {
+        continue;
+      }
+      auto operands = branch.getSuccessorOperands(pred.getSuccessorIndex());
+      if (Value incoming = operands[blockArg.getArgNumber()]) {
+        collectedVals.push_back(incoming);
+      }
     }
     return collectedVals;
   }
@@ -156,94 +176,161 @@ llvm::SmallVector<Value> IRTranslator::tracebackMemValsStep(Value val) {
   return collectedVals;
 }
 
-llvm::SmallVector<MemInfo, 0> IRTranslator::tracebackMemVals(Value val) {
-  std::queue<Value> que;
-  llvm::DenseSet<Value> visitedVals;
-  llvm::SmallVector<MemInfo, 0> memInfos;
-  que.push(val);
-  visitedVals.insert(val);
+// Retain only the part of the path expressed in the current coordinates.
+IRTranslator::ViewPath IRTranslator::ViewPath::next(Value value,
+                                                    const ViewPath &path) {
+  if (!path.canRefine) {
+    return ViewPath();
+  }
 
-  while (!que.empty()) {
-    auto curVal = que.front();
-    que.pop();
+  auto *op = value.getDefiningOp();
+  if (isa_and_nonnull<memref::SubViewOp>(op)) {
+    auto nextPath = path;
+    nextPath.chain.push_back(value);
+    return nextPath;
+  }
 
-    // Refine only when the original memory operand is a subview directly
-    // backed by a pointer_cast. Nested views keep the existing traceback.
-    if (options.enableSubviewConflictRefinement && options.isIntraCoreMode() &&
-        curVal == val) {
-      if (auto subviewOp = curVal.getDefiningOp<memref::SubViewOp>()) {
-        if (subviewOp.getViewSource().getDefiningOp<hivm::PointerCastOp>() &&
-            !getTcbPoolAddressSource(subviewOp.getViewSource())) {
-          memInfos.push_back(MemInfo::getMemInfo(curVal));
-          continue;
-        }
-      }
+  if (!isa<MemRefType>(value.getType())) {
+    return ViewPath();
+  }
+
+  if (auto castOp = dyn_cast_if_present<memref::CastOp>(op)) {
+    if (isa<MemRefType>(castOp.getSource().getType())) {
+      return path;
     }
+  }
+
+  if (isa_and_nonnull<arith::SelectOp, scf::IfOp, scope::ScopeOp>(op)) {
+    return path;
+  }
+
+  // These views change coordinates but stay within their source. Discard
+  // the inner slices and start collecting enclosing subviews again.
+  if (isa_and_nonnull<memref::ExpandShapeOp, memref::CollapseShapeOp,
+                      memref::ReshapeOp, memref::TransposeOp>(op)) {
+    return path.restart();
+  }
+
+  // An opaque transform or loop backedge may change the map.
+  return ViewPath();
+}
+
+// Visit each source with the path that reached it. A call can continue
+// tracing from its actual operand before constructing any memory records.
+void IRTranslator::walkMemorySources(
+    Value val, const ViewPath &initialPath,
+    llvm::function_ref<void(Value, const ViewPath &)> visitSource) {
+  // Carry the view path with each pending value during breadth-first traversal.
+  std::queue<std::pair<Value, ViewPath>> que;
+
+  // Refinable paths can reach the same value through different slices.
+  // Once refinement stops, only the value matters, including on backedges.
+  llvm::DenseSet<Value> visited;
+  if (!initialPath.canRefine) {
+    visited.insert(val);
+  }
+  que.push(std::make_pair(val, initialPath));
+
+  // Follow aliases until each path reaches a memory source.
+  while (!que.empty()) {
+    auto curVal = que.front().first;
+    auto path = que.front().second;
+    que.pop();
 
     auto nextVals = tracebackMemValsStep(curVal);
     if (!nextVals.empty()) {
+      auto nextPath = ViewPath::next(curVal, path);
+
       for (auto nextVal : nextVals) {
-        if (!visitedVals.contains(nextVal)) {
-          que.push(nextVal);
-          visitedVals.insert(nextVal);
+        if (!nextPath.canRefine && !visited.insert(nextVal).second) {
+          continue;
         }
+        que.push(std::make_pair(nextVal, nextPath));
       }
       continue;
     }
 
-    if (isa<BlockArgument>(curVal)) {
-      memInfos.push_back(MemInfo::getMemInfo(curVal));
-      continue;
-    }
+    visitSource(curVal, path);
+  }
+}
 
-    auto resultVal = dyn_cast<OpResult>(curVal);
-    assert(resultVal != nullptr);
-    if (!resultVal) {
-      continue;
-    }
+bool IRTranslator::isMemorySource(Value source) const {
+  if (isa<BlockArgument>(source)) {
+    return true;
+  }
 
-    auto *defOp = resultVal.getDefiningOp();
-    assert(defOp != nullptr);
-
+  auto *defOp = source.getDefiningOp();
+  assert(defOp != nullptr);
+  if (defOp) {
     if (options.isIntraCoreMode()) {
-      if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp,
-              tensor::EmptyOp, memref::AllocOp, PoolSlotOp>(defOp)) {
-        memInfos.push_back(MemInfo::getMemInfo(resultVal));
-        continue;
-      }
-    } else if (options.isCrossCoreMode()) {
+      return isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp,
+                 tensor::EmptyOp, memref::AllocOp, PoolSlotOp>(defOp);
+    }
+
+    if (options.isCrossCoreMode()) {
       if (isa<hivm::PointerCastOp, bishengir::memref_ext::AllocWorkspaceOp>(
               defOp)) {
-        memInfos.push_back(MemInfo::getMemInfo(resultVal));
-        continue;
+        return true;
       }
       if (options.isRegBasedArch) {
-        if (auto allocOp = dyn_cast<memref::AllocOp>(defOp)) {
-          auto allocOpResult = allocOp.getResult();
-          if (auto spaceAttr = GetBufferSpaceAttr(allocOpResult)) {
-            memInfos.push_back(MemInfo::getMemInfo(resultVal));
-            continue;
-          }
+        if (isa<memref::AllocOp>(defOp) &&
+            GetBufferSpaceAttr(source).has_value()) {
+          return true;
         }
       }
     }
   }
 
+  return false;
+}
+
+llvm::SmallVector<MemInfo, 0> IRTranslator::tracebackMemVals(
+    const llvm::MapVector<Value, ViewPath> &operands) {
+  // Keep unique accesses in first-use order across all operands.
+  llvm::SmallVector<MemInfo, 0> memInfos;
+
+  // Trace each operand separately so aliases that share a path retain
+  // their original SSA identity when the path describes a subview.
+  for (auto [operand, path] : operands) {
+    auto visitSource = [&, value = operand](Value source,
+                                            const ViewPath &sourcePath) {
+      // Only model sources supported by the current synchronization mode.
+      if (!isMemorySource(source)) {
+        return;
+      }
+
+      // One operand can reach several slices of the same source.
+      auto memInfo = MemInfo::getMemInfo(value, source, sourcePath.chain);
+
+      // Compare completed accesses because different paths can fall back
+      // to the same whole source.
+      if (llvm::any_of(memInfos, [&](const MemInfo &existing) {
+            return existing.isSameAccess(memInfo);
+          })) {
+        return;
+      }
+
+      memInfos.push_back(memInfo);
+    };
+
+    walkMemorySources(operand, path, visitSource);
+  }
   return memInfos;
 }
 
 llvm::SmallVector<MemInfo, 0>
 IRTranslator::getMemoryOps(const SmallVector<Value> &vals) {
-  // Preserve SSA identity even when distinct operands have equal metadata.
-  llvm::DenseSet<Value> seen;
-  llvm::SmallVector<MemInfo, 0> memInfos;
+  // Start with an empty path that can collect subviews if refinement is
+  // enabled.
+  const ViewPath initialPath(options.enableSubviewConflictRefinement);
+
+  // Trace each distinct operand once, in first-use order.
+  llvm::MapVector<Value, ViewPath> operands;
   for (auto val : vals) {
-    for (const auto &memInfo : tracebackMemVals(val)) {
-      if (seen.insert(memInfo.value).second)
-        memInfos.push_back(memInfo);
-    }
+    operands.insert(std::make_pair(val, initialPath));
   }
-  return memInfos;
+
+  return tracebackMemVals(operands);
 }
 
 // Return read/write memory operands for a generic operation by consulting
@@ -811,30 +898,51 @@ IRTranslator::getCallOp(func::CallOp callOp, OperationBase *parentOp) {
        !hivm::util::isSIMTVF(calledFuncOp))) {
     return nullptr;
   }
-  llvm::SetVector<Value> readMemVals, writeMemVals;
+
+  // Track reads and writes separately because a callee may rebase one
+  // access while the other stays within the caller's slice.
+  const ViewPath initialPath(options.enableSubviewConflictRefinement);
+  llvm::MapVector<Value, ViewPath> readMemVals, writeMemVals;
+
+  // Trace each callee access back to all arguments it may read or write.
   auto handleRWValue = [&](Value val, hivm::MemoryEffect memoryEffect) {
-    // Only callee arguments have corresponding operands at the call site.
-    for (const auto &memInfo : tracebackMemVals(val)) {
-      if (auto blockArg = dyn_cast<BlockArgument>(memInfo.value)) {
+    // Only entry block arguments map directly to caller operands by position.
+    auto visitSource = [&](Value source, const ViewPath &path) {
+      if (auto blockArg = dyn_cast<BlockArgument>(source)) {
+        if (blockArg.getOwner() != &calledFuncOp.front()) {
+          return;
+        }
+
+        // Discard callee slices but keep whether the caller's view can
+        // still bound the access.
         auto callArg = callOp->getOperand(blockArg.getArgNumber());
+        auto callerPath = path.restart();
+
+        // For each effect, keep refinement disabled if any path may
+        // access memory outside the caller's view.
         if (memoryEffect == MemoryEffect::READ ||
             memoryEffect == MemoryEffect::READ_WRITE) {
-          readMemVals.insert(callArg);
+          if (!callerPath.canRefine || !readMemVals.contains(callArg)) {
+            readMemVals[callArg] = callerPath;
+          }
         }
         if (memoryEffect == MemoryEffect::WRITE ||
             memoryEffect == MemoryEffect::READ_WRITE) {
-          writeMemVals.insert(callArg);
+          if (!callerPath.canRefine || !writeMemVals.contains(callArg)) {
+            writeMemVals[callArg] = callerPath;
+          }
         }
       }
-    }
+    };
+
+    walkMemorySources(val, initialPath, visitSource);
   };
 
   // handle function arguments annotated with memory effect attributes.
   // Use `getNumArguments()` (function-type based) so this also works for
   // private declarations (e.g., outlined SIMT VFs whose body has been
   // moved to a Triton submodule). The caller-side `callArg` is inserted
-  // directly here; the final `getMemoryOps(readMemVals.takeVector())`
-  // below traces back to the canonical memory root in the caller.
+  // directly here and traced in the caller with the usual initial path.
   for (unsigned i = 0, n = calledFuncOp.getNumArguments(); i < n; ++i) {
     auto memEffectAttr =
         calledFuncOp.getArgAttr(i, hivm::MemoryEffectAttr::name);
@@ -845,11 +953,11 @@ IRTranslator::getCallOp(func::CallOp callOp, OperationBase *parentOp) {
     auto callArg = callOp->getOperand(i);
     if (effect == hivm::MemoryEffect::READ ||
         effect == hivm::MemoryEffect::READ_WRITE) {
-      readMemVals.insert(callArg);
+      readMemVals.insert(std::make_pair(callArg, initialPath));
     }
     if (effect == hivm::MemoryEffect::WRITE ||
         effect == hivm::MemoryEffect::READ_WRITE) {
-      writeMemVals.insert(callArg);
+      writeMemVals.insert(std::make_pair(callArg, initialPath));
     }
   }
 
@@ -896,8 +1004,8 @@ IRTranslator::getCallOp(func::CallOp callOp, OperationBase *parentOp) {
     }
   });
 
-  auto readMemInfo = getMemoryOps(readMemVals.takeVector());
-  auto writeMemInfo = getMemoryOps(writeMemVals.takeVector());
+  auto readMemInfo = tracebackMemVals(readMemVals);
+  auto writeMemInfo = tracebackMemVals(writeMemVals);
 
   auto coreTypeVal = options.isIntraCoreMode() ? hivm::TCoreType::CUBE_OR_VECTOR
                                                : hivm::TCoreType::VECTOR;
@@ -1006,8 +1114,7 @@ std::unique_ptr<Scope> IRTranslator::funcIrBuilder(Region &region,
     beginPlaceHolder->scopeBegin = scopeOp.get();
     scopeOp->body.push_back(std::move(beginPlaceHolder));
 
-    auto endPlaceHolder =
-        std::make_unique<PlaceHolder>(nullptr, scopeOp.get());
+    auto endPlaceHolder = std::make_unique<PlaceHolder>(nullptr, scopeOp.get());
     endPlaceHolder->scopeEnd = scopeOp.get();
     scopeOp->body.push_back(std::move(endPlaceHolder));
     return scopeOp;

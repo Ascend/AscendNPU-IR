@@ -115,8 +115,9 @@ struct SyncSolverOptions {
   // Ignore workspace function arguments.
   bool intraCoreIgnoreWorkSpaceFunctionArguments{false};
 
-  // Use disjoint direct subviews to refine memory conflicts.
-  bool enableSubviewConflictRefinement{true};
+  // Only refine intra-core conflicts. A shared SSA offset can have different
+  // values on different cores.
+  bool enableSubviewConflictRefinement{false};
 
   bool enableSiblingIfSync{true};
 
@@ -157,6 +158,7 @@ struct SyncSolverOptions {
       : syncMode(syncMode), isMemBasedArch(isMemBasedArch),
         isRegBasedArch(isRegBasedArch) {
     decomposeMmadl1Op = isIntraCoreMode();
+    enableSubviewConflictRefinement = isIntraCoreMode();
     alwaysUsePipeSAsWaitingPipe =
         !isTestMode() && isCrossCoreMode() && isMemBasedArch;
     reuseSyncPairToSaveEventIds = isIntraCoreMode();
@@ -758,12 +760,6 @@ bool isEmptyScope(Scope *scope);
 bool isWorkSpaceFuncArgument(func::FuncOp funcOp, BlockArgument funcArg);
 
 llvm::SmallVector<int64_t> getAddresses(const llvm::SmallVector<Value> &addrs);
-
-// Return true if the slices are statically known to overlap, false if a static
-// dimension proves that they are disjoint, and failure if the result depends
-// on a dynamic offset, size, or stride.
-FailureOr<bool> areOverlappingStaticSlices(const HyperrectangularSlice &slice1,
-                                           const HyperrectangularSlice &slice2);
 
 } // namespace mlir::hivm::syncsolver
 

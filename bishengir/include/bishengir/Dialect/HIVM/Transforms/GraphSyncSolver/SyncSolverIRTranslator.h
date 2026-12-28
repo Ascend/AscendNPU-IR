@@ -26,6 +26,8 @@
 #include "mlir/IR/AsmState.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
 #include <optional>
@@ -131,11 +133,34 @@ protected:
   // the linearized copies of that loop.
   void recordLinearizedLoopOccs();
 
-  // Trace an access to its memory records.
-  llvm::SmallVector<MemInfo, 0> tracebackMemVals(Value val);
+  struct ViewPath {
+    // Whether enclosing subviews can still refine the memory access.
+    bool canRefine = false;
+
+    // Subviews collected during traceback, from leaf to source.
+    SmallVector<Value, 0> chain;
+
+    ViewPath() = default;
+    explicit ViewPath(bool canRefine) : canRefine(canRefine) {}
+
+    // Drop the current slices without restoring a lost coordinate map.
+    ViewPath restart() const { return ViewPath(canRefine); }
+
+    static ViewPath next(Value value, const ViewPath &path);
+  };
+
+  void walkMemorySources(
+      Value val, const ViewPath &initialPath,
+      llvm::function_ref<void(Value, const ViewPath &)> visitSource);
   llvm::SmallVector<Value> tracebackMemValsStep(Value val);
 
-  // Collect distinct memory accesses in operand order.
+  bool isMemorySource(Value source) const;
+
+  // Return unique accesses in first-use order for one memory effect.
+  llvm::SmallVector<MemInfo, 0>
+  tracebackMemVals(const llvm::MapVector<Value, ViewPath> &operands);
+
+  // Initialize paths for ordinary operands, preserving first-use order.
   llvm::SmallVector<MemInfo, 0> getMemoryOps(const SmallVector<Value> &vals);
 
   // Return the read and write memory records for an operation.
