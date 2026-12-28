@@ -42,6 +42,32 @@ func.func @free_computation(%n: index, %state: memref<i32>) {
 
 // -----
 
+// 2. Pipeline storage
+
+// 2.1 A local allocation requires a static size.
+func.func @dynamic_pipeline_storage(%n: index) {
+  sched.pipeline %iv in %n {
+    // expected-error @+1 {{pipeline-local storage must be static}}
+    %buf = memref.alloc(%n) : memref<?xi32>
+    sched.stage inputs() reads() writes() {}
+  }
+  return
+}
+
+// -----
+
+// 2.2 Workspace dimensions must be static.
+func.func @dynamic_workspace(%n: index) {
+  sched.pipeline %iv in %n {
+    // expected-error @+1 {{pipeline-local workspace requires a static shape}}
+    %ws = memref_ext.alloc_workspace(%n) : memref<?xf32>
+    sched.stage inputs() reads() writes() {}
+  }
+  return
+}
+
+// -----
+
 // 3. Stage arguments and ports
 
 // 3.1 The explicit block omits the argument for %n after the IV.

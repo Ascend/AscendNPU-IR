@@ -221,6 +221,40 @@ func.func @two_round_feedback(%n: index, %dst: memref<?xindex>) {
   return
 }
 
+// CHECK-LABEL: func.func @preload_buffer
+func.func @preload_buffer(%n: index, %src: memref<16x32xf32>, %dst: memref<16x32xf32>) {
+  sched.pipeline %iv in %n {
+    // CHECK: %[[T:.*]] = memref.alloc()
+    %tile = memref.alloc() : memref<16x32xf32>
+    annotation.mark %tile {mem_unique} : memref<16x32xf32>
+    // CHECK: sched.stage offset 0
+    // CHECK-NEXT: reads(%[[S:.*]] : memref<16x32xf32>)
+    // CHECK-NEXT: writes(%[[T]] : memref<16x32xf32>)
+    // CHECK-NEXT: inputs() {
+    // CHECK-NEXT: %[[V:.*]] = bufferization.to_tensor %[[S]] restrict
+    // CHECK-NEXT: bufferization.materialize_in_destination %[[V]] in writable %[[T]]
+    sched.stage offset 0
+      reads(%src : memref<16x32xf32>)
+      writes(%tile : memref<16x32xf32>)
+      inputs() {
+      %v = bufferization.to_tensor %src restrict : memref<16x32xf32>
+      bufferization.materialize_in_destination %v in writable %tile : (tensor<16x32xf32>, memref<16x32xf32>) -> ()
+    }
+    // CHECK: sched.stage offset 2
+    // CHECK-NEXT: reads(%[[T]] : memref<16x32xf32>)
+    // CHECK-NEXT: writes(%[[DST:.*]] : memref<16x32xf32>)
+    // CHECK-NEXT: inputs() {
+    // CHECK-NEXT: memref.copy %[[T]], %[[DST]]
+    sched.stage offset 2
+      reads(%tile : memref<16x32xf32>)
+      writes(%dst : memref<16x32xf32>)
+      inputs() {
+      memref.copy %tile, %dst : memref<16x32xf32> to memref<16x32xf32>
+    }
+  }
+  return
+}
+
 // CHECK-LABEL: func.func @forwarded_state
 func.func @forwarded_state(%n: index, %x: f32, %y: f32) -> (f32, f32) {
   %v:2 = sched.pipeline %iv in %n iter_args(%a = %x, %b = %y) -> (f32, f32) {
@@ -273,6 +307,81 @@ func.func @direct_bindings(%n: index, %state: memref<?xi32>, %dst: memref<?xi32>
       %new = arith.addi %old, %diff : i32
       memref.store %new, %state[%iv] : memref<?xi32>
       memref.store %old, %dst[%iv] : memref<?xi32>
+    }
+  }
+  return
+}
+
+// Convert the invariant tensor once. Both stages read its buffer.
+// CHECK-LABEL: func.func @external_tensor(
+// GENERIC-LABEL: sym_name = "external_tensor"
+func.func @external_tensor(%n: index, %x: tensor<16xf32>, %dst: memref<16xf32>) {
+  // CHECK: %[[EXT:.*]] = bufferization.to_memref
+  %ext = bufferization.to_memref %x : memref<16xf32>
+  sched.pipeline %iv in %n {
+    // CHECK: %[[B:.*]] = memref.alloc()
+    %buf = memref.alloc() : memref<16xf32>
+    // CHECK: reads(%[[EXT]] :
+    // CHECK-NEXT: writes(%[[B]] :
+    // CHECK-NEXT: inputs()
+    // CHECK: bufferization.to_tensor %[[EXT]]
+    // GENERIC: "sched.stage"
+    // GENERIC-NEXT: ^bb0(%{{.*}}: index, %[[LOCAL:[a-z0-9_]+]]: memref<16xf32>, %{{.*}}: memref<16xf32>):
+    // GENERIC: "bufferization.to_tensor"(%[[LOCAL]])
+    sched.stage offset 0
+      reads(%ext : memref<16xf32>)
+      writes(%buf : memref<16xf32>)
+      inputs() {
+      %v = bufferization.to_tensor %ext : memref<16xf32>
+      %sum = arith.addf %v, %v : tensor<16xf32>
+      bufferization.materialize_in_destination %sum in writable %buf : (tensor<16xf32>, memref<16xf32>) -> ()
+    }
+    // CHECK: reads(%[[B]], %[[EXT]] :
+    // CHECK-NEXT: writes(%{{.*}} :
+    // CHECK-NEXT: inputs()
+    // CHECK: bufferization.to_tensor %[[EXT]]
+    sched.stage offset 1
+      reads(%buf, %ext : memref<16xf32>, memref<16xf32>)
+      writes(%dst : memref<16xf32>)
+      inputs() {
+      %t = bufferization.to_tensor %buf : memref<16xf32>
+      %v = bufferization.to_tensor %ext : memref<16xf32>
+      %diff = arith.subf %t, %v : tensor<16xf32>
+      bufferization.materialize_in_destination %diff in writable %dst : (tensor<16xf32>, memref<16xf32>) -> ()
+    }
+  }
+  return
+}
+
+// Both member scopes use the same scratch buffer. Its allocation and mark
+// stay in the pipeline, and only the enclosing stage binds the buffer.
+// CHECK-LABEL: func.func @merged_stage(
+func.func @merged_stage(%n: index, %src: memref<16xf32>, %dst: memref<16xf32>) {
+  sched.pipeline %iv in %n {
+    // CHECK: %[[TMP:.*]] = memref.alloc()
+    // CHECK-NEXT: annotation.mark %[[TMP]] {mem_unique}
+    %tmp = memref.alloc() : memref<16xf32>
+    annotation.mark %tmp {mem_unique} : memref<16xf32>
+    // CHECK-NEXT: sched.stage offset 1
+    // CHECK-NEXT: reads(%{{.*}}, %[[TMP]] :
+    // CHECK-NEXT: writes(%{{.*}}, %[[TMP]] :
+    // CHECK-NEXT: inputs()
+    // CHECK-NEXT: attributes {cv_merged_scope} {
+    sched.stage offset 1
+      reads(%src, %tmp : memref<16xf32>, memref<16xf32>)
+      writes(%dst, %tmp : memref<16xf32>, memref<16xf32>)
+      inputs()
+      attributes {cv_merged_scope} {
+      scope.scope : () -> () {
+        // CHECK: memref.copy %{{.*}}, %[[TMP]]
+        memref.copy %src, %tmp : memref<16xf32> to memref<16xf32>
+        scope.return
+      } {hivm.loop_core_type = #hivm.tcore_type<VECTOR>}
+      scope.scope : () -> () {
+        // CHECK: memref.copy %[[TMP]], %{{.*}}
+        memref.copy %tmp, %dst : memref<16xf32> to memref<16xf32>
+        scope.return
+      } {hivm.loop_core_type = #hivm.tcore_type<CUBE>}
     }
   }
   return

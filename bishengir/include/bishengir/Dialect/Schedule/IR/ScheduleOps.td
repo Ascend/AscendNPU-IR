@@ -39,6 +39,12 @@ def Sched_PipelineOp : Sched_Op<"pipeline", [
   let summary = "Logical iteration domain for timed or untimed stages";
   let description = [{
     Each stage executes once per logical iteration in `[0, trip_count)`.
+    Pipeline-local `memref.alloc` and `memref_ext.alloc_workspace` require
+    static shapes. A workspace may use a local or external base and an
+    explicit address offset. Static `annotation.mark` operations may annotate
+    local or external memrefs. Allocations and marks have no issue rank.
+    Storage carrying tensor state across iterations belongs outside the loop.
+
     Scalar iter_args and results follow scf.for semantics. The initial values
     are returned for zero trips. Otherwise sched.yield supplies the next
     iteration's arguments and, on the last iteration, the pipeline results.
@@ -76,8 +82,8 @@ def Sched_StageOp : Sched_Op<"stage", [
     Its body can use the logical iteration index and the values declared by
     its ports. It cannot capture other external values.
 
-    `inputs` only accepts scalars. All external memrefs used by the stage
-    must declare their
+    `inputs` only accepts scalars. All memrefs used by the stage, including
+    external addresses and pipeline-local scratch, must declare their
     accesses via `reads` and `writes`. List a read-modify-write buffer in
     both. Use a buffer for tensors and recover a tensor view in the stage.
     Buffers allocated inside the stage itself do not need ports.
@@ -152,6 +158,7 @@ def Sched_StageOp : Sched_Op<"stage", [
   }];
   let hasVerifier = 1;
   let hasRegionVerifier = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 def Sched_YieldOp : Sched_Op<"yield", [

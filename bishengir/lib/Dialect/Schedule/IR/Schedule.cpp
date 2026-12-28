@@ -22,7 +22,10 @@
 
 #include "bishengir/Dialect/Schedule/IR/Schedule.h"
 
+#include "bishengir/Dialect/Annotation/IR/Annotation.h"
+#include "bishengir/Dialect/MemRefExt/IR/MemRefExt.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -337,10 +340,29 @@ LogicalResult PipelineOp::verifyRegions() {
   for (Operation &op : getBody().getOps()) {
     if (isa<YieldOp>(op))
       continue;
+    if (auto alloc = dyn_cast<memref::AllocOp>(op)) {
+      if (alloc->getNumOperands())
+        return alloc.emitOpError("pipeline-local storage must be static");
+      continue;
+    }
+    if (auto ws = dyn_cast<bishengir::memref_ext::AllocWorkspaceOp>(op)) {
+      // The base and address offset do not determine the allocation size.
+      if (!ws.getDynamicSize().empty())
+        return ws.emitOpError(
+            "pipeline-local workspace requires a static shape");
+      continue;
+    }
+    if (auto mark = dyn_cast<annotation::MarkOp>(op)) {
+      if (!isa<BaseMemRefType>(mark.getSrc().getType()) ||
+          !mark.getValues().empty())
+        return mark.emitOpError("expected a static mark on a memref");
+      continue;
+    }
     auto stage = dyn_cast<StageOp>(op);
     if (!stage)
       return emitOpError(
-          "body may contain only sched.stage operations and sched.yield");
+          "body may contain only sched.stage operations, local "
+          "storage declarations, annotation.mark and sched.yield");
     stages.push_back(stage);
   }
   if (stages.empty())
@@ -537,4 +559,52 @@ LogicalResult StageOp::verifyRegions() {
   if (failed(verifyYield(*this, getBody().front())))
     return failure();
   return verifyStageBufferEffects(*this);
+}
+
+// Folding the body can remove the last access of just one kind, e.g. the
+// load from a read-modify-write buffer. Preserve uses of its other port.
+LogicalResult StageOp::canonicalize(StageOp stage, PatternRewriter &rewriter) {
+  llvm::SmallDenseSet<Value> reads, writes;
+  if (failed(collectStageBufferEffects(stage, reads, writes)))
+    return failure();
+
+  Block &body = stage.getBody().front();
+  unsigned firstRead = 1 + stage.getInputs().size();
+  unsigned firstWrite = firstRead + stage.getReads().size();
+  SmallVector<unsigned> remove;
+  llvm::SmallDenseMap<Value, BlockArgument> live;
+  for (auto [i, port] : llvm::enumerate(stage.getReads())) {
+    if (reads.contains(port))
+      live[port] = body.getArgument(firstRead + i);
+    else
+      remove.push_back(firstRead + i);
+  }
+  for (auto [i, port] : llvm::enumerate(stage.getWrites())) {
+    if (writes.contains(port))
+      live[port] = body.getArgument(firstWrite + i);
+    else
+      remove.push_back(firstWrite + i);
+  }
+  if (remove.empty())
+    return failure();
+
+  // Metadata-only uses cannot be disconnected from their source.
+  for (unsigned i : remove)
+    if (!body.getArgument(i).use_empty() &&
+        !live.contains(stage->getOperand(i - 1)))
+      return failure();
+
+  rewriter.modifyOpInPlace(stage, [&] {
+    for (unsigned i : llvm::reverse(remove)) {
+      auto arg = body.getArgument(i);
+      if (!arg.use_empty())
+        rewriter.replaceAllUsesWith(arg, live.lookup(stage->getOperand(i - 1)));
+      body.eraseArgument(i);
+      if (i >= firstWrite)
+        stage.getWritesMutable().erase(i - firstWrite);
+      else
+        stage.getReadsMutable().erase(i - firstRead);
+    }
+  });
+  return success();
 }
