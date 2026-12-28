@@ -17,6 +17,7 @@
 
 #include "bishengir/Config/bishengir-config.h"
 #include "bishengir/Dialect/Analysis/VFFusion/Utils.h"
+#include "bishengir/Dialect/HACC/Targets/NPUTargetSpecUtils.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/MultiBufferMode.h"
 #include "bishengir/Tools/Utils/Utils.h"
@@ -396,12 +397,9 @@ applyArchDependentCompileDefaults(BiShengIRCompileMainConfig &config) {
         version && isBeforeSIMTDebugSupport(*version))
       config.setEnableSIMTDeviceDebug(false);
   }
-  // The A6 memory plan validates simt-vf-dynamic-size against the
-  // platform's UB window; the frontend may forward an explicit value
-  // tuned for other platforms that the plan rejects, so force the A6
-  // default instead of trusting the CLI value.
-  if (mlir::hacc::utils::isAscend960(config.getTarget()))
-    config.setSimtVFDynamicSize(344);
+  config.setSimtVFDynamicSize(mlir::hacc::resolveSimtVFDynamicSize(
+      config.getTarget(), config.getSimtVFDynamicSize(),
+      hasExplicitCLOption("simt-vf-dynamic-size")));
   if (!hasExplicitCLOption("set-workspace-multibuffer"))
     config.setSetWorkspaceMultibuffer(2);
   if (!hasExplicitCLOption("limit-auto-multi-buffer-buffer"))

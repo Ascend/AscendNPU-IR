@@ -47,6 +47,9 @@ class TargetSpec <string name> {
   // Maximum size of data cache for simt in bits
   int MaximumDCacheSize = 0;
 
+  // Compiler default in KiB, or zero if not applicable.
+  int DefaultSimtVFDynamicSize = 0;
+
   // Size of L1 buffer in bits.
   int L1Size = ?;
 
@@ -234,6 +237,7 @@ class Ascend950_BaseSpec <string name> : TargetSpec<name> {
   let UbSize = 2031616; // bits = 248KB, reserve 8KB for compiler
   let MinimalDCacheSize = 262144; // bits = 32KB
   let MaximumDCacheSize = 983040; // bits = 120KB
+  let DefaultSimtVFDynamicSize = 216;
   let L1Size = 4194304; // bits = 512KB
   let L0aSize = 524288; // bits = 64KB
   let L0bSize = 524288; // bits = 64KB
@@ -577,6 +581,7 @@ class Ascend960_BaseSpec<string name> : TargetSpec<name> {
   let UbSize = 3080192; // bits = 376KB (384KB - 8KB reserved for compiler)
   let MinimalDCacheSize = 262144; // bits = 32KB
   let MaximumDCacheSize = 983040; // bits = 120KB
+  let DefaultSimtVFDynamicSize = 344;
   let L1Size = 4194304;           // bits = 512KB
   let L0aSize = 524288;           // bits = 64KB
   let L0bSize = 524288;           // bits = 64KB
