@@ -23,6 +23,7 @@ check_inputs_of_load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
                                         memref_t<__ubuf__ T, 3> *dst,
                                         int64_t left_padding_num) {
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
+  auto dst_ptr = dst->aligned + dst->offset - left_padding_num;
   auto stride0_ub = dst->strides[0];
   auto stride1_ub = dst->strides[1];
   auto stride2_ub = dst->strides[2];
@@ -33,6 +34,8 @@ check_inputs_of_load_gm_to_ubuf_3d_core(memref_t<__gm__ T, 3> *src,
   bool packed_tile = left_padding_num == 0 && stride2_ub == 1 &&
                      stride1_ub == src->sizes[2] &&
                      stride0_ub == src->sizes[1] * src->sizes[2];
+  assert(isAddress32ByteAligned(dst_ptr) &&
+         "The starting address of dst must be 32byte aligned.");
   assert((packed_tile ||
           ((isSizeAlignedToBlock<T>(stride0_ub) || stride0_ub == 1) &&
            (isSizeAlignedToBlock<T>(stride1_ub) || stride1_ub == 1) &&
@@ -54,7 +57,10 @@ hasUnalignedUbufStrideFor3dDma(int64_t size1, int64_t size2, int64_t stride0_ub,
   if (stride0_ub == stride1_ub * size1 && stride0_gm == stride1_gm * size1) {
     return !isStrideAligned<T>(stride1_ub);
   }
-  return !(isStrideAligned<T>(stride0_ub) && isStrideAligned<T>(stride1_ub));
+  if (!isStrideAligned<T>(stride0_ub)) {
+    return true;
+  }
+  return !isStrideAligned<T>(stride1_ub);
 }
 
 /// Return "true" if the UB tile holds the transfer with no gap at any level,
@@ -150,10 +156,6 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     memref_t<__gm__ T, 3> *src, memref_t<__ubuf__ T, 3> *dst, PadMode pad_mode,
     typename PadValueType<T>::type pad_value, int64_t left_padding_num,
     EvictionPolicy eviction_policy, AtomicKind atomic_kind = AtomicKind::None) {
-  if (is_no_op<3>(src->sizes)) {
-    return;
-  }
-
 #if BISHENG_TPL_920R1
   // Reuse the old rank-3 axis-mask dispatch, without its capacity/alignment
   // policies. A legal narrow row must retain broadcast semantics in scalar.
@@ -177,9 +179,8 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     }
     if constexpr (sizeof(T) <= 4) {
       if (encodable && dst->sizes[2] % (128 / sizeof(T)) == 0) {
-        load_gm_to_ubuf_by_nddma<T, 3>(
-            src, dst, 0, 0, 0, static_cast<uint8_t>(eviction_policy), axes,
-            false, pad_mode == PadMode::FirstElem);
+        load_gm_to_ubuf_3d_by_nddma<T>(
+            src, dst, static_cast<uint8_t>(eviction_policy), axes);
         return;
       }
     }
@@ -187,9 +188,9 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     return;
   }
 #endif
-
-  // Input parameter constraints assert.
-  check_inputs_of_load_gm_to_ubuf_3d_core(src, dst, left_padding_num);
+  if (is_no_op<3>(src->sizes)) {
+    return;
+  }
 
   using PadValueT = typename PadValueType<T>::type;
   if (pad_mode == PadMode::Value) {
@@ -198,18 +199,16 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     INTRINSIC(set_mov_pad_val, 0);
   }
 
-  const uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
+  // Input parameter constraints assert.
+  check_inputs_of_load_gm_to_ubuf_3d_core(src, dst, left_padding_num);
+
   auto dst_ptr = dst->aligned + dst->offset;
-  if (!isAddress32ByteAligned(dst_ptr - left_padding_num) ||
-      !isAddress32ByteAligned(dst_ptr)) {
-    // previous DMA (ALIGN.V2) may leave a trailing 32-byte write that
-    // overlaps the following NDDMA destination, BAR.MTE2 ensures ordering
-    INTRINSIC(pipe_barrier, PIPE_MTE2);
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+  if (!isAddress32ByteAligned(dst_ptr)) {
+    load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
 
+  uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
   const int64_t stride2_gm = src->strides[2];
   const int64_t stride2_ub = dst->strides[2];
   bool has_padding = left_padding_num != 0;
@@ -217,10 +216,12 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
   const int64_t stride1_ub = dst->strides[1];
   const int64_t stride0_gm = src->strides[0];
   const int64_t stride1_gm = src->strides[1];
+  // nddma_desc::loop_desc holds strides in unsigned bitfields, so a negative
+  // stride (e.g. a flipped axis) would be reinterpreted as a huge positive
+  // offset. Keep those on the scalar path.
   if (stride0_gm < 0 || stride1_gm < 0 || stride2_gm < 0 || stride0_ub < 0 ||
       stride1_ub < 0 || stride2_ub < 0) [[unlikely]] {
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
 
@@ -240,8 +241,11 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     }
 #endif
     // Implicit transposition scenarios
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>) {
+      load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
+    } else {
+      load_gm_to_ubuf_3d_by_nddma<T>(src, dst);
+    }
     return;
   }
 
@@ -251,8 +255,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
         hasUnalignedUbufStrideFor3dDma<T>(dst->sizes[1], dst->sizes[2],
                                           dst->strides[0], dst->strides[1],
                                           src->strides[0], src->strides[1])) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
+      load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
       return;
     }
     load_gm_to_ubuf_3d_core_with_contiguous_last_dim<T, DisableDCache>(
@@ -303,10 +306,8 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
   if (stride1_ub == stride2_ub * size2 && stride1_gm == stride2_gm * size2) {
     // axis 0 is contiguous
     if (stride0_ub == stride1_ub * size1 && stride0_gm == stride1_gm * size1) {
-      if (!(stride2_ub == 1 && !has_padding) &&
-          !isStrideAligned<T>(stride2_ub)) {
-        load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(
-            src, dst, l2_cache_ctl);
+      if (!has_padding && !isStrideAligned<T>(stride2_ub)) {
+        load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
         return;
       }
       memref_t<__gm__ T, 2> gm_2d{src->allocated,
@@ -338,8 +339,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
         hasUnalignedUbufStrideFor3dDma<T>(ub_3d.sizes[1], ub_3d.sizes[2],
                                           ub_3d.strides[0], ub_3d.strides[1],
                                           gm_3d.strides[0], gm_3d.strides[1])) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
+      load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
       return;
     }
     load_gm_to_ubuf_3d_core_with_contiguous_last_dim<T, DisableDCache>(
@@ -363,8 +363,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
         hasUnalignedUbufStrideFor3dDma<T>(ub_3d.sizes[1], ub_3d.sizes[2],
                                           ub_3d.strides[0], ub_3d.strides[1],
                                           gm_3d.strides[0], gm_3d.strides[1])) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
+      load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
       return;
     }
     load_gm_to_ubuf_3d_core_with_contiguous_last_dim<T, DisableDCache>(
@@ -372,8 +371,7 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_3d_core(
     return;
   }
   // axis 0 is non-contiguous
-  load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 3, DisableDCache>(src, dst,
-                                                             l2_cache_ctl);
+  load_gm_to_ubuf_3d_by_scalar<T, DisableDCache>(src, dst);
   return;
 }
 #else
