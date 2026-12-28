@@ -31,7 +31,10 @@ check_inputs_of_load_gm_to_ubuf_1d_core(memref_t<__gm__ T, 1> *src,
                                         memref_t<__ubuf__ T, 1> *dst,
                                         int64_t left_padding_num) {
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
+  auto dst_ptr = dst->aligned + dst->offset - left_padding_num;
   const int64_t stride0_ub = dst->strides[0];
+  assert(isAddress32ByteAligned(dst_ptr) &&
+         "The starting address of dst must be 32byte aligned.");
   assert((isSizeAlignedToBlock<T>(stride0_ub) || stride0_ub == 1) &&
          "The dst strides must be 1 or aligned to block.");
 #endif
@@ -75,31 +78,24 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_1d_core(
   // Input parameter constraints assert.
   check_inputs_of_load_gm_to_ubuf_1d_core(src, dst, left_padding_num);
 
-  using PadBitsT = SameSizeUIntT<typename PadValueType<T>::type>;
+  using PadValueT = typename PadValueType<T>::type;
+  // "aicore arch: Ascend910B2"
   if (pad_mode == PadMode::Value) {
-    INTRINSIC(set_mov_pad_val, __builtin_bit_cast(PadBitsT, pad_value));
+    INTRINSIC(set_mov_pad_val, *((uint64_t *)((PadValueT *)(&pad_value))));
   } else if (pad_mode == PadMode::Null) {
     INTRINSIC(set_mov_pad_val, 0);
   }
 
-  const uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
   auto dst_ptr = dst->aligned + dst->offset;
-  if (!isAddress32ByteAligned(dst_ptr - left_padding_num)) {
-    load_gm_to_ubuf_nd_by_scalar<T, 1, DisableDCache>(src, dst);
-    return;
-  }
   if (!isAddress32ByteAligned(dst_ptr)) {
-    // previous DMA (ALIGN.V2) may leave a trailing 32-byte write that
-    // overlaps the following NDDMA destination, BAR.MTE2 ensures ordering
-    INTRINSIC(pipe_barrier, PIPE_MTE2);
-    load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 1, DisableDCache>(src, dst,
-                                                               l2_cache_ctl);
+    load_gm_to_ubuf_1d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
 
+  uint8_t l2_cache_ctl = static_cast<uint8_t>(eviction_policy);
   const int64_t stride0_gm = src->strides[0];
   const int64_t stride0_ub = dst->strides[0];
-  if (stride0_ub == 1 && stride0_gm == 1) [[likely]] {
+  if (stride0_gm == 1 && stride0_ub == 1) [[likely]] {
     // last dimension is contiguous
     load_gm_to_ubuf_1d_core_with_contiguous_last_dim<T>(
         src, dst, left_padding_num, l2_cache_ctl);
@@ -120,14 +116,9 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_1d_core(
   }
 
   // last dimension of UB is contiguous but GM is not
-  if (stride0_ub == 1 && stride0_gm != 1) {
-    if (left_padding_num != 0) {
-      load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 1, DisableDCache>(src, dst,
-                                                                 l2_cache_ctl);
-      return;
-    }
+  if ((stride0_ub == 1) && (stride0_gm != 1)) {
     load_gm_to_ubuf_1d_core_with_ubuf_contiguous_last_dim<T, DisableDCache>(
-        src, dst, l2_cache_ctl);
+        src, dst, left_padding_num, l2_cache_ctl);
     if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>) {
       // No need to fix zero padding, it is correct by default for b64 types
       int64_t scalar = static_cast<int64_t>(pad_value);
@@ -145,22 +136,20 @@ __aiv__ __attribute__((always_inline)) void load_gm_to_ubuf_1d_core(
   }
 
   // last dimension is not contiguous,
-  if (isStrideAligned<T>(stride0_ub)) {
-    // view the src (size) with stride [stride] as viewed_src (size, 1) with
-    // stride [stride, 1], where last dimension of viewed_src is contiguous
-    const int64_t size0 = src->sizes[0];
-    memref_t<__gm__ T, 2> gm_2d = {
-        src->allocated, src->aligned, src->offset, {size0, 1}, {stride0_gm, 1}};
-    memref_t<__ubuf__ T, 2> ub_2d = {
-        dst->allocated, dst->aligned, dst->offset, {size0, 1}, {stride0_ub, 1}};
-
-    load_gm_to_ubuf_2d_core_with_contiguous_last_dim<T, DisableDCache>(
-        &gm_2d, &ub_2d, left_padding_num, l2_cache_ctl);
+  if (stride0_ub != 1 && !isStrideAligned<T>(stride0_ub)) {
+    load_gm_to_ubuf_1d_by_scalar<T, DisableDCache>(src, dst);
     return;
   }
+  // view the src (size) with stride [stride] as viewed_src (size, 1) with
+  // stride [stride, 1], where last dimension of viewed_src is contiguous
+  const int64_t size0 = src->sizes[0];
+  memref_t<__gm__ T, 2> gm_2d = {
+      src->allocated, src->aligned, src->offset, {size0, 1}, {stride0_gm, 1}};
+  memref_t<__ubuf__ T, 2> ub_2d = {
+      dst->allocated, dst->aligned, dst->offset, {size0, 1}, {stride0_ub, 1}};
 
-  load_gm_to_ubuf_nd_by_nddma_or_scalar<T, 1, DisableDCache>(src, dst,
-                                                             l2_cache_ctl);
+  load_gm_to_ubuf_2d_core_with_contiguous_last_dim<T, DisableDCache>(
+      &gm_2d, &ub_2d, left_padding_num, l2_cache_ctl);
 }
 #else
 ///========================================
