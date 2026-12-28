@@ -411,11 +411,10 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   ConvertHIVMToStandardOptions hivmToStdOptions;
   hivmToStdOptions.isOpsAligned = config.getEnableHIVMAutoStorageAlign();
   hivmToStdOptions.markLibCallNoInline = config.getEnableLibCallNoInline();
-  // In DFX debugging, missing inline may cause the tool to not work as
-  // expected.
-  if (config.getEnableSanitizer() || config.getEnableDebugInfo()) {
-    hivmToStdOptions.markLibCallNoInline = false;
-  }
+  // mssanitizer/msprof need lib calls inlined; this also overrides the
+  // NoInline policy that custom ops carry.
+  if (config.getEnableSanitizer() || config.getEnableDebugInfo())
+    hivmToStdOptions.forceLibCallInline = true;
   pm.addPass(hivm::createMarkDisableLoadPass());
   // Must run after sync insertion and before legalization: it inserts
   // `hivm.nop_pipe` after MTE2 waits so that a following pre-allocation MTE2

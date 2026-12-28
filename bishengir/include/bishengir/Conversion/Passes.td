@@ -142,7 +142,11 @@ def ConvertHIVMToStandard : Pass<"convert-hivm-to-std", "ModuleOp"> {
              /*default*/"false",
              "Mark generated library-call declarations as hacc.noinline "
              "instead of hacc.always_inline. When omitted, use the target "
-             "architecture default.">
+             "architecture default.">,
+      Option<"forceLibCallInline", "force-libcall-inline", "bool",
+             /*default*/"false",
+             "Force device lib calls to hacc.always_inline, overriding the "
+             "default noinline policy. Required by mssanitizer and msprof.">
   ];
 }
 

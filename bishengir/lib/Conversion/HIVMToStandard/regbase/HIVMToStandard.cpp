@@ -206,6 +206,11 @@ static func::CallOp createLibCall(PatternRewriter &rewriter, Operation *op,
       }
     }
 
+    // Final override: mssanitizer/msprof need device lib calls inlined even
+    // when the policy above says otherwise.
+    if (hivm::detail::getForceInlineLibCalls())
+      markNoInline = false;
+
     auto haccInlineAttr = hacc::stringifyHACCToLLVMIRTranslateAttr(
         markNoInline ? hacc::HACCToLLVMIRTranslateAttr::NOINLINE
                      : hacc::HACCToLLVMIRTranslateAttr::ALWAYS_INLINE);
