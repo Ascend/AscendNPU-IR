@@ -344,6 +344,68 @@ func.func @nested_input(%n: index, %buf: memref<index>) {
 
 // -----
 
+// The VECTOR reduction in iteration i controls the CUBE accumulation in
+// the next issue round. The workspace is backed by an external argument.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @vector_sum_controls_mmad(%n: index, %base: memref<?xi8>,
+                                      %src: memref<16xf32>,
+                                      %a: memref<16x16xf16>, %b: memref<16x16xf16>,
+                                      %acc: memref<16x16xf32, #hivm.address_space<cc>>) {
+    sched.pipeline %iv in %n {
+      %ws = memref_ext.alloc_workspace() from %base : from memref<?xi8> to memref<1xf32>
+      annotation.mark %ws {hivm.multi_buffer = 2 : i32} : memref<1xf32>
+      sched.stage offset 0 reads(%src : memref<16xf32>) writes(%ws : memref<1xf32>) inputs()
+          attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+        %x = bufferization.to_tensor %src restrict : memref<16xf32>
+        %init = tensor.empty() : tensor<1xf32>
+        %sum = hivm.hir.vreduce <sum> ins(%x : tensor<16xf32>) outs(%init : tensor<1xf32>) reduce_dims = [0] -> tensor<1xf32>
+        hivm.hir.store ins(%sum : tensor<1xf32>) outs(%ws : memref<1xf32>) {"hivm.inserted-store", hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+      }
+      sched.stage offset 1 inputs()
+          reads(%a, %b, %ws, %acc : memref<16x16xf16>, memref<16x16xf16>, memref<1xf32>, memref<16x16xf32, #hivm.address_space<cc>>)
+          writes(%acc : memref<16x16xf32, #hivm.address_space<cc>>)
+          attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>} {
+        %zero = arith.constant 0.0 : f32
+        %c0 = arith.constant 0 : index
+        %c16 = arith.constant 16 : index
+        %view = bufferization.to_tensor %ws restrict writable : memref<1xf32>
+        %sum = tensor.extract %view[%c0] : tensor<1xf32>
+        %reset = arith.cmpf ogt, %sum, %zero : f32
+        %first = arith.cmpi eq, %iv, %c0 : index
+        %init = arith.ori %first, %reset : i1
+        %lhs = bufferization.to_tensor %a : memref<16x16xf16>
+        %rhs = bufferization.to_tensor %b : memref<16x16xf16>
+        hivm.hir.mmadL1 ins(%lhs, %rhs, %init, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+            outs(%acc : memref<16x16xf32, #hivm.address_space<cc>>)
+      }
+    }
+    return
+  }
+}
+
+// -----
+
+// A computed scalar already has the element type, so it can be stored directly.
+func.func @vector_scalar_slot(%n: index, %src: memref<?xf32>, %dst: memref<?xf32>) {
+  sched.pipeline %iv in %n {
+    %slot = memref.alloc() : memref<f32>
+    sched.stage offset 0 reads(%src : memref<?xf32>) writes(%slot : memref<f32>) inputs()
+        attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+      %x = memref.load %src[%iv] : memref<?xf32>
+      %square = arith.mulf %x, %x : f32
+      memref.store %square, %slot[] : memref<f32>
+    }
+    sched.stage offset 1 reads(%slot : memref<f32>) writes(%dst : memref<?xf32>) inputs()
+        attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+      %value = memref.load %slot[] : memref<f32>
+      memref.store %value, %dst[%iv] : memref<?xf32>
+    }
+  }
+  return
+}
+
+// -----
+
 !cc = memref<16x16xf32, #hivm.address_space<cc>>
 !ab = memref<16x16xf16>
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {

@@ -312,6 +312,129 @@ func.func @direct_bindings(%n: index, %state: memref<?xi32>, %dst: memref<?xi32>
   return
 }
 
+// Without explicit ranks the earlier CUBE stage can feed the later one.
+// CHECK-LABEL: func.func @cube_scalar_ir_order
+func.func @cube_scalar_ir_order(%n: index, %dst: memref<?xindex>) {
+  sched.pipeline %iv in %n {
+    // CHECK: %[[ID:.*]] = sched.stage offset 1
+    // CHECK-NEXT: reads()
+    // CHECK-NEXT: writes()
+    // CHECK-NEXT: inputs()
+    %id = sched.stage offset 1
+      reads()
+      writes()
+      inputs() -> (index)
+      attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>} {
+      sched.yield %iv : index
+    }
+    // CHECK: sched.stage offset 1
+    // CHECK-NEXT: reads()
+    // CHECK-NEXT: writes(%{{.*}} : memref<?xindex>)
+    // CHECK-NEXT: inputs(%[[ID]] : index)
+    sched.stage offset 1
+      reads()
+      writes(%dst : memref<?xindex>)
+      inputs(%id : index)
+      attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>} {
+      memref.store %id, %dst[%iv] : memref<?xindex>
+    }
+  }
+  return
+}
+
+// InsertLoadStoreForMixCV preserves the one-element reduction result.
+// NormalizeWorkspaceStore makes the workspace destination explicit before
+// staging. Only the CUBE stage needs to extract the scalar.
+// CHECK-LABEL: func.func @vector_sum_to_cube
+func.func @vector_sum_to_cube(%n: index, %src: memref<16xf32>, %dst: memref<?xf32>) {
+  sched.pipeline %iv in %n {
+    // CHECK: %[[WS:.*]] = memref_ext.alloc_workspace() : memref<1xf32>
+    %ws = memref_ext.alloc_workspace() : memref<1xf32>
+    // CHECK: sched.stage offset 0 issue_order 0
+    // CHECK-NEXT: reads(%{{.*}} : memref<16xf32>)
+    // CHECK-NEXT: writes(%[[WS]] : memref<1xf32>)
+    // CHECK-NEXT: inputs()
+    // CHECK-NEXT: attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>
+    sched.stage offset 0 issue_order 0
+      reads(%src : memref<16xf32>)
+      writes(%ws : memref<1xf32>)
+      inputs()
+      attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+      // CHECK: %[[SUM:.*]] = hivm.hir.vreduce <sum>
+      // CHECK-NEXT: hivm.hir.store ins(%[[SUM]] : tensor<1xf32>) outs(%[[WS]] : memref<1xf32>)
+      %x = bufferization.to_tensor %src restrict : memref<16xf32>
+      %init = tensor.empty() : tensor<1xf32>
+      %sum = hivm.hir.vreduce <sum> ins(%x : tensor<16xf32>) outs(%init : tensor<1xf32>) reduce_dims = [0] -> tensor<1xf32>
+      hivm.hir.store ins(%sum : tensor<1xf32>) outs(%ws : memref<1xf32>) {"hivm.inserted-store", hivm.tcore_type = #hivm.tcore_type<VECTOR>}
+    }
+    // CHECK: sched.stage offset 0 issue_order 1
+    // CHECK-NEXT: reads(%[[WS]] : memref<1xf32>)
+    // CHECK-NEXT: writes(%{{.*}} : memref<?xf32>)
+    // CHECK-NEXT: inputs()
+    // CHECK-NEXT: attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>
+    sched.stage offset 0 issue_order 1
+      reads(%ws : memref<1xf32>)
+      writes(%dst : memref<?xf32>)
+      inputs()
+      attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>} {
+      // CHECK: %[[VIEW:.*]] = bufferization.to_tensor %[[WS]] restrict writable : memref<1xf32>
+      // CHECK-NEXT: %[[SCALAR:.*]] = tensor.extract %[[VIEW]][%{{.*}}] : tensor<1xf32>
+      // CHECK-NEXT: memref.store %[[SCALAR]],
+      %c0 = arith.constant 0 : index
+      %view = bufferization.to_tensor %ws restrict writable : memref<1xf32>
+      %scalar = tensor.extract %view[%c0] : tensor<1xf32>
+      memref.store %scalar, %dst[%iv] : memref<?xf32>
+    }
+  }
+  return
+}
+
+// With different offsets, keep the VECTOR reduction in tensor form until
+// the consumer needs the scalar. No cross-core workspace is needed.
+// CHECK-LABEL: func.func @vector_sum_to_vector
+func.func @vector_sum_to_vector(%n: index, %src: memref<16xf32>, %dst: memref<?xf32>) {
+  sched.pipeline %iv in %n {
+    // CHECK: %[[TILE:.*]] = memref.alloc() : memref<1xf32>
+    %tile = memref.alloc() : memref<1xf32>
+    // CHECK: sched.stage offset 0
+    // CHECK-NEXT: reads(%{{.*}} : memref<16xf32>)
+    // CHECK-NEXT: writes(%[[TILE]] : memref<1xf32>)
+    // CHECK-NEXT: inputs()
+    // CHECK-NEXT: attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>
+    sched.stage offset 0
+      reads(%src : memref<16xf32>)
+      writes(%tile : memref<1xf32>)
+      inputs()
+      attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+      // CHECK: %[[RED:.*]] = hivm.hir.vreduce <sum>
+      // CHECK-NEXT: bufferization.materialize_in_destination %[[RED]] in writable %[[TILE]]
+      %x = bufferization.to_tensor %src restrict : memref<16xf32>
+      %init = tensor.empty() : tensor<1xf32>
+      %sum = hivm.hir.vreduce <sum> ins(%x : tensor<16xf32>) outs(%init : tensor<1xf32>) reduce_dims = [0] -> tensor<1xf32>
+      bufferization.materialize_in_destination %sum in writable %tile : (tensor<1xf32>, memref<1xf32>) -> ()
+    }
+    // CHECK: sched.stage offset 2
+    // CHECK-NEXT: reads(%[[TILE]] : memref<1xf32>)
+    // CHECK-NEXT: writes(%{{.*}} : memref<?xf32>)
+    // CHECK-NEXT: inputs()
+    // CHECK-NEXT: attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>
+    sched.stage offset 2
+      reads(%tile : memref<1xf32>)
+      writes(%dst : memref<?xf32>)
+      inputs()
+      attributes {hivm.tcore_type = #hivm.tcore_type<VECTOR>} {
+      // CHECK: %[[T:.*]] = bufferization.to_tensor %[[TILE]] restrict : memref<1xf32>
+      // CHECK-NEXT: %[[ELEM:.*]] = tensor.extract %[[T]][%{{.*}}] : tensor<1xf32>
+      // CHECK-NEXT: memref.store %[[ELEM]],
+      %c0 = arith.constant 0 : index
+      %view = bufferization.to_tensor %tile restrict : memref<1xf32>
+      %scalar = tensor.extract %view[%c0] : tensor<1xf32>
+      memref.store %scalar, %dst[%iv] : memref<?xf32>
+    }
+  }
+  return
+}
+
 // Convert the invariant tensor once. Both stages read its buffer.
 // CHECK-LABEL: func.func @external_tensor(
 // GENERIC-LABEL: sym_name = "external_tensor"
