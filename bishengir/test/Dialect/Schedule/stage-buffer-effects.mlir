@@ -263,6 +263,30 @@ func.func @select_with_undeclared_buffer(%n: index, %cond: i1, %src: memref<i32>
 
 // -----
 
+// MMAD accumulates into its destination when init_condition is false.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @loop_accumulator(%n: index, %a: memref<16x16xf16>, %b: memref<16x16xf16>) {
+    %state = memref.alloc() : memref<16x16xf32, #hivm.address_space<cc>>
+    sched.pipeline %iv in %n {
+      sched.stage offset 0 inputs()
+          reads(%a, %b, %state : memref<16x16xf16>, memref<16x16xf16>, memref<16x16xf32, #hivm.address_space<cc>>)
+          writes(%state : memref<16x16xf32, #hivm.address_space<cc>>)
+          attributes {hivm.tcore_type = #hivm.tcore_type<CUBE>} {
+        %c16 = arith.constant 16 : index
+        %c0 = arith.constant 0 : index
+        %init = arith.cmpi eq, %iv, %c0 : index
+        %left = bufferization.to_tensor %a : memref<16x16xf16>
+        %right = bufferization.to_tensor %b : memref<16x16xf16>
+        hivm.hir.mmadL1 ins(%left, %right, %init, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+            outs(%state : memref<16x16xf32, #hivm.address_space<cc>>)
+      }
+    }
+    return
+  }
+}
+
+// -----
+
 func.func @write_only_store(%n: index, %state: memref<i32>) {
   sched.pipeline %iv in %n {
     // expected-error @+1 {{reads operand #0 has no Read effect}}
@@ -313,6 +337,60 @@ func.func @nested_input(%n: index, %buf: memref<index>) {
           memref.store %j, %buf[] : memref<index>
         }
       }
+    }
+  }
+  return
+}
+
+// -----
+
+!cc = memref<16x16xf32, #hivm.address_space<cc>>
+!ab = memref<16x16xf16>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @missing_accumulator_read(%n: index, %a: !ab, %b: !ab, %state: !cc) {
+    sched.pipeline %iv in %n {
+      sched.stage reads(%a, %b : !ab, !ab) writes(%state : !cc) inputs() {
+        %c16 = arith.constant 16 : index
+        %c0 = arith.constant 0 : index
+        %init = arith.cmpi eq, %iv, %c0 : index
+        %left = bufferization.to_tensor %a : !ab
+        %right = bufferization.to_tensor %b : !ab
+        // expected-error @+1 {{requires a reads declaration}}
+        hivm.hir.mmadL1 ins(%left, %right, %init, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+            outs(%state : !cc)
+      }
+    }
+    return
+  }
+
+  func.func @reset_accumulator(%n: index, %a: !ab, %b: !ab, %state: !cc) {
+    sched.pipeline %iv in %n {
+      sched.stage reads(%a, %b : !ab, !ab) writes(%state : !cc) inputs() {
+        %c16 = arith.constant 16 : index
+        %init = arith.constant true
+        %left = bufferization.to_tensor %a : !ab
+        %right = bufferization.to_tensor %b : !ab
+        hivm.hir.mmadL1 ins(%left, %right, %init, %c16, %c16, %c16 : tensor<16x16xf16>, tensor<16x16xf16>, i1, index, index, index)
+            outs(%state : !cc)
+      }
+    }
+    return
+  }
+}
+
+// -----
+
+// All local matmul variants expose the old accumulator through the interface.
+!ab = memref<16x16xi8>
+!scale = memref<16xi8>
+!cc = memref<16x16xf32>
+func.func @mx_accumulator(%n: index, %a: !ab, %b: !ab, %s: !scale, %c: !cc) {
+  sched.pipeline %iv in %n {
+    sched.stage reads(%a, %b, %s : !ab, !ab, !scale) writes(%c : !cc) inputs(%n : index) {
+      %init = arith.constant false
+      // expected-error @+1 {{requires a reads declaration}}
+      hivm.hir.mmadmxL1 ins(%a, %b, %s, %s, %init, %n, %n, %n : !ab, !ab, !scale, !scale, i1, index, index, index)
+          outs(%c : !cc)
     }
   }
   return
