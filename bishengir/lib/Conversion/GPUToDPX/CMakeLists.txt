@@ -8,6 +8,7 @@ add_bishengir_conversion_library(TritonAscendGPUToDPX
 
   LINK_LIBS PUBLIC
   BiShengIRDialectUtils
+  BiShengIRHACCUtils
   MLIRIR
   MLIRPass
   MLIRSupport

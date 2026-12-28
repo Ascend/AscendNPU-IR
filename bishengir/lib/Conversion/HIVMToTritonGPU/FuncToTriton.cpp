@@ -143,6 +143,18 @@ public:
       auto mapping = result.getInputMapping(idx);
       if (!mapping)
         continue;
+      if (auto attr = op.getArgAttr(idx, "tt.divisibility")) {
+        if (auto memrefTy = dyn_cast<MemRefType>(oldArg.getType())) {
+          // Divisibility describes the data pointer, not the allocation
+          // pointer or the descriptor's offset, sizes and strides.
+          unsigned ptrIdx = mapping->inputNo;
+          if (mapping->size == getDescriptorSize(memrefTy.getRank()))
+            ++ptrIdx;
+          newTTFunc.setArgAttr(ptrIdx, "tt.divisibility", attr);
+        } else if (mapping->size == 1) {
+          newTTFunc.setArgAttr(mapping->inputNo, "tt.divisibility", attr);
+        }
+      }
       if (auto memrefTy = mlir::dyn_cast<MemRefType>(oldArg.getType())) {
         SmallVector<Value> fields;
         if (mapping->size == getDescriptorSize(memrefTy.getRank())) {

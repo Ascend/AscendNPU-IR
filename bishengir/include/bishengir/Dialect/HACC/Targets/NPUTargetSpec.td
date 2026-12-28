@@ -34,6 +34,10 @@ class TargetSpec <string name> {
   // The number of physical AI Vector Cores.
   int VectorCoreCount = ?;
 
+  // Number of physical SIMT threads per warp; zero if unspecified or
+  // inapplicable to this target.
+  int ThreadsPerWarp = 0;
+
   // Size of unified buffer in bits.
   int UbSize = ?;
 
@@ -226,6 +230,7 @@ def Ascend910_9392_Spec : Ascend910_93_BaseSpec<"Ascend910_9392"> {
 //===----------------------------------------------------------------------===//
 
 class Ascend950_BaseSpec <string name> : TargetSpec<name> {
+  let ThreadsPerWarp = 32;
   let UbSize = 2031616; // bits = 248KB, reserve 8KB for compiler
   let MinimalDCacheSize = 262144; // bits = 32KB
   let MaximumDCacheSize = 983040; // bits = 120KB
@@ -568,6 +573,7 @@ def Ascend950DT_95A2_Spec : Ascend950_BaseSpec<"Ascend950DT_95A2"> {
 //===----------------------------------------------------------------------===//
 
 class Ascend960_BaseSpec<string name> : TargetSpec<name> {
+  let ThreadsPerWarp = 32;
   let UbSize = 3080192; // bits = 376KB (384KB - 8KB reserved for compiler)
   let MinimalDCacheSize = 262144; // bits = 32KB
   let MaximumDCacheSize = 983040; // bits = 120KB
