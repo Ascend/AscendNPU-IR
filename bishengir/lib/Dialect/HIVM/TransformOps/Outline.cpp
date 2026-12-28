@@ -20,6 +20,7 @@
 #include "bishengir/Dialect/Analysis/VFFusion/VFFusionOutliner.h"
 #include "bishengir/Dialect/HIVM/TransformOps/Groups.h"
 #include "bishengir/Dialect/HIVM/TransformOps/VectorizeTransformOps.h"
+#include "bishengir/Dialect/Utils/Util.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -143,8 +144,31 @@ analysis::VFFusionBlock buildFusionBlock(const Group &group) {
   return block;
 }
 
+// When several operations use the same tensor.empty as their destination,
+// clone it before outlining so each operation gets its own VF argument.
+// This avoids copying uninitialized data during bufferization.
+void splitRepeatedEmptyInits(const Group &group) {
+  llvm::DenseSet<Value> seen;
+  for (Operation *op : group) {
+    auto dps = dyn_cast<DestinationStyleOpInterface>(op);
+    if (!dps)
+      continue;
+    for (OpOperand &init : dps.getDpsInitsMutable()) {
+      auto empty = init.get().getDefiningOp<tensor::EmptyOp>();
+      if (!empty || seen.insert(init.get()).second)
+        continue;
+
+      IRRewriter rewriter(op);
+      Value emptyClone = rewriter.clone(*empty)->getResult(0);
+      utils::copyEmptyTensorAnnotations(rewriter, init.get(), emptyClone, op);
+      init.set(emptyClone);
+    }
+  }
+}
+
 FailureOr<func::FuncOp> outlineGroup(const Group &group, std::string &error) {
   assertGroupContract(group);
+  splitRepeatedEmptyInits(group);
   func::FuncOp parentFunction = group.front()->getParentOfType<func::FuncOp>();
   analysis::VFFusionBlock block = buildFusionBlock(group);
 

@@ -29,6 +29,8 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -1455,6 +1457,27 @@ bool utils::cloneAnnotateOpWithAttr(RewriterBase &rewriter, Value src,
     modified = true;
   }
   return modified;
+}
+
+void utils::copyEmptyTensorAnnotations(RewriterBase &rewriter, Value src,
+                                       Value dst, Operation *user) {
+  DominanceInfo dominance;
+  for (Operation *mark : utils::getAnnotateOpUsers(src)) {
+    if (dominance.properlyDominates(mark, user)) {
+      IRMapping mapping;
+      mapping.map(src, dst);
+      rewriter.clone(*mark, mapping);
+      continue;
+    }
+
+    // A later mark may reference values unavailable here. Its static buffer
+    // size still applies because the clone has the same shape and element type.
+    if (auto size =
+            mark->getAttrOfType<IntegerAttr>(utils::kBufferSizeInByteAttr)) {
+      auto sizeMark = rewriter.create<annotation::MarkOp>(mark->getLoc(), dst);
+      sizeMark->setAttr(utils::kBufferSizeInByteAttr, size);
+    }
+  }
 }
 
 SmallVector<std::optional<Operation *>>
