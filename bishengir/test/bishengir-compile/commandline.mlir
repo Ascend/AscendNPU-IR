@@ -42,6 +42,7 @@
 // CHECK: BiShengIR HFusion Optimization Options:
 // CHECK: BiShengIR HIVM Optimization Options:
 // CHECK: --enable-ave-loop-optimize
+// CHECK: --enable-i1-block-promotion
 // CHECK: --fold-scalar-sub
 // CHECK: --multibuffer-mode
 // CHECK: BiShengIR SIMT Optimization Options:

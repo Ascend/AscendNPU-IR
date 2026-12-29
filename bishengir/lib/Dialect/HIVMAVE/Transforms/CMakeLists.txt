@@ -2,6 +2,8 @@ add_bishengir_dialect_library(MLIRHIVMAVETransforms
   AVENormalizeOps.cpp
   ComplexReductionIntermediateLowering.cpp
   I1opSoftImpl.cpp
+  I1BlockUtils.cpp
+  PromoteI1Blocks.cpp
   LegalizeOptHIVMAVE.cpp
   PLTToPGE.cpp
   PLTToPLTM.cpp

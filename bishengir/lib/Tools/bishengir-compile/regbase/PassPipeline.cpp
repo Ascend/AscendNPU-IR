@@ -361,6 +361,8 @@ void setupHIVMAVEPipelineOptions(
       config.getEnableHivmNd2nzOnVector();
   hivmAVEPipelineOptions.enableFusedMultiplyAdd =
       config.getEnableFusedMultiplyAdd();
+  hivmAVEPipelineOptions.enableI1BlockPromotion =
+      config.getEnableI1BlockPromotion();
   hivmAVEPipelineOptions.enableAveLoopOptimize =
       config.getEnableAveLoopOptimize();
   hivmAVEPipelineOptions.foldScalarSub = config.getFoldScalarSub();

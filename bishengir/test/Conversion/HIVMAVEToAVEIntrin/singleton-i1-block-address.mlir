@@ -97,3 +97,44 @@ func.func @store_singleton_root(%input: memref<256xi1, 6>, %output: memref<1xi1,
   ave.hir.masked_store <NORM_B8> %output[%zero], %one, %value {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, strided<[1], offset: 264>, 6>, vector<256xi1>, vector<256xi1>
   return
 }
+
+// A false gate preserves the old block. A true gate sets only bit 3.
+// CHECK-LABEL: define internal ptc_simdvf void @store_gated_singleton(
+// CHECK-SAME: <1 x i1> %[[GATE:[0-9]+]])
+// CHECK: %[[OLD:[0-9]+]] = call <256 x i1> @llvm.hivm.plds.b8(
+// CHECK: %[[ONES:[0-9]+]] = call <256 x i1> @llvm.hivm.pge.b8(i32 0, i32 0)
+// CHECK: @llvm.hivm.plt.b8.v300(i32 4)
+// CHECK: @llvm.hivm.plt.b8.v300(i32 3)
+// CHECK: %[[LANE:[0-9]+]] = call <256 x i1> @llvm.hivm.pxor.z(
+// CHECK: %[[BIT:[0-9]+]] = extractelement <1 x i1> %[[GATE]], i32 0
+// CHECK: %[[COUNT:[0-9]+]] = select i1 %[[BIT]], i32 256, i32 0
+// CHECK: %[[PLT:[0-9]+]] = call { <256 x i1>, i32 } @llvm.hivm.plt.b8.v300(i32 %[[COUNT]])
+// CHECK: %[[ENABLED:[0-9]+]] = extractvalue { <256 x i1>, i32 } %[[PLT]], 0
+// CHECK: %[[SEL:[0-9]+]] = call <256 x i1> @llvm.hivm.pand.z(<256 x i1> %[[LANE]], <256 x i1> %[[ENABLED]],
+// CHECK: %[[NEW:[0-9]+]] = call <256 x i1> @llvm.hivm.psel(<256 x i1> %[[ONES]], <256 x i1> %[[OLD]], <256 x i1> %[[SEL]])
+// CHECK: call void @llvm.hivm.psts.b8(<256 x i1> %[[NEW]],
+func.func @store_gated_singleton(%buf: memref<256xi1, 6>, %gate: vector<1xi1>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %data = ave.hir.pge <ALL> : vector<1xi1>
+  %dst = memref.subview %buf[3] [1] [1] : memref<256xi1, 6> to memref<1xi1, strided<[1], offset: 3>, 6>
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %gate, %data {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, strided<[1], offset: 3>, 6>, vector<1xi1>, vector<1xi1>
+  return
+}
+
+// Only lane zero of each argument participates in a singleton store.
+// CHECK-LABEL: define internal ptc_simdvf void @store_predicate_args(
+// CHECK: %[[G:[0-9]+]] = extractelement <64 x i1> {{.*}}, i32 0
+// CHECK: %[[GC:[0-9]+]] = select i1 %[[G]], i32 256, i32 0
+// CHECK: %[[GP:[0-9]+]] = call { <256 x i1>, i32 } @llvm.hivm.plt.b8.v300(i32 %[[GC]])
+// CHECK: %[[GM:[0-9]+]] = extractvalue { <256 x i1>, i32 } %[[GP]], 0
+// CHECK: %[[SELECTOR:[0-9]+]] = call <256 x i1> @llvm.hivm.pand.z({{.*}}, <256 x i1> %[[GM]],
+// CHECK: %[[D:[0-9]+]] = extractelement <128 x i1> {{.*}}, i32 0
+// CHECK: %[[DC:[0-9]+]] = select i1 %[[D]], i32 256, i32 0
+// CHECK: %[[DP:[0-9]+]] = call { <256 x i1>, i32 } @llvm.hivm.plt.b8.v300(i32 %[[DC]])
+// CHECK: %[[VALUE:[0-9]+]] = extractvalue { <256 x i1>, i32 } %[[DP]], 0
+// CHECK: @llvm.hivm.psel(<256 x i1> %[[VALUE]], {{.*}}, <256 x i1> %[[SELECTOR]])
+func.func @store_predicate_args(%dst: memref<1xi1, 6>, %gate: vector<64xi1>, %data: vector<128xi1>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %gate, %data {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, 6>, vector<64xi1>, vector<128xi1>
+  return
+}

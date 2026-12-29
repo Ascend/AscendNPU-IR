@@ -160,6 +160,11 @@ struct HIVMAVEPipelineOptions
       *this, "enable-fused-multiply-add",
       llvm::cl::desc("Enable fused multiply add"), llvm::cl::init(false)};
 
+  PassOptions::Option<bool> enableI1BlockPromotion{
+      *this, "enable-i1-block-promotion",
+      llvm::cl::desc("Promote loop-invariant predicate blocks to registers"),
+      llvm::cl::init(true)};
+
   PassOptions::Option<bool> enableAveLoopOptimize{
       *this, "enable-ave-loop-optimize",
       llvm::cl::desc("Enable AVE small-width loop optimization"),
