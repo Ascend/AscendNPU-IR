@@ -2,7 +2,9 @@
 // RUN: bishengir-opt -hivm-graph-sync-solver="solver-version=v1" -split-input-file %s | FileCheck %s
 
 // The load in iteration i and store in i+2 access the same row and slot.
-// The loop-carried wait must follow the dynamic event selector.
+// Keep the forward set/wait even though the rows differ within one
+// iteration. Otherwise a later occurrence needs a backward set/wait
+// for operations in forward order.
 module {
   // CHECK-LABEL: func.func @sliding_double_buffer
   func.func @sliding_double_buffer(%src: memref<1x64xf32, #hivm.address_space<gm>>, %dst: memref<1x64xf32, #hivm.address_space<gm>>) {
@@ -199,6 +201,103 @@ module {
 
 // -----
 
+!gm = memref<2x512xbf16, #hivm.address_space<gm>>
+!ub = memref<64x512xbf16, #hivm.address_space<ub>>
+!tile = memref<32x512xbf16, strided<[512, 1], offset: ?>, #hivm.address_space<ub>>
+!rows = memref<2x512xbf16, strided<[512, 1], offset: ?>, #hivm.address_space<ub>>
+
+// FlashMLA alternates between two tiles. Disjoint row pairs within the
+// selected tile can load together, but a partial overwrite must wait.
+module {
+  // CHECK-LABEL: func.func @flashmla_tile
+  func.func @flashmla_tile(%src: !gm, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %addr = arith.constant 119104 : i64
+    %buf = hivm.hir.pointer_cast(%addr) : !ub
+    // CHECK: scf.for
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.andi %i, %c1 : index
+      %row = arith.muli %slot, %c32 : index
+      %tile = memref.subview %buf[%row, 0] [32, 512] [1, 1] : !ub to !tile
+      %a = memref.subview %tile[0, 0] [2, 512] [1, 1] : !tile to !rows
+      %b = memref.subview %tile[2, 0] [2, 512] [1, 1] : !tile to !rows
+      %overlap = memref.subview %tile[1, 0] [2, 512] [1, 1] : !tile to !rows
+      // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK-NEXT: hivm.hir.load
+      hivm.hir.load ins(%src : !gm) outs(%a : !rows)
+      // CHECK-NEXT: hivm.hir.load
+      hivm.hir.load ins(%src : !gm) outs(%b : !rows)
+      // CHECK-NEXT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK-NEXT: hivm.hir.load
+      hivm.hir.load ins(%src : !gm) outs(%overlap : !rows)
+    }
+    return
+  }
+
+  // The macro reads on V and writes on MTE2. Compare the write pipes.
+  // CHECK-LABEL: func.func @mixed_pipe_tile
+  func.func @mixed_pipe_tile(%src: !gm, %input: !rows) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %addr = arith.constant 119104 : i64
+    %buf = hivm.hir.pointer_cast(%addr) : !ub
+    // CHECK: scf.for
+    scf.for %i = %c0 to %c32 step %c1 {
+      %tile = memref.subview %buf[%i, 0] [32, 512] [1, 1] : !ub to !tile
+      %a = memref.subview %tile[0, 0] [2, 512] [1, 1] : !tile to !rows
+      %b = memref.subview %tile[2, 0] [2, 512] [1, 1] : !tile to !rows
+      // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK-NEXT: hivm.hir.load
+      hivm.hir.load ins(%src : !gm) outs(%a : !rows)
+      // CHECK-NOT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK: hivm.hir.custom_macro
+      hivm.hir.custom_macro
+          {hivm.tcore_type = #hivm.tcore_type<VECTOR>,
+           hivm.pipe_in = #hivm.pipe<PIPE_V>,
+           hivm.pipe_out = #hivm.pipe<PIPE_MTE2>,
+           symbol = "k_mixed_pipe_tile"}
+          "user.mixed_pipe_tile" ins(%input : !rows) outs(%b : !rows)
+    }
+    return
+  }
+
+  // The macro reads and writes the same slice. Keep the event for its V
+  // read without adding a barrier for its disjoint MTE2 write.
+  // CHECK-LABEL: func.func @in_place_mixed_pipe_tile
+  func.func @in_place_mixed_pipe_tile(%src: !gm) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %addr = arith.constant 119104 : i64
+    %buf = hivm.hir.pointer_cast(%addr) : !ub
+    // CHECK: scf.for
+    scf.for %i = %c0 to %c32 step %c1 {
+      %tile = memref.subview %buf[%i, 0] [32, 512] [1, 1] : !ub to !tile
+      %a = memref.subview %tile[0, 0] [2, 512] [1, 1] : !tile to !rows
+      %b = memref.subview %tile[2, 0] [2, 512] [1, 1] : !tile to !rows
+      // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK-NEXT: hivm.hir.load
+      hivm.hir.load ins(%src : !gm) outs(%a : !rows)
+      // CHECK-NEXT: hivm.hir.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READ_EVENT:EVENT_ID[0-9]+]]>]
+      // CHECK-NEXT: hivm.hir.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READ_EVENT]]>]
+      // CHECK-NOT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK: hivm.hir.custom_macro
+      hivm.hir.custom_macro
+          {hivm.tcore_type = #hivm.tcore_type<VECTOR>,
+           hivm.pipe_in = #hivm.pipe<PIPE_V>,
+           hivm.pipe_out = #hivm.pipe<PIPE_MTE2>,
+           symbol = "k_in_place_mixed_pipe_tile"}
+          "user.in_place_mixed_pipe_tile" ins(%b : !rows) outs(%b : !rows)
+    }
+    return
+  }
+}
+
+// -----
+
 // The two loads are disjoint within a tile. The tile slides by one row, so
 // the second load aliases the first load of the following iteration.
 module {
@@ -219,7 +318,7 @@ module {
       // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
       // CHECK: hivm.hir.load
       hivm.hir.load ins(%src : memref<1x512xbf16, #hivm.address_space<gm>>) outs(%a : memref<1x512xbf16, strided<[512, 1], offset: ?>, #hivm.address_space<ub>>)
-      // CHECK: hivm.hir.pipe_barrier[<PIPE_MTE2>]
+      // CHECK-NOT: hivm.hir.pipe_barrier[<PIPE_MTE2>]
       // CHECK: hivm.hir.load
       hivm.hir.load ins(%src : memref<1x512xbf16, #hivm.address_space<gm>>) outs(%b : memref<1x512xbf16, strided<[512, 1], offset: ?>, #hivm.address_space<ub>>)
     }

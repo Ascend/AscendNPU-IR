@@ -795,7 +795,14 @@ bool SyncSolverBase::checkMemInfoConflict(RWOperation *rwOp1,
                                           const MemInfo &memInfo1,
                                           const MemInfo &memInfo2,
                                           const MemConflictContext &context) {
-  return MemInfo::checkConflict(memInfo1, memInfo2, context,
+  auto pairContext = context;
+  if (context.relation && !context.isBarrier.has_value() && memInfo1.pipe &&
+      memInfo2.pipe && memInfo1.coreType && memInfo2.coreType) {
+    pairContext.isBarrier = memInfo1.coreType == memInfo2.coreType &&
+                            memInfo1.pipe == memInfo2.pipe;
+  }
+
+  return MemInfo::checkConflict(memInfo1, memInfo2, pairContext,
                                 options.enableSubviewConflictRefinement);
 }
 
@@ -1156,8 +1163,8 @@ std::optional<int64_t> SyncSolverBase::getMultiBufferEventIdNum(
   int64_t eventIdNum = minWriteSize;
   for (; eventIdNum >= 1; eventIdNum--) {
     int64_t curLcm = std::lcm(lcm, eventIdNum);
-    MemConflictContext eventContext(context.relation, curLcm, eventIdNum,
-                                    offsetPair);
+    MemConflictContext eventContext(context.isBarrier, context.relation, curLcm,
+                                    eventIdNum, offsetPair);
     if (!checkMemoryConflicts(rwOp1, rwOp2, eventContext)) {
       break;
     }

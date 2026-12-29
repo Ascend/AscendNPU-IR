@@ -661,11 +661,11 @@ bool SubviewInfo::checkConflict(const MemInfo &memInfo1,
     return false;
   }
 
-  // Forward synchronization can also protect a later iteration. Carried
-  // allows loop-local bindings to vary, which includes the case where
-  // both accesses see the same bindings.
+  // A forward set/wait can also protect a later iteration. A barrier
+  // has a separate check at the loop boundary, so only its forward
+  // check may cancel loop-local offsets.
   auto effectiveContext = context;
-  if (effectiveContext.relation &&
+  if (!context.isBarrier.value_or(false) && effectiveContext.relation &&
       effectiveContext.relation->kind == IterationRelation::Same &&
       effectiveContext.relation->loop) {
     effectiveContext.relation->kind = IterationRelation::Carried;

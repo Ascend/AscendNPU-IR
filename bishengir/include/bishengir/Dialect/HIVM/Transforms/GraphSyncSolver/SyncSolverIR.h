@@ -349,7 +349,22 @@ public:
               OpType opType = OpType::RW_OPERATION)
       : OperationBase(opType, op, parentOp), coreType(coreType),
         pipeRead(pipeRead), pipeWrite(pipeWrite), readMemInfo(readMemInfo),
-        writeMemInfo(writeMemInfo) {};
+        writeMemInfo(writeMemInfo) {
+    // Keep each subview's access role when the memory tree copies it.
+    // The same slice can be read and written on different pipes.
+    for (auto &memInfo : this->readMemInfo) {
+      if (memInfo.subviewInfo) {
+        memInfo.pipe = memInfo.pipe.value_or(pipeRead);
+        memInfo.coreType = memInfo.coreType.value_or(coreType);
+      }
+    }
+    for (auto &memInfo : this->writeMemInfo) {
+      if (memInfo.subviewInfo) {
+        memInfo.pipe = memInfo.pipe.value_or(pipeWrite);
+        memInfo.coreType = memInfo.coreType.value_or(coreType);
+      }
+    }
+  }
 
   std::string str(int indent, bool recursive) const override;
 

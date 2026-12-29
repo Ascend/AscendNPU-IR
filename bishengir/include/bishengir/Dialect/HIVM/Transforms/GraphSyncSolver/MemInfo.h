@@ -49,6 +49,8 @@ struct IterationRelation {
 // Conflict checks may use known facts to rule out conflicts. Omitting a fact
 // must never hide a possible conflict.
 struct MemConflictContext {
+  // Only a known same-core, same-pipe pair can use barrier semantics.
+  std::optional<bool> isBarrier;
   std::optional<IterationRelation> relation;
 
   // Limit rotation to this period and skip pairs selecting the same event.
@@ -58,19 +60,20 @@ struct MemConflictContext {
   std::optional<std::pair<int64_t, int64_t>> offsetPair;
 
   explicit MemConflictContext(
+      std::optional<bool> isBarrier = std::nullopt,
       std::optional<IterationRelation> relation = std::nullopt,
       std::optional<int64_t> lcmLen = std::nullopt,
       std::optional<int64_t> eventIdNum = std::nullopt,
       std::optional<std::pair<int64_t, int64_t>> offsetPair = std::nullopt)
-      : relation(relation), lcmLen(lcmLen), eventIdNum(eventIdNum),
-        offsetPair(offsetPair) {}
+      : isBarrier(isBarrier), relation(relation), lcmLen(lcmLen),
+        eventIdNum(eventIdNum), offsetPair(offsetPair) {}
 
   explicit MemConflictContext(IterationRelation relation)
-      : MemConflictContext(relation, std::nullopt) {}
+      : MemConflictContext(std::nullopt, relation) {}
 
   // Aligned buffers rotate without a relative phase shift.
   MemConflictContext(int64_t lcmLen, int64_t eventIdNum)
-      : MemConflictContext(std::nullopt, lcmLen, eventIdNum,
+      : MemConflictContext(std::nullopt, std::nullopt, lcmLen, eventIdNum,
                            std::make_pair(0, 0)) {}
 };
 
