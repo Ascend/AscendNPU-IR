@@ -44,6 +44,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <type_traits>
 
@@ -1665,7 +1666,7 @@ struct ConstantOpToHivmVCIVCPLowering
 ///  AFTER:
 ///  ```mlir
 ///  %idx  = ave.hir.vci 0 <INCREASE>            // [0, 1, ..., 63]
-///  %seg  = ave.hir.vdivui %idx, %segLenSplat   // [0 x32, 1 x32]
+///  %seg  = ave.hir.vshrs %idx, 5              // [0 x32, 1 x32]
 ///  %gap  = ave.hir.vmuls %seg, segGap          // [0 x32, 32 x32]
 ///  %lin  = ave.hir.vmuls %idx, innerStep       // [0, 1, ..., 63]
 ///  %cst  = ave.hir.vadd  %lin, %gap            // [0..31, 64..95]
@@ -1857,19 +1858,26 @@ struct ConstantOpToHivmSegmentedVCILowering
           loc, tileType, idx, makeScalar(form.innerStep), mask);
 
     // result += gap_j * (idx / len_j) for every staircase term
-    //
-    // TODO: each term costs a vdiv plus a vmuls and a vadd.  A power-of-two
-    // `len` could use `VFShrOp` instead, once the index is known to be
-    // unsigned and the target dtype is confirmed.  Measure the instruction
-    // count and register pressure before changing this.
+    // VCI produces non-negative lane numbers. For power-of-two lengths,
+    // use a logical shift where the backend has a native scalar shift.
+    // HFusion's NormalizePow2DivUIToShift (NormalizeConstDivRem.cpp) performs
+    // the same rewrite on linalg.elemwise_binary. This division only arises
+    // later, when we lower a vector arith.constant to AVE operations.
     for (const GapTerm &term : form.terms) {
-      // %seg = idx / len   (unsigned: gather indices are non-negative)
-      Value lenSplat =
-          getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
-              ->getResult(0);
-      Value seg = rewriter.create<hivmave::VFDivOp>(
-          loc, tileType, idx, lenSplat, mask,
-          TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
+      Value seg;
+      if (width != 64 && llvm::isPowerOf2_64(term.len)) {
+        Value isSigned = rewriter.create<arith::ConstantIntOp>(loc, false, 1);
+        seg = rewriter.create<hivmave::VFShrsOp>(
+            loc, tileType, idx, makeScalar(llvm::Log2_64(term.len)), mask,
+            isSigned);
+      } else {
+        Value lenSplat =
+            getBroadcastOp(makeScalar(term.len), tileType, rewriter, loc)
+                ->getResult(0);
+        seg = rewriter.create<hivmave::VFDivOp>(
+            loc, tileType, idx, lenSplat, mask,
+            TypeFnAttr::get(constantOp->getContext(), TypeFn::cast_unsigned));
+      }
 
       Value gapTerm = seg;
       if (term.gap != 1)

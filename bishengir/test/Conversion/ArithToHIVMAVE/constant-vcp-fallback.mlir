@@ -5,10 +5,9 @@
 // CHECK: %[[MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
 // CHECK: %[[ZERO:.*]] = arith.constant 0 : i16
 // CHECK: %[[IDX:.*]] = ave.hir.vci %[[ZERO]], <INCREASE> : i16, vector<32xi16>
-// CHECK: %[[LEN:.*]] = arith.constant 4 : i16
-// CHECK: %[[LEN_MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
-// CHECK: %[[LEN_VEC:.*]] = ave.hir.broadcast %[[LEN]], %[[LEN_MASK]] : i16, vector<32xi1> -> vector<32xi16>
-// CHECK: %[[SEG:.*]] = ave.hir.vdiv %[[IDX]], %[[LEN_VEC]], %[[MASK]] {cast = #hivm.cast<cast_unsigned>} : vector<32xi16>, vector<32xi1>
+// CHECK: %[[UNSIGNED:.*]] = arith.constant false
+// CHECK: %[[SHIFT:.*]] = arith.constant 2 : i16
+// CHECK: %[[SEG:.*]] = ave.hir.vshrs %[[IDX]], %[[SHIFT]], %[[MASK]], %[[UNSIGNED]] : vector<32xi16>
 // CHECK: %[[GAP:.*]] = arith.constant 4 : i16
 // CHECK: %[[GAP_TERM:.*]] = ave.hir.vmuls %[[SEG]], %[[GAP]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
 // CHECK: %[[RESULT:.*]] = ave.hir.vadd %[[IDX]], %[[GAP_TERM]], %[[MASK]] : vector<32xi16>, vector<32xi1>
@@ -26,10 +25,9 @@ func.func @vcp_4_8_i16_plain() -> vector<32xi16> attributes {hivm.func_core_type
 // CHECK: %[[IDX:.*]] = ave.hir.vci %[[ZERO]], <INCREASE> : i16, vector<32xi16>
 // CHECK: %[[TWO:.*]] = arith.constant 2 : i16
 // CHECK: %[[LINEAR:.*]] = ave.hir.vmuls %[[IDX]], %[[TWO]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
-// CHECK: %[[LEN:.*]] = arith.constant 4 : i16
-// CHECK: %[[LEN_MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
-// CHECK: %[[LEN_VEC:.*]] = ave.hir.broadcast %[[LEN]], %[[LEN_MASK]] : i16, vector<32xi1> -> vector<32xi16>
-// CHECK: %[[SEG:.*]] = ave.hir.vdiv %[[IDX]], %[[LEN_VEC]], %[[MASK]] {cast = #hivm.cast<cast_unsigned>} : vector<32xi16>, vector<32xi1>
+// CHECK: %[[UNSIGNED:.*]] = arith.constant false
+// CHECK: %[[SHIFT:.*]] = arith.constant 2 : i16
+// CHECK: %[[SEG:.*]] = ave.hir.vshrs %[[IDX]], %[[SHIFT]], %[[MASK]], %[[UNSIGNED]] : vector<32xi16>
 // CHECK: %[[GAP:.*]] = arith.constant 8 : i16
 // CHECK: %[[GAP_TERM:.*]] = ave.hir.vmuls %[[SEG]], %[[GAP]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
 // CHECK: %[[SUM:.*]] = ave.hir.vadd %[[LINEAR]], %[[GAP_TERM]], %[[MASK]] : vector<32xi16>, vector<32xi1>
@@ -49,10 +47,9 @@ func.func @vcp_4_8_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_typ
 // CHECK: %[[IDX:.*]] = ave.hir.vci %[[ZERO]], <INCREASE> : i16, vector<32xi16>
 // CHECK: %[[NEG_ONE:.*]] = arith.constant -1 : i16
 // CHECK: %[[LINEAR:.*]] = ave.hir.vmuls %[[IDX]], %[[NEG_ONE]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
-// CHECK: %[[LEN:.*]] = arith.constant 4 : i16
-// CHECK: %[[LEN_MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
-// CHECK: %[[LEN_VEC:.*]] = ave.hir.broadcast %[[LEN]], %[[LEN_MASK]] : i16, vector<32xi1> -> vector<32xi16>
-// CHECK: %[[SEG:.*]] = ave.hir.vdiv %[[IDX]], %[[LEN_VEC]], %[[MASK]] {cast = #hivm.cast<cast_unsigned>} : vector<32xi16>, vector<32xi1>
+// CHECK: %[[UNSIGNED:.*]] = arith.constant false
+// CHECK: %[[SHIFT:.*]] = arith.constant 2 : i16
+// CHECK: %[[SEG:.*]] = ave.hir.vshrs %[[IDX]], %[[SHIFT]], %[[MASK]], %[[UNSIGNED]] : vector<32xi16>
 // CHECK: %[[NEG_GAP:.*]] = arith.constant -4 : i16
 // CHECK: %[[GAP_TERM:.*]] = ave.hir.vmuls %[[SEG]], %[[NEG_GAP]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
 // CHECK: %[[SUM:.*]] = ave.hir.vadd %[[LINEAR]], %[[GAP_TERM]], %[[MASK]] : vector<32xi16>, vector<32xi1>
@@ -68,7 +65,7 @@ func.func @vcp_4_8_i16_decreasing() -> vector<32xi16> attributes {hivm.func_core
 
 // CHECK-LABEL: @vcp_4_16_i16_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i16_plain() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -80,7 +77,7 @@ func.func @vcp_4_16_i16_plain() -> vector<32xi16> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_4_16_i16_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -92,7 +89,7 @@ func.func @vcp_4_16_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_4_16_i16_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i16_decreasing() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -104,7 +101,7 @@ func.func @vcp_4_16_i16_decreasing() -> vector<32xi16> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_4_32_i16_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i16_plain() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -116,7 +113,7 @@ func.func @vcp_4_32_i16_plain() -> vector<32xi16> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_4_32_i16_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -128,7 +125,7 @@ func.func @vcp_4_32_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_4_32_i16_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i16_decreasing() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -140,7 +137,7 @@ func.func @vcp_4_32_i16_decreasing() -> vector<32xi16> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_8_16_i16_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i16_plain() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -152,7 +149,7 @@ func.func @vcp_8_16_i16_plain() -> vector<32xi16> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_8_16_i16_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -164,7 +161,7 @@ func.func @vcp_8_16_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_8_16_i16_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i16_decreasing() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -176,7 +173,7 @@ func.func @vcp_8_16_i16_decreasing() -> vector<32xi16> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_8_32_i16_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i16_plain() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -188,7 +185,7 @@ func.func @vcp_8_32_i16_plain() -> vector<32xi16> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_8_32_i16_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -200,7 +197,7 @@ func.func @vcp_8_32_i16_scaled() -> vector<32xi16> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_8_32_i16_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i16_decreasing() -> vector<32xi16> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -212,7 +209,7 @@ func.func @vcp_8_32_i16_decreasing() -> vector<32xi16> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_4_8_i32_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_8_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -224,7 +221,7 @@ func.func @vcp_4_8_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type
 
 // CHECK-LABEL: @vcp_4_8_i32_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_8_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -236,7 +233,7 @@ func.func @vcp_4_8_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_4_8_i32_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_8_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -248,7 +245,7 @@ func.func @vcp_4_8_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core
 
 // CHECK-LABEL: @vcp_4_16_i32_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -260,7 +257,7 @@ func.func @vcp_4_16_i32_plain() -> vector<32xi32> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_4_16_i32_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -272,7 +269,7 @@ func.func @vcp_4_16_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_4_16_i32_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_16_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -284,7 +281,7 @@ func.func @vcp_4_16_i32_decreasing() -> vector<32xi32> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_4_32_i32_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -296,7 +293,7 @@ func.func @vcp_4_32_i32_plain() -> vector<32xi32> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_4_32_i32_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -308,7 +305,7 @@ func.func @vcp_4_32_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_4_32_i32_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_4_32_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -320,7 +317,7 @@ func.func @vcp_4_32_i32_decreasing() -> vector<32xi32> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_8_16_i32_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -332,7 +329,7 @@ func.func @vcp_8_16_i32_plain() -> vector<32xi32> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_8_16_i32_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -344,7 +341,7 @@ func.func @vcp_8_16_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_8_16_i32_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_16_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -356,7 +353,7 @@ func.func @vcp_8_16_i32_decreasing() -> vector<32xi32> attributes {hivm.func_cor
 
 // CHECK-LABEL: @vcp_8_32_i32_plain(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i32_plain() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -368,7 +365,7 @@ func.func @vcp_8_32_i32_plain() -> vector<32xi32> attributes {hivm.func_core_typ
 
 // CHECK-LABEL: @vcp_8_32_i32_scaled(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -380,7 +377,7 @@ func.func @vcp_8_32_i32_scaled() -> vector<32xi32> attributes {hivm.func_core_ty
 
 // CHECK-LABEL: @vcp_8_32_i32_decreasing(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: return
 func.func @vcp_8_32_i32_decreasing() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
@@ -397,10 +394,9 @@ func.func @vcp_8_32_i32_decreasing() -> vector<32xi32> attributes {hivm.func_cor
 // CHECK: %[[MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
 // CHECK: %[[ZERO:.*]] = arith.constant 0 : i16
 // CHECK: %[[IDX:.*]] = ave.hir.vci %[[ZERO]], <INCREASE> : i16, vector<32xi16>
-// CHECK: %[[LEN:.*]] = arith.constant 4 : i16
-// CHECK: %[[LEN_MASK:.*]] = ave.hir.pge <ALL> : vector<32xi1>
-// CHECK: %[[LEN_VEC:.*]] = ave.hir.broadcast %[[LEN]], %[[LEN_MASK]] : i16, vector<32xi1> -> vector<32xi16>
-// CHECK: %[[SEG:.*]] = ave.hir.vdiv %[[IDX]], %[[LEN_VEC]], %[[MASK]] {cast = #hivm.cast<cast_unsigned>} : vector<32xi16>, vector<32xi1>
+// CHECK: %[[UNSIGNED:.*]] = arith.constant false
+// CHECK: %[[SHIFT:.*]] = arith.constant 2 : i16
+// CHECK: %[[SEG:.*]] = ave.hir.vshrs %[[IDX]], %[[SHIFT]], %[[MASK]], %[[UNSIGNED]] : vector<32xi16>
 // CHECK: %[[GAP:.*]] = arith.constant 4 : i16
 // CHECK: %[[GAP_TERM:.*]] = ave.hir.vmuls %[[SEG]], %[[GAP]], %[[MASK]] : vector<32xi16>, i16, vector<32xi1>
 // CHECK: %[[SEQ:.*]] = ave.hir.vadd %[[IDX]], %[[GAP_TERM]], %[[MASK]] : vector<32xi16>, vector<32xi1>
@@ -420,7 +416,7 @@ func.func @vcp_partial_segment_tail_i16() -> vector<32xi16> attributes {hivm.fun
 
 // CHECK-LABEL: @vcp_tail_16(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: ave.hir.vsel
 // CHECK: return
@@ -433,13 +429,57 @@ func.func @vcp_tail_16() -> vector<32xi32> attributes {hivm.func_core_type = #hi
 
 // CHECK-LABEL: @vcp_tail_24(
 // CHECK: ave.hir.vci
-// CHECK: ave.hir.vdiv
+// CHECK: ave.hir.vshrs
 // CHECK: ave.hir.vadd
 // CHECK: ave.hir.vsel
 // CHECK: return
 func.func @vcp_tail_24() -> vector<32xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
   %c = arith.constant dense<[0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 34, 35, 48, 49, 50, 51, 64, 65, 66, 67, 80, 81, 82, 83, 0, 0, 0, 0, 0, 0, 0, 0]> : vector<32xi32>
   return %c : vector<32xi32>
+}
+
+// -----
+
+// Broadcast the same 32 columns into both rows of a 2x32 tile.
+// CHECK-LABEL: @repeat_32_i32(
+// CHECK: %[[IDX:.*]] = ave.hir.vci
+// CHECK-NOT: ave.hir.broadcast
+// CHECK-NOT: ave.hir.vdiv
+// CHECK: %[[UNSIGNED:.*]] = arith.constant false
+// CHECK: %[[SHIFT:.*]] = arith.constant 5 : i32
+// CHECK: %[[ROW:.*]] = ave.hir.vshrs %[[IDX]], %[[SHIFT]], %{{.*}}, %[[UNSIGNED]]
+// CHECK: %[[GAP:.*]] = arith.constant -32 : i32
+// CHECK: %[[OFFSET:.*]] = ave.hir.vmuls %[[ROW]], %[[GAP]]
+// CHECK: %[[COL:.*]] = ave.hir.vadd %[[IDX]], %[[OFFSET]]
+// CHECK: return %[[COL]]
+func.func @repeat_32_i32() -> vector<64xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c = arith.constant dense<[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]> : vector<64xi32>
+  return %c : vector<64xi32>
+}
+
+// -----
+
+// k + floor(k / 3) + 10 * floor(k / 8) needs both division and a shift.
+// CHECK-LABEL: @mixed_lengths_i32(
+// CHECK: %[[IDX:.*]] = ave.hir.vci
+// CHECK: ave.hir.vdiv %[[IDX]], {{.*}}cast_unsigned
+// CHECK: %[[SHIFT:.*]] = arith.constant 3 : i32
+// CHECK: ave.hir.vshrs %[[IDX]], %[[SHIFT]]
+func.func @mixed_lengths_i32() -> vector<16xi32> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c = arith.constant dense<[0, 1, 2, 4, 5, 6, 8, 9, 20, 22, 23, 24, 26, 27, 28, 30]> : vector<16xi32>
+  return %c : vector<16xi32>
+}
+
+// -----
+
+// Scalar right shift has no native i64 lowering.
+// CHECK-LABEL: @segmented_i64(
+// CHECK: ave.hir.vdiv {{.*}}cast_unsigned
+// CHECK-NOT: ave.hir.vshrs
+// CHECK: return
+func.func @segmented_i64() -> vector<8xi64> attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function} {
+  %c = arith.constant dense<[0, 1, 2, 3, 8, 9, 10, 11]> : vector<8xi64>
+  return %c : vector<8xi64>
 }
 
 // -----
