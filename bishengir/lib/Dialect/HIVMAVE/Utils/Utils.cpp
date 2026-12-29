@@ -40,9 +40,11 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
 #include <cassert>
 #include <climits>
 #include <limits>
+#include <numeric>
 #include <optional>
 
 #define DEBUG_TYPE "hivmave-utils"
@@ -224,6 +226,47 @@ static bool isValueKnownMultipleOf(Value value, int64_t factor) {
   return false;
 }
 
+// Follow only the outer addi/muli chain. The existing analysis handles
+// constants, induction variables and affine expressions at its leaves.
+static bool isArithKnownMultipleOf(Value value, int64_t factor,
+                                   unsigned depth = 8) {
+  if (!depth)
+    return false;
+
+  auto proveOperand = [depth](Value operand, int64_t divisor) {
+    return isValueKnownMultipleOf(operand, divisor) ||
+           isArithKnownMultipleOf(operand, divisor, depth - 1);
+  };
+
+  if (auto add = value.getDefiningOp<arith::AddIOp>())
+    return proveOperand(add.getLhs(), factor) &&
+           proveOperand(add.getRhs(), factor);
+
+  if (auto mul = value.getDefiningOp<arith::MulIOp>()) {
+    for (unsigned i = 0; i < 2; ++i) {
+      auto scale = getConstantIntValue(mul.getOperand(i));
+      if (!scale)
+        continue;
+      // Reduce first so gcd can also handle INT64_MIN.
+      int64_t required = factor / std::gcd(*scale % factor, factor);
+      return required == 1 || proveOperand(mul.getOperand(1 - i), required);
+    }
+  }
+  return false;
+}
+
+static bool isOffsetKnownMultipleOf(Value offset, int64_t factor,
+                                    int64_t elemBits) {
+  if (isValueKnownMultipleOf(offset, factor))
+    return true;
+
+  // Integer wraparound preserves divisibility by powers of two.
+  // TODO: Enable packed i1 after fixing descriptor offsets and unaligned I/O.
+  if (elemBits % BITS_PER_BYTE || !llvm::isPowerOf2_64(factor))
+    return false;
+  return isArithKnownMultipleOf(offset, factor);
+}
+
 bool static isOffsetAligned(Value memrefVal,
                             llvm::SmallVector<mlir::OpFoldResult, 4u> indices,
                             int64_t hwAlignBits, int64_t elemBits) {
@@ -237,7 +280,8 @@ bool static isOffsetAligned(Value memrefVal,
     bool isOffsetAlign = false;
     if (auto v = dyn_cast<Value>(indices[i])) {
       int64_t requiredElementOffsetAlignment = hwAlignBits / elemBits;
-      isOffsetAlign = isValueKnownMultipleOf(v, requiredElementOffsetAlignment);
+      isOffsetAlign =
+          isOffsetKnownMultipleOf(v, requiredElementOffsetAlignment, elemBits);
     } else if (Attribute attr = dyn_cast<Attribute>(indices[i])) {
       int64_t staticVal = dyn_cast<IntegerAttr>(attr).getValue().getSExtValue();
       isOffsetAlign = (staticVal * elemBits) % hwAlignBits == 0;
@@ -298,7 +342,8 @@ static bool isMemrefAligned(Value memrefVal, int64_t hwAlignBits,
       // The source memref alignment is checked above; byte_shift is measured in
       // bytes, so prove that the byte displacement preserves HW alignment.
       int64_t requiredByteOffsetAlignment = hwAlignBits / 8;
-      isByteShiftAlign = isValueKnownMultipleOf(v, requiredByteOffsetAlignment);
+      isByteShiftAlign =
+          isOffsetKnownMultipleOf(v, requiredByteOffsetAlignment, elemBits);
     }
     return isByteShiftAlign;
   } else if (isa<memref::CollapseShapeOp, memref::ExpandShapeOp>(defOp)) {
