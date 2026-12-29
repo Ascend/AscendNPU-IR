@@ -901,6 +901,9 @@ private:
   /// StorageEntry generate.
   void GenerateStorageEntry();
 
+  /// Mark the first local allocation failure if legacy CV can be retried.
+  void markPreloadV2Overflow();
+
   /// Prepare the memref.alloc plan.
   PlanStatus PlanLocalMemAddress();
 

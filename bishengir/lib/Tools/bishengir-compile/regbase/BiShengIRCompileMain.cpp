@@ -53,11 +53,13 @@
 #include "mlir/Interfaces/CastInterfaces.h"
 #include "mlir/Support/FileUtilities.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/VersionTuple.h"
+#include <algorithm>
 #include <functional>
 #include <set>
 
@@ -525,8 +527,8 @@ static bool runModulePipelines(ArrayRef<ModuleOp> modules,
   return success;
 }
 
-static bool runHIRPipelines(ModuleOp module,
-                            BiShengIRCompileMainConfig &config) {
+static bool runHIRPipelines(ModuleOp module, BiShengIRCompileMainConfig &config,
+                            func::FuncOp &preloadV2OverflowFunc) {
   if (!runModulePipeline(module, regbase::buildBiShengHIRPipeline, config,
                          "BiShengHIR")) {
     return false;
@@ -545,6 +547,12 @@ static bool runHIRPipelines(ModuleOp module,
 
   if (!runModulePipeline(mainMod, regbase::buildFinalHIVMPipelines, config,
                          "buildFinalHIVMPipelines")) {
+    for (auto func : mainMod.getOps<func::FuncOp>()) {
+      if (func->hasAttrOfType<StringAttr>(hivm::kPreloadV2OverflowAttr)) {
+        preloadV2OverflowFunc = func;
+        break;
+      }
+    }
     return false;
   }
   return runModulePipeline(mainMod, regbase::buildBiShengHIRAVEToLLVMPipeline,
@@ -761,8 +769,7 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
     runtime->submitPreloadBase(LaneMask::Both, baseByLane.aic, baseByLane.aiv);
   }
 
-  // Overflow tracking: UB gets a Vector-only multi-buffer fallback; L1/L0C
-  // overflow still uses the coarse enable-auto-multi-buffer switch.
+  // Keep the existing UB fallback ahead of the Preload V2 retry.
   bool hasUboverflow = false;
   MLIRContext *ctx = mod->getContext();
   mlir::DiagnosticEngine &diagEngine = ctx->getDiagEngine();
@@ -859,9 +866,11 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
   for (int i = 0; i < tryTimes; i++) {
     LDBG("Attempt number: " << i << " with max buffer count tuning delta: "
                             << config.getHfusionMaxBufferCountTuning());
-    ModuleOp hirCompileMode = mod.clone();
+    OwningOpRef<ModuleOp> attempt(mod.clone());
+    ModuleOp hirCompileMode = *attempt;
     bool success = true;
     hasUboverflow = false;
+    func::FuncOp preloadV2OverflowFunc;
 
     if (compileFlow == CompileFlow::Affinity) {
       success = runAffinityPipelines(hirCompileMode, config);
@@ -870,16 +879,19 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
           runModulePipeline(hirCompileMode, regbase::buildBiShengTTIRPipeline,
                             config, "BiShengSIMT");
     } else {
-      success = runHIRPipelines(hirCompileMode, config);
+      success = runHIRPipelines(hirCompileMode, config, preloadV2OverflowFunc);
     }
     if (!success) {
       // The pre-existing UB overflow fallback (all-op fusion plus more
       // auto-schedule buffers); combined with the stack limit when that was
       // already applied as a retry.
+      // In tuning mode there may be no next attempt. Keep the diagnostic
+      // unless we can actually retry.
+      bool canRetryFusion =
+          i + 1 < tryTimes &&
+          config.getVfFusionMode() == mlir::analysis::FusionMode::MaxParallel;
       if (hasUboverflow && !ubOverflowFallbackApplied &&
-          (vfStackLimitRetried ||
-           config.getVfFusionMode() ==
-               mlir::analysis::FusionMode::MaxParallel)) {
+          (vfStackLimitRetried || canRetryFusion)) {
         ubOverflowFallbackApplied = true;
         if (vfStackLimitRetried) {
           llvm::errs() << "[NOTE] the VF stack retry hit a UB overflow; "
@@ -893,6 +905,22 @@ bishengir::regbase::runRegBasePipeline(ModuleOp mod,
         config.setVfFusionMode(mlir::analysis::FusionMode::AllOp);
         // increase max buffers by 2 in HFusion auto schedule
         config.increaseHfusionMaxBufferCountTuning(2);
+        collectedDiagnostics.clear();
+        continue;
+      }
+      // Like the fusion fallback, retry the entire module. Report the
+      // failing function from this attempt, even if a declaration or
+      // another kernel precedes it in the original module.
+      if (preloadV2OverflowFunc && !config.getEnableTuningMode() &&
+          !config.getForceLegacyCVPipeline()) {
+        auto space = preloadV2OverflowFunc->getAttrOfType<StringAttr>(
+            hivm::kPreloadV2OverflowAttr);
+        config.setForceLegacyCVPipeline(true);
+        tryTimes = std::max(tryTimes, i + 2);
+        llvm::errs() << "[NOTE] " << preloadV2OverflowFunc.getName() << ": "
+                     << space.getValue()
+                     << " overflow with Preload V2 at attempt " << i + 1
+                     << ", retrying with legacy CV pipeline.\n";
         collectedDiagnostics.clear();
         continue;
       }
