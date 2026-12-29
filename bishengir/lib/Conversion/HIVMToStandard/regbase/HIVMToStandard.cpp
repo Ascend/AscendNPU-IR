@@ -236,6 +236,11 @@ static void replaceWithLibCall(PatternRewriter &rewriter, OpType op,
   func::CallOp call =
       createLibCall(rewriter, op, mod, libCallName, inputOperands, resultTypes);
 
+  // Preserve the declared VF requirements of separately compiled objects.
+  if (op->hasAttr("device_object")) {
+    if (auto mode = op->getAttr(hivm::VFModeAttr::name))
+      call->setAttr(hivm::kImportVFModeAttrName, mode);
+  }
   rewriter.replaceOp(op, call);
 }
 static Type inferRankReducedResultType(ArrayRef<int64_t> resultShape,

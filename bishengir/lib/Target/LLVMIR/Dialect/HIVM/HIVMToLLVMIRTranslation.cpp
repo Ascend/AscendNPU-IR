@@ -100,9 +100,24 @@ void translateKernelCoreTypeToLLVM(LLVM::LLVMFuncOp func,
 
   llvm::Function *llvmFunc = moduleTranslation.lookupFunction(func.getName());
   assert(llvmFunc != nullptr && "Expecting function to be found in the module");
-  if (coreType.getFuncCoreType() == hivm::TFuncCoreType::AIV)
+  if (coreType.getFuncCoreType() == hivm::TFuncCoreType::AIV) {
     llvmFunc->addFnAttr("vec-only-kernel");
-  else if (coreType.getFuncCoreType() == hivm::TFuncCoreType::AIC)
+    // BiSheng sees only the scalar wrapper for an imported device function.
+    // Combine all imported VF requirements on this kernel entry.
+    bool simd = false, simt = false;
+    func.walk([&](LLVM::CallOp call) {
+      auto mode =
+          call->getAttrOfType<hivm::VFModeAttr>(hivm::kImportVFModeAttrName);
+      if (!mode)
+        return;
+      simd |= mode.getValue() != hivm::VFMode::SIMT;
+      simt |= mode.getValue() != hivm::VFMode::SIMD;
+    });
+    if (simd)
+      addHivmAnnotation(llvmFunc, "kernel_with_simd", 1);
+    if (simt)
+      addHivmAnnotation(llvmFunc, "kernel_with_simt", 1);
+  } else if (coreType.getFuncCoreType() == hivm::TFuncCoreType::AIC)
     llvmFunc->addFnAttr("cube-only-kernel");
 }
 
