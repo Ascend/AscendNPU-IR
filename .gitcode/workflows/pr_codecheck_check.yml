@@ -13,9 +13,9 @@ name: Pr_codecheck_check
 
 on:
   pull_request_target:
-    branches: ['*', '**']
+    branches: ['*', '**', 'test/**', 'test/codecheck-yml']
   pull_request:
-    branches: ['*', '**']
+    branches: ['*', '**', 'test/**', 'test/codecheck-yml']
   workflow_dispatch:
 
 permissions:
