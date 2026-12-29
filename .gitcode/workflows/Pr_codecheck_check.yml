@@ -1,19 +1,14 @@
 # ============================================================================
-# PR CodeCheck — 调用 OpenLibing CodeCheck 对 MR 做增量代码检查
-# （方案同 CANN scripts/codecheck_gitcode.py：创建 PR 检查任务 → 轮询 → 出结论）
+# PR CodeCheck — 调用 CodeArts CodeCheck 对 MR 做代码检查
 #
 # 触发：
 #   - MR 打开 / 重开 / 更新时自动执行
+#   - 手动触发（workflow_dispatch）
 #
 # 依赖：
-#   - secrets: CODECHECK_AK / CODECHECK_SK / CODECHECK_AK_GET / CODECHECK_SK_GET
-#     （OpenLibing CodeCheck API 的 AK/SK，创建任务用 AK/SK，查状态用 AK_GET/SK_GET）
-#   - .gitcode/scripts/codecheck_gitcode.py + apig_sdk/（本仓自带）
-#   - OPENLIBING_PROJECT：OpenLibing CodeCheck 平台上的项目名（先用 CANN，确认后改）
-#
-# 说明：
-#   - 脚本只向 OpenLibing 发 HTTP 请求，不执行 PR 代码，托管 Runner 可跑
-#   - fork PR 平台不注入仓库 Secret，4 个 AK/SK 为空会创建任务失败（属预期保护）
+#   - secrets: CODECHECK_ACCOUNT / CODECHECK_PASSWORD / CODECHECK_DOMAIN
+#     ACCOUNT = IAM 用户名（需勾选"编程访问"），DOMAIN = 账号名（租户名）
+#   - CodeCheck 控制台已创建对应 project_id 与 task_name
 # ============================================================================
 name: Pr_codecheck_check
 
@@ -34,10 +29,6 @@ concurrency:
 permissions:
   repository: read
 
-env:
-  pr_id: ${{ atomgit.event.pull_request.number }}
-  OPENLIBING_PROJECT: CANN
-
 jobs:
   codecheck:
     name: CodeCheck (PR 增量)
@@ -46,26 +37,18 @@ jobs:
       - role=build
       - cpu_arch=x86_64
     steps:
-      - name: Checkout
-        uses: checkout
+      - name: Login to CodeArts
+        id: login
+        uses: codearts-login
         with:
-          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
-          allow-unsafe-pr-checkout: true
+          region: cn-north-4
+          name: ${{ secrets.CODECHECK_ACCOUNT }}
+          password: ${{ secrets.CODECHECK_PASSWORD }}
+          domain-name: ${{ secrets.CODECHECK_DOMAIN }}
 
-      - name: Run CodeCheck (OpenLibing)
-        run: |
-          python3 -c "import requests" 2>/dev/null || \
-            pip3 install -q --break-system-packages requests || \
-            pip3 install -q requests --user --break-system-packages
-          cd .gitcode/scripts
-          python3 codecheck_gitcode.py \
-            --access_key "${{ secrets.CODECHECK_AK }}" \
-            --secret_access_key "${{ secrets.CODECHECK_SK }}" \
-            --access_key_get "${{ secrets.CODECHECK_AK_GET }}" \
-            --secret_access_key_get "${{ secrets.CODECHECK_SK_GET }}" \
-            --org_name Ascend \
-            --repo AscendNPU-IR \
-            --pr_id "${pr_id}" \
-            --commit_id "${{ atomgit.event.pull_request.merge_commit_sha }}" \
-            --project_name "${OPENLIBING_PROJECT}" \
-            --online true
+      - name: Run CodeCheck
+        uses: codecheck_gitcode_v2
+        with:
+          project_id: 1e20b309fcb34b00a0043a87e461c95a
+          task_name: AscendNPU-IR-codecheck-test001
+          branch: master
