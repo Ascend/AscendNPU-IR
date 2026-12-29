@@ -1,0 +1,12 @@
+name: test_min
+
+on:
+  pull_request:
+    branches: ['**']
+
+jobs:
+  test:
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Echo ok
+        run: echo ok
