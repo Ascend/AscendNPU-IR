@@ -1,20 +1,25 @@
 # ============================================================================
-# PR CodeCheck — 调用 CodeArts CodeCheck 对 MR 做代码检查
+# PR CodeCheck — 调用 OpenLibing CodeCheck 对 MR 做增量代码检查
+# （方案同 CANN scripts/codecheck_gitcode.py：创建 PR 检查任务 → 轮询 → 出结论）
 #
 # 触发：
 #   - MR 打开 / 重开 / 更新时自动执行
-#   - 手动触发（workflow_dispatch）
 #
 # 依赖：
-#   - secrets: CODECHECK_ACCOUNT / CODECHECK_PASSWORD / CODECHECK_DOMAIN
-#   - CodeCheck 控制台已创建对应 project_id 与 task_name
+#   - secrets: CODECHECK_AK / CODECHECK_SK / CODECHECK_AK_GET / CODECHECK_SK_GET
+#     （OpenLibing CodeCheck API 的 AK/SK，创建任务用 AK/SK，查状态用 AK_GET/SK_GET）
+#   - .gitcode/scripts/codecheck_gitcode.py + apig_sdk/（本仓自带）
+#   - OPENLIBING_PROJECT：OpenLibing CodeCheck 平台上的项目名（先用 CANN，确认后改）
+#
+# 说明：
+#   - 脚本只向 OpenLibing 发 HTTP 请求，不执行 PR 代码，托管 Runner 可跑
+#   - fork PR 平台不注入仓库 Secret，4 个 AK/SK 为空会创建任务失败（属预期保护）
 # ============================================================================
 name: Pr_codecheck_check
 
 on:
-  pull_request_target:
-    branches: ['*', '**']
   pull_request:
+    types: [open, reopen, update]
     branches: ['*', '**']
   workflow_dispatch:
 
@@ -29,10 +34,27 @@ concurrency:
 permissions:
   repository: read
 
+env:
+  pr_id: ${{ atomgit.event.pull_request.number }}
+  OPENLIBING_PROJECT: CANN
+
 jobs:
   codecheck:
     name: CodeCheck (PR 增量)
     runs-on: [ubuntu-latest, x64, small]
     steps:
-      - name: Echo ok
-        run: echo ok
+      - name: Run CodeCheck (OpenLibing)
+        run: |
+          python3 -c "import requests" 2>/dev/null || pip3 install -q requests
+          cd .gitcode/scripts
+          python3 codecheck_gitcode.py \
+            --access_key "${{ secrets.CODECHECK_AK }}" \
+            --secret_access_key "${{ secrets.CODECHECK_SK }}" \
+            --access_key_get "${{ secrets.CODECHECK_AK_GET }}" \
+            --secret_access_key_get "${{ secrets.CODECHECK_SK_GET }}" \
+            --org_name Ascend \
+            --repo AscendNPU-IR \
+            --pr_id "${pr_id}" \
+            --commit_id "${{ atomgit.event.pull_request.merge_commit_sha }}" \
+            --project_name "${OPENLIBING_PROJECT}" \
+            --online true
