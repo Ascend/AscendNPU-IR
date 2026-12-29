@@ -43,6 +43,12 @@ jobs:
     name: CodeCheck (PR 增量)
     runs-on: [ubuntu-latest, x64, small]
     steps:
+      - name: Checkout
+        uses: checkout
+        with:
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+          allow-unsafe-pr-checkout: true
+
       - name: Run CodeCheck (OpenLibing)
         run: |
           python3 -c "import requests" 2>/dev/null || \
