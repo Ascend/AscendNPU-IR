@@ -249,6 +249,7 @@
 /bishengir/**/NormalizeTmpBufferInVf.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/**/DecomposeAllocTensorCopy.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/**/ConvertAndVerifyCopy.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+/bishengir/**/CloneTensorEmpty.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Decompose op
 /bishengir/lib/Dialect/HIVM/Transforms/HIVMAggregatedDecomposeOp.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
@@ -260,9 +261,13 @@
 /bishengir/test/Dialect/HIVM/PlanMemory/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Allocation and buffer size inference
-/bishengir/**/AllocToAlloca.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/Dialect/HIVM/Transforms/InferBufferSizeFromSlice.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 /bishengir/test/**/*infer-buffer-size-from-slice* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+/bishengir/**/ConstantizeBufferSize.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+/bishengir/**/SetBufferSize.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+
+# Loop optimization
+/bishengir/**/SinkOpToConsumerInLoop.* @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
 
 # Multi-buffering
 /bishengir/**/*MultiBuffer* @huangyujun123 @hid90099092 @tanshengshun @renxingdong
@@ -617,6 +622,11 @@
 ###########################################################
 /bishengir/**/Conversion/TorchToSymbol/ @jiao_yang @hid90099092 @tanshengshun
 
+###########################################################
+# MemRefExt lowering
+###########################################################
+/bishengir/**/Conversion/LowerMemRefExt/ @SL25 @ssy_5825 @ykyyky @zhufang_hw @hid90099092 @tanshengshun @wangyuqiao1
+
 ###############################################################################
 # Analysis.
 ###############################################################################
@@ -678,6 +688,7 @@
 /bishengir/**/HoistTensorEmpty.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/ReorderOpsByBFS.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 /bishengir/**/UpliftWhileToFor.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
+/bishengir/**/AllocToAlloca.* @SL25 @cxtjjcz @jqran @liupengcheng2012 @ssy_5825 @xiongdaowen @zhufang_hw @hid90099092 @tanshengshun
 
 # Triton kernel adaptation
 /bishengir/**/AdaptTritonKernel.* @ding_hong_4 @hid90099092 @tanshengshun
