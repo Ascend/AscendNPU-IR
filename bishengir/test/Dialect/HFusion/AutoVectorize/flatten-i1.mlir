@@ -124,18 +124,21 @@ func.func private @where_mask_connected_to_subbyte(
 
 // -----
 
-// A locally produced sub-byte i1 select mask must keep its row boundaries:
-// flattening it also flattens the connected select operands/result.
+// A locally produced sub-byte i1 select mask connected to a row-sensitive
+// consumer must keep its row boundaries: flattening it would also flatten the
+// connected select operands/result and break the cumulative layout.
 // CHECK-LABEL: func.func private @local_subbyte_select_mask(
 // CHECK: %[[MASK:.*]] = hfusion.compare {{.*}} -> tensor<5x5xi1>
 // CHECK: hfusion.select ins(%[[MASK]], {{.*}} : tensor<5x5xi1>, tensor<5x5xi32>, i32) outs({{.*}} : tensor<5x5xi32>) -> tensor<5x5xi32>
+// CHECK: hfusion.cumsum {{.*}} : tensor<5x5xi32> cum_dims = [1]
 // CHECK-NOT: tensor.collapse_shape
 func.func private @local_subbyte_select_mask(%arg0: tensor<5x5xi8>, %arg1: tensor<5x5xi32>, %arg2: tensor<5x5xi1>, %arg3: tensor<5x5xi32>) -> tensor<5x5xi32> {
   %c0_i8 = arith.constant 0 : i8
   %c0_i32 = arith.constant 0 : i32
   %0 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%arg0, %c0_i8 : tensor<5x5xi8>, i8) outs(%arg2 : tensor<5x5xi1>) -> tensor<5x5xi1>
   %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<5x5xi1>, tensor<5x5xi32>, i32) outs(%arg3 : tensor<5x5xi32>) -> tensor<5x5xi32>
-  return %1 : tensor<5x5xi32>
+  %2 = hfusion.cumsum %1 : tensor<5x5xi32> cum_dims = [1] reverse = false -> tensor<5x5xi32>
+  return %2 : tensor<5x5xi32>
 }
 
 // -----
@@ -184,4 +187,57 @@ func.func private @outlined_byte_aligned_mask_arg(
   %0 = hfusion.elemwise_binary {fun = #hfusion.binary_fn<vand>} ins(%mask, %other : tensor<8x8xi1>, tensor<8x8xi1>) outs(%out16 : tensor<8x8xi1>) -> tensor<8x8xi1>
   %1 = hfusion.cast {cast = #hfusion.type_fn<cast_unsigned>, round_mode = #hfusion.round_mode<rint>} ins(%0 : tensor<8x8xi1>) outs(%out8 : tensor<8x8xi8>) -> tensor<8x8xi8>
   return %1 : tensor<8x8xi8>
+}
+
+// -----
+
+// A local sub-byte select mask whose total bit count is byte aligned and whose
+// connected chain is pure elementwise can collapse fully to 1D.
+// CHECK-LABEL: func.func @flat_byte_aligned_local_select_mask(
+// CHECK: %[[MASK:.*]] = hfusion.compare {{.*}} -> tensor<24xi1>
+// CHECK: hfusion.select ins(%[[MASK]], {{.*}} : tensor<24xi1>, tensor<24xi32>, i32) outs({{.*}} : tensor<24xi32>) -> tensor<24xi32>
+func.func @flat_byte_aligned_local_select_mask(
+    %arg0: tensor<4x6xi8>, %arg1: tensor<4x6xi32>, %arg2: tensor<4x6xi1>,
+    %arg3: tensor<4x6xi32>) -> tensor<4x6xi32> {
+  %c0_i8 = arith.constant 0 : i8
+  %c0_i32 = arith.constant 0 : i32
+  %0 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%arg0, %c0_i8 : tensor<4x6xi8>, i8) outs(%arg2 : tensor<4x6xi1>) -> tensor<4x6xi1>
+  %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<4x6xi1>, tensor<4x6xi32>, i32) outs(%arg3 : tensor<4x6xi32>) -> tensor<4x6xi32>
+  return %1 : tensor<4x6xi32>
+}
+
+// -----
+
+// Even with a byte-aligned total bit count, a connected row-sensitive op such
+// as cumsum must keep the sub-byte i1 row boundary.
+// CHECK-LABEL: func.func private @row_sensitive_byte_aligned_local_select_mask(
+// CHECK: %[[MASK:.*]] = hfusion.compare {{.*}} -> tensor<4x6xi1>
+// CHECK: hfusion.select ins(%[[MASK]], {{.*}} : tensor<4x6xi1>, tensor<4x6xi32>, i32) outs({{.*}} : tensor<4x6xi32>) -> tensor<4x6xi32>
+// CHECK: hfusion.cumsum {{.*}} : tensor<4x6xi32> cum_dims = [1]
+func.func private @row_sensitive_byte_aligned_local_select_mask(
+    %arg0: tensor<4x6xi8>, %arg1: tensor<4x6xi32>, %arg2: tensor<4x6xi1>,
+    %arg3: tensor<4x6xi32>) -> tensor<4x6xi32> {
+  %c0_i8 = arith.constant 0 : i8
+  %c0_i32 = arith.constant 0 : i32
+  %0 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%arg0, %c0_i8 : tensor<4x6xi8>, i8) outs(%arg2 : tensor<4x6xi1>) -> tensor<4x6xi1>
+  %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<4x6xi1>, tensor<4x6xi32>, i32) outs(%arg3 : tensor<4x6xi32>) -> tensor<4x6xi32>
+  %2 = hfusion.cumsum %1 : tensor<4x6xi32> cum_dims = [1] reverse = false -> tensor<4x6xi32>
+  return %2 : tensor<4x6xi32>
+}
+
+// -----
+
+// A pure local elementwise chain does not need byte-aligned total bit counts:
+// i1 masks stay in predicate registers rather than UB row buffers.
+// CHECK-LABEL: func.func @flat_elementwise_subbyte_mask(
+// CHECK: %[[MASK:.*]] = hfusion.compare {{.*}} -> tensor<20xi1>
+// CHECK: hfusion.select ins(%[[MASK]], {{.*}} : tensor<20xi1>, tensor<20xi32>, i32)
+func.func @flat_elementwise_subbyte_mask(
+    %arg0: tensor<4x5xi8>, %arg1: tensor<4x5xi32>, %arg2: tensor<4x5xi1>,
+    %arg3: tensor<4x5xi32>) -> tensor<4x5xi32> {
+  %c0_i8 = arith.constant 0 : i8
+  %c0_i32 = arith.constant 0 : i32
+  %0 = hfusion.compare {compare_fn = #hfusion.compare_fn<vne>} ins(%arg0, %c0_i8 : tensor<4x5xi8>, i8) outs(%arg2 : tensor<4x5xi1>) -> tensor<4x5xi1>
+  %1 = hfusion.select ins(%0, %arg1, %c0_i32 : tensor<4x5xi1>, tensor<4x5xi32>, i32) outs(%arg3 : tensor<4x5xi32>) -> tensor<4x5xi32>
+  return %1 : tensor<4x5xi32>
 }
