@@ -49,6 +49,6 @@ jobs:
       - name: Run CodeCheck
         uses: codecheck_gitcode_v2
         with:
-          project_id: 1e20b309fcb34b00a0043a87e461c95a
-          task_name: AscendNPU-IR-codecheck-test001
+          project_id: cc3c7f15757c4b7382b5c6c79fce5379
+          task_name: AscendNPU-IR
           branch: master
