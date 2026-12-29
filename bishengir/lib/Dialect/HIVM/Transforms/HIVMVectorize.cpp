@@ -146,9 +146,12 @@ void markAllocationLayoutForVectorCall(ModuleOp module, func::CallOp call) {
     return;
   for (auto operand : call.getOperands()) {
     auto type = dyn_cast<MemRefType>(operand.getType());
-    if (!type || type.getRank() < 2)
+    if (!type || type.getRank() < 2 || type.getElementType().isInteger(1))
       continue;
     auto root = hivm::traceToRoot(operand);
+    auto rootType = dyn_cast<MemRefType>(root.getType());
+    if (rootType && rootType.getElementType().isInteger(1))
+      continue;
     auto *allocation = root.getDefiningOp();
     if (!allocation || !utils::isAllocLikeOp(allocation) ||
         utils::getAnnotateOpWithAttr(root,
