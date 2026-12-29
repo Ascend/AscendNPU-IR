@@ -1302,9 +1302,9 @@ module {
 // CHECK:           %[[VAL_4:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_5:.*]] = %[[VAL_2]] to %[[VAL_4]] step %[[VAL_3]] {
 // CHECK:             %[[VAL_6:.*]] = affine.apply #[[$ATTR_0]]()[%[[VAL_5]]]
-// CHECK:             %[[VAL_7:.*]] = memref.subview %{{.*}}[%[[VAL_6]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_8:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_9:.*]] = hivm.hir.vln ins(%[[VAL_8]] : tensor<32xf32>) outs(%[[VAL_8]] : tensor<32xf32>) -> tensor<32xf32>
+// CHECK:             %[[VAL_7:.*]] = memref.subview %{{.*}}[%[[VAL_6]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_9]] : tensor<32xf32>) outs(%[[VAL_7]] : memref<32xf32, strided<[1], offset: ?>>)
 // CHECK:           }
 // CHECK:           return
@@ -1417,18 +1417,18 @@ module {
 // CHECK:           %[[VAL_7:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_8:.*]] = %[[VAL_5]] to %[[VAL_7]] step %[[VAL_6]] {
 // CHECK:             %[[VAL_9:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_8]]]
-// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_11:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_12:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_13:.*]] = hivm.hir.vln ins(%[[VAL_11]] : tensor<32xf32>) outs(%[[VAL_12]] : tensor<32xf32>) -> tensor<32xf32>
-// CHECK:             %[[VAL_14:.*]] = arith.addi %[[VAL_9]], %[[VAL_4]] : index
-// CHECK:             %[[VAL_15:.*]] = arith.addi %[[VAL_2]], %[[VAL_3]] : index
-// CHECK:             %[[VAL_16:.*]] = arith.maxsi %[[VAL_2]], %[[VAL_9]] : index
-// CHECK:             %[[VAL_17:.*]] = arith.minsi %[[VAL_15]], %[[VAL_14]] : index
-// CHECK:             %[[VAL_18:.*]] = arith.maxsi %[[VAL_16]], %[[VAL_17]] : index
-// CHECK:             %[[VAL_19:.*]] = arith.subi %[[VAL_18]], %[[VAL_16]] : index
-// CHECK:             %[[VAL_20:.*]] = arith.subi %[[VAL_16]], %[[VAL_9]] : index
+// CHECK:             %[[REL:.*]] = arith.subi %[[VAL_2]], %[[VAL_9]] : index
+// CHECK:             %[[END:.*]] = arith.addi %[[REL]], %[[VAL_3]] : index
+// CHECK:             %[[LB:.*]] = arith.maxsi %[[REL]], %[[VAL_5]] : index
+// CHECK:             %[[VAL_20:.*]] = arith.minsi %[[LB]], %[[VAL_4]] : index
+// CHECK:             %[[UB:.*]] = arith.minsi %[[END]], %[[VAL_4]] : index
+// CHECK:             %[[CLAMPED:.*]] = arith.maxsi %[[VAL_20]], %[[UB]] : index
+// CHECK:             %[[VAL_19:.*]] = arith.subi %[[CLAMPED]], %[[VAL_20]] : index
 // CHECK:             %[[VAL_21:.*]] = tensor.extract_slice %[[VAL_13]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_22:.*]] = memref.subview %[[VAL_10]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_21]] : tensor<?xf32>) outs(%[[VAL_22]] : memref<?xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
@@ -1453,7 +1453,6 @@ func.func @store_with_nonzero_offset(%arg0: tensor<64xf32>, %arg1: memref<64xf32
 // CHECK:           %[[VAL_4:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_5:.*]] = %[[VAL_2]] to %[[VAL_4]] step %[[VAL_3]] {
 // CHECK:             %[[VAL_6:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_5]]]
-// CHECK:             %[[VAL_7:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_6]], 0] [32, 64] [1, 1] {to_be_bubbled_slice = 0 : i64} : memref<64x64xf32> to memref<32x64xf32, strided<[64, 1], offset: ?>>
 // CHECK:             %[[VAL_8:.*]] = tensor.empty() : tensor<64xf32>
 // CHECK:             %[[VAL_9:.*]] = hivm.hir.vln ins(%[[VAL_0]] : tensor<64xf32>) outs(%[[VAL_8]] : tensor<64xf32>) -> tensor<64xf32>
 // CHECK:             %[[VAL_10:.*]] = tensor.expand_shape %[[VAL_9]] {{\[\[}}0, 1]] output_shape [1, 64] : tensor<64xf32> into tensor<1x64xf32>
@@ -1461,6 +1460,7 @@ func.func @store_with_nonzero_offset(%arg0: tensor<64xf32>, %arg1: memref<64xf32
 // CHECK:             %[[VAL_12:.*]] = tensor.expand_shape %[[VAL_11]] {{\[\[}}0, 1]] output_shape [32, 1] : tensor<32xf32> into tensor<32x1xf32>
 // CHECK:             %[[VAL_13:.*]] = tensor.empty() : tensor<32x64xf32>
 // CHECK:             %[[VAL_14:.*]] = hivm.hir.vadd ins(%[[VAL_12]], %[[VAL_10]] : tensor<32x1xf32>, tensor<1x64xf32>) outs(%[[VAL_13]] : tensor<32x64xf32>) broadcast = [0, 1] -> tensor<32x64xf32>
+// CHECK:             %[[VAL_7:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_6]], 0] [32, 64] [1, 1] {to_be_bubbled_slice = 0 : i64} : memref<64x64xf32> to memref<32x64xf32, strided<[64, 1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_14]] : tensor<32x64xf32>) outs(%[[VAL_7]] : memref<32x64xf32, strided<[64, 1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 // CHECK:           return
@@ -1760,7 +1760,9 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 // CHECK-LABEL: func.func @regbase_unsliceable_hazard_store
 // CHECK: } {limit_sub_block_id0}
 // CHECK-NEXT: hivm.hir.sync_block[<ALL_SUB_VECTOR>, 14 : i64] tvector_pipe = <PIPE_MTE3> vector_pipe = <PIPE_MTE2>
-// CHECK-NEXT: hivm.hir.load
+// The tiled load view is sliced per row before the load consumes it.
+// CHECK: memref.subview
+// CHECK: hivm.hir.load
 // CHECK-NOT: hivm.sync_after_tiled_gm_store
 func.func @regbase_unsliceable_hazard_store(%value: tensor<1x1xf32>, %scratch: memref<?xf32>, %out: memref<?xf32>, %offset: index, %n: index) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, mix_mode = "mix"} {
   %c0 = arith.constant 0 : index
@@ -1872,7 +1874,6 @@ func.func @unstructure_store(%arg0: tensor<64xf32>, %arg1: memref<64xf32>, %arg2
 // CHECK:           %[[VAL_5:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_6:.*]] = %[[VAL_3]] to %[[VAL_5]] step %[[VAL_4]] {
 // CHECK:             %[[VAL_7:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_6]]]
-// CHECK:             %[[VAL_8:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_9:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_10:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_11:.*]] = hivm.hir.vln ins(%[[VAL_9]] : tensor<32xf32>) outs(%[[VAL_10]] : tensor<32xf32>) -> tensor<32xf32>
@@ -1880,6 +1881,7 @@ func.func @unstructure_store(%arg0: tensor<64xf32>, %arg1: memref<64xf32>, %arg2
 // CHECK:             %[[VAL_13:.*]] = arith.subi %[[VAL_4]], %[[VAL_12]] : index
 // CHECK:             %[[VAL_14:.*]] = arith.minsi %[[VAL_13]], %[[VAL_2]] : index
 // CHECK:             %[[VAL_15:.*]] = tensor.extract_slice %[[VAL_11]][0] {{\[}}%[[VAL_14]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_8:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_7]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_16:.*]] = memref.subview %[[VAL_8]][0] {{\[}}%[[VAL_14]]] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<?xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_15]] : tensor<?xf32>) outs(%[[VAL_16]] : memref<?xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
@@ -1906,7 +1908,6 @@ func.func @store_with_static_mask(%arg0: tensor<64xf32>, %arg1: memref<64xf32>) 
 // CHECK:           %[[VAL_6:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_7:.*]] = %[[VAL_4]] to %[[VAL_6]] step %[[VAL_5]] {
 // CHECK:             %[[VAL_8:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_7]]]
-// CHECK:             %[[VAL_9:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_10:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_11:.*]]:2 = scf.while (%[[VAL_12:.*]] = %[[VAL_10]], %[[VAL_13:.*]] = %[[VAL_3]]) : (tensor<32xf32>, i32) -> (tensor<32xf32>, i32) {
 // CHECK:               %[[VAL_14:.*]] = arith.cmpi slt, %[[VAL_13]], %[[VAL_2]] : i32
@@ -1918,6 +1919,7 @@ func.func @store_with_static_mask(%arg0: tensor<64xf32>, %arg1: memref<64xf32>) 
 // CHECK:               %[[VAL_19:.*]] = arith.addi %[[VAL_16]], %[[VAL_2]] : i32
 // CHECK:               scf.yield %[[VAL_18]], %[[VAL_19]] : tensor<32xf32>, i32
 // CHECK:             }
+// CHECK:             %[[VAL_9:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_8]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             hivm.hir.store ins(%[[VAL_11]]#0 : tensor<32xf32>) outs(%[[VAL_9]] : memref<32xf32, strided<[1], offset: ?>>) {tiled_op}
 // CHECK:           } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 // CHECK:           return
@@ -1974,8 +1976,8 @@ func.func @dynamic_shape_insert_slice(%arg0: tensor<64x?xf32>, %arg1: memref<64x
 // CHECK:                 %[[VAL_16:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_14]]]
 // CHECK:                 %[[VAL_17:.*]] = affine.apply #[[$ATTR_1]](){{\[}}%[[VAL_14]]]
 // CHECK:                 %[[VAL_18:.*]] = memref.reinterpret_cast %[[VAL_0]] to offset: {{\[}}%[[VAL_17]]], sizes: [32], strides: [1] : memref<?xf32> to memref<32xf32, strided<[1], offset: ?>>
-// CHECK:                 %[[VAL_20:.*]] = memref.subview %[[VAL_18]]{{\[}}%[[VAL_7]]] [16] [1] : memref<32xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
-// CHECK:                 %[[VAL_19:.*]] = memref.alloc() : memref<16xf32>
+// CHECK-DAG:             %[[VAL_20:.*]] = memref.subview %[[VAL_18]]{{\[}}%[[VAL_7]]] [16] [1] {to_be_bubbled_slice = 0 : i64} : memref<32xf32, strided<[1], offset: ?>> to memref<16xf32, strided<[1], offset: ?>>
+// CHECK-DAG:             %[[VAL_19:.*]] = memref.alloc() : memref<16xf32>
 // CHECK:                 hivm.hir.load ins(%[[VAL_20]] : memref<16xf32, strided<[1], offset: ?>>) outs(%[[VAL_19]] : memref<16xf32>)
 // CHECK:                 %[[VAL_21:.*]] = bufferization.to_tensor %[[VAL_19]] restrict writable : memref<16xf32>
 // CHECK:                 %[[VAL_22:.*]] = tensor.empty() : tensor<16xf32>
@@ -2036,18 +2038,18 @@ module {
 // CHECK:           %[[VAL_7:.*]] = arith.constant 2 : index
 // CHECK:           scf.for %[[VAL_8:.*]] = %[[VAL_5]] to %[[VAL_7]] step %[[VAL_6]] {
 // CHECK:             %[[VAL_9:.*]] = affine.apply #[[$ATTR_0]](){{\[}}%[[VAL_8]]]
-// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_11:.*]] = tensor.extract_slice %[[VAL_0]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : tensor<64xf32> to tensor<32xf32>
 // CHECK:             %[[VAL_12:.*]] = tensor.empty() : tensor<32xf32>
 // CHECK:             %[[VAL_13:.*]] = hivm.hir.vln ins(%[[VAL_11]] : tensor<32xf32>) outs(%[[VAL_12]] : tensor<32xf32>) -> tensor<32xf32>
-// CHECK:             %[[VAL_14:.*]] = arith.addi %[[VAL_9]], %[[VAL_4]] : index
-// CHECK:             %[[VAL_15:.*]] = arith.addi %[[VAL_2]], %[[VAL_3]] : index
-// CHECK:             %[[VAL_16:.*]] = arith.maxsi %[[VAL_2]], %[[VAL_9]] : index
-// CHECK:             %[[VAL_17:.*]] = arith.minsi %[[VAL_15]], %[[VAL_14]] : index
-// CHECK:             %[[VAL_18:.*]] = arith.maxsi %[[VAL_16]], %[[VAL_17]] : index
-// CHECK:             %[[VAL_19:.*]] = arith.subi %[[VAL_18]], %[[VAL_16]] : index
-// CHECK:             %[[VAL_20:.*]] = arith.subi %[[VAL_16]], %[[VAL_9]] : index
+// CHECK:             %[[REL:.*]] = arith.subi %[[VAL_2]], %[[VAL_9]] : index
+// CHECK:             %[[END:.*]] = arith.addi %[[REL]], %[[VAL_3]] : index
+// CHECK:             %[[LB:.*]] = arith.maxsi %[[REL]], %[[VAL_5]] : index
+// CHECK:             %[[VAL_20:.*]] = arith.minsi %[[LB]], %[[VAL_4]] : index
+// CHECK:             %[[UB:.*]] = arith.minsi %[[END]], %[[VAL_4]] : index
+// CHECK:             %[[CLAMPED:.*]] = arith.maxsi %[[VAL_20]], %[[UB]] : index
+// CHECK:             %[[VAL_19:.*]] = arith.subi %[[CLAMPED]], %[[VAL_20]] : index
 // CHECK:             %[[VAL_21:.*]] = tensor.extract_slice %[[VAL_13]]{{\[}}%[[VAL_20]]] {{\[}}%[[VAL_19]]] [1] : tensor<32xf32> to tensor<?xf32>
+// CHECK:             %[[VAL_10:.*]] = memref.subview %[[VAL_1]]{{\[}}%[[VAL_9]]] [32] [1] {to_be_bubbled_slice = 0 : i64} : memref<64xf32> to memref<32xf32, strided<[1], offset: ?>>
 // CHECK:             %[[VAL_22:.*]] = arith.minsi %[[VAL_9]], %[[VAL_3]] : index
 // CHECK:             %[[VAL_23:.*]] = arith.subi %[[VAL_3]], %[[VAL_22]] : index
 // CHECK:             %[[VAL_24:.*]] = arith.minsi %[[VAL_23]], %[[VAL_4]] : index
@@ -4576,9 +4578,9 @@ func.func @store_with_static_mask_ratio_0_1(%arg0: tensor<64xf32>, %arg1: memref
 
 // CHECK-LABEL: func.func @diamond_broadcast_operand_order(
 // CHECK:         scf.for
-// CHECK:           memref.subview %{{.*}}[0, %{{.*}}] [64, 32] [1, 1]
 // CHECK:           hivm.hir.vmul ins(%{{.*}}, %{{.*}} : tensor<64x32xf32>, tensor<1x32xf32>)
 // CHECK-SAME:        broadcast = [0] -> tensor<64x32xf32>
+// CHECK:           memref.subview %{{.*}}[0, %{{.*}}] [64, 32] [1, 1]
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
 // CHECK:           hivm.hir.store{{.*}} {tiled_op}
@@ -5843,10 +5845,18 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">, hivm.module_c
 // Nested scf.if yields bufferization.to_tensor from ping-pong UB buffers.
 // Sub-block tiling must bubble slices through those to_tensor ops and tile
 // the ping-pong buffers along dim 0 (32 -> 16 per sub-block).
+// The AIC reads the full L1 buffer. Each sub-block writes its own columns.
+// CHECK: #[[$COL_OFFSET:[a-zA-Z0-9_]+]] = affine_map<()[s0] -> (s0 * 16)>
 // CHECK-LABEL: func.func @if_to_tensor_bubble_up_slice_aiv
+// CHECK: scf.for %[[BLOCK:[^ ]+]] =
+// CHECK: %[[OFFSET:.*]] = affine.apply #[[$COL_OFFSET]]()[%[[BLOCK]]]
+// CHECK: %[[L1:.*]] = memref.alloc() : memref<32x32xf32, #hivm.address_space<cbuf>>
+// CHECK: annotation.mark %[[L1]] {{.*}}#hivm.tightly_coupled_buffer<0>
 // CHECK: scf.if {{.*}} -> (tensor<16xi32>) {
 // CHECK: bufferization.to_tensor {{.*}} restrict writable : memref<16xi32>
-// CHECK: hivm.hir.copy ins({{.*}} : tensor<32x16xf32>) outs({{.*}} : memref<32x16xf32, strided<[32, 1], offset: ?>>) {tiled_op}
+// CHECK: %[[TILE:.*]] = memref.subview %[[L1]][0, %[[OFFSET]]] [32, 16] [1, 1]
+// CHECK: %[[DEST:.*]] = memref.memory_space_cast %[[TILE]]
+// CHECK: hivm.hir.copy ins({{.*}} : tensor<32x16xf32>) outs(%[[DEST]] : memref<32x16xf32, strided<[32, 1], offset: ?>>) {tiled_op}
 // CHECK: map_for_to_forall
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @if_to_tensor_bubble_up_slice_aiv() attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix, hivm.vf_mode = #hivm.vf_mode<SIMD>, mix_mode = "mix", parallel_mode = "simd"} {
@@ -5981,7 +5991,6 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_c
 // CHECK-NOT: tile_and_bind_subblock_reverted
 // CHECK: scf.for %{{.*}} = %{{.*}} to %{{.*}} step %{{.*}} {
 // CHECK:   %{{.*}} = affine.apply
-// CHECK:   %{{.*}} = memref.subview %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   %{{.*}} = tensor.extract_slice %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   scf.for %{{.*}} iter_args(
 // CHECK:     scf.for %{{.*}} iter_args(
@@ -5991,6 +6000,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">, hivm.module_c
 // CHECK:       hivm.hir.load ins(%[[ODD]] : tensor<?x112xf32>)
 // CHECK:       scf.yield
 // CHECK:     scf.yield
+// CHECK:   %{{.*}} = memref.subview %{{.*}}{{\[}}%{{.*}}, 0] [105, 112] [1, 1] {to_be_bubbled_slice = 0 : i64}
 // CHECK:   hivm.hir.store ins(%{{.*}} : tensor<105x112xf32>) outs(%{{.*}} : memref<105x112xf32, strided<[112, 1], offset: ?>>) {tiled_op}
 // CHECK: } {map_for_to_forall, mapping = [#hivm.sub_block<x>]}
 module attributes {hivm.module_core_type = #hivm.module_core_type<MIX>} {
@@ -7097,13 +7107,19 @@ func.func @row_tile_with_dynamic_source_width(%src: memref<24x?xf32>, %dst: memr
 //
 // The store-only loop has no result through which BubbleUp can normalize it.
 // Each sub-block traverses its 64 rows in eight tiles of eight rows.
+// CHECK: #[[$BLOCK_MAP:.+]] = affine_map<()[s0] -> (s0 * 64)>
+// CHECK: #[[$ITER_MAP:.+]] = affine_map<()[s0] -> (s0 * 8)>
 // CHECK-LABEL: func.func @resultless_vector_tile
 // CHECK-DAG: %[[EIGHT:.*]] = arith.constant 8 : index
 // CHECK-DAG: %[[ONE:.*]] = arith.constant 1 : index
-// CHECK: scf.for {{.*}} to %[[EIGHT]] step %[[ONE]]
+// CHECK: scf.for %[[BLOCK_ID:.*]] =
+// CHECK: %[[BLOCK_ROW:.*]] = affine.apply #[[$BLOCK_MAP]]()[%[[BLOCK_ID]]]
+// CHECK: scf.for %[[ITER:.*]] = {{.*}} to %[[EIGHT]] step %[[ONE]]
+// CHECK: %[[ITER_ROW:.*]] = affine.apply #[[$ITER_MAP]]()[%[[ITER]]]
 // CHECK: tensor.extract_slice {{.*}} [8, 256] [1, 1] : tensor<64x256xf32> to tensor<8x256xf32>
-// CHECK: memref.subview {{.*}} [8, 256] [1, 1] : memref<64x256xf32
-// CHECK: hivm.hir.store ins({{.*}} : tensor<8x256xf32>) outs({{.*}} : memref<8x256xf32
+// CHECK: %[[BLOCK_DST:.*]] = memref.subview %{{.*}}[%[[BLOCK_ROW]], 0] [64, 256] [1, 1]
+// CHECK: %[[TILE_DST:.*]] = memref.subview %[[BLOCK_DST]][%[[ITER_ROW]], 0] [8, 256] [1, 1]
+// CHECK: hivm.hir.store ins({{.*}} : tensor<8x256xf32>) outs(%[[TILE_DST]] : memref<8x256xf32
 // CHECK: mapping = [#hivm.sub_block<x>]
 module attributes {hacc.target = #hacc.target<"Ascend910B3">, hivm.module_core_type = #hivm.module_core_type<MIX>} {
   func.func @resultless_vector_tile(%src: tensor<128x256xf32>, %dst: memref<128x256xf32>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.part_of_mix} {
@@ -7222,6 +7238,335 @@ module attributes {hacc.target = #hacc.target<"Ascend910B3">, hivm.module_core_t
         hivm.hir.store ins(%slice : tensor<?x?xf32>) outs(%sub : memref<?x?xf32, strided<[1024, 1], offset: ?>>) {op_to_tile_2_0}
       }
     }
+    return
+  }
+}
+
+// -----
+
+// A scalar bit RMW over a tiled GM base now admits the same row partition as
+// the writer, so the private storage is halved and only this core's rows are
+// read.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @scalar_bit_rmw_materialization
+// CHECK: %[[RAW:.*]] = memref.alloc() {{.*}} : memref<2048xi8
+// CHECK: hivm.hir.load
+// CHECK: hivm.hir.store
+// CHECK: mapping = [#hivm.sub_block<x>]
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @scalar_bit_rmw_materialization(
+      %mask_base: memref<?xi8, #hivm.address_space<gm>>,
+      %output_base: memref<?xf32, #hivm.address_space<gm>>,
+      %base: index)
+      attributes {hacc.entry, hivm.packed_bool_scalar_access,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %offset = arith.constant 0 : index
+    %zero = arith.constant 0.0 : f32
+    %byte_zero = arith.constant 0 : i8
+    %mask_gm = memref.reinterpret_cast %mask_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %output_gm = memref.reinterpret_cast %output_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xf32, #hivm.address_space<gm>> to memref<128x16xf32, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x16xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x16xf32, #hivm.address_space<ub>>
+    %storage = memref.alloc() {alignment = 32 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %rows[0, 0] [128, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.load ins(%mask_gm : memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>) outs(%payload : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>)
+    %mask = bufferization.to_tensor %payload restrict writable : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %condition_empty = tensor.empty() : tensor<128x16xi1>
+    %condition = hivm.hir.vcmp ins(%mask, %byte_zero : tensor<128x16xi8>, i8) outs(%condition_empty : tensor<128x16xi1>) compare_mode = <ne> -> tensor<128x16xi1>
+    %scores = bufferization.to_tensor %score restrict writable : memref<128x16xf32, #hivm.address_space<ub>>
+    %result_empty = tensor.empty() : tensor<128x16xf32>
+    %result = hivm.hir.vsel ins(%condition, %scores, %zero : tensor<128x16xi1>, tensor<128x16xf32>, f32) outs(%result_empty : tensor<128x16xf32>) -> tensor<128x16xf32>
+    hivm.hir.store ins(%result : tensor<128x16xf32>) outs(%output_gm : memref<128x16xf32, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// The tensor writer and byte DMA are a single physical transaction. Both
+// halves must be tiled together and still reference the same allocation.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_aliases_mix_aiv
+// CHECK: tensor<64x128xi1>
+// CHECK: hivm.hir.copy
+// CHECK-SAME: tensor<64x128xi1>
+// CHECK: hivm.hir.store
+// CHECK-SAME: memref<64x16xi8
+// CHECK: mapping = [#hivm.sub_block<x>]
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_aliases_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x128xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %empty = tensor.empty() : tensor<128x128xi1>
+    %keep = hivm.hir.vcmp ins(%tensor, %zero : tensor<128x128xf32>, f32)
+        outs(%empty : tensor<128x128xi1>) compare_mode = <gt>
+        -> tensor<128x128xi1>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [128, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %bits = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x256xi1, #hivm.address_space<ub>>
+    %dst = memref.subview %bits[0, 0] [128, 128] [1, 1] : memref<128x256xi1, #hivm.address_space<ub>> to memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.copy ins(%keep : tensor<128x128xi1>)
+        outs(%dst : memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>)
+    %payload_tensor = bufferization.to_tensor %payload restrict writable : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%payload_tensor : tensor<128x16xi8>) outs(%gm : memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// CHECK: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_dynamic_rows_mix_aiv
+// CHECK-NOT: tensor<64x128xi1>
+// CHECK: tensor<128x128xi1>
+// CHECK: hivm.hir.store
+// CHECK-NOT: mapping = [#hivm.sub_block<x>]
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_dynamic_rows_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index, %rows: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x128xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %empty = tensor.empty() : tensor<128x128xi1>
+    %keep = hivm.hir.vcmp ins(%tensor, %zero : tensor<128x128xf32>, f32)
+        outs(%empty : tensor<128x128xi1>) compare_mode = <gt>
+        -> tensor<128x128xi1>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [128, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %bits = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x256xi1, #hivm.address_space<ub>>
+    %dst = memref.subview %bits[0, 0] [128, 128] [1, 1] : memref<128x256xi1, #hivm.address_space<ub>> to memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.copy ins(%keep : tensor<128x128xi1>)
+        outs(%dst : memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>)
+    %short_src = memref.subview %payload[0, 0] [%rows, 16] [1, 1] : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>> to memref<?x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %short_dst = memref.subview %gm[0, 0] [%rows, 16] [1, 1] : memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>> to memref<?x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %short_tensor = bufferization.to_tensor %short_src restrict writable : memref<?x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%short_tensor : tensor<?x16xi8>) outs(%short_dst : memref<?x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// An aligned i1 consumer may already be flattened while its byte DMA stays
+// two-dimensional. Compare physical bit spans, not logical axis numbers.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_flattened_mix_aiv
+// CHECK: hivm.hir.copy
+// CHECK-SAME: tensor<16384xi1>
+// CHECK: hivm.hir.store
+// CHECK-SAME: memref<64x32xi8
+// CHECK: mapping = [#hivm.sub_block<x>]
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_flattened_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [128, 32], strides: [32, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x32xi8, strided<[32, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x256xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x256xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x256xf32, #hivm.address_space<ub>>
+    %empty = tensor.empty() : tensor<128x256xi1>
+    %keep = hivm.hir.vcmp ins(%tensor, %zero : tensor<128x256xf32>, f32)
+        outs(%empty : tensor<128x256xi1>) compare_mode = <gt>
+        -> tensor<128x256xi1>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [128, 32] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x32xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %flat = tensor.collapse_shape %keep [[0, 1]] : tensor<128x256xi1> into tensor<32768xi1>
+    %dst = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<32768xi1, #hivm.address_space<ub>>
+    hivm.hir.copy ins(%flat : tensor<32768xi1>) outs(%dst : memref<32768xi1, #hivm.address_space<ub>>)
+    %payload_tensor = bufferization.to_tensor %payload restrict writable : memref<128x32xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%payload_tensor : tensor<128x32xi8>) outs(%gm : memref<128x32xi8, strided<[32, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// A row reduction is legal when the two sub-block results are exchanged and
+// combined before the predicate is materialized. Check both reduction stages,
+// synchronization and the identical local physical span of the two writers.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_reduction_axis_mix_aiv
+// CHECK: hivm.hir.vreduce
+// CHECK-SAME: tensor<64x128xf32>
+// CHECK: memref_ext.alloc_workspace() : memref<2x128xf32>
+// CHECK: hivm.hir.sync_block[<ALL_SUB_VECTOR>
+// CHECK: hivm.hir.store
+// CHECK: hivm.hir.sync_block[<ALL_SUB_VECTOR>
+// CHECK: hivm.hir.load
+// CHECK: hivm.hir.vreduce
+// CHECK-SAME: tensor<2x128xf32>
+// CHECK: hivm.hir.vbrc
+// CHECK-SAME: tensor<64x128xf32>
+// CHECK: hivm.hir.copy
+// CHECK-SAME: tensor<64x128xi1>
+// CHECK: hivm.hir.store
+// CHECK-SAME: memref<64x16xi8
+// CHECK: mapping = [#hivm.sub_block<x>]
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_reduction_axis_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x128xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %reduced_empty = tensor.empty() : tensor<1x128xf32>
+    %reduced = hivm.hir.vreduce <max> ins(%tensor : tensor<128x128xf32>) outs(%reduced_empty : tensor<1x128xf32>) reduce_dims = [0] -> tensor<1x128xf32>
+    %threshold_empty = tensor.empty() : tensor<128x128xf32>
+    %threshold = hivm.hir.vbrc ins(%reduced : tensor<1x128xf32>) outs(%threshold_empty : tensor<128x128xf32>) broadcast_dims = [0] -> tensor<128x128xf32>
+    %empty = tensor.empty() : tensor<128x128xi1>
+    %keep = hivm.hir.vcmp ins(%tensor, %threshold : tensor<128x128xf32>, tensor<128x128xf32>)
+        outs(%empty : tensor<128x128xi1>) compare_mode = <gt>
+        -> tensor<128x128xi1>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [128, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %bits = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x256xi1, #hivm.address_space<ub>>
+    %dst = memref.subview %bits[0, 0] [128, 128] [1, 1] : memref<128x256xi1, #hivm.address_space<ub>> to memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.copy ins(%keep : tensor<128x128xi1>)
+        outs(%dst : memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>)
+    %payload_tensor = bufferization.to_tensor %payload restrict writable : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%payload_tensor : tensor<128x16xi8>) outs(%gm : memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// The tensor producer writes 128 rows but the GM writer covers only 127.
+// The clamped row window tiles alongside the producer instead of reverting.
+// CHECK-NOT: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_partial_physical_span_mix_aiv
+// CHECK: memref.reinterpret_cast {{.*}} sizes: [127, 16]
+// CHECK: %[[RAW:.*]] = memref.alloc() {{.*}} : memref<2048xi8
+// CHECK: hivm.hir.store
+// CHECK: mapping = [#hivm.sub_block<x>]
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_partial_physical_span_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [127, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<127x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x128xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %empty = tensor.empty() : tensor<128x128xi1>
+    %keep = hivm.hir.vcmp ins(%tensor, %zero : tensor<128x128xf32>, f32)
+        outs(%empty : tensor<128x128xi1>) compare_mode = <gt>
+        -> tensor<128x128xi1>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [127, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<127x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %bits = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x256xi1, #hivm.address_space<ub>>
+    %dst = memref.subview %bits[0, 0] [128, 128] [1, 1] : memref<128x256xi1, #hivm.address_space<ub>> to memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.copy ins(%keep : tensor<128x128xi1>)
+        outs(%dst : memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>)
+    %payload_tensor = bufferization.to_tensor %payload restrict writable : memref<127x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%payload_tensor : tensor<127x16xi8>) outs(%gm : memref<127x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
+    return
+  }
+}
+
+// -----
+
+// A direct buffer writer has no recognized tensor materialization copy. Do
+// not partition its byte DMA independently from the packed predicate view.
+// CHECK: hivm.tile_and_bind_subblock_reverted
+// CHECK-LABEL: func.func @packed_store_fused_writer_mix_aiv
+// CHECK: memref<4096xi8
+// CHECK: hivm.hir.vcmp
+// CHECK: hivm.hir.store
+// CHECK-NOT: mapping = [#hivm.sub_block<x>]
+// CHECK: return
+module attributes {hacc.target = #hacc.target<"Ascend950">,
+                   hivm.module_core_type = #hivm.module_core_type<MIX>} {
+  func.func @packed_store_fused_writer_mix_aiv(
+      %gm_base: memref<?xi8, #hivm.address_space<gm>>, %base: index)
+      attributes {hacc.entry,
+                  hacc.function_kind = #hacc.function_kind<DEVICE>,
+                  hivm.func_core_type = #hivm.func_core_type<AIV>,
+                  hivm.part_of_mix, mix_mode = "mix"} {
+    %zero = arith.constant 0.0 : f32
+    %gm = memref.reinterpret_cast %gm_base to offset: [%base], sizes: [128, 16], strides: [16, 1] : memref<?xi8, #hivm.address_space<gm>> to memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>
+    %score = memref.alloc() : memref<128x128xf32, #hivm.address_space<ub>>
+    annotation.mark %score {effects = ["write", "read"],
+        hivm.tightly_coupled_buffer = #hivm.tightly_coupled_buffer<0>}
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %tensor = bufferization.to_tensor %score restrict writable
+        : memref<128x128xf32, #hivm.address_space<ub>>
+    %offset = arith.constant 0 : index
+    %storage = memref.alloc() {alignment = 32 : i64, packed_bool_store_id = 0 : i64} : memref<4096xi8, #hivm.address_space<ub>>
+    %byte_rows = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x32xi8, #hivm.address_space<ub>>
+    %payload = memref.subview %byte_rows[0, 0] [128, 16] [1, 1] : memref<128x32xi8, #hivm.address_space<ub>> to memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    %bits = memref.view %storage[%offset][] : memref<4096xi8, #hivm.address_space<ub>> to memref<128x256xi1, #hivm.address_space<ub>>
+    %dst = memref.subview %bits[0, 0] [128, 128] [1, 1] : memref<128x256xi1, #hivm.address_space<ub>> to memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>
+    hivm.hir.vcmp ins(%tensor, %zero : tensor<128x128xf32>, f32)
+        outs(%dst : memref<128x128xi1, strided<[256, 1]>, #hivm.address_space<ub>>)
+        compare_mode = <gt>
+    %payload_tensor = bufferization.to_tensor %payload restrict writable : memref<128x16xi8, strided<[32, 1]>, #hivm.address_space<ub>>
+    hivm.hir.store ins(%payload_tensor : tensor<128x16xi8>) outs(%gm : memref<128x16xi8, strided<[16, 1], offset: ?>, #hivm.address_space<gm>>)
     return
   }
 }

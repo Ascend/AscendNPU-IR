@@ -32,6 +32,8 @@ namespace mlir::hivm::detail {
 
 extern const llvm::StringLiteral kBubbleUpPropagateUp;
 extern const llvm::StringLiteral kBubbleUpPropagateDown;
+inline constexpr llvm::StringLiteral kBubbleUpPropagateLayoutDown =
+    "bubble_up_propagate_layout_down";
 
 struct ExtractSliceTilingInfo {
   SmallVector<OpFoldResult> offsets;

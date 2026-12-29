@@ -47,6 +47,8 @@ inline constexpr llvm::StringLiteral kTileAndBindSubBlockRevertedAttrName =
 static constexpr int kSubBlockDim = 2;
 static constexpr int kMaxIterations = 50;
 
+bool hasSameStaticBitSize(memref::ViewOp view);
+
 // Mark this op, so it will be considered as candidate to be bubbled up.
 void markCreatedExtractSliceOp(RewriterBase &rewriter, Operation *op,
                                int64_t tilingDim);
@@ -97,9 +99,12 @@ DenseSet<size_t> getIntersectionDims(DenseSet<size_t> dims1,
 bool createdByTiling(OffsetSizeAndStrideOpInterface offsetSizeAndStrideOp,
                      int64_t tilingDim);
 
-void handleExtractOfExtract(OpFoldResult &offset, OpFoldResult &size,
-                            OpFoldResult tiledOffset, OpFoldResult tiledSize,
-                            Location loc, OpBuilder &builder);
+/// Intersect two intervals. Update the offset and size in the tile, and return
+/// the start of the same intersection relative to the original slice.
+OpFoldResult handleExtractOfExtract(OpFoldResult &offset, OpFoldResult &size,
+                                    OpFoldResult tiledOffset,
+                                    OpFoldResult tiledSize, Location loc,
+                                    OpBuilder &builder);
 
 int64_t calculateBufferSizeInBytes(ShapedType tiledType,
                                    ArrayRef<int64_t> originShape,
