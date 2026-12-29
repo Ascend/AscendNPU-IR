@@ -180,7 +180,8 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
     propagateBroken();
     dumpIsConnected();
   }
-  breakI1CollapseBoundaries();
+  const auto i1CollapseBarriers = analyzeI1CollapseBarriers();
+  applyI1CollapseBarriers(i1CollapseBarriers);
   propagateBroken();
   dumpIsConnected();
   // Other users can introduce source boundaries after a slice was visited.
@@ -210,40 +211,86 @@ LogicalResult Flattener::flatten(bool multiDynamicShape) {
   return success();
 }
 
-void Flattener::breakI1CollapseBoundaries() {
-  if (!options.registerBased)
-    return;
+namespace {
 
-  auto isSelectMask = [](Value v) -> bool {
-    for (Operation *user : v.getUsers()) {
-      if (isa<hfusion::SelectOp>(user) && user->getNumOperands() > 0 &&
-          user->getOperand(0) == v)
-        return true;
-    }
+bool isI1SelectMask(Value value) {
+  return llvm::any_of(value.getUsers(), [&](Operation *user) {
+    auto select = dyn_cast<hfusion::SelectOp>(user);
+    return select && select.getNumOperands() > 0 &&
+           select.getOperand(0) == value;
+  });
+}
+
+bool isCallOrReturnOperand(Value value) {
+  return llvm::any_of(value.getUsers(), [](Operation *user) {
+    return isa<func::CallOp, func::ReturnOp>(user);
+  });
+}
+
+bool isOutlinedPrivateFunctionArg(Value value) {
+  auto arg = dyn_cast<BlockArgument>(value);
+  if (!arg)
     return false;
-  };
+  auto func = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+  if (!func || !func.isPrivate())
+    return false;
+  // Write-only destinations stay eligible for flattening; read uses need the
+  // row boundary.
+  return llvm::any_of(arg.getUses(), [](OpOperand &use) -> bool {
+    if (auto dps = dyn_cast<DestinationStyleOpInterface>(use.getOwner()))
+      return dps.isDpsInput(&use);
+    return true;
+  });
+}
 
-  auto isCallOrReturnOperand = [](Value v) -> bool {
-    return llvm::any_of(v.getUsers(), [](Operation *user) {
-      return isa<func::CallOp, func::ReturnOp>(user);
-    });
-  };
+bool isInsidePrivateFunction(Value value) {
+  Operation *owner = value.getDefiningOp();
+  if (!owner)
+    owner = cast<BlockArgument>(value).getOwner()->getParentOp();
+  auto func = dyn_cast<func::FuncOp>(owner);
+  if (!func)
+    func = owner->getParentOfType<func::FuncOp>();
+  return func && func.isPrivate();
+}
 
-  auto isOutlinedFunctionArg = [](Value v) -> bool {
-    auto arg = dyn_cast<BlockArgument>(v);
-    if (!arg)
-      return false;
-    auto func = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
-    if (!func || !func.isPrivate())
-      return false;
-    // Arguments used only as write destinations (e.g. outs buffers) must stay
-    // eligible for flattening; only read uses need the row boundary.
-    return llvm::any_of(arg.getUses(), [](OpOperand &use) -> bool {
-      if (auto dps = dyn_cast<DestinationStyleOpInterface>(use.getOwner()))
-        return dps.isDpsInput(&use);
-      return true;
-    });
-  };
+bool mergesNonUnitI1Dims(ArrayRef<int64_t> shape) {
+  // A rank reduction with at most one non-unit dimension does not merge
+  // distinct sub-byte rows.
+  bool hasNonUnitDim = false;
+  for (int64_t dim : shape) {
+    if (ShapedType::isDynamic(dim) || dim != 1) {
+      if (hasNonUnitDim)
+        return true;
+      hasNonUnitDim = true;
+    }
+  }
+  return false;
+}
+
+bool isByteAlignedI1InnerDim(ArrayRef<int64_t> shape) {
+  int64_t innerAxis = shape.back();
+  return !ShapedType::isDynamic(innerAxis) &&
+         innerAxis % utils::kBitsToByte == 0;
+}
+
+} // namespace
+
+bool Flattener::canFlattenI1ToFlat(ShapedType type, ArrayRef<int64_t> dims,
+                                   const CollapseGroup &groups) const {
+  if (groups.size() != 1 || !type.hasStaticShape())
+    return false;
+  // Static single-group collapse is safe when no axis has HasMutation:
+  // pure elementwise i1 masks lower to predicate registers, not UB buffers.
+  return llvm::none_of(dims, [&](int64_t dim) {
+    return isConnected_[dim].elementKind == ElementKind::HasMutation;
+  });
+}
+
+SmallVector<Flattener::I1CollapseBarrier>
+Flattener::analyzeI1CollapseBarriers() {
+  SmallVector<I1CollapseBarrier> barriers;
+  if (!options.registerBased)
+    return barriers;
 
   for (const auto &valAndIdx : valueToDimIndicesIndex_) {
     Value val = valAndIdx.first;
@@ -257,57 +304,55 @@ void Flattener::breakI1CollapseBoundaries() {
     if (args.size() < 2 || shape.size() != args.size())
       continue;
 
-    if (llvm::any_of(val.getUsers(),
-                     [](Operation *user) {
-                       return user->hasAttrOfType<UnitAttr>(
-                           kPreventFullI1CollapseAttr);
-                     }) &&
-        hasCollapseGroup(val) && getCollapseGroup(val).size() == 1)
-      disconnect(args[args.size() - 2], args.back());
+    auto addInnermostBarrier = [&]() {
+      barriers.emplace_back(args[args.size() - 2], args.back());
+    };
 
-    int64_t innerAxis = shape.back();
-    if (!ShapedType::isDynamic(innerAxis) &&
-        innerAxis % utils::kBitsToByte == 0)
+    const bool hasCollapse = hasCollapseGroup(val);
+    const CollapseGroup groups =
+        hasCollapse ? getCollapseGroup(val) : CollapseGroup{};
+    const bool fullCollapse = hasCollapse && groups.size() == 1;
+
+    if (fullCollapse && llvm::any_of(val.getUsers(), [](Operation *user) {
+          return user->hasAttrOfType<UnitAttr>(kPreventFullI1CollapseAttr);
+        }))
+      addInnermostBarrier();
+
+    if (isByteAlignedI1InnerDim(shape))
       continue;
 
-    const bool crossesFuncBoundary = isCallOrReturnOperand(val);
-    if (crossesFuncBoundary) {
+    if (isCallOrReturnOperand(val)) {
       for (size_t j = 1; j < args.size(); ++j)
-        disconnect(args[j - 1], args[j]);
+        barriers.emplace_back(args[j - 1], args[j]);
       continue;
     }
 
-    // For a local select mask or an outlined-function argument, keep the
-    // row boundary when flattening would merge the innermost dimension into
-    // its neighbor. Outer dimensions may still collapse: e.g. 2x...x2 ->
-    // 64x2 keeps the last dim separate and remains allowed.
-    if (!isSelectMask(val) && !isOutlinedFunctionArg(val))
+    const bool localSelectMask = isI1SelectMask(val);
+    const bool outlinedArg = isOutlinedPrivateFunctionArg(val);
+    if (!localSelectMask && !outlinedArg)
       continue;
-    if (!hasCollapseGroup(val))
+    if (!mergesNonUnitI1Dims(shape))
       continue;
-
-    // Collapsing a shape with at most one non-unit dimension is a pure rank
-    // reduction and does not merge elements from distinct sub-byte rows,
-    // e.g. tensor<2048x1xi1> -> tensor<2048xi1>. Keep flattening it.
-    bool hasNonUnitDim = false;
-    bool mergesNonUnitDims = false;
-    for (int64_t dim : shape) {
-      if (ShapedType::isDynamic(dim) || dim != 1) {
-        if (hasNonUnitDim) {
-          mergesNonUnitDims = true;
-          break;
-        }
-        hasNonUnitDim = true;
-      }
-    }
-    if (!mergesNonUnitDims)
-      continue;
-
-    const auto groups = getCollapseGroup(val);
     if (groups.empty() || groups.back().size() <= 1)
       continue;
-    disconnect(args[args.size() - 2], args[args.size() - 1]);
+
+    // Local select masks keep the innermost boundary for a complete 1D
+    // collapse with mutated axes or inside an outlined private function;
+    // partial collapse keeps its remaining boundary intact. Outlined function
+    // arguments always keep the innermost row boundary.
+    if (localSelectMask && !outlinedArg &&
+        (groups.size() != 1 || (!isInsidePrivateFunction(val) &&
+                                canFlattenI1ToFlat(shapedTy, args, groups))))
+      continue;
+
+    addInnermostBarrier();
   }
+  return barriers;
+}
+
+void Flattener::applyI1CollapseBarriers(ArrayRef<I1CollapseBarrier> barriers) {
+  for (auto [left, right] : barriers)
+    disconnect(left, right);
 }
 
 /// This is marking broken based on shape inference
