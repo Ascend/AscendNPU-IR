@@ -73,7 +73,9 @@ static std::optional<unsigned> lastKeptDim(const TileView &tile) {
 static bool coversRootDim(const TileView &tile, unsigned dim,
                           ArrayRef<OpFoldResult> rootSizes) {
   return isConstantIntValue(tile.offsets[dim], 0) &&
-         isEqualConstantIntOrValue(tile.sizes[dim], rootSizes[dim]);
+         isEqualConstantIntOrValue(tile.sizes[dim], rootSizes[dim]) &&
+         (isConstantIntValue(tile.strides[dim], 1) ||
+          isConstantIntValue(tile.sizes[dim], 1));
 }
 
 static OpFoldResult extentFromOffset(OpBuilder &builder, Location loc,
@@ -197,6 +199,22 @@ bool TileView::nonLastKeptDimsCoverRoot() const {
     return false;
   }
   for (unsigned dim = 0; dim < *last; ++dim) {
+    if (isDroppedDim(*this, dim)) {
+      continue;
+    }
+    if (!coversRootDim(*this, dim, *rootSizes)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TileView::allKeptDimsCoverRoot() const {
+  auto rootSizes = getRootSizes(root);
+  if (!rootSizes || !lastKeptDim(*this)) {
+    return false;
+  }
+  for (unsigned dim = 0, e = offsets.size(); dim < e; ++dim) {
     if (isDroppedDim(*this, dim)) {
       continue;
     }

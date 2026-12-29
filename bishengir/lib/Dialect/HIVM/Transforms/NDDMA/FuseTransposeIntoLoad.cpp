@@ -21,14 +21,16 @@
 //
 // Fuse linalg.transpose into hivm.hir.load via DMA on-the-fly transpose by
 // rewriting the load dest view to the transposed layout and dropping the
-// explicit transpose. Pad fills move to the new dest when needed. Last-dim-only
-// pad does not expand to rootLast; drop the fill when last kept-dim offset is
-// 0, otherwise keep fill guarded by offset != 0. GLA prefix still expands the
-// last dim when that offset is 0 so DMA pad covers it.
+// explicit transpose. Pad fills move to the new dest unless the fused load
+// overwrites the entire destination tile read by `to_tensor`. Legacy pad_mode
+// does not pad `[size, rootLast)` (NDDMA with `left_padding_num == 0` pads
+// nothing, and zero-sized loads are no-ops), so partial last-dim tiles keep
+// their fill (preserving any dominating `scf.if` guard) without expanding dest
+// or adding an `offset != 0` gate. GLA prefix still expands the last dim when
+// that offset is 0 while keeping the fill.
 //
 //===----------------------------------------------------------------------===//
 
-#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -36,6 +38,7 @@
 #include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/IndexingUtils.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/PatternMatch.h"
@@ -71,6 +74,11 @@ using namespace mlir::hivm::nddma;
 
 namespace {
 
+struct LoadUses {
+  hivm::LoadOp load;
+  SmallVector<linalg::FillOp> fills;
+};
+
 /// Walk the alias tree rooted at the allocation and accept only users that this
 /// transform can reason about.
 ///
@@ -81,9 +89,10 @@ namespace {
 ///   │  └─ bufferization.to_tensor %read       // matched tensor read
 ///   ├─ %dst = memref.subview %root[...]       // view-like, recurse
 ///   │  └─ hivm.hir.load outs(%dst)            // the single load to rewrite
-///   ├─ linalg.fill outs(%root or alias)       // transferred to the new dest
+///   ├─ linalg.fill outs(%root)                // transferred to the new dest
 ///   └─ other users                            // return failure
-LogicalResult inspectLoadUses(Value root, hivm::LoadOp &loadOp,
+LogicalResult inspectLoadUses(Value root, LoadUses &uses,
+                              bufferization::ToTensorOp read,
                               const TileView &permTile,
                               llvm::DenseSet<Value> &visited,
                               Builder &builder) {
@@ -93,9 +102,15 @@ LogicalResult inspectLoadUses(Value root, hivm::LoadOp &loadOp,
 
   for (Operation *user : root.getUsers()) {
 
-    if (isa<bufferization::ToTensorOp>(user) || isa<linalg::FillOp>(user)) {
-      // Fills are re-emitted on the new dest by transferFillOps, or erased
-      // when DMA last-dim pad already covers the dest.
+    if (user == read.getOperation())
+      continue;
+
+    if (auto fill = dyn_cast<linalg::FillOp>(user)) {
+      // Whole-buffer fills are invariant under permutation. A fill of an
+      // alias would need its own permuted view and offset proof.
+      if (root != permTile.root || !root.getDefiningOp<memref::AllocOp>())
+        return failure();
+      uses.fills.push_back(fill);
       continue;
     }
 
@@ -112,19 +127,19 @@ LogicalResult inspectLoadUses(Value root, hivm::LoadOp &loadOp,
         return failure();
       }
 
-      if (loadOp && loadOp != curLoadOp) {
+      if (uses.load && uses.load != curLoadOp) {
         // there should be only one load
         return failure();
       }
 
-      loadOp = curLoadOp;
+      uses.load = curLoadOp;
       continue;
     }
 
     if (auto viewLike = dyn_cast<ViewLikeOpInterface>(user)) {
       for (Value result : user->getResults()) {
-        if (failed(
-                inspectLoadUses(result, loadOp, permTile, visited, builder))) {
+        if (failed(inspectLoadUses(result, uses, read, permTile, visited,
+                                   builder))) {
           return failure();
         }
       }
@@ -137,17 +152,6 @@ LogicalResult inspectLoadUses(Value root, hivm::LoadOp &loadOp,
 
   // all users are verified
   return success();
-}
-
-FailureOr<hivm::LoadOp> findLoadToFuse(Value root, const TileView &permTile,
-                                       Builder &builder) {
-  hivm::LoadOp loadOp = nullptr;
-  llvm::DenseSet<Value> visited;
-  if (failed(inspectLoadUses(root, loadOp, permTile, visited, builder)) ||
-      !loadOp) {
-    return failure();
-  }
-  return loadOp;
 }
 
 /// Transfer annotation.mark ops from the old alloc to the new alloc created
@@ -174,49 +178,6 @@ static void transferAnnotationMarks(Value oldAlloc, Value newAlloc,
     rewriter.eraseOp(markOp);
 }
 
-/// Collect linalg fill-like ops that write `root` or a view of it.
-static void collectFillOps(Value root, llvm::DenseSet<Value> &visited,
-                           SmallVectorImpl<linalg::FillOp> &fills) {
-  if (!visited.insert(root).second)
-    return;
-  for (Operation *user : root.getUsers()) {
-    if (auto fillOp = dyn_cast<linalg::FillOp>(user)) {
-      fills.push_back(fillOp);
-      continue;
-    }
-    if (auto viewLike = dyn_cast<ViewLikeOpInterface>(user)) {
-      for (Value result : user->getResults())
-        collectFillOps(result, visited, fills);
-    }
-  }
-}
-
-/// Immediate parent `scf.if` if it is a no-result then-only wrapper whose
-/// then-block is just fill ops. ConvertToHIVMOp emits this around pad fills
-/// (`hivm.unlikely_condition` when the DMA tile already covers the dest).
-static scf::IfOp enclosingThenOnlyFillIf(linalg::FillOp fillOp) {
-  auto ifOp = dyn_cast<scf::IfOp>(fillOp->getParentOp());
-  if (!ifOp || ifOp.getNumResults() != 0 || !ifOp.getElseRegion().empty())
-    return nullptr;
-  Block *thenBlock = ifOp.thenBlock();
-  if (!thenBlock)
-    return nullptr;
-  for (Operation &op : thenBlock->without_terminator()) {
-    if (!isa<linalg::FillOp>(&op))
-      return nullptr;
-  }
-  return ifOp;
-}
-
-static SmallVector<linalg::FillOp> collectFillsOnAlloc(Value alloc) {
-  SmallVector<linalg::FillOp> fills;
-  if (!isa_and_nonnull<memref::AllocOp>(alloc.getDefiningOp()))
-    return fills;
-  llvm::DenseSet<Value> visited;
-  collectFillOps(alloc, visited, fills);
-  return fills;
-}
-
 static void eraseFillOps(ArrayRef<linalg::FillOp> fills,
                          PatternRewriter &rewriter) {
   llvm::SmallPtrSet<Operation *, 4> maybeDeadIfs;
@@ -234,108 +195,84 @@ static void eraseFillOps(ArrayRef<linalg::FillOp> fills,
   }
 }
 
-/// Re-emit pad fills on the transposed dest alloc created by permuteRoot().
-/// ConvertToHIVMOp folds a full-alloc vbrc into init_out_buffer and decompose
-/// restores a fill on that alloc; this pass then allocates a new dest and
-/// must not leave the fill behind. If the original fill sat in a then-only
-/// scf.if, keep that guard so full tiles skip the fill; unconditional fill is
-/// only the fallback when the condition does not dominate the new alloc.
-/// `fillIfOffsetNonZero` ANDs `offset != 0` into the guard so last-dim pad
-/// tiles whose last offset is 0 at runtime skip the !3107 vector fill.
-static void transferFillOps(
-    Value oldAlloc, Value newAlloc, PatternRewriter &rewriter,
-    std::optional<OpFoldResult> fillIfOffsetNonZero = std::nullopt) {
-  if (!isa_and_nonnull<memref::AllocOp>(newAlloc.getDefiningOp()))
-    return;
-
-  SmallVector<linalg::FillOp> fills = collectFillsOnAlloc(oldAlloc);
-  if (fills.empty())
-    return;
-
-  linalg::FillOp fill = fills.front();
-  Value pad = fill.getInputs().front();
-  Location loc = fill.getLoc();
-  Operation *newAllocOp = newAlloc.getDefiningOp();
-
-  OpBuilder::InsertionGuard guard(rewriter);
-  rewriter.setInsertionPointAfter(newAllocOp);
-
-  Value cond;
-  scf::IfOp oldIf = enclosingThenOnlyFillIf(fill);
-  std::optional<DominanceInfo> dom;
-  if (auto func = newAllocOp->getParentOfType<func::FuncOp>())
-    dom.emplace(func);
-
-  if (oldIf && dom && dom->dominates(oldIf.getCondition(), newAllocOp))
-    cond = oldIf.getCondition();
-
-  // Attribute / static non-zero: no runtime guard (same as dropping
-  // Attribute OFRs via dyn_cast<Value>). Dynamic SSA offsets get `cmpi ne`.
-  if (fillIfOffsetNonZero && dom) {
-    if (auto offsetVal = dyn_cast<Value>(*fillIfOffsetNonZero)) {
-      if (dom->dominates(offsetVal, newAllocOp)) {
-        Value zero = getValueOrCreateConstantIndexOp(rewriter, loc,
-                                                     rewriter.getIndexAttr(0));
-        Value ne = rewriter.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne,
-                                                  offsetVal, zero);
-        cond = cond ? rewriter.create<arith::AndIOp>(loc, cond, ne).getResult()
-                    : ne;
-      }
-    }
-  }
-
-  if (cond) {
-    auto newIf = rewriter.create<scf::IfOp>(
-        oldIf ? oldIf.getLoc() : loc, cond, [&](OpBuilder &b, Location ifLoc) {
-          b.create<linalg::FillOp>(loc, ValueRange{pad}, ValueRange{newAlloc});
-          b.create<scf::YieldOp>(ifLoc);
-        });
-    if (oldIf)
-      newIf->setAttrs(oldIf->getAttrs());
-  } else {
-    rewriter.create<linalg::FillOp>(loc, ValueRange{pad}, ValueRange{newAlloc});
-  }
-
-  eraseFillOps(fills, rewriter);
-}
-
 static bool loadCanPadLastDim(hivm::LoadOp loadOp) {
   auto padMode = loadOp.getPadMode();
   return padMode && padMode->getPadmode() != hivm::PadMode::PadNull;
 }
 
-enum class PadFillPolicy {
-  EraseFill,             // last-dim-only, offset 0: no expand
-  TransferFillAndOffset, // last-dim-only, dyn/nonzero: no expand
-  TransferFill,          // GLA + nonzero, or no pad
-  ExpandAndTransfer,     // GLA + offset 0: expand then transfer
-};
-
-static PadFillPolicy decidePadFillPolicy(const TileView &dst,
-                                         hivm::LoadOp loadOp) {
-  if (!loadCanPadLastDim(loadOp))
-    return PadFillPolicy::TransferFill;
-  const bool off0 = dst.lastKeptDimOffsetIsZero();
-  if (dst.nonLastKeptDimsCoverRoot())
-    return off0 ? PadFillPolicy::EraseFill
-                : PadFillPolicy::TransferFillAndOffset;
-  return off0 ? PadFillPolicy::ExpandAndTransfer : PadFillPolicy::TransferFill;
+static bool hasEqualKeptSizes(const TileView &src, const TileView &dst) {
+  SmallVector<OpFoldResult> srcKept, dstKept;
+  for (unsigned d = 0, e = src.sizes.size(); d < e; ++d) {
+    if (d >= src.droppedDims.size() || !src.droppedDims.test(d))
+      srcKept.push_back(src.sizes[d]);
+  }
+  for (unsigned d = 0, e = dst.sizes.size(); d < e; ++d) {
+    if (d >= dst.droppedDims.size() || !dst.droppedDims.test(d))
+      dstKept.push_back(dst.sizes[d]);
+  }
+  if (srcKept.size() != dstKept.size())
+    return false;
+  for (auto [s, d] : llvm::zip(srcKept, dstKept)) {
+    if (!isEqualConstantIntOrValue(s, d))
+      return false;
+  }
+  return true;
 }
 
-static void applyPadFillPolicy(PadFillPolicy policy, TileView &dst,
-                               Value oldRoot, PatternRewriter &rewriter) {
-  switch (policy) {
-  case PadFillPolicy::EraseFill:
-    eraseFillOps(collectFillsOnAlloc(oldRoot), rewriter);
-    return;
-  case PadFillPolicy::TransferFillAndOffset:
-    transferFillOps(oldRoot, dst.root, rewriter, dst.lastKeptDimOffset());
-    return;
-  case PadFillPolicy::ExpandAndTransfer:
-  case PadFillPolicy::TransferFill:
-    transferFillOps(oldRoot, dst.root, rewriter);
-    return;
+static bool droppedDimsMatch(const TileView &lhs, const TileView &rhs) {
+  if (lhs.droppedDims != rhs.droppedDims)
+    return false;
+  for (unsigned d = 0, e = lhs.droppedDims.size(); d < e; ++d) {
+    if (!lhs.droppedDims.test(d))
+      continue;
+    if (!isEqualConstantIntOrValue(lhs.offsets[d], rhs.offsets[d]) ||
+        !isEqualConstantIntOrValue(lhs.sizes[d], rhs.sizes[d]))
+      return false;
   }
+  return true;
+}
+
+/// True only when the fused load overwrites every element of the destination
+/// tile read by `to_tensor`, making prior pad fills dead.
+static bool loadOverwritesFullDestTile(const TileView &newSrc,
+                                       const TileView &newDst,
+                                       const TileView &oldDst,
+                                       const TileView &permTile) {
+  return newDst.allKeptDimsCoverRoot() && hasEqualKeptSizes(newSrc, newDst) &&
+         droppedDimsMatch(oldDst, permTile);
+}
+
+enum class PadFillPolicy {
+  EraseFill,         // load overwrites full dest tile: no expand, drop fill
+  TransferFill,      // partial tile: no expand, keep fill (and its if-guard)
+  ExpandAndTransfer, // GLA prefix + offset 0: expand last dim, keep fill
+};
+
+static PadFillPolicy decidePadFillPolicy(const TileView &newSrc,
+                                         const TileView &newDst,
+                                         const TileView &oldDst,
+                                         const TileView &permTile,
+                                         hivm::LoadOp loadOp) {
+  if (loadOverwritesFullDestTile(newSrc, newDst, oldDst, permTile))
+    return PadFillPolicy::EraseFill;
+  if (!loadCanPadLastDim(loadOp))
+    return PadFillPolicy::TransferFill;
+  if (newDst.nonLastKeptDimsCoverRoot())
+    return PadFillPolicy::TransferFill;
+  return newDst.lastKeptDimOffsetIsZero() ? PadFillPolicy::ExpandAndTransfer
+                                          : PadFillPolicy::TransferFill;
+}
+
+/// Keep every fill in its original region and order. Only the allocation
+/// moves, so branch-local scalars and predicates retain their dominance.
+static void transferFillOps(ArrayRef<linalg::FillOp> fills, Value newAlloc,
+                            Operation *firstFill, PatternRewriter &rewriter) {
+  if (fills.empty())
+    return;
+  rewriter.moveOpBefore(newAlloc.getDefiningOp(), firstFill);
+  for (linalg::FillOp fill : fills)
+    rewriter.modifyOpInPlace(fill,
+                             [&] { fill.setDpsInitOperand(0, newAlloc); });
 }
 
 /// Field widths of the NDDMA descriptor (nddma_desc in
@@ -489,14 +426,15 @@ struct FuseTransposeIntoLoadPattern
           transposeOp, "expected contiguous layout to permute");
     }
 
-    FailureOr<hivm::LoadOp> loadToFuse =
-        findLoadToFuse(permTile->root, *permTile, rewriter);
-    if (failed(loadToFuse)) {
+    LoadUses uses;
+    llvm::DenseSet<Value> visited;
+    if (failed(inspectLoadUses(permTile->root, uses, toTensorOp, *permTile,
+                               visited, rewriter)) ||
+        !uses.load)
       return rewriter.notifyMatchFailure(
           transposeOp, "unsupported load to fuse with transpose");
-    }
 
-    hivm::LoadOp loadOp = *loadToFuse;
+    hivm::LoadOp loadOp = uses.load;
     if (loadOp.getLeftPaddingNum() || loadOp.getRightPaddingNum()) {
       return rewriter.notifyMatchFailure(transposeOp,
                                          "load with padding is not supported");
@@ -508,6 +446,26 @@ struct FuseTransposeIntoLoadPattern
                                      toTensorOp.getOperation())) {
       return rewriter.notifyMatchFailure(transposeOp,
                                          "load does not dominate to_tensor");
+    }
+
+    // Compare each fill and load in their nearest common block. For a
+    // guarded fill before a loop this compares the scf.if with the scf.for.
+    // All accepted fill anchors dominate the load, so placing the permuted
+    // alloc before the earliest one preserves loop-carried partial tiles.
+    Operation *firstFill = loadOp;
+    for (linalg::FillOp fill : uses.fills) {
+      Block *common = dominance.findNearestCommonDominator(fill->getBlock(),
+                                                           loadOp->getBlock());
+      Operation *fillAnchor =
+          common ? common->findAncestorOpInBlock(*fill) : nullptr;
+      Operation *loadAnchor =
+          common ? common->findAncestorOpInBlock(*loadOp) : nullptr;
+      if (!fillAnchor || !loadAnchor ||
+          !fillAnchor->isBeforeInBlock(loadAnchor))
+        return rewriter.notifyMatchFailure(
+            transposeOp, "cannot prove initialization precedes load");
+      if (dominance.properlyDominates(fillAnchor, firstFill))
+        firstFill = fillAnchor;
     }
 
     auto loadSrcTile = TileView::fromMemRef(loadOp.getSrc(), rewriter);
@@ -571,13 +529,17 @@ struct FuseTransposeIntoLoadPattern
       newMemref = newSubviewTile.view;
     }
 
-    const PadFillPolicy policy = decidePadFillPolicy(newLoadDstTile, loadOp);
+    const PadFillPolicy policy = decidePadFillPolicy(
+        newLoadSrcTile, newLoadDstTile, *loadDstTile, *permTile, loadOp);
     if (policy == PadFillPolicy::ExpandAndTransfer)
       newLoadDstTile.expandLastKeptDimToRoot(rewriter);
     loadOp.setOperand(1, newLoadDstTile.view);
 
     transferAnnotationMarks(permTile->root, newLoadDstTile.root, rewriter);
-    applyPadFillPolicy(policy, newLoadDstTile, permTile->root, rewriter);
+    if (policy == PadFillPolicy::EraseFill)
+      eraseFillOps(uses.fills, rewriter);
+    else
+      transferFillOps(uses.fills, newLoadDstTile.root, firstFill, rewriter);
 
     auto newToTensorOp = rewriter.create<bufferization::ToTensorOp>(
         toTensorOp.getLoc(), transposeOp->getResult(0).getType(), newMemref,
