@@ -65,30 +65,8 @@ struct InlineFixpipe : public impl::InlineFixpipeBase<InlineFixpipe> {
   void runOnOperation() override;
 };
 
-/// when all the activationOps are ready, there should be relu, leaky-relu and
-/// p-relu
-bool isActivationOp(Operation *op) { return isa<hivm::VReluOp>(op); }
-
-static int64_t getSiftedUsersNum(Value v) {
-  const DenseSet<Operation *> container(v.getUsers().begin(),
-                                        v.getUsers().end());
-  auto filteredRange = llvm::make_filter_range(container, [](Operation *op) {
-    return !isa<annotation::MarkOp, hivm::DebugOp, tensor::DimOp>(op);
-  });
-  return DenseSet<Operation *>(filteredRange.begin(), filteredRange.end())
-      .size();
-}
-
-//===----------------------------------------------------------------------===//
-// InlineFixpipeOpPattern
-//===----------------------------------------------------------------------===//
-// Fixpipe can complete 3 inner action with origin matrixC operand following
-// conditions
-//   1. cast or quantization
-//   2. relu and other activation function
-//   3. store or layout
-// Potential optimization is to fuse condition 1&2&3 into fixpipe.
-
+/// Follow one consuming operation at a time. The greedy driver revisits the
+/// resulting Fixpipe so a pointwise fusion can expose a store.
 struct InlineFixpipeOpPattern : public OpRewritePattern<FixpipeOp> {
 public:
   InlineFixpipeOpPattern(MLIRContext *context, bool inlineQuantScale)
@@ -97,49 +75,53 @@ public:
 
   LogicalResult matchAndRewrite(FixpipeOp op,
                                 PatternRewriter &rewriter) const override {
-    if (!op.getResultTensor())
+    Value result = op.getResultTensor();
+    // Sinking a read of mutable L0C storage past a write is unsafe.
+    if (!result || !op.hasPureTensorSemantics() ||
+        op->hasAttr(usedForDebugOp) ||
+        op.getAtomicKind().value_or(AtomicKind::NONE) != AtomicKind::NONE)
+      return failure();
+    Operation *curOp = getSingleSiftedUser(result, /*allowRepeatedUses=*/true);
+    if (!curOp || isInsideVectorScope(curOp))
       return failure();
 
-    auto fixpipeResTensor = op.getResultTensor();
-    if (fixpipeResTensor.getUsers().empty())
+    // A buffer binding must stay on its original tensor. Retargeting it to
+    // a store destination could redirect the external write to a local alloc.
+    if (llvm::any_of(result.getUsers(), [&](Operation *user) {
+          auto mark = dyn_cast<annotation::MarkOp>(user);
+          return mark &&
+                 (user->getBlock() != curOp->getBlock() ||
+                  mark.isAnnotatedByDynamicAttr(memref::kBindBufferAttrName));
+        }))
       return failure();
 
-    if (getSiftedUsersNum(fixpipeResTensor) != 1)
-      return failure();
+    bool changed = false;
+    for (Operation *user : llvm::make_early_inc_range(result.getUsers())) {
+      // A slice or transpose changes the result shape. The original init
+      // always has the dimensions observed before fusion.
+      if (auto dim = dyn_cast<tensor::DimOp>(user)) {
+        rewriter.modifyOpInPlace(
+            dim, [&] { dim.getSourceMutable().set(op.getDst()); });
+        changed = true;
+        continue;
+      }
+      // Keep the debug copy in the original type and layout.
+      auto debug = dyn_cast<DebugOp>(user);
+      if (!debug)
+        continue;
+      // The print may be inside a loop. Read L0C at the original site.
+      rewriter.setInsertionPoint(op);
+      auto copy = FixpipeOp::clone(rewriter, op);
+      copy->setAttr(usedForDebugOp, rewriter.getBoolAttr(true));
+      rewriter.modifyOpInPlace(
+          debug, [&] { debug.getArgMutable().assign(copy.getResultTensor()); });
+      changed = true;
+    }
+    if (changed)
+      return success();
 
-    return inlineFixpipeOp(rewriter, op);
-  }
-
-private:
-  LogicalResult inlineFixpipeOp(PatternRewriter &rewriter, FixpipeOp op) const {
     bool matched = false;
     auto loc = op.getLoc();
-    Operation *curOp = nullptr;
-    for (Operation *maybeDebugOp :
-         llvm::make_early_inc_range(op.getResultTensor().getUsers())) {
-      if (isa<hivm::DebugOp>(maybeDebugOp) && !op->getAttr(usedForDebugOp)) {
-        rewriter.setInsertionPoint(op);
-        FixpipeOp clonedFixpipeOp = FixpipeOp::clone(rewriter, op);
-        clonedFixpipeOp->setAttr(usedForDebugOp, rewriter.getBoolAttr(true));
-        Value clonedResult = clonedFixpipeOp->getResult(0);
-        hivm::DebugOp debugOp = cast<hivm::DebugOp>(maybeDebugOp);
-        rewriter.modifyOpInPlace(
-            debugOp, [&]() { debugOp.getArgMutable().assign(clonedResult); });
-      } else if (isa<annotation::MarkOp>(maybeDebugOp)) {
-        // A mark does not consume the tensor. The real user (the transpose
-        // OptimizeTransposePlacement just parked here) stays eligible.
-        continue;
-      } else {
-        curOp = maybeDebugOp;
-      }
-    }
-    // FixPipe followed by debugOp only, no need to inline
-    if (curOp == nullptr)
-      return success();
-    // Avoid fusing fixpipe into a VECTOR-scope store (mix AIC/AIV).
-    if (isInsideVectorScope(curOp))
-      return failure();
-
     // An L1 cube consumer wants NZ2NZ. Query that destination: C220 rows
     // are GM-only, so the candidate is not Native and the mode stays nz2nd.
     if (op.getDmaMode() != FixpipeDMAMode::NZ2NZ) {
@@ -158,43 +140,12 @@ private:
       }
     }
 
-    // 1. cast or quantization (single VCast or a single-use VCast chain).
-    //    Quant mode is decided from first-cast input type to last-cast output
-    //    type so decomposed casts (e.g. i32->i16->i8) still fuse as S322I8.
-    auto castOp = dyn_cast_if_present<hivm::VCastOp>(curOp);
-    if (op.getFixpipeState() <= op.needFixpipePreFuse() && castOp) {
-      SmallVector<hivm::VCastOp> castChain = collectVCastChain(castOp);
-      if (canInlineFixpipeWithQuant(op, castChain) &&
-          inlineFixpipeWithQuant(rewriter, loc, op, castChain,
-                                 op.getDpsInputOperand(0)->get()))
-        matched = true;
-    } else if (op.getFixpipeState() <= op.needFixpipePreFuse() &&
-               isActivationOp(curOp)) {
-      // 2. relu and other activation function
-      auto reluOp = llvm::dyn_cast_if_present<hivm::VReluOp>(curOp);
-      if (reluOp && canInlineFixpipeWithRelu(op, reluOp)) {
-        matched = true;
-        inlineFixpipeWithRelu(rewriter, loc, op, reluOp);
-      }
-    } else if (auto storeOp = llvm::dyn_cast_if_present<hivm::StoreOp>(curOp)) {
-      //   3. store or layout
-      if (failed(matchFixpipeStoreInlinable(rewriter, op, storeOp)))
-        return failure();
-      if (inlineFixpipeWithStore(rewriter, op, storeOp,
-                                 op.getDpsInputOperand(0)->get()))
-        matched = true;
-    } else if (auto vMulOp = dyn_cast<hivm::VMulOp>(curOp);
-               vMulOp &&
-               (inlineQuantScale || hasQuantScaleCompileHint(vMulOp)) &&
-               isUserQuantScaleInlinable(op, vMulOp) &&
-               inlineFixpipeWithQuantScale(rewriter, op, vMulOp)) {
-      matched = true;
-    } else if (isUserTransposeInlinable(op, curOp)) {
-      matched = inlineFixpipeWithTranspose(rewriter, op,
-                                           cast<hivm::VTransposeOp>(curOp));
-    } else if (auto extractSliceOp =
-                   dyn_cast_if_present<tensor::ExtractSliceOp>(curOp);
-               isUserSliceSwappable(op, extractSliceOp)) {
+    if (succeeded(inlineFixpipeConsumer(rewriter, op, curOp, inlineQuantScale)))
+      return success();
+
+    if (auto extractSliceOp =
+            dyn_cast_if_present<tensor::ExtractSliceOp>(curOp);
+        isUserSliceSwappable(op, extractSliceOp)) {
       // change to fixpipe op + extract_slice to extract_slice + fixpipe op
       if (op->getBlock() == extractSliceOp->getBlock() &&
           swapFixpipeWithExtractSlice(rewriter, loc, op, extractSliceOp))
@@ -209,9 +160,13 @@ private:
       // Do not hoist a type-converting fixpipe out of a loop-carried value:
       // hoisting rewires the yield to the fixpipe source, which would change
       // the loop yield type.
-      if (op.getSource().getType() != op.getResultTensor().getType())
+      // A type-preserving ReLU or scale also changes the recurrence.
+      if (op.getSource().getType() != op.getResultTensor().getType() ||
+          op.getPreRelu() != FixpipePreReluMode::NO_RELU ||
+          op.getPreQuant() != FixpipePreQuantMode::NO_QUANT ||
+          op.getQuantScale() || op.getDmaMode() == FixpipeDMAMode::NZ2DN)
         return rewriter.notifyMatchFailure(
-            op, "fixpipe converts the loop-carried value type");
+            op, "fixpipe transforms the loop-carried value");
       auto scfForOp = dyn_cast_if_present<scf::ForOp>(curOp->getParentOp());
       if (moveFixpipeOutOfScfFor(rewriter, loc, op, scfForOp,
                                  op.getResultTensor()))
@@ -229,6 +184,7 @@ private:
     return matched ? success() : failure();
   }
 
+private:
   const bool inlineQuantScale;
 };
 
