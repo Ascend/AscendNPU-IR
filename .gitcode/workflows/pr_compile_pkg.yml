@@ -8,14 +8,12 @@ on:
       - edited
       - deleted
     comments:
-      - '/compile-pkg'
+      - '^/compile-pkg\s*$'
   workflow_dispatch:
 
 env:
-  CANN_URL_X86: 'https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261209_test/Ascend-cann-toolkit_9.3.0_linux-x86_64.run'
-  CANN_URL_ARM: 'https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261209_test/Ascend-cann-toolkit_9.3.0_linux-aarch64.run'
-  IMAGE_X86: 'swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_x86:20261203.1'
-  IMAGE_ARM: 'swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_arm:20261203.1'
+  IMAGE_X86: 'swr.cn-south-1.myhuaweicloud.com/ascendnpu-ir/ascendnpuir_build_ubuntu24.04_x86:20261229'
+  IMAGE_ARM: 'swr.cn-south-1.myhuaweicloud.com/ascendnpu-ir/ascendnpuir_build_ubuntu24.04_arm:20261229'
 
 jobs:
   build_x86_64:
@@ -27,13 +25,7 @@ jobs:
       branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
       runner_arch: x86_64
       image: ${{ env.IMAGE_X86 }}
-      cmake_path: /opt/buildtools/CMake/bin
-      ninja_path: /opt/buildtools/ninja
-      llvm_path: /opt/buildtools/llvm15/build/bin
-      CANN_RUN_URL: ${{ env.CANN_URL_X86 }}
-      cann_path: /Ascend
-      cann_version: "9.3.0"
-      package_version: "2.0.0"
+      package_version: "2.1.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
 
   build_aarch64:
@@ -45,13 +37,6 @@ jobs:
       branch: refs/merge-requests/${{ env.MERGE_REQUEST_IID }}/merge
       runner_arch: aarch64
       image: ${{ env.IMAGE_ARM }}
-      # ARM 镜像内工具路径若与 x86 不同，在这里按实际调整
-      cmake_path: /opt/buildtools/CMake/bin
-      ninja_path: /opt/buildtools/ninja/ninja
-      llvm_path: /opt/buildtools/llvm15/build/bin
-      CANN_RUN_URL: ${{ env.CANN_URL_ARM }}
-      cann_path: /Ascend
-      cann_version: "9.3.0"
-      package_version: "2.0.0"
+      package_version: "2.1.0"
       HUAWEICLOUD_OBS_PREFIX: ascendnpu-ir
 
