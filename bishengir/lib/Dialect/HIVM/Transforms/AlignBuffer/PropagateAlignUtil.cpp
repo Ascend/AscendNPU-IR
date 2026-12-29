@@ -29,6 +29,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Value.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/Support/LogicalResult.h"
 #include <limits>
 
@@ -2003,6 +2004,51 @@ static Value createFallbackBuffer(RewriterBase &rewriter, Location loc,
   return rewriter.create<memref::AllocOp>(loc, type, dynamicSizes, symbols);
 }
 
+// Project nested uses onto a block. Stop at the enclosing operation rather
+// than entering one arm of a branch or repeating the copy in a loop.
+static Operation *firstUseInBlock(Block &block, ArrayRef<OpOperand *> uses) {
+  Operation *first = block.getTerminator();
+  for (OpOperand *use : uses) {
+    Operation *user = block.findAncestorOpInBlock(*use->getOwner());
+    if (!user)
+      return nullptr;
+    if (user->isBeforeInBlock(first))
+      first = user;
+  }
+  return first;
+}
+
+// Keep a single seed for views in a common scope. A copy at the top level of
+// a preload loop would be cloned for every mapping, outside the stage guard.
+// Separate preload stages need their own read of the corresponding source
+// slot, but views within a stage must still share the same initialized buffer.
+static SmallVector<Operation *>
+getFallbackSeedPoints(Operation *anchor, ArrayRef<OpOperand *> uses) {
+  while (auto scopeOp = dyn_cast<scope::ScopeOp>(anchor)) {
+    auto *first = firstUseInBlock(scopeOp.getRegion().front(), uses);
+    if (!first)
+      break;
+    anchor = first;
+  }
+
+  if (!isa<scope::ScopeOp>(anchor) || !anchor->hasAttr(PreloadNumAttr::name))
+    return {anchor};
+
+  llvm::MapVector<Operation *, SmallVector<OpOperand *>> stages;
+  for (OpOperand *use : uses) {
+    auto *stage = anchor->getBlock()->findAncestorOpInBlock(*use->getOwner());
+    if (!isa_and_nonnull<scope::ScopeOp>(stage) ||
+        !stage->hasAttr(PreloadNumAttr::name))
+      return {anchor};
+    stages[stage].push_back(use);
+  }
+
+  SmallVector<Operation *> points;
+  for (auto &[stage, stageUses] : stages)
+    points.push_back(firstUseInBlock(stage->getRegion(0).front(), stageUses));
+  return points;
+}
+
 LogicalResult mlir::hivm::handlePropagateFailure(RewriterBase &rewriter,
                                                  func::FuncOp &funcOp) {
   bool unsupported = false;
@@ -2052,16 +2098,9 @@ LogicalResult mlir::hivm::handlePropagateFailure(RewriterBase &rewriter,
     // Delay the shared allocation within the cast's block, before every
     // failing use or the enclosing operation that contains it.
     Block *block = conversion->getBlock();
-    Operation *allocBefore = block->getTerminator();
-    for (OpOperand *use : failedUses) {
-      Operation *user = block->findAncestorOpInBlock(*use->getOwner());
-      if (!user) {
-        allocBefore = conversion;
-        break;
-      }
-      if (user->isBeforeInBlock(allocBefore))
-        allocBefore = user;
-    }
+    Operation *allocBefore = firstUseInBlock(*block, failedUses);
+    if (!allocBefore)
+      allocBefore = conversion;
     rewriter.setInsertionPoint(allocBefore);
     Value shared = createFallbackBuffer(rewriter, loc, dst);
 
@@ -2081,8 +2120,10 @@ LogicalResult mlir::hivm::handlePropagateFailure(RewriterBase &rewriter,
       seedCopies.push_back(
           rewriter.create<hivm::CopyOp>(loc, TypeRange{}, src, shared));
     };
-    if (!getTightlyCoupledBufferId(src)) {
-      seedBefore(allocBefore);
+    bool isTCB = getTightlyCoupledBufferId(src).has_value();
+    if (!isTCB) {
+      for (Operation *point : getFallbackSeedPoints(allocBefore, failedUses))
+        seedBefore(point);
     } else {
       // One seed per failing op, not per failing operand: an op that names the
       // cast result twice needs one copy in front of it.
@@ -2105,9 +2146,15 @@ LogicalResult mlir::hivm::handlePropagateFailure(RewriterBase &rewriter,
     DominanceInfo domInfo(seedCopies.front());
     // A write needs a copy once it can follow a seed. With one seed per
     // consumption point, any one of them reaching the write is enough.
-    auto followsASeed = [&domInfo, &seedCopies](Operation *writeOp) {
+    auto followsASeed = [&](Operation *writeOp) {
       return llvm::any_of(seedCopies, [&](Operation *seed) {
-        return seed != writeOp && domInfo.dominates(seed, writeOp);
+        // A scope executes exactly once, but its internal operations do not
+        // dominate a later write through a returned view. Look through just
+        // the scope boundaries crossed by the ordinary seed.
+        while (!isTCB && seed->getBlock() != block &&
+               !seed->getParentOp()->isProperAncestor(writeOp))
+          seed = seed->getParentOp();
+        return domInfo.properlyDominates(seed, writeOp);
       });
     };
     for (Operation *writeOp : writeShared) {
