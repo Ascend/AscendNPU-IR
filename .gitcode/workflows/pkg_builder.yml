@@ -11,9 +11,8 @@ name: PKG Builder
 #   arch             目标架构 x86_64 / aarch64，用于 CANN 包名与制品名
 #   runner_arch      runner 标签 cpu_arch 的值: x86_64 / aarch64
 #   image            构建容器镜像
-#   CANN_RUN_URL     CANN toolkit 安装包下载地址
+#   CANN_RUN_URL     CANN toolkit 安装包下载地址，留空则使用镜像内置 CANN
 #   cann_path        CANN 安装根目录
-#   cann_version     CANN 版本号，用于拼安装包文件名
 #   package_version  交付制品版本号
 #   upload_obs       是否执行 obs-upload（'true' / 'false'，默认 'true'）
 #   run_ut           是否在构建后执行 check-bishengir（true / false，默认 false）
@@ -49,39 +48,20 @@ on:
         required: true
         type: string
       CANN_RUN_URL:
-        description: 'CANN toolkit 安装包地址'
-        required: true
+        description: 'CANN toolkit 安装包地址，留空则使用镜像内置 CANN'
+        required: false
         type: string
+        default: ''
       cann_path:
         description: 'CANN 安装根目录'
         required: false
         type: string
-        default: './Ascend'
-      cann_version:
-        description: 'CANN 版本号'
-        required: false
-        type: string
-        default: '9.3.0'
+        default: '/data/pri/Ascend'
       package_version:
         description: '制品版本号'
         required: false
         type: string
         default: '2.1.0'
-      cmake_path:
-        description: 'cmake 所在目录'
-        required: false
-        type: string
-        default: '/opt/buildtools/CMake/bin'
-      ninja_path:
-        description: 'ninja 所在目录'
-        required: false
-        type: string
-        default: '/opt/buildtools/ninja'
-      llvm_path:
-        description: 'clang / clang++ / lld 所在目录'
-        required: false
-        type: string
-        default: '/opt/buildtools/llvm15/build/bin'
       HUAWEICLOUD_OBS_PREFIX:
         description: 'OBS 对象前缀根目录，如 ascendnpu-ir'
         required: false
@@ -121,13 +101,9 @@ jobs:
       pkg_name: ${{ steps.package.outputs.pkg_name }}
     env:
       CANN_RUN_URL: ${{ inputs.CANN_RUN_URL }}
-      CANN_VERSION: ${{ inputs.cann_version }}
       CANN_PATH: ${{ inputs.cann_path }}
       ARCH: ${{ inputs.arch }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
-      CMAKE_PATH: ${{ inputs.cmake_path }}
-      NINJA_PATH: ${{ inputs.ninja_path }}
-      LLVM_PATH: ${{ inputs.llvm_path }}
       OBS_ROOT: ${{ inputs.HUAWEICLOUD_OBS_PREFIX }}
     steps:
       - name: Show trigger Info
@@ -203,9 +179,13 @@ jobs:
       - name: Download and install CANN toolkit
         run: |
           set -euxo pipefail
-          CANN_RUN_FILE="Ascend-cann-toolkit_${CANN_VERSION}_linux-${ARCH}.run"
-          curl -fL "$CANN_RUN_URL" -o "$CANN_RUN_FILE"
-          bash "$CANN_RUN_FILE" --full --quiet --install-path="$CANN_PATH"
+          if [ -n "$CANN_RUN_URL" ]; then
+            CANN_RUN_FILE="$(basename "$CANN_RUN_URL")"
+            curl -fL "$CANN_RUN_URL" -o "$CANN_RUN_FILE"
+            bash "$CANN_RUN_FILE" --full --quiet --install-path="$CANN_PATH"
+          else
+            echo "CANN_RUN_URL 未指定，使用镜像内置 CANN"
+          fi
 
       - name: Verify tools
         run: |
@@ -276,15 +256,19 @@ jobs:
       - name: Build ascendnpu-ir binaries
         run: |
           set -euxo pipefail
-          source "$CANN_PATH/cann/set_env.sh"
-          export BISHENG_INSTALL_PATH="$CANN_PATH/cann/bin"
-          export PATH="$NINJA_PATH:$CMAKE_PATH:$PATH"
-          export CCACHE_DIR=".ccache"
+          if [ -n "$CANN_RUN_URL" ]; then
+            CANN_DIR="$CANN_PATH/cann"
+          else
+            CANN_DIR="/usr/local/Ascend/ascend-toolkit/latest"
+          fi
+          source "$CANN_DIR/set_env.sh"
+          export BISHENG_INSTALL_PATH="$CANN_DIR/bin"
+          export CCACHE_DIR="$PWD/.ccache"
           mkdir -p "$CCACHE_DIR"
           chmod +x build-tools/build.sh
 
           MODE="${{ inputs.third_party_mode }}"
-          CMAKE_OPTIONS="-DCMAKE_LINKER=${LLVM_PATH}/lld -DLLVM_ENABLE_LLD=ON"
+          CMAKE_OPTIONS="-DCMAKE_LINKER=lld -DLLVM_ENABLE_LLD=ON"
           BUILD_ARGS=()
           COLLECT_BINARY="--collect-binary"
           # with-llvm20/22 使用社区原生 LLVM 源码包（未打 BiShengIR 补丁，
@@ -308,8 +292,8 @@ jobs:
             --build-type Release \
             -t \
             --bisheng-compiler="${BISHENG_INSTALL_PATH}" \
-            --c-compiler="${LLVM_PATH}/clang" \
-            --cxx-compiler="${LLVM_PATH}/clang++" \
+            --c-compiler="clang" \
+            --cxx-compiler="clang++" \
             "${BUILD_ARGS[@]}" \
             --add-cmake-options="${CMAKE_OPTIONS}" \
             --safety-options \
@@ -356,7 +340,7 @@ jobs:
           SHA="$(printf '%s' "$COMMIT_ID" | cut -c1-8)"
           # 归档目录使用的分支名：优先用入参 branch，否则取触发 ref 的短名
           BRANCH_NAME="${{ inputs.branch || atomgit.ref_name }}"
-          OBS_ROOT="${OBS_ROOT:-ascendnpu-ir}"
+          [ -n "${OBS_ROOT}" ] || OBS_ROOT="ascendnpu-ir"
           OBS_ROOT="${OBS_ROOT%/}"
           # gitlink 与 with-llvm19 均执行本步骤且打包命名一致（with-llvm20/22 不打包），包名无需追加 LLVM 版本后缀
           PKG_NAME="ascendnpu-ir_${PACKAGE_VERSION}_linux-${ARCH}"
