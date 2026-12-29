@@ -36,6 +36,8 @@ void populateHIVMToStandardConversionPatterns(RewritePatternSet &patterns,
 namespace detail {
 bool getMarkLibCallNoInline();
 void setMarkLibCallNoInline(bool value);
+bool getForceInlineLibCalls();
+void setForceInlineLibCalls(bool value);
 } // namespace detail
 } // namespace hivm
 

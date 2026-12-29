@@ -33,6 +33,9 @@ namespace hacc {
 /// Look up the static target spec for `target`.
 std::optional<const TargetSpec *> lookupTargetSpec(TargetDevice target);
 
+/// Resolve the target default, leaving validation to PlanMemory.
+int resolveSimtVFDynamicSize(TargetDevice target, int sizeKiB, bool isExplicit);
+
 } // namespace hacc
 } // namespace mlir
 

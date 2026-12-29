@@ -1128,7 +1128,8 @@ def PureSimt : FeatureControlOptions<
 }
 
 def SimtVFDynamicSize : FeatureControlOptions<
-  "Dynamic ub size(KB) for simt VF. Default is 216.",
+  "Dynamic UB size (KiB) for SIMT VF. Defaults to 216 on Ascend950 and "
+  "344 on Ascend960.",
   "int",
   "216"
 > {

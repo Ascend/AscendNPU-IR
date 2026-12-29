@@ -22,6 +22,8 @@
 #include "bishengir/Conversion/GPUToDPX/GPUOpToDPX.h"
 #include "bishengir/Conversion/GPUToDPX/IndexIntrinsicsOpLowering.h"
 #include "bishengir/Dialect/AscendDPX/IR/AscendDPX.h"
+#include "bishengir/Dialect/HACC/Targets/NPUTargetSpecUtils.h"
+#include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 
@@ -189,9 +191,14 @@ public:
 
     // Adjust following super blocking.
     if (factor > 1) {
+      auto target = hacc::utils::getTargetDevice(mod);
+      auto spec = target ? hacc::lookupTargetSpec(*target) : std::nullopt;
+      if (!spec || (*spec)->ThreadsPerWarp <= 0)
+        return rewriter.notifyMatchFailure(
+            op, "target does not define physical SIMT threads per warp");
       auto factorValue = rewriter.create<LLVM::ConstantOp>(loc, i32, factor);
-      // FIXME: Retrieve threads-perf-warp insteadof hard-coded one.
-      auto warpSize = rewriter.create<LLVM::ConstantOp>(loc, i32, 32);
+      auto warpSize =
+          rewriter.create<LLVM::ConstantOp>(loc, i32, (*spec)->ThreadsPerWarp);
       auto laneId = rewriter.create<LLVM::URemOp>(loc, i32, tid, warpSize);
       auto warpId = rewriter.create<LLVM::UDivOp>(
           loc, i32, rewriter.create<LLVM::UDivOp>(loc, i32, tid, warpSize),
@@ -216,11 +223,37 @@ public:
   }
 };
 
+struct SubgroupIdConversion : OpConversionPattern<gpu::SubgroupIdOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(gpu::SubgroupIdOp op, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    auto mod = op->getParentOfType<ModuleOp>();
+    auto target = hacc::utils::getTargetDevice(mod);
+    auto spec = target ? hacc::lookupTargetSpec(*target) : std::nullopt;
+    if (!spec || (*spec)->ThreadsPerWarp <= 0)
+      return rewriter.notifyMatchFailure(
+          op, "target does not define physical SIMT threads per warp");
+    // gpu.thread_id is task-local. The subgroup query reads the physical
+    // warp so the VF can select its logical task.
+    Value tid = rewriter.create<ascend_dpx::ThreadIdXOp>(loc, i32);
+    Value warpSize =
+        rewriter.create<LLVM::ConstantOp>(loc, i32, (*spec)->ThreadsPerWarp);
+    Value warp = rewriter.create<LLVM::UDivOp>(loc, tid, warpSize);
+    rewriter.replaceOp(op, warp);
+    return success();
+  }
+};
+
 namespace mlir::triton::ascend {
 void populateGPUOpToDPXPatterns(LLVMTypeConverter &converter,
                                 RewritePatternSet &patterns,
                                 PatternBenefit benefit) {
-  patterns.add<SuperBlockThreadIdXConversion>(converter, patterns.getContext());
+  patterns.add<SuperBlockThreadIdXConversion, SubgroupIdConversion>(
+      converter, patterns.getContext());
   patterns.add<mlir::gpu::index_lowering::OpLowering<
                    mlir::gpu::BlockDimOp, ascend_dpx::BlockDimXOp,
                    ascend_dpx::BlockDimYOp, ascend_dpx::BlockDimZOp>,

@@ -28,7 +28,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TableGen/Error.h"
 #include "llvm/TableGen/Record.h"
@@ -199,28 +198,7 @@ static bool isValidCppIdentifier(StringRef name) {
   if (!llvm::all_of(name.drop_front(),
                     [](char c) { return llvm::isAlnum(c) || c == '_'; }))
     return false;
-  return !StringSwitch<bool>(name)
-              .Cases("alignas", "alignof", "and", "and_eq", "asm", true)
-              .Cases("auto", "bitand", "bitor", "bool", "break", true)
-              .Cases("case", "catch", "char", "char8_t", "char16_t", true)
-              .Cases("char32_t", "class", "compl", "concept", "const", true)
-              .Cases("consteval", "constexpr", "constinit", "const_cast", true)
-              .Cases("continue", "co_await", "co_return", "co_yield", true)
-              .Cases("decltype", "default", "delete", "do", "double", true)
-              .Cases("dynamic_cast", "else", "enum", "explicit", "export", true)
-              .Cases("extern", "false", "float", "for", "friend", true)
-              .Cases("goto", "if", "inline", "int", "long", true)
-              .Cases("mutable", "namespace", "new", "noexcept", "not", true)
-              .Cases("not_eq", "nullptr", "operator", "or", "or_eq", true)
-              .Cases("private", "protected", "public", "register", true)
-              .Cases("reinterpret_cast", "requires", "return", "short", true)
-              .Cases("signed", "sizeof", "static", "static_assert", true)
-              .Cases("static_cast", "struct", "switch", "template", true)
-              .Cases("this", "thread_local", "throw", "true", "try", true)
-              .Cases("typedef", "typeid", "typename", "union", "unsigned", true)
-              .Cases("using", "virtual", "void", "volatile", "wchar_t", true)
-              .Cases("while", "xor", "xor_eq", true)
-              .Default(false);
+  return !isCppKeyword(name);
 }
 
 static bool hasUniqueCppNames(ArrayRef<const Record *> records,

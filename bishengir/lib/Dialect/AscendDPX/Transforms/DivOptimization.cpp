@@ -70,8 +70,8 @@ static LLVM::CallOp emitOrCreateLibCall(OpBuilder &builder, Location loc,
     func->setAttr(haccAlwaysInlineAttr, builder.getUnitAttr());
     auto llvmEmitCAttr = LLVM::LLVMDialect::getEmitCWrapperAttrName();
     func->setAttr(llvmEmitCAttr, builder.getUnitAttr());
-    func->setAttr(mlir::SymbolTable::getVisibilityAttrName(),
-                  builder.getStringAttr("private"));
+    mlir::SymbolTable::setSymbolVisibility(
+        func, mlir::SymbolTable::Visibility::Private);
     auto ctx = builder.getContext();
     func->setAttr(mlir::hivm::TFuncCoreTypeAttr::name,
                   hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIV));

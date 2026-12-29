@@ -240,8 +240,7 @@
 # Pass
 ###########################################################
 
-# Common
-/bishengir/include/bishengir/Dialect/HIVM/Transforms/Passes.h @devoperator @cathychan0027 @hid90099092 @tanshengshun
+# Module target, function core type, and memory scope
 /bishengir/lib/Dialect/HIVM/Transforms/CacheModuleTarget.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/lib/Dialect/HIVM/Transforms/InferFuncCoreType.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun
 /bishengir/lib/Dialect/HIVM/Transforms/InferHIVMMemScope.cpp @devoperator @cathychan0027 @hid90099092 @tanshengshun

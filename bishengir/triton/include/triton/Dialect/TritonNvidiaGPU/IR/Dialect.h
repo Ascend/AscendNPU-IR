@@ -51,7 +51,11 @@ LogicalResult verifyMMAv5Op(Operation *op);
 namespace mlir::triton::nvidia_gpu {
 
 struct TensorMemory : public SideEffects::Resource::Base<TensorMemory> {
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  StringRef getName() const final { return "<TensorMemory>"; }
+#else
   StringRef getName() final { return "<TensorMemory>"; }
+#endif
 };
 
 struct TMemAllocation {

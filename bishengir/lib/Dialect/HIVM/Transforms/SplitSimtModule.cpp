@@ -121,6 +121,12 @@ void SplitSimtModulePass::runOnOperation() {
     builder.setInsertionPointToStart(modBlock);
     newMod->setAttrs(mod->getAttrs());
     newMod->setAttr(hacc::SIMTModuleAttr::name, builder.getUnitAttr());
+    if (auto warps = funcOp->getAttrOfType<IntegerAttr>("num-warps"))
+      newMod->setAttr("ttg.num-warps",
+                      builder.getI32IntegerAttr(warps.getInt()));
+    if (auto factor = funcOp->getAttrOfType<IntegerAttr>("super-block-factor"))
+      newMod->setAttr("ttg.super-block-factor",
+                      builder.getUI32IntegerAttr(factor.getInt()));
   }
 
   llvm::SmallVector<Operation *> simdFuncs;

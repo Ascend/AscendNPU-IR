@@ -77,7 +77,7 @@ module {
 
 
 // -----
-// CHECK-LABEL: tt.func @load_check_strided_2d(%arg0: !tt.ptr<f32>, %arg1: !tt.ptr<f32>, %arg2: i64, %arg3: i64, %arg4: i64, %arg5: i64, %arg6: i64, %arg7: !tt.ptr<f32>, %arg8: !tt.ptr<f32>, %arg9: i64, %arg10: i64, %arg11: i64, %arg12: !tt.ptr<f32>, %arg13: !tt.ptr<f32>, %arg14: i64, %arg15: i64, %arg16: i64)
+// CHECK-LABEL: tt.func @load_check_strided_2d(%arg0: !tt.ptr<f32>, %arg1: !tt.ptr<f32>, %arg2: i64, %arg3: i64, %arg4: i64, %arg5: i64, %arg6: i64, %arg7: !tt.ptr<f32>, %arg8: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg9: i64, %arg10: i64, %arg11: i64, %arg12: !tt.ptr<f32>, %arg13: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg14: i64, %arg15: i64, %arg16: i64)
 // CHECK-NEXT: %c0_i64 = arith.constant 0 : i64
 // CHECK-NEXT: %c1_i64 = arith.constant 1 : i64
 // CHECK-NEXT: %c32_i64 = arith.constant 32 : i64

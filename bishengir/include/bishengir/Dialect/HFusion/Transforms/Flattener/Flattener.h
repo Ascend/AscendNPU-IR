@@ -53,7 +53,13 @@ private:
   bool isValueFromHead(Value val) const {
     return llvm::count(argumentList_, val) > 0;
   }
-  void breakI1CollapseBoundaries();
+  /// Adjacent dimensions that must not be flattened together.
+  using I1CollapseBarrier = std::pair<int64_t, int64_t>;
+
+  SmallVector<I1CollapseBarrier> analyzeI1CollapseBarriers();
+  void applyI1CollapseBarriers(ArrayRef<I1CollapseBarrier> barriers);
+  bool canFlattenI1ToFlat(ShapedType type, ArrayRef<int64_t> dims,
+                          const CollapseGroup &groups) const;
   /// Marks broken connections in dimensions.
   void markBroken(const DimensionIndex &args);
 

@@ -67,3 +67,23 @@ module {
     return
   }
 }
+
+// -----
+
+// CHECK: module attributes {hacc.simt_module, "ttg.num-warps" = 1 : i32, "ttg.super-block-factor" = 2 : ui32}
+// CHECK-NEXT: func.func @grouped_tile_vf
+// CHECK: module attributes {hacc.simt_module, "ttg.num-warps" = 2 : i32}
+// CHECK-NEXT: func.func @tile_vf
+module {
+  func.func @tile_vf() attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vf_mode = #hivm.vf_mode<SIMT>, no_inline, outline, "num-warps" = 2 : i32} {
+    return
+  }
+  func.func @grouped_tile_vf() attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vf_mode = #hivm.vf_mode<SIMT>, no_inline, outline, "num-warps" = 1 : i32, "super-block-factor" = 2 : i32} {
+    return
+  }
+  func.func @main(%gx: i32, %gy: i32, %gz: i32) {
+    call @tile_vf() : () -> ()
+    call @grouped_tile_vf() : () -> ()
+    return
+  }
+}

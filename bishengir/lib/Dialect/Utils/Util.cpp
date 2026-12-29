@@ -29,6 +29,8 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -1457,6 +1459,27 @@ bool utils::cloneAnnotateOpWithAttr(RewriterBase &rewriter, Value src,
   return modified;
 }
 
+void utils::copyEmptyTensorAnnotations(RewriterBase &rewriter, Value src,
+                                       Value dst, Operation *user) {
+  DominanceInfo dominance;
+  for (Operation *mark : utils::getAnnotateOpUsers(src)) {
+    if (dominance.properlyDominates(mark, user)) {
+      IRMapping mapping;
+      mapping.map(src, dst);
+      rewriter.clone(*mark, mapping);
+      continue;
+    }
+
+    // A later mark may reference values unavailable here. Its static buffer
+    // size still applies because the clone has the same shape and element type.
+    if (auto size =
+            mark->getAttrOfType<IntegerAttr>(utils::kBufferSizeInByteAttr)) {
+      auto sizeMark = rewriter.create<annotation::MarkOp>(mark->getLoc(), dst);
+      sizeMark->setAttr(utils::kBufferSizeInByteAttr, size);
+    }
+  }
+}
+
 SmallVector<std::optional<Operation *>>
 utils::getAnnotateOpWithAttrForEachOperand(
     const SmallVectorImpl<Value> &operands, StringRef name) {
@@ -2158,8 +2181,8 @@ LLVM::LLVMFuncOp createLLVMFuncDecl(OpBuilder &b, Location loc, StringRef name,
       hacc::HACCToLLVMIRTranslateAttr::ALWAYS_INLINE);
   decl->setAttr(haccAlwaysInlineAttr, b.getUnitAttr());
   decl->setAttr(LLVM::LLVMDialect::getEmitCWrapperAttrName(), b.getUnitAttr());
-  decl->setAttr(mlir::SymbolTable::getVisibilityAttrName(),
-                b.getStringAttr("private"));
+  mlir::SymbolTable::setSymbolVisibility(
+      decl, mlir::SymbolTable::Visibility::Private);
   MLIRContext *ctx = decl.getContext();
   decl->setAttr(mlir::hivm::TFuncCoreTypeAttr::name,
                 hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIV));

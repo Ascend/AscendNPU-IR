@@ -87,6 +87,10 @@ HACCTargetDeviceSpecInterface buildNPUTargetSpecAttr(MLIRContext *context,
   const bool isRegBase = hacc::utils::isRegBasedArch(spec.device);
   for (uint32_t i = 0; i <= getMaxEnumValForDeviceSpec(); i++) {
     auto specEntry = static_cast<DeviceSpec>(i);
+    // Physical warp width is queried from the static target table during
+    // lowering; it is not part of the external hivmc device-spec interface.
+    if (specEntry == DeviceSpec::THREADS_PER_WARP)
+      continue;
     // MINIMAL_D_CACHE_SIZE / MAXIMUM_D_CACHE_SIZE / ARCH / UB_BANK_GROUP_COUNT
     // are regbase-only (introduced by A5/A6). The external hivmc shipped with
     // CANN for membase targets cannot parse them, so skip them on membase

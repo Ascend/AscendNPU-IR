@@ -165,8 +165,8 @@ createLibCall(ConversionPatternRewriter &rewriter, ModuleOp mod, Operation *op,
     funcOp->setAttr(haccAlwaysInlineAttr, rewriter.getUnitAttr());
     auto llvmEmitCAttr = LLVM::LLVMDialect::getEmitCWrapperAttrName();
     funcOp->setAttr(llvmEmitCAttr, rewriter.getUnitAttr());
-    funcOp->setAttr(mlir::SymbolTable::getVisibilityAttrName(),
-                    rewriter.getStringAttr("private"));
+    mlir::SymbolTable::setSymbolVisibility(
+        funcOp, mlir::SymbolTable::Visibility::Private);
     funcOp->setAttr(
         mlir::hivm::TFuncCoreTypeAttr::name,
         hivm::TFuncCoreTypeAttr::get(ctx, hivm::TFuncCoreType::AIC_OR_AIV));

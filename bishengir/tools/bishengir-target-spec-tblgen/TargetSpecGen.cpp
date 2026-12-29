@@ -300,7 +300,9 @@ Attribute TargetSpec::getSpecEntry(DeviceSpec specEntry, OpBuilder& builder) con
 )";
 
   for (const RecordVal &specRecord : targetSpecClassRecord) {
-    if (specRecord.getName() == kName)
+    // Compiler defaults belong to TargetSpec, not the DeviceSpec IR enum.
+    if (specRecord.getName() == kName ||
+        specRecord.getName() == "DefaultSimtVFDynamicSize")
       continue;
 
     if (specRecord.isTemplateArg())

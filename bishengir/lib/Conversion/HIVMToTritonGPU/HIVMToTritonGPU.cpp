@@ -32,6 +32,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -308,10 +309,10 @@ void HIVMToTritonGPUConversionPass::runOnOperation() {
   // argument cannot expand yet (func.func is still legal), so the converter
   // leaves a placeholder cast that stage 2 resolves against the real arguments.
   ConversionTarget stage1Target(ctx);
-  stage1Target.addLegalDialect<arith::ArithDialect, math::MathDialect,
-                               triton::TritonDialect,
-                               triton::gpu::TritonGPUDialect,
-                               func::FuncDialect, scf::SCFDialect>();
+  stage1Target
+      .addLegalDialect<arith::ArithDialect, math::MathDialect,
+                       triton::TritonDialect, triton::gpu::TritonGPUDialect,
+                       func::FuncDialect, scf::SCFDialect, gpu::GPUDialect>();
   stage1Target.addIllegalDialect<hivm::HIVMDialect>();
   stage1Target.addLegalOp<tensor::EmptyOp, tensor::ExtractOp,
                           tensor::ExtractSliceOp, UnrealizedConversionCastOp>();
@@ -355,9 +356,10 @@ void HIVMToTritonGPUConversionPass::runOnOperation() {
   if (!allowReturnValue) {
     RewritePatternSet stage2Patterns(&ctx);
     ConversionTarget stage2Target(ctx);
-    stage2Target.addLegalDialect<
-        triton::TritonDialect, triton::gpu::TritonGPUDialect,
-        arith::ArithDialect, math::MathDialect, mlir::BuiltinDialect>();
+    stage2Target
+        .addLegalDialect<triton::TritonDialect, triton::gpu::TritonGPUDialect,
+                         arith::ArithDialect, math::MathDialect,
+                         mlir::BuiltinDialect, gpu::GPUDialect>();
     stage2Target.addLegalOp<tensor::EmptyOp>();
     stage2Target.addLegalOp<tensor::ExtractOp>();
     stage2Target.addLegalOp<tensor::ExtractSliceOp>();

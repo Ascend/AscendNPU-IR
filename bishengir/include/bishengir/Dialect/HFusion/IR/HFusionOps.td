@@ -153,13 +153,30 @@ def MulExtUiOp : HFusion_Op<"mulextui", [Pure, Commutative,
 
 }
 
+// LLVM 24 ODS emits `using Trait::reifyResultShapes` instead of an op-class
+// declaration, so out-of-line definitions need an explicit extraClassDeclaration.
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+defvar HFusionReifyShapesTrait = ReifyRankedShapedTypeOpInterface;
+defvar HFusionReifyShapesDecl = [{
+    LogicalResult reifyResultShapes(OpBuilder &b,
+                                    ReifiedRankedShapedTypeDims &reifiedReturnShapes);
+  }];
+// LLVM 24+: keep defaulted bool attrs non-optional for property codegen.
+defvar HFusionBoolDefaultFalse = DefaultValuedAttr<BoolAttr, "false">;
+#else
+defvar HFusionReifyShapesTrait =
+    DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface>;
+defvar HFusionReifyShapesDecl = "";
+defvar HFusionBoolDefaultFalse = DefaultValuedOptionalAttr<BoolAttr, "false">;
+#endif
+
 //===----------------------------------------------------------------------===//
 // InterleaveOp
 //===----------------------------------------------------------------------===//
 
 def InterleaveOp : HFusion_Op<"interleave", [Pure,
                                              SameOperandsAndResultRank,
-                                             DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface>,
+                                             HFusionReifyShapesTrait,
                                              AllTypesMatch<["input"]>]> {
   let summary = [{
       Constructs one tensor by interleaving n input tensors.
@@ -174,9 +191,9 @@ def InterleaveOp : HFusion_Op<"interleave", [Pure,
 
   let arguments = (ins Variadic<AnyTypeOf<[AnyRankedTensor]>>:$input);
   let results = (outs AnyTypeOf<[AnyRankedTensor]>:$output);
-  let extraClassDeclaration = [{
+  let extraClassDeclaration = !strconcat([{
     static int64_t getInterLeaveChannelNums() {return 2;}
-  }];
+  }], HFusionReifyShapesDecl);
   let assemblyFormat = "$input attr-dict `:` type($input) `->` type($output)";
   let hasVerifier = 1;
 }
@@ -187,7 +204,7 @@ def InterleaveOp : HFusion_Op<"interleave", [Pure,
 
 def DeinterleaveOp : HFusion_Op<"deinterleave", [Pure,
                                                  SameOperandsAndResultRank,
-                                                 DeclareOpInterfaceMethods<ReifyRankedShapedTypeOpInterface>,
+                                                 HFusionReifyShapesTrait,
                                                  AllTypesMatch<["output"]>]> {
   let summary = [{
     Constructs two tensors by deinterleaving an input tensor
@@ -206,10 +223,10 @@ def DeinterleaveOp : HFusion_Op<"deinterleave", [Pure,
     * 1: Output only channel 1 (odd indexes)
   }];
 
-  let extraClassDeclaration = [{
+  let extraClassDeclaration = !strconcat([{
     static int64_t getDeInterLeaveChannelNum() { return 2; }
     int64_t getDeInterLeaveChannelIdx();
-  }];
+  }], HFusionReifyShapesDecl);
 
   let arguments = (ins AnyTypeOf<[AnyRankedTensor]>:$input,
                        I64Attr:$channelIndex);
@@ -320,7 +337,7 @@ def CumsumOp : HFusion_Op<"cumsum",
   let arguments = (ins RankedTensorOf<[BF16, F16, F32, I8, I16, I32, I64, F8E4M3FN, F8E5M2]>:$input,
                        ConfinedAttr<DenseI64ArrayAttr,
                       [DenseArrayStrictlySorted<DenseI64ArrayAttr>]>:$cum_dims,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reverse);
+                       HFusionBoolDefaultFalse:$reverse);
   let results = (outs RankedTensorOf<[BF16, F16, F32, I8, I16, I32, I64, F8E4M3FN, F8E5M2]>:$output);
   let assemblyFormat = "$input attr-dict `:` type($input) `cum_dims` `=` $cum_dims `reverse` `=` $reverse `->` type($output)";
   let hasVerifier = 1;
@@ -344,7 +361,7 @@ def CumprodOp : HFusion_Op<"cumprod",
   let arguments = (ins RankedTensorOf<[BF16, F16, F32, I8, I16, I32, I64]>:$input,
                        ConfinedAttr<DenseI64ArrayAttr,
                       [DenseArrayStrictlySorted<DenseI64ArrayAttr>]>:$cum_dims,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$reverse);
+                       HFusionBoolDefaultFalse:$reverse);
   let results = (outs RankedTensorOf<[BF16, F16, F32, I8, I16, I32, I64]>:$output);
   let assemblyFormat = "$input attr-dict `:` type($input) `cum_dims` `=` $cum_dims `reverse` `=` $reverse `->` type($output)";
   let hasVerifier = 1;
@@ -615,7 +632,7 @@ def SortOp : HFusion_Op<"sort",
       ```
   }];
   let arguments = (ins TensorOrMemref:$src,
-                       DefaultValuedOptionalAttr<BoolAttr, "false">:$descending,
+                       HFusionBoolDefaultFalse:$descending,
                        I64Attr:$sort_axis);
   let results = (outs Variadic<AnyRankedTensor>:$result);
   let assemblyFormat = [{

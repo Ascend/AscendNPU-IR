@@ -467,6 +467,24 @@ def FixpipeOp : HIVM_DmaOp<"fixpipe", [
   );
   let results = (outs Optional<AnyRankedTensor>:$result_tensor);
   let builders = [
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+    // Triton Ascend 3.9 uses the full builder from before atomic_kind
+    // was added. Preserve its non-atomic behavior and all unit flags.
+    OpBuilder<(ins "TypeRange":$result, "Value":$src, "Value":$dst,
+                   "ValueRange":$unitFlagCond, "FixpipeDMAModeAttr":$dmaMode,
+                   "FixpipeDualDstModeAttr":$dualDstMode,
+                   "FixpipeSubBlockAttr":$subBlockIdx,
+                   "FixpipePreQuantModeAttr":$preQuant,
+                   "FixpipePreReluModeAttr":$preRelu,
+                   "BoolAttr":$channelSplit, "BoolAttr":$c0PadEn,
+                   "Value":$quantScale, "ArrayAttr":$unitFlagMode,
+                   "IntegerAttr":$unitFlagGroupId), [{
+      build($_builder, $_state, result, src, dst, unitFlagCond, dmaMode,
+            dualDstMode, subBlockIdx, preQuant, preRelu, channelSplit,
+            c0PadEn, quantScale, unitFlagMode, unitFlagGroupId,
+            /*atomic_kind=*/nullptr);
+    }]>,
+#endif
     OpBuilder<(ins "TypeRange":$result, "Value":$src, "Value":$dst,
                     CArg<"FixpipeDMAModeAttr", "nullptr">:$dma_mode,
                     CArg<"FixpipeDualDstModeAttr", "nullptr">:$dual_dst_mode,

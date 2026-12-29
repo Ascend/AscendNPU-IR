@@ -93,7 +93,11 @@ using LinearEncodingCache = Cache<CacheKey, LinearEncodingAttr>;
 
 namespace mlir::triton::gpu {
 struct SharedMemory : public SideEffects::Resource::Base<SharedMemory> {
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  StringRef getName() const final { return "<SharedMemory>"; }
+#else
   StringRef getName() final { return "<SharedMemory>"; }
+#endif
 };
 
 // Convert a distributed layout to a linear encoding

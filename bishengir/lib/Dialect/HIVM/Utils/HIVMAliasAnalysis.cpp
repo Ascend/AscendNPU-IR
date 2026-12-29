@@ -20,6 +20,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HIVM/Utils/HIVMAliasAnalysis.h"
+#include "bishengir/Dialect/Utils/LLVMCompat.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -323,7 +324,8 @@ static std::optional<int64_t> getSizeBound(OpFoldResult size) {
     return *constant >= 0 ? constant : std::nullopt;
   auto bound = ValueBoundsConstraintSet::computeConstantBound(
       presburger::BoundType::UB, ValueBoundsConstraintSet::Variable(size),
-      /*stopCondition=*/nullptr, /*closedUB=*/true);
+      /*stopCondition=*/nullptr,
+      mlir::compat::getValueBoundsOptions(/*closedUB=*/true));
   if (succeeded(bound) && *bound >= 0)
     return *bound;
   return std::nullopt;

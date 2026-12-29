@@ -271,7 +271,11 @@ def SetAtomicOp : HIVM_Op<"set_atomic"> {
   }];
   let arguments = (ins HIVM_AtomicKindAttr:$kind,
                        OptionalAttr<TypeAttr>:$type);
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  let assemblyFormat = "`kind` `=` $kind `[` `type` `=` ($type^)? `]` attr-dict";
+#else
   let assemblyFormat = "`kind` `=` $kind `[` `type` `=` $type `]` attr-dict";
+#endif
 }
 
 def SetCtrlOp : HIVM_Op<"set_ctrl"> {

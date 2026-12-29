@@ -98,6 +98,12 @@ struct V2PipelineOptions : public mlir::PassPipelineOptions<V2PipelineOptions> {
       *this, "hivm-sync-solver-version",
       llvm::cl::desc("Select the auto-sync solver implementation"),
       llvm::cl::init("v2")};
+
+  PassOptions::Option<int> simtVFDynamicSize{
+      *this, "simt-vf-dynamic-size",
+      llvm::cl::desc("Dynamic UB size in KiB for SIMT VF"),
+      llvm::cl::init(216)};
+
   PassOptions::Option<PlanMemoryUBCopyBankMode> planMemoryUBCopyBankMode{
       *this, "plan-memory-ub-copy-bank-mode",
       llvm::cl::desc("PlanMemory UB-to-UB copy bank conflict avoidance mode"),

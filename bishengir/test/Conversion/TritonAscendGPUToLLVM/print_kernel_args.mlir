@@ -67,6 +67,7 @@ module attributes {
     "ttg.num-ctas" = 1 : i32,
     "ttg.num-warps" = 1 : i32,
     "ttg.super-block-factor" = 2 : ui32,
+    hacc.target = #hacc.target<"Ascend950PR_9579">,
     "ttg.threads-per-warp" = 32 : i32,
     ttg.shared = 0 : i32,
     ttg.target = "cuda:80"

@@ -46,6 +46,13 @@ def HIVM_Dialect : Dialect {
     "tensor::TensorDialect"
   ];
   let hasCanonicalizer = 1;
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  // LLVM 24 defaults `useStrictPropertiesInAssemblyFormat` to 1, which rejects
+  // ops whose custom assemblyFormat does not bind every inherent attribute or
+  // include `prop-dict`. Keep the pre-24 attr-dict behavior so the existing IR
+  // text format and .mlir tests stay unchanged.
+  let useStrictPropertiesInAssemblyFormat = 0;
+#endif
   let hasOperationAttrVerify = 1;
   let useDefaultAttributePrinterParser = 1;
 }

@@ -13,21 +13,29 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
   endif()
 endif()
 
-# TODO : release different version of ascendnpu ir and remove the macro
 option(LLVM_MAJOR_VERSION_21_COMPATIBLE "NPUIR build with LLVM 21 or later" OFF)
-if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
-  message(STATUS "Building with LLVM 21 or later")
-  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-endif()
-
-# Some compatibility changes for LLVM 21 are also needed on LLVM 22.
-# Therefore __LLVM_MAJOR_VERSION_21_COMPATIBLE__ would be enabled too.
 option(LLVM_MAJOR_VERSION_22_COMPATIBLE "NPUIR build with LLVM 22" OFF)
-if(LLVM_MAJOR_VERSION_22_COMPATIBLE)
-  message(STATUS "Building with LLVM 22 or later")
-  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-  add_definitions(-D__LLVM_MAJOR_VERSION_22_COMPATIBLE__)
+option(LLVM_MAJOR_VERSION_24_COMPATIBLE "Build standalone IR with LLVM 24" OFF)
+
+# LLVM 24 needs both earlier compatibility levels. LLVM 22 also uses the
+# LLVM 21 C++ API changes, but keeps its existing per-dialect TableGen flags.
+if(LLVM_MAJOR_VERSION_24_COMPATIBLE)
+  set(LLVM_MAJOR_VERSION_21_COMPATIBLE ON)
+  set(LLVM_MAJOR_VERSION_22_COMPATIBLE ON)
 endif()
+foreach(version IN ITEMS 21 22 24)
+  if(LLVM_MAJOR_VERSION_${version}_COMPATIBLE OR
+     (version EQUAL 21 AND LLVM_MAJOR_VERSION_22_COMPATIBLE))
+    add_compile_definitions(__LLVM_MAJOR_VERSION_${version}_COMPATIBLE__)
+  endif()
+  # TableGen does not inherit C++ definitions. LLVM 24 requires these flags
+  # for all generators, including those that include other dialects' .td files.
+  if(LLVM_MAJOR_VERSION_24_COMPATIBLE)
+    list(APPEND LLVM_TABLEGEN_FLAGS -D__LLVM_MAJOR_VERSION_${version}_COMPATIBLE__)
+  elseif(LLVM_MAJOR_VERSION_${version}_COMPATIBLE)
+    set(BISHENGIR_TABLEGEN_LLVM_${version} -D__LLVM_MAJOR_VERSION_${version}_COMPATIBLE__)
+  endif()
+endforeach()
 
 option(LLVM_MAJOR_VERSION_20_COMPATIBLE "NPUIR build with LLVM 20" OFF)
 if(LLVM_MAJOR_VERSION_20_COMPATIBLE)
