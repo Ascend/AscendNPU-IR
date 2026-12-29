@@ -13,10 +13,18 @@ name: Pr_codecheck_check
 
 on:
   pull_request_target:
-    branches: ['*', '**', 'test/**', 'test/codecheck-yml']
+    branches: ['*', '**']
   pull_request:
-    branches: ['*', '**', 'test/**', 'test/codecheck-yml']
+    branches: ['*', '**']
   workflow_dispatch:
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+  preemption:
+    enable: true
+    events: [pull_request]
 
 permissions:
   repository: read
