@@ -1,0 +1,50 @@
+# ============================================================================
+# PR CodeCheck — 调用 CodeArts CodeCheck 对 MR 做代码检查
+#
+# 触发：
+#   - MR 打开 / 重开 / 更新时自动执行
+#   - 手动触发（workflow_dispatch）
+#
+# 依赖：
+#   - secrets: CODECHECK_ACCOUNT / CODECHECK_PASSWORD / CODECHECK_DOMAIN
+#   - CodeCheck 控制台已创建对应 project_id 与 task_name
+# ============================================================================
+name: Pr_codecheck_check
+
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+  workflow_dispatch:
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+  preemption:
+    enable: true
+    events: [pull_request]
+
+permissions:
+  repository: read
+
+jobs:
+  codecheck:
+    name: CodeCheck (PR 增量)
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Login to CodeArts
+        id: login
+        uses: codearts-login
+        with:
+          region: cn-north-4
+          name: ${{ secrets.CODECHECK_ACCOUNT }}
+          password: ${{ secrets.CODECHECK_PASSWORD }}
+          domain-name: ${{ secrets.CODECHECK_DOMAIN }}
+
+      - name: Run CodeCheck
+        uses: codecheck_gitcode_v2
+        with:
+          project_id: 1e20b309fcb34b00a0043a87e461c95a
+          task_name: AscendNPU-IR-codecheck-test001
+          branch: master
