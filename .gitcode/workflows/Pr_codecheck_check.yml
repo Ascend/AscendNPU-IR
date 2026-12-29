@@ -41,7 +41,10 @@ env:
 jobs:
   codecheck:
     name: CodeCheck (PR 增量)
-    runs-on: [ubuntu-latest, x64, small]
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
     steps:
       - name: Checkout
         uses: checkout
