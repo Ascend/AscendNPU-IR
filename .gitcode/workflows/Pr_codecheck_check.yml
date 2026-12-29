@@ -45,7 +45,9 @@ jobs:
     steps:
       - name: Run CodeCheck (OpenLibing)
         run: |
-          python3 -c "import requests" 2>/dev/null || pip3 install -q requests
+          python3 -c "import requests" 2>/dev/null || \
+            pip3 install -q --break-system-packages requests || \
+            pip3 install -q requests --user --break-system-packages
           cd .gitcode/scripts
           python3 codecheck_gitcode.py \
             --access_key "${{ secrets.CODECHECK_AK }}" \
