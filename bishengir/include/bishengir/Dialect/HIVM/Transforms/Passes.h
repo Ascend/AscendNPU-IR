@@ -225,6 +225,10 @@ std::unique_ptr<Pass> createOutlineCopyInVFPass();
 /// functions into enclosing loop iter_args.
 std::unique_ptr<Pass> createNormalizeTmpBufferInVfPass();
 
+/// Convert memref.copy to hivm.hir.copy and reject copies in AIC and vector
+/// functions.
+std::unique_ptr<Pass> createConvertAndVerifyCopyPass();
+
 /// Create a pass to rewrite bufferization.alloc_tensor(copy...) into a
 /// bufferization.alloc_tensor + hivm.hir.copy pair.
 std::unique_ptr<Pass> createDecomposeAllocTensorCopyPass();
