@@ -44,9 +44,6 @@ concurrency:
     enable: true
     events: [pull_request]
 
-permissions:
-  repository: read
-
 jobs:
   codecheck:
     name: CodeCheck (PR 增量)
