@@ -4,7 +4,7 @@
 # 触发：
 #   - pull_request_target：MR 创建 / 重开 / 更新时自动执行
 #     （取 master 上的本文件执行，防止 PR 作者修改 workflow 绕过门禁）
-#   - pull_request_comment：在 PR 中评论 /codecheck-check 手动重跑
+#   - pull_request_comment：在 PR 中评论 /codecheck 手动重跑
 #   - workflow_dispatch：Actions 页面手动触发（调试用）
 #
 # 功能：
@@ -33,7 +33,7 @@ on:
     branches: ['*', '**']
     types: [created, edited]
     comments:
-      - '/codecheck-check'
+      - '/codecheck'
   workflow_dispatch:
 
 concurrency:
