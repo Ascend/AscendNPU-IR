@@ -293,6 +293,56 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
+// Both prints must stay in the loop even when the store is fused. The
+// transfer from L0C to the debug tensor stays at the original fixpipe site.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @debug_users_inside_loop(
+  // CHECK: hivm.hir.fixpipe {{.*}}used_for_debug_op = true
+  // CHECK-SAME: ins(%arg0 : tensor<7x9xf32>) outs(%arg1 : tensor<7x9xf32>)
+  // CHECK: scf.for
+  // CHECK-NEXT: hivm.hir.debug {{.*}}hex = false{{.*}} : tensor<7x9xf32>
+  // CHECK-NEXT: hivm.hir.debug {{.*}}hex = true{{.*}} : tensor<7x9xf32>
+  // CHECK-NEXT: }
+  // CHECK-NEXT: hivm.hir.fixpipe {{.*}}ins(%arg0 : tensor<7x9xf32>) outs(%arg2 : memref<7x9xf32>)
+  // CHECK-NEXT: return
+  func.func @debug_users_inside_loop(
+      %l0c: tensor<7x9xf32>, %ub: tensor<7x9xf32>, %gm: memref<7x9xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c10 = arith.constant 10 : index
+    %result = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%l0c : tensor<7x9xf32>) outs(%ub : tensor<7x9xf32>) -> tensor<7x9xf32>
+    scf.for %i = %c0 to %c10 step %c1 {
+      hivm.hir.debug {debugtype = "print", hex = false, prefix = "ret"} %result : tensor<7x9xf32>
+      hivm.hir.debug {debugtype = "print", hex = true, prefix = "ret (hex)"} %result : tensor<7x9xf32>
+    }
+    hivm.hir.store ins(%result : tensor<7x9xf32>) outs(%gm : memref<7x9xf32>)
+    return
+  }
+}
+
+// -----
+
+// When the debug user is visited first, redirecting it must not skip the store.
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  // CHECK-LABEL: func.func @debug_after_store(
+  // CHECK: %[[DBG:.*]] = hivm.hir.fixpipe {{.*}}used_for_debug_op = true
+  // CHECK-SAME: ins(%arg0 : tensor<16x16xf32>) outs(%arg1 : tensor<16x16xf32>)
+  // CHECK-NEXT: hivm.hir.fixpipe {{.*}}ins(%arg0 : tensor<16x16xf32>) outs(%arg2 : memref<16x16xf32>)
+  // CHECK-NEXT: hivm.hir.debug {{.*}} %[[DBG]] : tensor<16x16xf32>
+  // CHECK-NEXT: return
+  func.func @debug_after_store(
+      %l0c: tensor<16x16xf32>, %ub: tensor<16x16xf32>, %gm: memref<16x16xf32>) {
+    %result = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+        ins(%l0c : tensor<16x16xf32>) outs(%ub : tensor<16x16xf32>) -> tensor<16x16xf32>
+    hivm.hir.store ins(%result : tensor<16x16xf32>) outs(%gm : memref<16x16xf32>)
+    hivm.hir.debug {debugtype = "print", hex = false, prefix = "ret"} %result : tensor<16x16xf32>
+    return
+  }
+}
+
+// -----
+
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
   // Multiple non-debug users must prevent all inlining.
   // CHECK-LABEL: func.func @keep_fixpipe_with_multiple_users(

@@ -115,9 +115,10 @@ private:
     bool matched = false;
     auto loc = op.getLoc();
     Operation *curOp = nullptr;
-    for (Operation *maybeDebugOp : op.getResultTensor().getUsers()) {
+    for (Operation *maybeDebugOp :
+         llvm::make_early_inc_range(op.getResultTensor().getUsers())) {
       if (isa<hivm::DebugOp>(maybeDebugOp) && !op->getAttr(usedForDebugOp)) {
-        rewriter.setInsertionPoint(maybeDebugOp);
+        rewriter.setInsertionPoint(op);
         FixpipeOp clonedFixpipeOp = FixpipeOp::clone(rewriter, op);
         clonedFixpipeOp->setAttr(usedForDebugOp, rewriter.getBoolAttr(true));
         Value clonedResult = clonedFixpipeOp->getResult(0);
