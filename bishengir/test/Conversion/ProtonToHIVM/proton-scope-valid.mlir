@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s -convert-proton-to-hivm | FileCheck %s
+// RUN: bishengir-opt %s -convert-proton-to-hivm | FileCheck %s --implicit-check-not=hivm.proton_outer_drain --implicit-check-not="arith.constant 4095"
 
 // Bit 10 is always set; bit 11 remains 0 for start and 1 for end.
 // A scope owns start = logical_id | 0x400 and end = logical_id | 0xC00.
@@ -12,9 +12,7 @@
 // CHECK: arith.constant 3073 : i32
 // CHECK: "__builtin_proton_scope_boundary"
 // CHECK: arith.constant 3072 : i32
-// CHECK: "__builtin_proton_scope_boundary"
-// CHECK: arith.constant 4095 : i32
-// CHECK: "__builtin_proton_scope_boundary"
+// CHECK: hivm.proton_outer_drain{{.*}}"__builtin_proton_scope_boundary"
 
 // Logical ids continue across functions in the module.
 // An outer scope stays open across scf.if; each branch takes the next id.
@@ -30,9 +28,7 @@
 // CHECK: arith.constant 3076 : i32
 // CHECK: "__builtin_proton_scope_boundary"
 // CHECK: arith.constant 3074 : i32
-// CHECK: "__builtin_proton_scope_boundary"
-// CHECK: arith.constant 4095 : i32
-// CHECK: "__builtin_proton_scope_boundary"
+// CHECK: hivm.proton_outer_drain{{.*}}"__builtin_proton_scope_boundary"
 // CHECK-NOT: proton.record
 
 module attributes {hacc.target = #hacc.target<"Ascend910_9589">} {

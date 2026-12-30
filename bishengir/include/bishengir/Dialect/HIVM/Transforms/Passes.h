@@ -440,6 +440,9 @@ std::unique_ptr<Pass> createInsertInitAndFinishForDebugPass();
 // dcache.
 std::unique_ptr<Pass> createMarkDisableLoadPass();
 
+/// Finalize Proton boundaries on the per-core IR.
+std::unique_ptr<Pass> createFinalizeProtonScopesPass();
+
 /// Create a pass to mark sync_block_lock/sync_block_unlock with
 /// sync_block_lock_with_subblock tag when not inside limit_sub_block_id0 if in
 /// mix module.

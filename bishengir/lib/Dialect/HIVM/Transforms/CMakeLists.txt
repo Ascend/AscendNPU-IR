@@ -103,6 +103,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   CVPipelining.cpp
   EnableHIVMCCompatiblePrint.cpp
   EnableMultiBuffer.cpp
+  FinalizeProtonScopes.cpp
   FlattenModule.cpp
   FlattenOps.cpp
   HIVMAggregatedDecomposeOp.cpp

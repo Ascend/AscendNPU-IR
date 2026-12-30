@@ -2705,6 +2705,8 @@ class CustomOpToLibraryCallPattern : public OpRewritePattern<CustomOpT> {
     if constexpr (std::is_same_v<CustomOpT, hivm::CustomMacroOp>) {
       libParams = op.getLibraryCallOperands(rewriter);
     } else {
+      if (failed(op.verifyLibraryCallPreconditions()))
+        return failure();
       libParams.assign(op.getOperands().begin(), op.getOperands().end());
     }
     auto libCallName = cast<OpWithLibraryFunction>(op.getOperation())

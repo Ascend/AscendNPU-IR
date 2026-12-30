@@ -285,11 +285,9 @@ void ConvertProtonToHIVMPass::runOnOperation() {
         plan->getRegionId(record) & (hivm::proton::kMaxScopeCount - 1);
     // The validated plan assigns every record a logical ID within scopes.
     if (enableCollectionGuards && !record.getIsStart() &&
-        plan->getScopes()[scopeId].parentId < 0) {
-      Value drain = builder.create<arith::ConstantIntOp>(
-          record.getLoc(), hivm::proton::kOuterScopeDrain, 32);
-      builder.clone(*boundary)->setOperand(0, drain);
-    }
+        plan->getScopes()[scopeId].parentId < 0)
+      boundary->setAttr(hivm::ProtonOuterDrainAttr::name,
+                        builder.getUnitAttr());
     record->erase();
   }
 

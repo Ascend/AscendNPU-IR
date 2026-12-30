@@ -860,6 +860,13 @@ LogicalResult verifyProtonScopeBoundary(CustomOp op) {
   int64_t regionId = regionIdAttr.getValue().getSExtValue();
   if (regionId < 0 || regionId > static_cast<int64_t>(proton::kMaxRegionId))
     return op.emitOpError("region_id must fit in 12 bits");
+  if (op->hasAttr(ProtonOuterDrainAttr::name)) {
+    if (regionId < proton::getEndRegionId(0) ||
+        regionId >
+            proton::getEndRegionId(proton::kMaxInstrumentedScopeCount - 1))
+      return op.emitOpError()
+             << ProtonOuterDrainAttr::name << " requires a user scope end";
+  }
   return success();
 }
 } // namespace
@@ -883,11 +890,21 @@ void CustomMacroOp::print(OpAsmPrinter &p) {
       << ")";
 }
 
+LogicalResult CustomOp::verifyLibraryCallPreconditions() {
+  if ((*this)->hasAttr(ProtonOuterDrainAttr::name))
+    return emitOpError("requires -hivm-finalize-proton-scopes before "
+                       "-convert-hivm-to-std");
+  return success();
+}
+
 LogicalResult CustomOp::verify() {
   if (failed(verifyCustomOp(*this)))
     return failure();
   if (getName() == kBuiltinProtonScopeBoundaryName)
     return verifyProtonScopeBoundary(*this);
+  if ((*this)->hasAttr(ProtonOuterDrainAttr::name))
+    return emitOpError() << ProtonOuterDrainAttr::name
+                         << " requires a Proton scope boundary";
   return success();
 }
 

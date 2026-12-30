@@ -305,6 +305,16 @@ LogicalResult verifyInsertedTensorAttr(Operation *op, NamedAttribute attr) {
 }
 
 //===----------------------------------------------------------------------===//
+// hivm.proton_outer_drain
+//===----------------------------------------------------------------------===//
+
+LogicalResult verifyProtonOuterDrainAttr(Operation *op, NamedAttribute attr) {
+  if (failed(verifyAllowedCarrier(op, attr, {CustomOp::getOperationName()})))
+    return failure();
+  return verifyValueType<UnitAttr>(op, attr, kUnitValueMsg);
+}
+
+//===----------------------------------------------------------------------===//
 // hivm.multi_buffer
 //===----------------------------------------------------------------------===//
 
@@ -347,6 +357,7 @@ LogicalResult HIVMDialect::verifyOperationAttribute(Operation *op,
       {TCoreTypeMarkerAttr::name, verifyTCoreTypeMarkerAttr},
       {kInsertedTensorAttr::name, verifyInsertedTensorAttr},
       {MultiBufferAttr::name, verifyMultiBufferAttr},
+      {ProtonOuterDrainAttr::name, verifyProtonOuterDrainAttr},
   };
   for (const AttrVerifier &rule : verifiers) {
     if (attr.getName() != rule.name &&
