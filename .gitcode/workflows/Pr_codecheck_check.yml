@@ -57,6 +57,12 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
+          echo "===== 诊断: runner 环境 ====="
+          env | grep -iE 'runner|workspace|temp' | sed 's/TOKEN=.*/TOKEN=***/'
+          echo "===== 诊断: /tmp 内容 ====="
+          ls -la /tmp/ 2>&1 | head -50
+          echo "===== 诊断: 搜索 step_summary ====="
+          find / -maxdepth 6 -name 'step_summary*' -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | head -20
           echo "===== CodeCheck 扫描报告全文 ====="
           cat /tmp/step_summary_*.md 2>/dev/null || echo "(未找到报告文件)"
           echo "================================="
