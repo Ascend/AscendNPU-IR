@@ -52,3 +52,5 @@ jobs:
           project_id: cc3c7f15757c4b7382b5c6c79fce5379
           task_name: AscendNPU-IR
           branch: master
+          # 排除 vendored 上游代码与测试目录，只检查自研代码
+          exclusions: 'bishengir/triton/**,third-party/**,bishengir/test/**,bishengir/**/OpInterfaceUtils.*'
