@@ -34,18 +34,21 @@ template <> struct b16_converter<bfloat16_t> {
   using type = half;
 };
 
-__aicore__ __attribute__((always_inline)) void set_hf32_ctrl() {
+__aicore__ __attribute__((always_inline)) uint64_t set_hf32_ctrl() {
 #ifdef ENABLE_CPU_TRACE_INTRINSIC
+  return 0;
 #else
-  INTRINSIC(set_ctrl,
-            (get_ctrl() | (uint64_t)((uint64_t)1 << HF32_CTRL_REGISTER_BIT)));
+  const uint64_t ctrl = get_ctrl();
+  // C220 MatMulV2 rounds ties to even. Do not inherit CTRL[47].
+  INTRINSIC(set_ctrl, (ctrl & ~HF32_ROUND_MASK) | HF32_ENABLE_MASK);
+  return ctrl & HF32_CTRL_MASK;
 #endif
 }
 
-__aicore__ __attribute__((always_inline)) void set_hf32_ctrl_none() {
-#ifdef ENABLE_CPU_TRACE_INTRINSIC
-#else
-  INTRINSIC(set_ctrl, (get_ctrl() & (uint64_t)(0xFFFDFFFFFFFFFFFF)));
+__aicore__ __attribute__((always_inline)) void
+restore_hf32_ctrl([[maybe_unused]] uint64_t saved) {
+#ifndef ENABLE_CPU_TRACE_INTRINSIC
+  INTRINSIC(set_ctrl, (get_ctrl() & ~HF32_CTRL_MASK) | saved);
 #endif
 }
 
@@ -536,8 +539,9 @@ mma_tile(memref_t<__cbuf__ SRC_TYPE, 4> *ma, memref_t<__cbuf__ SRC_TYPE, 4> *mb,
     }
 
     // mmad
+    uint64_t saved_hf32_ctrl = 0;
     if constexpr (HF32) {
-      set_hf32_ctrl();
+      saved_hf32_ctrl = set_hf32_ctrl();
     }
 
     // pipe_m wait for pipe_mte1 instructions to finish
@@ -595,7 +599,7 @@ mma_tile(memref_t<__cbuf__ SRC_TYPE, 4> *ma, memref_t<__cbuf__ SRC_TYPE, 4> *mb,
     INTRINSIC(set_flag, PIPE_M, PIPE_MTE1, m_mte1_event_id);
 
     if constexpr (HF32) {
-      set_hf32_ctrl_none();
+      restore_hf32_ctrl(saved_hf32_ctrl);
     }
   }
 
