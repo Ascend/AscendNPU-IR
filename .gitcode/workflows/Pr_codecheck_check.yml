@@ -1,0 +1,150 @@
+# ============================================================================
+# PR CodeCheck 门禁 — CodeArts CodeCheck 对 MR 做增量代码检查
+#
+# 触发：
+#   - pull_request_target：MR 创建 / 重开 / 更新时自动执行
+#     （取 master 上的本文件执行，防止 PR 作者修改 workflow 绕过门禁）
+#   - pull_request_comment：在 PR 中评论 /codecheck-check 手动重跑
+#   - workflow_dispatch：Actions 页面手动触发（调试用）
+#
+# 功能：
+#   1. 用仓库 Secret 中的 IAM 子账号登录 CodeArts
+#   2. 对 MR 执行增量检查（华为 C/C++ 规则集，扫描口径以 CodeArts 任务配置为准：
+#      任务「设置→检查范围→MR检查模式」，当前=检查变更代码，即只判罚 MR 真正
+#      改动的代码行，不含文件存量问题）
+#      门禁阈值在 CodeArts 任务侧配置（当前：致命 0 / 严重 0，超限即拦截 PR）
+#   3. 扫描报告全文（规则+文件+行号+代码片段）打印到
+#      "Print CodeCheck Report" 步骤日志，开发者无需登录 CodeArts 即可定位问题
+#
+# 依赖：
+#   - 仓库 Secret（已配置）：
+#       CODECHECK_ACCOUNT / CODECHECK_PASSWORD / CODECHECK_DOMAIN
+#       （IAM 子账号，需勾选"编程访问"；DOMAIN = 账号名/租户名）
+#   - CodeArts CodeCheck 任务：project_id / task_name（见 Run CodeCheck 步骤）
+#   - Runner 标签：self-hosted + cpu_arch=x86_64
+# ============================================================================
+name: Pr_codecheck_check
+
+on:
+  pull_request_target:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+  pull_request_comment:
+    branches: ['*', '**']
+    types: [created, edited]
+    comments:
+      - '/codecheck-check'
+  workflow_dispatch:
+
+concurrency:
+  enable: true
+  max: 1
+  exceed-action: QUEUE
+  preemption:
+    enable: true
+    events: [pull_request]
+
+permissions:
+  repository: read
+
+jobs:
+  codecheck:
+    name: CodeCheck (PR 增量)
+    runs-on:
+      - self-hosted
+      - cpu_arch=x86_64
+    steps:
+      - name: Login to CodeArts
+        id: login
+        uses: codearts-login
+        with:
+          region: cn-north-4
+          name: ${{ secrets.CODECHECK_ACCOUNT }}
+          password: ${{ secrets.CODECHECK_PASSWORD }}
+          domain-name: ${{ secrets.CODECHECK_DOMAIN }}
+
+      - name: Run CodeCheck
+        uses: codecheck_gitcode_v2
+        with:
+          project_id: cc3c7f15757c4b7382b5c6c79fce5379
+          task_name: AscendNPU-IR
+          branch: master
+
+      - name: Print CodeCheck Report
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+
+          BASE = "https://web-api.gitcode.com/api/v2/projects/Ascend%2FAscendNPU-IR"
+
+          def api(path, data=None):
+              req = urllib.request.Request(
+                  BASE + path,
+                  data=json.dumps(data).encode() if data else None,
+                  headers={"Content-Type": "application/json"},
+                  method="POST" if data else "GET")
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.load(r)
+
+          # 1. 解析触发事件（PR 事件与评论事件 payload 结构不同，逐一兜底）
+          payload = json.loads(os.environ.get("WEBHOOK_PAYLOAD") or "{}")
+
+          def deep_get(d, *keys):
+              for k in keys:
+                  if not isinstance(d, dict):
+                      return None
+                  d = d.get(k)
+              return d
+
+          head_sha = deep_get(payload, "atomgit", "event", "pull_request", "head", "sha")
+          pr_iid = (deep_get(payload, "atomgit", "event", "pull_request", "number")
+                    or deep_get(payload, "atomgit", "event", "pull_request", "iid")
+                    or deep_get(payload, "atomgit", "event", "merge_request", "iid"))
+
+          # 2. 在最近 run 里定位本 run（优先 head_sha 精确匹配，其次 PR 号，最后取最新）
+          runs = api("/actions/workflow-runs/list",
+                     {"page": 1, "per_page": 50, "record_type": "physical"}).get("content") or []
+          mine = [x for x in runs if x.get("workflow_name") == "Pr_codecheck_check"]
+          target = None
+          if head_sha:
+              for x in mine:
+                  if x.get("head_sha") == head_sha:
+                      target = x
+                      break
+          if target is None and pr_iid:
+              for x in mine:
+                  if str(x.get("pull_request_id")) == str(pr_iid):
+                      target = x
+                      break
+          if target is None and mine:
+              target = mine[0]
+          if target is None:
+              print("(未找到本 run)")
+              raise SystemExit(0)
+          rid = target["workflow_run_id"]
+
+          # 3. 找本 run 的 job
+          d = api(f"/actions/workflow-runs/{rid}")
+          jid = None
+          for st in d.get("stages", []):
+              for jb in st.get("jobs", []):
+                  jid = jb["id"]
+          if not jid:
+              print("(未找到本 run 的 job)")
+              raise SystemExit(0)
+
+          # 4. 拉取并打印扫描报告 summary
+          s = api(f"/actions/workflow-runs/{rid}/jobs/{jid}/summary")
+          printed = False
+          for step in s.get("steps", []):
+              summary = step.get("summary") or ""
+              if summary.strip():
+                  print("===== CodeCheck 扫描报告（明细见下，来源：GitCode run summary） =====")
+                  print(summary)
+                  printed = True
+          if not printed:
+              print("(本 run 暂无报告内容)")
+          PYEOF
