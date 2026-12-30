@@ -145,6 +145,7 @@ void setupHIVMPipelineOptions(hivm::HIVMPipelineOptions &hivmPipelineOptions,
 #define GEN_HIVM_OPTION_SETUP
 #include "bishengir/Tools/bishengir-compile/ConfigUtils.cpp.inc"
   hivmPipelineOptions.target = config.getTarget();
+  options.forceLegacyCVPipeline = config.getForceLegacyCVPipeline();
 
   // UB-aware fusion splits groups to avoid overflow; disable later VF merging
   // so the split is preserved through the HIVM pipeline.

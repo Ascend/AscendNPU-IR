@@ -3038,22 +3038,6 @@ static LogicalResult verifyPreloadIterArgUses(func::FuncOp func) {
   return result;
 }
 
-// PipelineV2 outlines a loop and marks it `hivm.cv_pipelined_loop` without
-// `hivm.legacy-cv-pipeline`. Legacy CVPipelining sets both. Reposition is the
-// legacy placement pass, so a function that already took the v2 route skips it.
-static bool hasPreloadV2Loop(func::FuncOp funcOp) {
-  bool found = false;
-  funcOp.walk([&](scf::ForOp forOp) {
-    if (forOp->hasAttr(hivm::CVPipelinedLoopAttr::name) &&
-        !forOp->hasAttr(hivm::LegacyCVPipelineAttr::name)) {
-      found = true;
-      return WalkResult::interrupt();
-    }
-    return WalkResult::advance();
-  });
-  return found;
-}
-
 void RepositionPreloadWorkPass::runOnOperation() {
   ModuleOp moduleOp = getOperation();
   if (isSplitMixModule(moduleOp))
@@ -3062,7 +3046,7 @@ void RepositionPreloadWorkPass::runOnOperation() {
     // Closed-recurrence sinking is not limited to the shape registry.
     // Cross-scope heuristics still go through allowLoopShapeHeuristics.
     // A preload-v2 loop keeps the placement PipelineV2 already chose.
-    if (hasPreloadV2Loop(funcOp))
+    if (hivm::hasPreloadV2Loop(funcOp))
       continue;
     bool sinkAcrossScopes = hivm::allowLoopShapeHeuristics(
         this->bypassShapeRegistry, funcOp.getName(), this->enablePreload,

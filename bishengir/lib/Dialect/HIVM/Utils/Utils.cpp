@@ -71,6 +71,17 @@
 
 namespace mlir {
 namespace hivm {
+bool hasPreloadV2Loop(func::FuncOp funcOp) {
+  return funcOp
+      .walk([](scf::ForOp loop) {
+        if (loop->hasAttr(CVPipelinedLoopAttr::name) &&
+            !loop->hasAttr(LegacyCVPipelineAttr::name))
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 bool shouldEnableChannelSplit(Type dstType) {
   const int64_t alignM = 16;
   const int64_t numElemPerBlock = mlir::utils::getNumPerBlock(dstType);

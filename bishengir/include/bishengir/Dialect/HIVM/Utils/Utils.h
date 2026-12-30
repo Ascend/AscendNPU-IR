@@ -58,6 +58,13 @@ struct ValueComparator {
 
 namespace hivm {
 
+/// Set only on the failed function when local planning exhausts its retries.
+inline constexpr llvm::StringLiteral kPreloadV2OverflowAttr =
+    "hivm.preload_v2_overflow";
+
+/// Legacy CV marks its pipelined loops with both attributes, V2 only one.
+bool hasPreloadV2Loop(func::FuncOp funcOp);
+
 bool shouldEnableChannelSplit(Type dstType);
 bool shouldEnableChannelMerge(Type dstType);
 

@@ -131,12 +131,17 @@ public:
   }
   bool getUseAscendStyleRA() const { return useAscendStyleRA; }
 
+  /// Internal retry policy, independent of the requested preload options.
+  void setForceLegacyCVPipeline(bool enable) { forceLegacyCVPipeline = enable; }
+  bool getForceLegacyCVPipeline() const { return forceLegacyCVPipeline; }
+
 protected:
   std::vector<std::string> clArgsFlag;
 
 private:
   std::string executablePath;
   bool useAscendStyleRA{false};
+  bool forceLegacyCVPipeline{false};
 };
 
 } // namespace bishengir
