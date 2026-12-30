@@ -1929,7 +1929,7 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   return inplaceList;
 }
 
-void MemPlan::markPreloadV2Overflow() {
+void MemPlan::MarkPreloadV2Overflow() {
   if (planMode != MemPlanMode::LOCAL_MEM_PLAN || failApplyBufferInfo.empty())
     return;
 
@@ -1973,7 +1973,7 @@ LogicalResult MemPlan::plan(bool emitErrors) {
                       : PlanWorkSpaceMemAddress();
   if (as == PlanStatus::PLAN_FAILED) {
     if (emitErrors) {
-      markPreloadV2Overflow();
+      MarkPreloadV2Overflow();
       EmitPlanMemoryFailureInfo();
     }
     if (enableMemoryDisplay) {
