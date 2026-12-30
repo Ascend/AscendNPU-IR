@@ -1,8 +1,10 @@
-// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend950PR_9589 -convert-hivm-to-std | FileCheck %s
-// RUN: bishengir-opt %s | bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 -convert-hivm-to-std | FileCheck %s
-// RUN: not bishengir-opt %s -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=ERROR
-// RUN: not bishengir-opt %s -hacc-append-device-spec=target=Ascend960 -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=ERROR
-// ERROR: target does not support DMA L2 cache control
+// RUN: bishengir-opt %s -hacc-append-device-spec=target=Ascend950PR_9589 -hivm-verify-capability -convert-hivm-to-std | FileCheck %s
+// RUN: bishengir-opt %s | bishengir-opt -hacc-append-device-spec=target=Ascend950PR_9589 -hivm-verify-capability -convert-hivm-to-std | FileCheck %s
+// RUN: not bishengir-opt %s -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=MISSING
+// RUN: not bishengir-opt %s -hacc-append-device-spec=target=Ascend960 -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: sed -n '/^func.func @legacy/,/^}/p' %s | bishengir-opt -hivm-verify-capability -verify-diagnostics
+// MISSING: no #hacc.target on this operation or an enclosing module
+// ERROR: target Ascend960 does not support DMA L2 cache control
 
 // A raw cache field reaches the existing final i32 argument unchanged.
 // CHECK-LABEL: func.func @raw_keep

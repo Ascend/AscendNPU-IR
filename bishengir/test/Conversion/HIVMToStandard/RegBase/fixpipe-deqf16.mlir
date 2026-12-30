@@ -3,14 +3,15 @@
 // RUN: sed 's/Ascend950PR_9579/Ascend960/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=TARGET
 // RUN: sed 's/address_space<gm>/address_space<ub>/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
 // RUN: sed 's/<nz2nd>/<nz2dn>/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
+// RUN: sed 's/<nz2nd>/<normal>/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
 // RUN: sed 's/{dma_mode =/{pre_relu = #hivm.fixpipe_pre_relu_mode<NORMAL_RELU>, dma_mode =/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
 // RUN: sed 's/{dma_mode =/{channel_split = true, dma_mode =/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
 // RUN: sed 's/<NO_DUAL>/<ROW_SPLIT>/g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=PROFILE
 // RUN: sed 's/, #hivm.address_space<cc>//g' %s | bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s --check-prefix=SPACE
 // RUN: sed 's/ quant_scale = .*//g' %s | not bishengir-opt 2>&1 | FileCheck %s --check-prefix=SCALE-TYPE
 // RUN: sed 's/<DEQF16>/<NO_QUANT>/g' %s | not bishengir-opt 2>&1 | FileCheck %s --check-prefix=IMPLICIT
-// RUN: sed 's/2x2x16x16xi32/32x32xi32/g' %s | bishengir-opt | not bishengir-opt -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=RANK
-// RUN: sed 's/32x32xf16/2x2x16x16xf16/g' %s | bishengir-opt | not bishengir-opt -convert-hivm-to-std 2>&1 | FileCheck %s --check-prefix=RANK
+// RUN: sed 's/2x2x16x16xi32/32x32xi32/g' %s | bishengir-opt -hivm-verify-capability -verify-diagnostics
+// RUN: sed 's/32x32xf16/2x2x16x16xf16/g' %s | bishengir-opt -hivm-verify-capability -verify-diagnostics
 // RUN: sed 's/f32/f64/g' %s | not bishengir-opt 2>&1 | FileCheck %s --check-prefix=SCALE-TYPE
 // MISSING: error: 'hivm.hir.fixpipe' op no #hacc.target on this operation or an enclosing module
 // TARGET: error: 'hivm.hir.fixpipe' op result is unknown; target is Ascend960
@@ -19,7 +20,6 @@
 // PROFILE-SAME: DEQF16
 // SPACE: error: 'hivm.hir.fixpipe' op result is unknown; src or dst memory scope is not on this operation
 // IMPLICIT: scaled i32-to-f16 requires explicit DEQF16
-// RANK: DEQF16 library call requires 4D-to-2D buffers
 // SCALE-TYPE: DEQF16 requires an f16, bf16 or f32 quant_scale
 
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {

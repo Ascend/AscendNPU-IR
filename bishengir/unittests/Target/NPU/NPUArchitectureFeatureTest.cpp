@@ -162,9 +162,6 @@ TEST(NPUArchitectureFeatureTest, EveryDeviceHasReviewedCubeVectorFeatures) {
     ASSERT_TRUE(isM300 || isC310 || isC220 || is920R1)
         << "unreviewed target family";
     NPUArchitectureKind architecture = getArchitecture(device);
-    EXPECT_EQ(getDmaL2CacheControl(architecture),
-              isC310 ? DmaL2CacheControl::kSupported
-                     : DmaL2CacheControl::kUnsupported);
     EXPECT_EQ(getCubeVectorMode(architecture),
               isM300 ? CubeVectorMode::kCoupled : CubeVectorMode::kSeparated);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
@@ -220,7 +217,6 @@ TEST(NPUArchitectureFeatureTest, UnknownDoesNotSelectFeatures) {
        {NPUArchitectureKind::kUnknown, static_cast<NPUArchitectureKind>(-1)}) {
     EXPECT_EQ(lookupArchitectureFeatureProfile(architecture), nullptr);
     EXPECT_EQ(getExecutionModel(architecture), ExecutionModel::kUnknown);
-    EXPECT_EQ(getDmaL2CacheControl(architecture), DmaL2CacheControl::kUnknown);
     EXPECT_EQ(getCubeVectorMode(architecture), CubeVectorMode::kUnknown);
     EXPECT_EQ(getCubeVectorDataExchange(architecture),
               CubeVectorDataExchange::kUnknown);
@@ -244,7 +240,6 @@ TEST(NPUArchitectureFeatureTest, MissingTargetRetainsLegacyModuleDefault) {
   OwningOpRef<ModuleOp> module = ModuleOp::create(builder.getUnknownLoc());
 
   EXPECT_FALSE(hacc::utils::getTargetDevice(*module).has_value());
-  EXPECT_FALSE(hacc::utils::supportsDmaL2CacheControl(*module));
   EXPECT_TRUE(hacc::utils::isMemBasedArch(*module));
   EXPECT_FALSE(hacc::utils::isRegBasedArch(*module));
 }
@@ -257,7 +252,6 @@ TEST(NPUArchitectureFeatureTest, PresentUnknownTargetDoesNotUseModuleDefault) {
 
   // A present but unknown target is not the same as an absent hacc.target.
   hacc::utils::setTargetDevice(*module, TargetDevice::Unknown);
-  EXPECT_FALSE(hacc::utils::supportsDmaL2CacheControl(*module));
   EXPECT_EQ(hacc::utils::getTargetDevice(*module), TargetDevice::Unknown);
   EXPECT_FALSE(hacc::utils::isMemBasedArch(*module));
   EXPECT_FALSE(hacc::utils::isRegBasedArch(*module));

@@ -1,6 +1,6 @@
 // RUN: bishengir-opt %s --split-input-file --verify-diagnostics
-// RUN: sed -n '/^module .*Ascend910B1/,/^}/p' %s | not bishengir-opt -convert-hivm-to-std 2>&1 | FileCheck %s
-// CHECK: target does not support DMA L2 cache control
+// RUN: sed -n '/^module .*Ascend910B1/,/^}/p' %s | not bishengir-opt -hivm-verify-capability 2>&1 | FileCheck %s
+// CHECK: target Ascend910B1 does not support DMA L2 cache control
 
 module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
   func.func @invalid_mode(%src: memref<128xf16, #hivm.address_space<ub>>, %dst: memref<128xf16, #hivm.address_space<gm>>) {
@@ -21,7 +21,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9589">} {
 
 // -----
 
-// Target support is checked during lowering, not by the op verifier.
+// The capability pass checks the target after op verification.
 module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
   func.func @wrong_target(%src: memref<128xf16, #hivm.address_space<ub>>, %dst: memref<128xf16, #hivm.address_space<gm>>) attributes {hacc.function_kind = #hacc.function_kind<DEVICE>} {
     hivm.hir.store ins(%src : memref<128xf16, #hivm.address_space<ub>>) outs(%dst : memref<128xf16, #hivm.address_space<gm>>) {l2_cache_mode = 12 : i32}

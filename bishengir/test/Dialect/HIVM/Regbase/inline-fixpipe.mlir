@@ -783,6 +783,39 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
 
 // -----
 
+// An unscaled i32 -> f32 -> f16 cast chain cannot fuse as DEQF16.
+// Keep the casts and store outside the fallback branches.
+// CHECK-LABEL: func.func @inline_fixpipe_fallback_unscaled_i32_to_f16
+// CHECK: %[[RES:.*]] = scf.if %{{.*}} -> (tensor<16x16xi32>) {
+// CHECK:   hivm.hir.fixpipe
+// CHECK: } {fallback_not_exec}
+// CHECK: %[[F32:.*]] = hivm.hir.vcast ins(%[[RES]]
+// CHECK: %[[F16:.*]] = hivm.hir.vcast ins(%[[F32]]
+// CHECK: hivm.hir.store ins(%[[F16]]
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @inline_fixpipe_fallback_unscaled_i32_to_f16(
+      %cond: i1, %fallback: tensor<16x16xi32>,
+      %l0c: tensor<16x16xi32>, %gm: memref<16x16xf16>) {
+    %res = scf.if %cond -> (tensor<16x16xi32>) {
+      scf.yield %fallback : tensor<16x16xi32>
+    } else {
+      %ub = tensor.empty() : tensor<16x16xi32>
+      %fix = hivm.hir.fixpipe {dma_mode = #hivm.dma_mode<nz2nd>}
+          ins(%l0c : tensor<16x16xi32>) outs(%ub : tensor<16x16xi32>)
+          -> tensor<16x16xi32>
+      scf.yield %fix : tensor<16x16xi32>
+    } {fallback_not_exec}
+    %f32_init = tensor.empty() : tensor<16x16xf32>
+    %f32 = hivm.hir.vcast ins(%res : tensor<16x16xi32>) outs(%f32_init : tensor<16x16xf32>) -> tensor<16x16xf32>
+    %f16_init = tensor.empty() : tensor<16x16xf16>
+    %f16 = hivm.hir.vcast ins(%f32 : tensor<16x16xf32>) outs(%f16_init : tensor<16x16xf16>) -> tensor<16x16xf16>
+    hivm.hir.store ins(%f16 : tensor<16x16xf16>) outs(%gm : memref<16x16xf16>)
+    return
+  }
+}
+
+// -----
+
 // Without fallback_not_exec the sink must not apply: store stays outside the if.
 // CHECK-LABEL: func.func @inline_fixpipe_no_fallback_not_exec_no_sink
 // CHECK: %[[RES:.*]] = scf.if %{{.*}} -> (tensor<16x16xf32>) {

@@ -941,11 +941,6 @@ public:
 
   LogicalResult matchAndRewrite(CopyOpType op,
                                 PatternRewriter &rewriter) const final {
-    if constexpr (std::is_same_v<CopyOpType, hivm::LoadOp> ||
-                  std::is_same_v<CopyOpType, hivm::StoreOp>) {
-      if (op.getL2CacheModeAttr())
-        return op.emitOpError("target does not support DMA L2 cache control");
-    }
     auto opWithLibCall = cast<OpWithLibraryFunction>(op.getOperation());
     assert(op.hasPureBufferSemantics() &&
            "Operating on tensor, please bufferize.");

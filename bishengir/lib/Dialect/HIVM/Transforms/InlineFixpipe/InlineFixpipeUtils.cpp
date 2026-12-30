@@ -297,6 +297,8 @@ getQuantModeForTypes(Type inputType, Type outputType) {
   // NO_QUANT describes identity signatures and is not an explicit quantizing
   // fusion choice.
   llvm::erase(candidates, FixpipePreQuantMode::NO_QUANT);
+  // A cast chain alone cannot supply the scale required by DEQF16.
+  llvm::erase(candidates, FixpipePreQuantMode::DEQF16);
   llvm::erase(candidates, FixpipePreQuantMode::QF322F16_PRE);
   llvm::erase(candidates, FixpipePreQuantMode::QF322BF16_PRE);
   if (candidates.size() != 1)
