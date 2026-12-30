@@ -33,6 +33,7 @@ __aiv__ __attribute__((always_inline)) uint64_t getMaskOfNumber(int64_t num) {
 /// constraints:
 /// 1. num <= 128
 __aiv__ __attribute__((always_inline)) void SetMaskValueByCount(int64_t num) {
+  // codecheck probe: only this comment line is changed in this MR
   if (num > 64) {
     INTRINSIC(set_vector_mask, getMaskOfNumber(num - 64), 0xffffffffffffffff);
   } else {
