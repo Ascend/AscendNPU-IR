@@ -56,13 +56,57 @@ jobs:
       - name: Print CodeCheck Report
         if: always()
         continue-on-error: true
+        shell: bash
         run: |
-          echo "===== 诊断: runner 环境 ====="
-          env | grep -iE 'runner|workspace|temp' | sed 's/TOKEN=.*/TOKEN=***/'
-          echo "===== 诊断: /tmp 内容 ====="
-          ls -la /tmp/ 2>&1 | head -50
-          echo "===== 诊断: 搜索 step_summary ====="
-          find / -maxdepth 6 -name 'step_summary*' -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | head -20
-          echo "===== CodeCheck 扫描报告全文 ====="
-          cat /tmp/step_summary_*.md 2>/dev/null || echo "(未找到报告文件)"
-          echo "================================="
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+
+          BASE = "https://web-api.gitcode.com/api/v2/projects/Ascend%2FAscendNPU-IR"
+
+          def api(path, data=None):
+              req = urllib.request.Request(
+                  BASE + path,
+                  data=json.dumps(data).encode() if data else None,
+                  headers={"Content-Type": "application/json"},
+                  method="POST" if data else "GET")
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.load(r)
+
+          # 1. 从 WEBHOOK_PAYLOAD 取本 MR 头提交 SHA
+          payload = json.loads(os.environ["WEBHOOK_PAYLOAD"])
+          head_sha = payload["atomgit"]["event"]["pull_request"]["head"]["sha"]
+
+          # 2. 在最近 run 里找本提交触发的 Pr_codecheck_check run
+          runs = api("/actions/workflow-runs/list",
+                     {"page": 1, "per_page": 50, "record_type": "physical"}).get("content") or []
+          rid = None
+          for x in runs:
+              if x.get("head_sha") == head_sha and x.get("workflow_name") == "Pr_codecheck_check":
+                  rid = x["workflow_run_id"]
+                  break
+          if not rid:
+              print("(未找到本 run)")
+              raise SystemExit(0)
+
+          # 3. 找本 run 的 job
+          d = api(f"/actions/workflow-runs/{rid}")
+          jid = None
+          for st in d.get("stages", []):
+              for jb in st.get("jobs", []):
+                  jid = jb["id"]
+          if not jid:
+              print("(未找到本 run 的 job)")
+              raise SystemExit(0)
+
+          # 4. 拉取并打印扫描报告 summary
+          s = api(f"/actions/workflow-runs/{rid}/jobs/{jid}/summary")
+          printed = False
+          for step in s.get("steps", []):
+              summary = step.get("summary") or ""
+              if summary.strip():
+                  print("===== CodeCheck 扫描报告（明细见下，来源：GitCode run summary） =====")
+                  print(summary)
+                  printed = True
+          if not printed:
+              print("(本 run 暂无报告内容)")
+          PYEOF
