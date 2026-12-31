@@ -1,0 +1,33 @@
+name: Probe_C_precommit
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: PreCommit+Tidy (PR 增量)
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Checkout code
+        uses: checkout
+      - name: Run pre-commit (incremental)
+        shell: bash
+        run: |
+          set -e
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
+            git fetch --no-tags origin "$PR_BASE" "$PR_HEAD" || true
+            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
+            TO="$PR_HEAD"
+          else
+            git fetch --no-tags origin master
+            FROM=$(git merge-base HEAD origin/master)
+            TO=HEAD
+          fi
+          echo "Incremental range: $FROM..$TO"
+          pip3 install -q pre-commit
+          pre-commit run --from-ref "$FROM" --to-ref "$TO" --show-diff-on-failure

@@ -1,0 +1,17 @@
+name: Probe_A_checkout
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: ProbeA
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Checkout code
+        uses: checkout
+      - name: Say ok
+        run: echo "probe A ok, HEAD=$(git rev-parse HEAD)"

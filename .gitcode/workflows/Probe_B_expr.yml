@@ -1,0 +1,19 @@
+name: Probe_B_expr
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: ProbeB
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Expr
+        shell: bash
+        run: |
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          echo "probe B ok head=$PR_HEAD base=$PR_BASE"

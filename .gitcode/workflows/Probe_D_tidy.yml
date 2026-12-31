@@ -1,0 +1,29 @@
+name: Probe_D_tidy
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: ProbeD
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Checkout code
+        uses: checkout
+      - name: Run clang-tidy (B1, syntax-level)
+        shell: bash
+        run: |
+          set -e
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          FILES=$(git diff --name-only --diff-filter=ACM "$PR_BASE" "$PR_HEAD" -- \
+                  '*.cpp' '*.cc' '*.cxx' '*.h' '*.hpp' || true)
+          if [ -z "$FILES" ]; then
+            echo "No C++ files changed, skip clang-tidy"
+            exit 0
+          fi
+          echo "clang-tidy files:"
+          echo "$FILES" | sed 's/^/  /'
