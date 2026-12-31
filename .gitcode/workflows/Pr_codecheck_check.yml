@@ -62,13 +62,14 @@ jobs:
           set -e
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
-          apt-get install -y -qq python3-pip clang-tidy clang-format >/dev/null
-          pip3 install --break-system-packages -q pre-commit 2>/dev/null \
-            || pip3 install -q pre-commit
+          apt-get install -y -qq python3-pip python3-venv clang-tidy clang-format >/dev/null
+          # PEP 668: 系统 pip 拒装，用 venv 承载 pre-commit
+          python3 -m venv /tmp/ci-venv
+          /tmp/ci-venv/bin/pip install -q pre-commit
           echo "=== toolchain ==="
           clang-tidy --version | head -2
           clang-format --version
-          pre-commit --version
+          /tmp/ci-venv/bin/pre-commit --version
 
       # ============================================================
       # 第一层：pre-commit 增量
@@ -81,6 +82,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          export PATH="/tmp/ci-venv/bin:$PATH"
           PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
           PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
           if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
