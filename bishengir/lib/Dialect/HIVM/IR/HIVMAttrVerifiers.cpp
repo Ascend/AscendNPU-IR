@@ -43,6 +43,24 @@ struct AttrVerifier {
   std::optional<TypeID> valueType = std::nullopt;
 };
 
+// Attribute verification runs before operand segment sizes are verified.
+// Only scalar operands can carry a stage result or a pipeline iter_arg.
+LogicalResult verifyScalarPlacement(sched::StageOp consumer,
+                                    sched::StageOp source = {}) {
+  for (Value input : consumer->getOperands()) {
+    if (!input || !input.getType().isIntOrIndexOrFloat())
+      continue;
+    auto producer = consumer.getScalarProducer(input);
+    if (!producer || (source && producer != source))
+      continue;
+    if (producer->getAttr(TCoreTypeAttr::name) !=
+        consumer->getAttr(TCoreTypeAttr::name))
+      return consumer.emitOpError("scalar transfer across core placements "
+                                  "requires a buffer in writes and reads");
+  }
+  return success();
+}
+
 LogicalResult verifyTCoreTypeAttr(Operation *op, NamedAttribute attr) {
   auto stage = dyn_cast<sched::StageOp>(op);
   if (!stage)
@@ -54,6 +72,18 @@ LogicalResult verifyTCoreTypeAttr(Operation *op, NamedAttribute attr) {
   auto placement = dyn_cast<TCoreTypeAttr>(attr.getValue());
   if (!placement)
     return op->emitOpError("hivm.tcore_type requires a #hivm.tcore_type");
+  if (failed(verifyScalarPlacement(stage)))
+    return failure();
+  // An unplaced consumer has no attribute verifier of its own. Check those
+  // edges from the placed producer, including results forwarded by iter_args.
+  if (stage->getBlock() && stage->getNumResults()) {
+    for (auto consumer : stage->getBlock()->getOps<sched::StageOp>()) {
+      if (!consumer->hasAttr(TCoreTypeAttr::name) &&
+          failed(verifyScalarPlacement(consumer, stage)))
+        return failure();
+    }
+  }
+
   TCoreType stageCore = placement.getTcoretype();
   if (stageCore != TCoreType::CUBE && stageCore != TCoreType::VECTOR)
     return success();
@@ -275,6 +305,16 @@ LogicalResult verifyInsertedTensorAttr(Operation *op, NamedAttribute attr) {
 }
 
 //===----------------------------------------------------------------------===//
+// hivm.proton_outer_drain
+//===----------------------------------------------------------------------===//
+
+LogicalResult verifyProtonOuterDrainAttr(Operation *op, NamedAttribute attr) {
+  if (failed(verifyAllowedCarrier(op, attr, {CustomOp::getOperationName()})))
+    return failure();
+  return verifyValueType<UnitAttr>(op, attr, kUnitValueMsg);
+}
+
+//===----------------------------------------------------------------------===//
 // hivm.multi_buffer
 //===----------------------------------------------------------------------===//
 
@@ -317,6 +357,7 @@ LogicalResult HIVMDialect::verifyOperationAttribute(Operation *op,
       {TCoreTypeMarkerAttr::name, verifyTCoreTypeMarkerAttr},
       {kInsertedTensorAttr::name, verifyInsertedTensorAttr},
       {MultiBufferAttr::name, verifyMultiBufferAttr},
+      {ProtonOuterDrainAttr::name, verifyProtonOuterDrainAttr},
   };
   for (const AttrVerifier &rule : verifiers) {
     if (attr.getName() != rule.name &&

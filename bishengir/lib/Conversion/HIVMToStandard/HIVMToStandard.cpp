@@ -941,11 +941,6 @@ public:
 
   LogicalResult matchAndRewrite(CopyOpType op,
                                 PatternRewriter &rewriter) const final {
-    if constexpr (std::is_same_v<CopyOpType, hivm::LoadOp> ||
-                  std::is_same_v<CopyOpType, hivm::StoreOp>) {
-      if (op.getL2CacheModeAttr())
-        return op.emitOpError("target does not support DMA L2 cache control");
-    }
     auto opWithLibCall = cast<OpWithLibraryFunction>(op.getOperation());
     assert(op.hasPureBufferSemantics() &&
            "Operating on tensor, please bufferize.");
@@ -1842,6 +1837,8 @@ class CustomOpToLibraryCallPattern : public OpRewritePattern<CustomOpT> {
     if constexpr (std::is_same_v<CustomOpT, hivm::CustomMacroOp>) {
       libParams = op.getLibraryCallOperands(rewriter);
     } else {
+      if (failed(op.verifyLibraryCallPreconditions()))
+        return failure();
       libParams.assign(op.getOperands().begin(), op.getOperands().end());
     }
     replaceWithLibCall(rewriter, op,

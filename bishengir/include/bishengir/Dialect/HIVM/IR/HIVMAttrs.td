@@ -1679,6 +1679,14 @@ def HIVM_KeepControlFlowAttr
   }];
 }
 
+def HIVM_ProtonOuterDrainAttr
+    : HIVM_Attr<"ProtonOuterDrain", "proton_outer_drain"> {
+  let description = [{
+    Unit marker on an A5 Proton scope end emitted for a root scope.
+    After core splitting, each surviving marked end emits one collector drain.
+  }];
+}
+
 def HIVM_HasAliaScopesAttr : HIVM_Attr<"HasAliaScopes", "has_alias_scopes"> {
   let description = [{HIVM has alias scopes attribute}];
 }

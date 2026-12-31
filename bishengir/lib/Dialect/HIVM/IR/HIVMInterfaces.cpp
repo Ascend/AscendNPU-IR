@@ -205,8 +205,12 @@ void getEffectsImpl(
 
     effects.emplace_back(MemoryEffects::Write::get(), &operand,
                          SideEffects::DefaultResource::get());
-    if (auto op = dyn_cast<MmadL0Op>(hivmOp.getOperation());
-        op && op.readsAccumulator())
+    // L1 MMAD may accumulate into C unless it always clears L0C.
+    // A dynamic init condition can read the previous iteration's result.
+    auto *operation = hivmOp.getOperation();
+    auto l0 = dyn_cast<MmadL0Op>(operation);
+    auto l1 = dyn_cast<LocalMatmulLikeOpInterface>(operation);
+    if ((l0 && l0.readsAccumulator()) || (l1 && !l1.isInitConstant(true)))
       effects.emplace_back(MemoryEffects::Read::get(), &operand,
                            SideEffects::DefaultResource::get());
   }

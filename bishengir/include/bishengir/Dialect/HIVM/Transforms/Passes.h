@@ -225,6 +225,10 @@ std::unique_ptr<Pass> createOutlineCopyInVFPass();
 /// functions into enclosing loop iter_args.
 std::unique_ptr<Pass> createNormalizeTmpBufferInVfPass();
 
+/// Convert memref.copy to hivm.hir.copy and reject copies in AIC and vector
+/// functions.
+std::unique_ptr<Pass> createConvertAndVerifyCopyPass();
+
 /// Create a pass to rewrite bufferization.alloc_tensor(copy...) into a
 /// bufferization.alloc_tensor + hivm.hir.copy pair.
 std::unique_ptr<Pass> createDecomposeAllocTensorCopyPass();
@@ -435,6 +439,9 @@ std::unique_ptr<Pass> createInsertInitAndFinishForDebugPass();
 // Create a pass to mark scalar and structured loads that need to disable
 // dcache.
 std::unique_ptr<Pass> createMarkDisableLoadPass();
+
+/// Finalize Proton boundaries on the per-core IR.
+std::unique_ptr<Pass> createFinalizeProtonScopesPass();
 
 /// Create a pass to mark sync_block_lock/sync_block_unlock with
 /// sync_block_lock_with_subblock tag when not inside limit_sub_block_id0 if in

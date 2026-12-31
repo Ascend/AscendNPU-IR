@@ -12,6 +12,7 @@
 // ON-DAG: %[[OUTER:.*]] = llvm.mlir.constant(4095 : i32)
 // ON-DAG: %[[EXIT:.*]] = llvm.mlir.constant(65536 : i32)
 // COMMON: llvm.call @proton_scope_boundary(%[[START]])
+// COMMON-NEXT: llvm.fence seq_cst
 // COMMON-NEXT: llvm.call @proton_scope_boundary(%[[END]])
 // ON-NEXT: llvm.call @proton_scope_boundary(%[[OUTER]])
 // ON: llvm.call @proton_scope_boundary(%[[EXIT]])
@@ -24,6 +25,7 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
                     %px: i32, %py: i32, %pz: i32)
       attributes {hacc.entry, hacc.function_kind = #hacc.function_kind<DEVICE>, global_kernel = "local", mix_mode = "aiv", parallel_mode = "simd"} {
     proton.record start "outer"
+    llvm.fence seq_cst
     proton.record end "outer"
     return
   }

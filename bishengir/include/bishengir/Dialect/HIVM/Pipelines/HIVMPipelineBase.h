@@ -34,6 +34,9 @@ namespace hivm {
 
 struct HIVMPipelineOptions
     : public mlir::PassPipelineOptions<HIVMPipelineOptions> {
+  // Internal to the driver. Do not expose this retry state as a CLI option.
+  bool forceLegacyCVPipeline = false;
+
 #define GEN_HIVM_OPTION_REGISTRATION
 #include "bishengir/Tools/bishengir-compile/PassPipelineOptions.cpp.inc"
 };

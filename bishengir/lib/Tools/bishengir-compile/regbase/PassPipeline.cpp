@@ -39,6 +39,7 @@
 #include "bishengir/Dialect/AscendDPX/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/IR/HACC.h"
 #include "bishengir/Dialect/HACC/Pipelines/Passes.h"
+#include "bishengir/Dialect/HACC/Targets/NPUTargetSpecUtils.h"
 #include "bishengir/Dialect/HACC/Transforms/Passes.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HFusion/Pipelines/Passes.h"
@@ -144,6 +145,7 @@ void setupHIVMPipelineOptions(hivm::HIVMPipelineOptions &hivmPipelineOptions,
 #define GEN_HIVM_OPTION_SETUP
 #include "bishengir/Tools/bishengir-compile/ConfigUtils.cpp.inc"
   hivmPipelineOptions.target = config.getTarget();
+  options.forceLegacyCVPipeline = config.getForceLegacyCVPipeline();
 
   // UB-aware fusion splits groups to avoid overflow; disable later VF merging
   // so the split is preserved through the HIVM pipeline.
@@ -360,6 +362,8 @@ void setupHIVMAVEPipelineOptions(
       config.getEnableHivmNd2nzOnVector();
   hivmAVEPipelineOptions.enableFusedMultiplyAdd =
       config.getEnableFusedMultiplyAdd();
+  hivmAVEPipelineOptions.enableI1BlockPromotion =
+      config.getEnableI1BlockPromotion();
   hivmAVEPipelineOptions.enableAveLoopOptimize =
       config.getEnableAveLoopOptimize();
   hivmAVEPipelineOptions.foldScalarSub = config.getFoldScalarSub();
@@ -424,6 +428,7 @@ void buildLowerToLLVMPipeline(OpPassManager &pm,
   // Affinity inputs provide lock storage, views and control flow explicitly.
   if (!config.getEnableTlaMode())
     mlir::hivm::regbase::addSyncBlockLockFinalizePasses(pm);
+  pm.addPass(hivm::createFinalizeProtonScopesPass());
   pm.addPass(hivm::createVerifyCapabilityPass());
   pm.addPass(createConvertHIVMToStandardPass(hivmToStdOptions));
   pm.addPass(createConvertHIVMAVEToStandardPass());
@@ -554,10 +559,23 @@ void setupLowerTritonPipelineOptions(
         Twine(options.superBlockFactor));
   options.superBlockBarrier = config.getSuperBlockBarrier();
 #if BSPUB_DAVINCI_BISHENGIR
-  if (config.getSharedMemDynamicSize() < 122880 ||
-      config.getSharedMemDynamicSize() > 221184)
+  auto targetSpec = hacc::lookupTargetSpec(config.getTarget());
+  if (!targetSpec) {
+    llvm::report_fatal_error("failed to get the target specification");
+  }
+  // Only SIMT-capable regbase targets reach this point; derive the dynamic
+  // shared-memory range from the target UB budget and D-cache limits
+  // (A5: 120-216 KiB; A6: 256-344 KiB).
+  constexpr int64_t kBitsPerByte = 8;
+  const int64_t minSharedBytes =
+      ((*targetSpec)->UbSize - (*targetSpec)->MaximumDCacheSize) / kBitsPerByte;
+  const int64_t maxSharedBytes =
+      ((*targetSpec)->UbSize - (*targetSpec)->MinimalDCacheSize) / kBitsPerByte;
+  if (config.getSharedMemDynamicSize() < minSharedBytes ||
+      config.getSharedMemDynamicSize() > maxSharedBytes)
     llvm::report_fatal_error(
-        "shared-mem-dynamic-size should range from 122880 to 221184.");
+        Twine("shared-mem-dynamic-size should range from ") +
+        Twine(minSharedBytes) + " to " + Twine(maxSharedBytes) + " bytes.");
   // max size of shared memory available for simt vf.
   options.sharedDynamicSize = config.getSharedMemDynamicSize();
   // encode our own compile optimization

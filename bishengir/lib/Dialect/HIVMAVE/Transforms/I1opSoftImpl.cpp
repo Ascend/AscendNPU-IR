@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "I1BlockUtils.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/HIVMAVE/IR/HIVMAVE.h"
@@ -46,8 +47,7 @@ namespace mlir {
 using namespace mlir;
 using namespace mlir::hivm;
 using namespace mlir::hivmave;
-
-static constexpr llvm::StringLiteral i1ProcessedAttr = "1xi1 processed";
+using namespace mlir::hivmave::detail;
 
 namespace {
 /// Describes a singleton i1 access as a root memref plus the corresponding
@@ -58,41 +58,6 @@ struct LinearizedI1Access {
   std::optional<OpFoldResult> linearBitSize;
 };
 } // namespace
-
-/// Returns the static strides of a memref. Falls back to row-major strides
-/// if the layout map does not expose explicit stride information.
-static SmallVector<int64_t> getStaticStrides(MemRefType memRefTy) {
-  SmallVector<int64_t> strides(memRefTy.getRank());
-  int64_t offset = 0;
-#ifndef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
-  if (succeeded(getStridesAndOffset(memRefTy, strides, offset)))
-#else
-  if (succeeded(memRefTy.getStridesAndOffset(strides, offset)))
-#endif
-    return strides;
-
-  int64_t runningStride = 1;
-  for (int64_t i = memRefTy.getRank() - 1; i >= 0; --i) {
-    strides[i] = runningStride;
-    runningStride *= memRefTy.getDimSize(i);
-  }
-  return strides;
-}
-
-/// Returns whether a memref is a unit-stride rank-1 byte buffer that can
-/// legally serve as the base of memref.view.
-static bool isSupportedByteViewSource(MemRefType memRefTy) {
-  if (memRefTy.getRank() != 1 || !memRefTy.getElementType().isInteger(8))
-    return false;
-  if (memRefTy.getLayout().isIdentity())
-    return true;
-
-  SmallVector<int64_t> strides(memRefTy.getRank());
-  int64_t offset = 0;
-  if (failed(getStridesAndOffset(memRefTy, strides, offset)))
-    return false;
-  return offset == 0 && strides[0] == 1;
-}
 
 static Value buildStridedLinearOffset(PatternRewriter &rewriter, Location loc,
                                       OpFoldResult baseOffset,
@@ -107,60 +72,6 @@ static Value buildStridedLinearOffset(PatternRewriter &rewriter, Location loc,
         rewriter.create<arith::AddIOp>(loc, linearOffset, scaledIndex);
   }
   return linearOffset;
-}
-
-static OpFoldResult buildStridedStorageSpan(PatternRewriter &rewriter,
-                                            Location loc,
-                                            OpFoldResult baseOffset,
-                                            ArrayRef<OpFoldResult> sizes,
-                                            ArrayRef<OpFoldResult> strides) {
-  bool allStatic = true;
-  int64_t staticSpan = 1;
-  if (auto staticOffset = mlir::getConstantIntValue(baseOffset)) {
-    staticSpan += *staticOffset;
-  } else {
-    allStatic = false;
-  }
-
-  for (auto [size, stride] : llvm::zip(sizes, strides)) {
-    auto staticSize = mlir::getConstantIntValue(size);
-    auto staticStride = mlir::getConstantIntValue(stride);
-    if (!staticSize || !staticStride) {
-      allStatic = false;
-      break;
-    }
-    staticSpan += (*staticSize - 1) * *staticStride;
-  }
-
-  if (allStatic)
-    return rewriter.getIndexAttr(staticSpan);
-
-  Value one = rewriter.create<arith::ConstantIndexOp>(loc, 1);
-  Value span = rewriter.create<arith::AddIOp>(
-      loc, getValueOrCreateConstantIndexOp(rewriter, loc, baseOffset), one);
-  for (auto [size, stride] : llvm::zip(sizes, strides)) {
-    Value sizeValue = getValueOrCreateConstantIndexOp(rewriter, loc, size);
-    Value strideValue = getValueOrCreateConstantIndexOp(rewriter, loc, stride);
-    Value dimMinusOne = rewriter.create<arith::SubIOp>(loc, sizeValue, one);
-    Value dimSpan =
-        rewriter.create<arith::MulIOp>(loc, dimMinusOne, strideValue);
-    span = rewriter.create<arith::AddIOp>(loc, span, dimSpan);
-  }
-  return getAsOpFoldResult(span);
-}
-
-static OpFoldResult buildByteBufferBitSize(PatternRewriter &rewriter,
-                                           Location loc, Value byteBuffer,
-                                           MemRefType byteBufferTy) {
-  if (byteBufferTy.hasStaticShape())
-    return rewriter.getIndexAttr(byteBufferTy.getDimSize(0) *
-                                 util::BITS_PER_BYTE);
-
-  Value byteSize = rewriter.create<memref::DimOp>(loc, byteBuffer, 0);
-  Value bitsPerByte =
-      rewriter.create<arith::ConstantIndexOp>(loc, util::BITS_PER_BYTE);
-  Value bitSize = rewriter.create<arith::MulIOp>(loc, byteSize, bitsPerByte);
-  return getAsOpFoldResult(bitSize);
 }
 
 /// Returns the row-major logical strides of a shaped value based only on shape.
@@ -392,111 +303,30 @@ linearizeSingleElementI1Access(PatternRewriter &rewriter, Location loc,
                             std::nullopt};
 }
 
-/// Reinterprets the root singleton source as a linear 1D i1 memref so the
-/// aligned VL load path can be reused for higher-rank or unaligned accesses.
-static FailureOr<Value> buildRawLinearI1View(PatternRewriter &rewriter,
-                                             Location loc,
-                                             LinearizedI1Access &access,
-                                             bool foldRootOffset) {
-  auto &[rootMemref, linearBitOffset, linearBitSize] = access;
-  auto rootTy = dyn_cast<MemRefType>(rootMemref.getType());
-  if (!rootTy)
-    return failure();
-
-  if (rootTy.getElementType().isInteger(1)) {
-    int64_t staticSpan = ShapedType::kDynamic;
-    SmallVector<OpFoldResult> linearSizes;
-
-    if (linearBitSize) {
-      staticSpan = mlir::getConstantIntValue(*linearBitSize)
-                       .value_or(ShapedType::kDynamic);
-      linearSizes.push_back(*linearBitSize);
-    } else {
-      if (!rootTy.hasStaticShape())
-        return failure();
-
-      SmallVector<int64_t> strides = getStaticStrides(rootTy);
-      bool hasDynamicStride = false;
-      for (int64_t stride : strides) {
-        if (ShapedType::isDynamic(stride)) {
-          hasDynamicStride = true;
-          break;
-        }
-      }
-
-      if (!hasDynamicStride) {
-        staticSpan = 1;
-        for (auto [dim, stride] : llvm::zip(rootTy.getShape(), strides))
-          staticSpan += (dim - 1) * stride;
-        linearSizes.push_back(rewriter.getIndexAttr(staticSpan));
-      }
-    }
-
-    auto metadata =
-        rewriter.create<memref::ExtractStridedMetadataOp>(loc, rootMemref);
-    if (linearSizes.empty()) {
-      Value one = rewriter.create<arith::ConstantIndexOp>(loc, 1);
-      Value span = one;
-      for (auto [size, stride] :
-           llvm::zip(metadata.getSizes(), metadata.getStrides())) {
-        Value dimMinusOne = rewriter.create<arith::SubIOp>(loc, size, one);
-        Value dimSpan =
-            rewriter.create<arith::MulIOp>(loc, dimMinusOne, stride);
-        span = rewriter.create<arith::AddIOp>(loc, span, dimSpan);
-      }
-      linearSizes.push_back(span);
-    }
-
-    OpFoldResult viewOffset = getAsOpFoldResult(metadata.getOffset());
-    if (foldRootOffset) {
-      // Split the physical bit address into a block and lane, even when the
-      // root descriptor starts partway through a predicate block. A traced
-      // reinterpret_cast already supplied its own absolute offset and span.
-      if (!linearBitSize) {
-        Value offset = getValueOrCreateConstantIndexOp(
-            rewriter, loc, metadata.getConstifiedMixedOffset());
-        linearBitOffset =
-            rewriter.createOrFold<arith::AddIOp>(loc, offset, linearBitOffset);
-        Value size =
-            getValueOrCreateConstantIndexOp(rewriter, loc, linearSizes[0]);
-        Value end = rewriter.createOrFold<arith::AddIOp>(loc, offset, size);
-        linearSizes[0] = getAsOpFoldResult(end);
-        staticSpan = mlir::getConstantIntValue(linearSizes[0])
-                         .value_or(ShapedType::kDynamic);
-      }
-      viewOffset = rewriter.getIndexAttr(0);
-    }
-    auto linearTy =
-        MemRefType::get({staticSpan}, rootTy.getElementType(),
-                        StridedLayoutAttr::get(rewriter.getContext(),
-                                               ShapedType::kDynamic, {1}),
-                        rootTy.getMemorySpace());
-    auto rawView = rewriter.create<memref::ReinterpretCastOp>(
-        loc, linearTy, metadata.getBaseBuffer(), viewOffset, linearSizes,
-        SmallVector<OpFoldResult>{rewriter.getIndexAttr(1)});
-    return rawView.getResult();
+// Fold the root offset before splitting the bit address into block and lane.
+static FailureOr<Value> buildLinearI1ViewForAccess(PatternRewriter &rewriter,
+                                                   Location loc,
+                                                   LinearizedI1Access &access,
+                                                   bool foldRootOffset) {
+  if (!foldRootOffset)
+    return buildRawLinearI1View(rewriter, loc, access.rootMemref,
+                                access.linearBitSize);
+  if (!access.linearBitSize) {
+    auto metadata = rewriter.create<memref::ExtractStridedMetadataOp>(
+        loc, access.rootMemref);
+    Value offset = getValueOrCreateConstantIndexOp(
+        rewriter, loc, metadata.getConstifiedMixedOffset());
+    access.linearBitOffset = rewriter.createOrFold<arith::AddIOp>(
+        loc, offset, access.linearBitOffset);
+    access.linearBitSize = buildStridedStorageSpan(
+        rewriter, loc, metadata.getConstifiedMixedOffset(),
+        metadata.getConstifiedMixedSizes(),
+        metadata.getConstifiedMixedStrides());
   }
-
-  if (!rootTy.getElementType().isInteger(8) ||
-      !isSupportedByteViewSource(rootTy))
-    return failure();
-
-  OpFoldResult bitSize =
-      linearBitSize ? *linearBitSize
-                    : buildByteBufferBitSize(rewriter, loc, rootMemref, rootTy);
-  int64_t staticBitSize =
-      mlir::getConstantIntValue(bitSize).value_or(ShapedType::kDynamic);
-  SmallVector<Value> dynamicSizes;
-  if (ShapedType::isDynamic(staticBitSize))
-    dynamicSizes.push_back(
-        getValueOrCreateConstantIndexOp(rewriter, loc, bitSize));
-
-  auto linearBitTy = MemRefType::get({staticBitSize}, rewriter.getI1Type(),
-                                     AffineMap(), rootTy.getMemorySpace());
-  Value zero = rewriter.create<arith::ConstantIndexOp>(loc, 0);
-  auto rawBitView = rewriter.create<memref::ViewOp>(
-      loc, linearBitTy, rootMemref, zero, dynamicSizes);
-  return rawBitView.getResult();
+  // The supplied span already includes the descriptor offset.
+  return buildRawLinearI1View(rewriter, loc, access.rootMemref,
+                              access.linearBitSize, /*useStorageOrigin=*/false,
+                              /*suppliedStorageSpan=*/true);
 }
 
 // Decompose a memory offset into a VL-aligned base and an intra-VL offset.
@@ -542,67 +372,6 @@ static std::pair<Value, Value> getBaseAndOffsetInVL(PatternRewriter &rewriter,
 /// If `offsetInVL` has value, inserts a PregXor + Reduction(XORI) before
 /// the broadcast to shift the active element to the lowest position
 /// (used for unaligned loads).
-static Value convertI1ToPreg(VectorType orgVectorTy, Value i1Val,
-                             Value offsetInVL, PatternRewriter &rewriter,
-                             Location loc) {
-  int64_t vecSize = orgVectorTy.getNumElements();
-  VectorType i8VecTy = VectorType::get({util::VL}, rewriter.getI8Type());
-  VectorType i8MaskTy = VectorType::get({util::VL}, rewriter.getI1Type());
-  if (vecSize != util::VL)
-    i1Val = rewriter.create<UnrealizedConversionCastOp>(loc, i8MaskTy, i1Val)
-                .getResult(0);
-  Value allI8Mask = rewriter.create<hivmave::VFPgeOp>(
-      loc, i8MaskTy,
-      PgePatternAttr::get(rewriter.getContext(), PgePattern::ALL));
-  Value constZeroI8 = rewriter.create<arith::ConstantOp>(
-      loc, rewriter.getZeroAttr(rewriter.getI8Type()));
-  Value constOneI8 = rewriter.create<arith::ConstantOp>(
-      loc, rewriter.getOneAttr(rewriter.getI8Type()));
-
-  // i1 → i8: select 1 for true lanes, 0 for false lanes.
-  VFBroadcastScalarOp brcZero =
-      rewriter.create<hivmave::VFBroadcastScalarOp>(loc, i8VecTy, constZeroI8);
-  VFBroadcastScalarOp brcOne =
-      rewriter.create<hivmave::VFBroadcastScalarOp>(loc, i8VecTy, constOneI8);
-  Value selI8 = rewriter.create<hivmave::VFSelectOp>(loc, i8VecTy, i1Val,
-                                                     brcOne, brcZero);
-
-  // For unaligned loads, shift the active element to position 0 via
-  // reduce-xori so that the broadcast propagates the correct value.
-  Value shiftResult = selI8;
-  if (offsetInVL) {
-    Value indexOne =
-        rewriter.create<arith::ConstantOp>(loc, rewriter.getIndexAttr(1));
-    auto postOffsetInVL =
-        rewriter.create<arith::AddIOp>(loc, offsetInVL, indexOne);
-    VFPltOp p1 = rewriter.create<hivmave::VFPltOp>(
-        loc, i8MaskTy, rewriter.getIndexType(), postOffsetInVL);
-    VFPltOp p2 = rewriter.create<hivmave::VFPltOp>(
-        loc, i8MaskTy, rewriter.getIndexType(), offsetInVL);
-    PregXorOp pXor = rewriter.create<hivmave::PregXorOp>(
-        loc, i8MaskTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        p1.getResults()[0], p2.getResults()[0], allI8Mask);
-    shiftResult = rewriter.create<hivmave::ReductionOp>(
-        loc, i8VecTy, hivmave::CombiningKind::XORI, selI8, pXor);
-  }
-
-  // Broadcast the (possibly shifted) i8 value, then compare NE with zero
-  // to produce the final predicate register.
-  VFBroadcastVectorOp brcI8 = rewriter.create<hivmave::VFBroadcastVectorOp>(
-      loc, i8VecTy, shiftResult, allI8Mask, rewriter.getBoolAttr(true));
-  Value newPreg = rewriter.create<hivmave::VFCmpOp>(
-      loc, i8MaskTy, hivmave::CmpType::NE, brcI8, brcZero, allI8Mask);
-
-  // Constrain the layout to B8 for VectorLayout analysis.
-  newPreg = hivmave::constrainVectorLayout(newPreg, hivmave::VecMemType::B8,
-                                           rewriter);
-  if (vecSize != util::VL)
-    newPreg =
-        rewriter.create<UnrealizedConversionCastOp>(loc, orgVectorTy, newPreg)
-            .getResult(0);
-  return newPreg;
-}
-
 // process load + brc i1
 struct loadBroadcastPattern : public OpRewritePattern<hivmave::VFLoadOp> {
   loadBroadcastPattern(MLIRContext *context)
@@ -638,7 +407,7 @@ struct loadBroadcastPattern : public OpRewritePattern<hivmave::VFLoadOp> {
     bool useBitIndices = hacc::utils::isAscend960(module);
     bool foldRootOffset = useBitIndices || hacc::utils::isAscend950(module);
     auto rawLinearView =
-        buildRawLinearI1View(rewriter, loc, *linearized, foldRootOffset);
+        buildLinearI1ViewForAccess(rewriter, loc, *linearized, foldRootOffset);
     if (failed(rawLinearView))
       return failure();
 
@@ -701,9 +470,7 @@ struct loadBroadcastPattern : public OpRewritePattern<hivmave::VFLoadOp> {
 /// %oneHot = ave.hir.preg.xor <B8> %p1, %p2, %all : vector<256xi1>
 ///
 /// %valueAll = convertI1ToPreg(%value) : vector<256xi1>
-/// %diff = ave.hir.preg.xor <B8> %old, %valueAll, %all : vector<256xi1>
-/// %delta = ave.hir.preg.and <B8> %diff, %oneHot, %all : vector<256xi1>
-/// %new = ave.hir.preg.xor <B8> %old, %delta, %all : vector<256xi1>
+/// %new = ave.hir.preg.psel <B8> %valueAll, %old, %oneHot : vector<256xi1>
 /// ave.hir.masked_store <NORM_B8> %linear[%base], %all, %new
 ///     {"1xi1 processed"} : memref<?xi1, strided<[1], offset: ?>>,
 ///                           vector<256xi1>, vector<256xi1>
@@ -715,8 +482,7 @@ struct storeBroadcastPattern
   LogicalResult matchAndRewrite(hivmave::VFMaskedStoreOp store,
                                 PatternRewriter &rewriter) const override {
     // Step 1: Restrict the pattern to original unaligned singleton i1 stores.
-    if (!store->hasAttr(UnalignedAttr::name) ||
-        store->hasAttr(i1ProcessedAttr))
+    if (!store->hasAttr(UnalignedAttr::name) || store->hasAttr(i1ProcessedAttr))
       return failure();
 
     VectorType valueTy = store.getVectorType();
@@ -724,6 +490,13 @@ struct storeBroadcastPattern
     if (!valueTy.getElementType().isInteger(1) || !memRefTy.hasStaticShape() ||
         memRefTy.getNumElements() != 1 || valueTy.getRank() != 1)
       return failure();
+
+    // A statically disabled singleton store has no memory effect.
+    if (auto pge = store.getMask().getDefiningOp<hivmave::VFPgeOp>();
+        pge && pge.getPattern() == PgePattern::ALLF) {
+      rewriter.eraseOp(store);
+      return success();
+    }
 
     // Step 2: Linearize the destination bit address and create a flat i1 view.
     Location loc = store.getLoc();
@@ -735,7 +508,7 @@ struct storeBroadcastPattern
     bool useBitIndices = hacc::utils::isAscend960(module);
     bool foldRootOffset = useBitIndices || hacc::utils::isAscend950(module);
     auto rawLinearView =
-        buildRawLinearI1View(rewriter, loc, *linearized, foldRootOffset);
+        buildLinearI1ViewForAccess(rewriter, loc, *linearized, foldRootOffset);
     if (failed(rawLinearView))
       return failure();
 
@@ -750,54 +523,19 @@ struct storeBroadcastPattern
     oldBlockLoad->setAttr(i1ProcessedAttr, rewriter.getUnitAttr());
     Value oldBlock = oldBlockLoad->getResult(0);
 
-    // Step 4: Build a one-hot predicate and normalize the incoming value.
-    Value one = rewriter.create<arith::ConstantIndexOp>(loc, 1);
-    Value nextOffset = rewriter.create<arith::AddIOp>(loc, offsetInVL, one);
-    auto p1 = rewriter.create<hivmave::VFPltOp>(
-        loc, pregTy, rewriter.getIndexType(), nextOffset);
-    auto p2 = rewriter.create<hivmave::VFPltOp>(
-        loc, pregTy, rewriter.getIndexType(), offsetInVL);
+    // Step 4+5: Splice the incoming bit into the loaded block.
     Value allMask = rewriter.create<hivmave::VFPgeOp>(
         loc, pregTy,
         PgePatternAttr::get(rewriter.getContext(), PgePattern::ALL));
-
-    auto oneHot = rewriter.create<hivmave::PregXorOp>(
-        loc, pregTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        p1->getResult(0), p2->getResult(0), allMask);
-
-    // Convert the source to the predicate used by the RMW. B16/B32 predicate
-    // results must be packed to B8 first; the cast mode follows the comparison
-    // element width. Other sources may already be B8.
-    Value value = store.getVal();
-    if (auto cmp = value.getDefiningOp<hivmave::VFCmpOp>()) {
-      auto lhsTy = cast<VectorType>(cmp.getLhs().getType());
-      auto bitWidth = lhsTy.getElementTypeBitWidth();
-      if (bitWidth == 16) {
-        value = rewriter.create<hivmave::VFPregTypeCastOp>(
-            loc, valueTy, value, hivmave::PregCastMode::PK_B16);
-      } else if (bitWidth == 32 || bitWidth == 64) {
-        // AVE uses B32 predicate granularity for 32/64-bit comparisons.
-        value = rewriter.create<hivmave::VFPregTypeCastOp>(
-            loc, valueTy, value, hivmave::PregCastMode::PK4_B32);
-      }
-    }
-    Value valueAll = convertI1ToPreg(valueTy, value, Value(), rewriter, loc);
-    if (valueAll.getType() != pregTy)
-      valueAll =
-          rewriter.create<UnrealizedConversionCastOp>(loc, pregTy, valueAll)
-              .getResult(0);
-
-    // Step 5: Select the new value at the destination bit and preserve all
-    // others.
-    auto newBlock = rewriter.create<hivmave::PregSelOp>(
-        loc, pregTy, MaskWidthAttr::get(rewriter.getContext(), MaskWidth::B8),
-        valueAll, oldBlock, oneHot->getResult(0));
+    Value newBlockVal = buildPredicateBlockUpdate(
+        rewriter, loc, oldBlock, store.getVal(), offsetInVL, allMask,
+        isSingletonStoreMask(store.getMask()) ? Value() : store.getMask());
 
     // Step 6: Store the updated B8 block and mark it processed to avoid
     // re-rewriting.
     auto newStore = rewriter.create<hivmave::VFMaskedStoreOp>(
         loc, hivmave::StoreDist::NORM_B8, *rawLinearView, ValueRange{baseIndex},
-        allMask, newBlock->getResult(0));
+        allMask, newBlockVal);
     newStore->setAttr(i1ProcessedAttr, rewriter.getUnitAttr());
     rewriter.eraseOp(store);
     return success();

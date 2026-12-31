@@ -51,6 +51,9 @@ std::unique_ptr<Pass> createProcessVsstbPass();
 /// Process membar before avetointrin
 std::unique_ptr<Pass> createProcessMembarPass();
 
+/// Promote invariant predicate blocks across loop nests.
+std::unique_ptr<Pass> createPromoteI1BlocksPass();
+
 /// Implement the i1-op by vector-ave-op combination
 std::unique_ptr<Pass> createI1opSoftImplPass();
 
@@ -80,7 +83,8 @@ std::unique_ptr<Pass> createHoistVstasPass();
 /// Soft implement for reduction <xor>
 std::unique_ptr<Pass> createComplexReductionIntermediateLoweringPass();
 
-// Create a pass to duplicate unit-mask (vector<1xi1>) broadcast ops for single-user requirement
+// Create a pass to duplicate unit-mask (vector<1xi1>) broadcast ops for
+// single-user requirement
 std::unique_ptr<Pass> createDuplicateUnitMaskBroadcastPass();
 
 // Create a pass to analyze vector layout attribute

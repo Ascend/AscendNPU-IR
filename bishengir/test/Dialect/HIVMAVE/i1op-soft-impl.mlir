@@ -1,3 +1,4 @@
+// RUN: bishengir-opt -ave-i1op-soft-impl -canonicalize %s | FileCheck %s --check-prefix=CANON
 // RUN: bishengir-opt -ave-i1op-soft-impl %s -o %t.mlir -mlir-print-vector-layout-attr
 // RUN: cat %t.mlir | FileCheck %s
 
@@ -754,5 +755,89 @@ func.func @test_singleton_i1_store(%input: memref<3x16xf32, #hivm.address_space<
       ave.hir.masked_store <NORM_B8> %output_elem[%c0, %c0], %store_mask, %cmp {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1x1xi1, strided<[256, 1], offset: ?>, #hivm.address_space<ub>>, vector<64xi1>, vector<64xi1>
     }
   }
+  return
+}
+
+#singleton_b8 = #ave.vector_layout<{mem = #ave.vec_mem_type<b8>}>
+#singleton_b16 = #ave.vector_layout<{mem = #ave.vec_mem_type<b16>}>
+#singleton_b32 = #ave.vector_layout<{mem = #ave.vec_mem_type<b32>}>
+
+// Per-store expansion packs both the B16 mask and value to B8 and gates
+// the splice selector with the unknown mask's lane-zero value.
+
+// CANON-LABEL: func.func @unknown_mask_b16
+// CANON: ave.hir.preg.cast %arg1 <PK_B16>
+// CANON: ave.hir.preg.cast %arg0 <PK_B16>
+// CANON: ave.hir.preg.psel <b8>
+// CANON: return
+// CHECK-LABEL: func.func @unknown_mask_b16
+// CHECK:         scf.for
+// CHECK-NOT:     iter_args
+// CHECK:         ave.hir.preg.cast %arg1 <PK_B16>
+// CHECK:         %[[B16_GATE:.*]] = ave.hir.preg.and <b8>
+// CHECK:         ave.hir.preg.cast %arg0 <PK_B16>
+// CHECK:         ave.hir.preg.psel <b8> {{.*}}, {{.*}}, %[[B16_GATE]]
+func.func @unknown_mask_b16(%value: vector<128xi1, #singleton_b16>, %mask: vector<128xi1, #singleton_b16>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %buf = memref.alloc() : memref<256xi1, #hivm.address_space<ub>>
+  scf.for %i = %c0 to %c16 step %c1 {
+  %dst = memref.subview %buf[%i] [1] [1] : memref<256xi1, #hivm.address_space<ub>> to memref<1xi1, strided<[1], offset: ?>, #hivm.address_space<ub>>
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %mask, %value {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, strided<[1], offset: ?>, #hivm.address_space<ub>>, vector<128xi1, #singleton_b16>, vector<128xi1, #singleton_b16>
+  }
+  return
+}
+
+// B32 uses a different packing mode; its unknown mask must also gate PSEL.
+// CANON-LABEL: func.func @unknown_mask_b32
+// CANON: ave.hir.preg.cast %arg1 <PK4_B32>
+// CANON: ave.hir.preg.cast %arg0 <PK4_B32>
+// CANON: ave.hir.preg.psel <b8>
+// CANON: return
+// CHECK-LABEL: func.func @unknown_mask_b32
+// CHECK:         ave.hir.preg.cast %arg1 <PK4_B32>
+// CHECK:         %[[B32_GATE:.*]] = ave.hir.preg.and <b8>
+// CHECK:         ave.hir.preg.cast %arg0 <PK4_B32>
+// CHECK:         ave.hir.preg.psel <b8> {{.*}}, {{.*}}, %[[B32_GATE]]
+func.func @unknown_mask_b32(%value: vector<64xi1, #singleton_b32>, %mask: vector<64xi1, #singleton_b32>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %buf = memref.alloc() : memref<256xi1, #hivm.address_space<ub>>
+  %dst = memref.subview %buf[0] [1] [1] : memref<256xi1, #hivm.address_space<ub>> to memref<1xi1, strided<[1]>, #hivm.address_space<ub>>
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %mask, %value {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, strided<[1]>, #hivm.address_space<ub>>, vector<64xi1, #singleton_b32>, vector<64xi1, #singleton_b32>
+  return
+}
+
+// Vector-typed preg.cast packs the predicate. Keep both producers and the
+// other live uses of the PGE value and the PLT remaining count. The store
+// already knows VL1 enables lane zero, so exercise PGE packing explicitly.
+// CANON-LABEL: func.func @pack_pge_and_plt_b32(
+// CANON: %[[DATA:.*]] = ave.hir.pge <VL1> : vector<64xi1>
+// CANON: %[[MASK:[^,]+]], %[[REST:.*]] = ave.hir.plt %arg1 : vector<64xi1>, index
+// CANON: ave.hir.preg.cast %[[MASK]] <PK4_B32>
+// CANON: ave.hir.preg.psel <b8>
+// CANON: %[[PACK:.*]] = ave.hir.preg.cast %[[DATA]] <PK4_B32>
+// CANON: return %[[DATA]], %[[REST]], %[[PACK]]
+func.func @pack_pge_and_plt_b32(%dst: memref<1xi1, #hivm.address_space<ub>>, %count: index) -> (vector<64xi1, #singleton_b32>, index, vector<64xi1>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %data = ave.hir.pge <VL1> : vector<64xi1, #singleton_b32>
+  %mask, %rest = ave.hir.plt %count : vector<64xi1, #singleton_b32>, index
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %mask, %data {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, #hivm.address_space<ub>>, vector<64xi1, #singleton_b32>, vector<64xi1, #singleton_b32>
+  %packed = ave.hir.preg.cast %data <PK4_B32> : vector<64xi1, #singleton_b32> -> vector<64xi1>
+  return %data, %rest, %packed : vector<64xi1, #singleton_b32>, index, vector<64xi1>
+}
+
+// A statically disabled store is removed before predicate-layout handling.
+
+// CHECK-LABEL: func.func @disabled_mask_b8
+// CHECK-NOT:     memref.extract_strided_metadata
+// CHECK-NOT:     ave.hir.masked_store
+// CHECK:         return
+func.func @disabled_mask_b8(%value: vector<256xi1, #singleton_b8>) attributes {hivm.func_core_type = #hivm.func_core_type<AIV>, hivm.vector_function, no_inline} {
+  %c0 = arith.constant 0 : index
+  %buf = memref.alloc() : memref<256xi1, #hivm.address_space<ub>>
+  %dst = memref.subview %buf[0] [1] [1] : memref<256xi1, #hivm.address_space<ub>> to memref<1xi1, strided<[1]>, #hivm.address_space<ub>>
+  %disabled = ave.hir.pge <ALLF> : vector<256xi1, #singleton_b8>
+  ave.hir.masked_store <NORM_B8> %dst[%c0], %disabled, %value {ave.unaligned_ub_access = #ave.unaligned_ub_access} : memref<1xi1, strided<[1]>, #hivm.address_space<ub>>, vector<256xi1, #singleton_b8>, vector<256xi1, #singleton_b8>
   return
 }

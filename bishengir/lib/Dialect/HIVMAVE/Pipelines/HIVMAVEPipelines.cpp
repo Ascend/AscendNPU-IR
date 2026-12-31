@@ -57,6 +57,8 @@ static void hivmAVEOptimizationPipeline(
         hivmAVEPipelineOptions.enableTritonKernelCompile;
     pm.addPass(createVectorToHIVMAVEConversionPass(vectorOptions));
     pm.nest<func::FuncOp>().addPass(createArithToHIVMAVEConversionPass());
+    if (hivmAVEPipelineOptions.enableI1BlockPromotion)
+      pm.nest<func::FuncOp>().addPass(hivmave::createPromoteI1BlocksPass());
     pm.nest<func::FuncOp>().addPass(hivmave::createI1opSoftImplPass());
     pm.nest<func::FuncOp>().addPass(
         hivmave::createComplexReductionIntermediateLoweringPass());

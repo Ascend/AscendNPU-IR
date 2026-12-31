@@ -3214,8 +3214,29 @@ struct HIVMVecBrcOpPattern
   matchAndRewrite(VFBroadcastVectorOp vecBrcOp,
                   VFBroadcastVectorOp::Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    Value vdup;
     bool brcLowest = vecBrcOp.getLow();
+    if (getElementTypeOrSelf(vecBrcOp.getSrc()).isInteger(1)) {
+      // PLT with a count of zero or the full predicate width splats lane zero.
+      auto pregTy = createVLVectorType(rewriter.getI1Type());
+      if (!brcLowest || vecBrcOp.getRes().getType() != pregTy ||
+          vecBrcOp.getMask().getType() != pregTy ||
+          !hivmave::isAllTrueMask(vecBrcOp.getMask()))
+        return rewriter.notifyMatchFailure(
+            vecBrcOp, "expected a full broadcast of predicate lane zero");
+      Location loc = vecBrcOp.getLoc();
+      Value zero =
+          rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI32IntegerAttr(0));
+      Value bit =
+          rewriter.create<LLVM::ExtractElementOp>(loc, adaptor.getSrc(), zero);
+      Value width = rewriter.create<LLVM::ConstantOp>(
+          loc, rewriter.getI32IntegerAttr(pregTy.getNumElements()));
+      Value count = rewriter.create<LLVM::SelectOp>(loc, bit, width, zero);
+      Value plt = buildPltOp(loc, count, 8, rewriter)->getResult(0);
+      rewriter.replaceOpWithNewOp<LLVM::ExtractValueOp>(vecBrcOp, plt, 0);
+      return success();
+    }
+
+    Value vdup;
     if (brcLowest)
       vdup = vdupLowerToIntrin<VdupZInstrOp>(vecBrcOp, rewriter);
     else

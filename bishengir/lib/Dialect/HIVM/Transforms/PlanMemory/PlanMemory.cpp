@@ -1929,6 +1929,18 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   return inplaceList;
 }
 
+void MemPlan::markPreloadV2Overflow() {
+  if (planMode != MemPlanMode::LOCAL_MEM_PLAN || failApplyBufferInfo.empty())
+    return;
+
+  // Local planning stops at the first failing space.
+  AddressSpace space = failApplyBufferInfo.begin()->first;
+  if ((space == AddressSpace::UB || space == AddressSpace::L1) &&
+      hasPreloadV2Loop(func_))
+    func_->setAttr(kPreloadV2OverflowAttr,
+                   StringAttr::get(func_.getContext(), stringifyEnum(space)));
+}
+
 void MemPlan::EmitPlanMemoryFailureInfo() {
   if (failApplyBufferInfo.empty())
     return;
@@ -1961,6 +1973,7 @@ LogicalResult MemPlan::plan(bool emitErrors) {
                       : PlanWorkSpaceMemAddress();
   if (as == PlanStatus::PLAN_FAILED) {
     if (emitErrors) {
+      markPreloadV2Overflow();
       EmitPlanMemoryFailureInfo();
     }
     if (enableMemoryDisplay) {

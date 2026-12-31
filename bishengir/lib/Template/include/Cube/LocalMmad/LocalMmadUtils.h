@@ -19,7 +19,9 @@
 #include "../Utils.h"
 #include "ArchDefs.h"
 
-constexpr uint32_t HF32_CTRL_REGISTER_BIT = 49;
+constexpr uint64_t HF32_ENABLE_MASK = uint64_t{1} << 46;
+constexpr uint64_t HF32_ROUND_MASK = uint64_t{1} << 47;
+constexpr uint64_t HF32_CTRL_MASK = HF32_ENABLE_MASK | HF32_ROUND_MASK;
 
 enum class Load2DTransposeMode : uint8_t {
   ADDADDR = 0,

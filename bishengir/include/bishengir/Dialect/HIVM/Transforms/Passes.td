@@ -838,6 +838,19 @@ def NormalizeTmpBufferInVf
                            "tensor::TensorDialect"];
 }
 
+def ConvertAndVerifyCopy
+    : HIVMPass<"hivm-convert-and-verify-copy", "func::FuncOp"> {
+  let summary = "Convert memref.copy and reject copies in AIC and vector functions";
+  let description = [{
+    After bufferization, convert `memref.copy` operations to `hivm.hir.copy`.
+    The pass fails with an error diagnostic if a `hivm.hir.copy` appears in an
+    AIC function. If a `hivm.hir.copy` appears in a function marked with
+    `hivm.vector_function`, the pass currently only emits an error diagnostic.
+  }];
+  let constructor = "mlir::hivm::createConvertAndVerifyCopyPass()";
+  let dependentDialects = ["hivm::HIVMDialect", "memref::MemRefDialect"];
+}
+
 def ConstantizeBufferSize
     : HIVMPass<"hivm-constantize-buffer-size", "func::FuncOp"> {
   let summary = "Constantize dynamic shape buffers from index bounds";
@@ -1678,6 +1691,17 @@ def InsertInitAndFinishForDebug
   let dependentDialects = ["hivm::HIVMDialect"];
 }
 
+def FinalizeProtonScopes : HIVMPass<"hivm-finalize-proton-scopes", "ModuleOp"> {
+  let summary = "Remove empty per-core Proton scopes and materialize outer drains";
+  let description = [{
+    Run this pass after core splitting and before `-convert-hivm-to-std`.
+    It removes empty scope pairs and materializes the drain requested by
+    `hivm.proton_outer_drain` on each surviving outer scope end.
+  }];
+  let constructor = "mlir::hivm::createFinalizeProtonScopesPass()";
+  let dependentDialects = ["arith::ArithDialect", "hivm::HIVMDialect"];
+}
+
 def MarkDisableLoad : HIVMPass<"hivm-mark-disable-load", "ModuleOp"> {
   let summary = "mark scalar and structured loads that need to disable dcache";
   let constructor = "mlir::hivm::createMarkDisableLoadPass()";
@@ -2326,6 +2350,9 @@ def VerifyCapability : HIVMPass<"hivm-verify-capability"> {
     ND2NZ, sets Verify=0 so the operation is not checked twice. A new
     catalogue namespace is one call in the pass. A new op inside an existing
     catalogue needs no C++ checker.
+
+    When a load or store explicitly sets `l2_cache_mode`, including zero,
+    the pass directly checks whether the target supports DMA L2 cache control.
 
     `#hacc.target` is read with `hacc::utils::getTargetDevice` from the nearest
     enclosing module. A nested module overrides an outer module. A missing

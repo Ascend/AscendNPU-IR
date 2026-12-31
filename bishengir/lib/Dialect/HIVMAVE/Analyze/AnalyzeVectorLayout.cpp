@@ -387,7 +387,8 @@ struct TreeSolve : public std::enable_shared_from_this<TreeSolve> {
                        << getState(res);
         } else { llvm::dbgs() << "====Find solve: " << probS; });
     DBG(llvm::dbgs() << "========Inputs: [\n";
-        for (auto [v, sv] : newIns) llvm::dbgs()
+        for (auto [v, sv]
+             : newIns) llvm::dbgs()
         << "========\t" << sv << "->" << v << "\n";
         llvm::dbgs() << "]";);
     DenseMap<Value, State> ins;
@@ -670,6 +671,8 @@ struct TreeSolve : public std::enable_shared_from_this<TreeSolve> {
     for (auto [initArg, iterArg, res] :
          llvm::zip(forOp.getInitArgs(), forOp.getRegionIterArgs(),
                    forOp->getResults())) {
+      if (!isa<VectorType>(iterArg.getType()))
+        continue;
       if (inputs.contains(iterArg)) {
         newIns.push_back({initArg, getState(iterArg)});
       } else if (inputs.contains(res)) {

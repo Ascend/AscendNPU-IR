@@ -403,7 +403,8 @@ struct SelectCVPipelinePass
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SelectCVPipelinePass)
 
   explicit SelectCVPipelinePass(const HIVMPipelineOptions &options)
-      : usePipelineV2(options.usePipelinev2),
+      : forceLegacyCVPipeline(options.forceLegacyCVPipeline),
+        usePipelineV2(options.usePipelinev2),
         enableMixedCV(options.enableMixedCV),
         enablePreload(options.enablePreload),
         enableLazyLoading(options.enableLazyLoading),
@@ -435,9 +436,10 @@ struct SelectCVPipelinePass
     if (func->hasAttr("hivm.cv_pipeline_snapshot"))
       return;
     bool registered = isLoopShapeRegistered(func.getName());
-    // Listed kernels stay on the legacy CV pipeline and never run PipelineV2
-    // preload, even when --use-pipelinev2 is set.
-    bool keepLegacy = shouldKeepLegacyCVPipeline(func.getName());
+    // The overflow retry must block both direct V2 and the fallback to V2
+    // for unregistered kernels, including an explicit --use-pipelinev2.
+    bool keepLegacy =
+        forceLegacyCVPipeline || shouldKeepLegacyCVPipeline(func.getName());
     bool directV2 = usePipelineV2 ||
                     (enablePreload && shouldUseDirectV2Preload(func.getName()));
     bool useLegacy = !directV2 || keepLegacy;
@@ -474,6 +476,7 @@ struct SelectCVPipelinePass
   }
 
 private:
+  bool forceLegacyCVPipeline;
   bool usePipelineV2;
   bool enableMixedCV;
   bool enablePreload;

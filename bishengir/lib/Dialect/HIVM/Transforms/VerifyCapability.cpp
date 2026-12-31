@@ -17,11 +17,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/Cube/Mmad/MmadCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/CubeLoad/CubeLoadCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/DMA/Fixpipe/FixpipeCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Capability/Sync/SyncCapabilityBinding.h"
+#include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Transforms/FixpipeCapabilityQuery.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
 #include "bishengir/Target/NPU/NPUArchitecture.h"
@@ -54,6 +54,9 @@ struct VerifyCapabilityPass
 
   template <typename Catalogue>
   void checkCatalogue(Operation *root, hivm::ModuleTargetAnalysis &targets);
+
+  template <typename OpTy>
+  void checkDmaCache(Operation *root, hivm::ModuleTargetAnalysis &targets);
 
   void runOnOperation() override;
 };
@@ -216,6 +219,32 @@ void VerifyCapabilityPass::checkCatalogue(Operation *root,
       });
 }
 
+// TODO: Replace this check with a DMA cache capability profile and bindings
+// once LoadOp and StoreOp declare l2_cache_mode in ODS and generated bindings
+// can check only explicitly set modes, including 0.
+template <typename OpTy>
+void VerifyCapabilityPass::checkDmaCache(Operation *root,
+                                         hivm::ModuleTargetAnalysis &targets) {
+  root->walk([&](OpTy op) {
+    if (!op.getL2CacheModeAttr())
+      return;
+    auto target = targets.lookup(op);
+    if (!target) {
+      emit(op, "no #hacc.target on this operation or an enclosing module; "
+               "cannot verify DMA L2 cache control");
+    } else if (target->architecture != NPUArchitectureKind::kDavC310) {
+      emit(op, "target " + hacc::stringifyTargetDeviceEnum(target->device) +
+                   " does not support DMA L2 cache control");
+    } else {
+      if (!isStrict())
+        emit(op, "result is native for DMA L2 cache control");
+      return;
+    }
+    if (isStrict())
+      signalPassFailure();
+  });
+}
+
 void VerifyCapabilityPass::runOnOperation() {
   hivm::ModuleTargetAnalysis &targets =
       getAnalysis<hivm::ModuleTargetAnalysis>();
@@ -227,6 +256,8 @@ void VerifyCapabilityPass::runOnOperation() {
   checkCatalogue<bishengir::npu::mmad::CapabilityCatalogue>(root, targets);
   checkCatalogue<bishengir::npu::cubeload::CapabilityCatalogue>(root, targets);
   checkCatalogue<bishengir::npu::sync::CapabilityCatalogue>(root, targets);
+  checkDmaCache<hivm::LoadOp>(root, targets);
+  checkDmaCache<hivm::StoreOp>(root, targets);
   markAnalysesPreserved<hivm::ModuleTargetAnalysis>();
 }
 

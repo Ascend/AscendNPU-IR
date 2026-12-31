@@ -521,6 +521,8 @@ struct SimplifyPregTypeCastPattern : public OpRewritePattern<VFPregTypeCastOp> {
     auto src = op.getSrc();
     auto resType = mlir::dyn_cast<AVE_MaskTypeType>(op.getRes().getType());
     auto definingOp = src.getDefiningOp();
+    if (!resType || !definingOp)
+      return failure();
 
     if (isa<VFPgeOp>(definingOp)) {
       auto pgeOp = cast<VFPgeOp>(definingOp);

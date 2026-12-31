@@ -794,7 +794,8 @@ static void AddStrideAlignInfoForAiv(ModuleOp moduleOp, OpBuilder builder) {
 void EnableStrideAlignPass::runOnOperation() {
   auto mod = getOperation();
   archIsRegbased = hacc::utils::isRegBasedArch(mod);
-  bool archIs950 = hacc::utils::isAscend950(mod);
+  const bool propagateFixpipeStride =
+      hacc::utils::isAscend950(mod) || hacc::utils::isAscend960(mod);
   bool isMarkStrideForAiv = false;
   bool failedPass = false;
 
@@ -818,7 +819,7 @@ void EnableStrideAlignPass::runOnOperation() {
       return WalkResult::interrupt();
     }
 
-    if (archIs950 && isMarkStrideForAiv) {
+    if (propagateFixpipeStride && isMarkStrideForAiv) {
       OpBuilder builder(&getContext());
       AddStrideAlignInfoForAiv(mod, builder);
     }
