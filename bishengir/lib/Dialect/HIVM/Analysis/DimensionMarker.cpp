@@ -50,10 +50,6 @@ namespace mlir {
 namespace hivm {
 namespace detail {
 
-static ReassociationIndices getViewDims(memref::ViewOp view) {
-  return llvm::to_vector(llvm::seq<int64_t>(view.getType().getRank()));
-}
-
 static bool isATransposed(Operation *op) {
   if (auto matmulOp = dyn_cast<hivm::MatmulOp>(op))
     return matmulOp.getATranspose().has_value();
@@ -349,16 +345,9 @@ bool DimensionAnalyzer::processOperation(Operation *op, Value current) {
             if (utils::isAnnotationWithAttr(op, kTilingDimMappingAttrName)) {
               processReshapeOp(op);
             } else {
-              processExpandShapeLeftmostNonUnit(op.getSrc(), op.getResult(),
-                                                op.getReassociationIndices());
+              processExpandShapeOpLeftmostNonUnit(op);
             }
             return true;
-          })
-          .Case<memref::ViewOp>([this](auto op) {
-            if (!hasSameStaticBitSize(op))
-              return false;
-            return processExpandShapeLeftmostNonUnit(
-                op.getSource(), op.getResult(), {getViewDims(op)});
           })
           .Case<tensor::CollapseShapeOp>([this](auto op) {
             if (utils::isAnnotationWithAttr(op, kTilingDimMappingAttrName)) {
@@ -756,16 +745,17 @@ void DimensionAnalyzer::processTilingDimMapping(
 // [{32}] -> [{2}, 16]
 // [{16}] -> [1, {16}]
 // [{64}] -> [1, {4}, 16]
-bool DimensionAnalyzer::processExpandShapeLeftmostNonUnit(
-    Value input, Value output, ArrayRef<ReassociationIndices> reassoc) {
-  auto outputType = cast<ShapedType>(output.getType());
+void DimensionAnalyzer::processExpandShapeOpLeftmostNonUnit(
+    tensor::ExpandShapeOp op) {
+  auto input = op.getSrc();
+  auto output = op.getResult();
+  auto outputType = op.getType();
   createDummyRefIfNotExist({input, output});
   auto inputArgs = getValueDimIndices(input);
   auto outputArgs = getValueDimIndices(output);
+  auto reassoc = op.getReassociationIndices();
   SmallVector<std::pair<int64_t, int64_t>> toBeMerged;
   for (auto [inputIdx, indices] : llvm::enumerate(reassoc)) {
-    if (indices.empty())
-      continue;
     int64_t targetIdx = indices[0];
     for (auto outputIdx : indices) {
       if (outputType.getDimSize(targetIdx) == 1)
@@ -776,13 +766,12 @@ bool DimensionAnalyzer::processExpandShapeLeftmostNonUnit(
     toBeMerged.emplace_back(targetIdx, inputIdx);
   }
 
-  LDBG("Processing expanded shape " << output);
+  LDBG("Processing ExpandShapeOp " << op);
   for (auto [outIdx, inIdx] : toBeMerged) {
     LDBG("Connecting " << inIdx << "th input dim with " << outIdx
                        << "th output dim");
     joinCollapser(outputArgs[outIdx], inputArgs[inIdx]);
   }
-  return !toBeMerged.empty();
 }
 
 void DimensionAnalyzer::processCollapseShapeOpLeftmostNonUnit(
@@ -1316,10 +1305,6 @@ void DimensionAnalyzer::markDimensions() {
         })
         .Case<tensor::ExpandShapeOp>([&](auto op) {
           markReshapedInner(op.getResult(), op.getReassociationIndices());
-        })
-        .Case<memref::ViewOp>([this](auto op) {
-          if (hasSameStaticBitSize(op))
-            markReshapedInner(op.getResult(), {getViewDims(op)});
         })
         .Case<hivm::FixpipeOp>([&](auto op) { markFixpipeTilingPriority(op); })
         .Case<hivm::VTransposeOp>([&](auto op) { markTransposedDim(op); })
