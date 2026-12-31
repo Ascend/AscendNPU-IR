@@ -3,14 +3,22 @@
 #
 # 取代 CodeArts CodeCheck 云端门禁，改为仓库自有工具链：
 #   第一层 pre-commit：读仓库根 .pre-commit-config.yaml，
-#     只把 MR diff 文件喂给 hooks（clang-format / 通用 hooks）
+#     只把 MR diff 文件喂给 hooks（trailing-whitespace/eof/ast/
+#     large-files + git-clang-format 增量格式检查）
 #   第二层 clang-tidy：读仓库根 .clang-tidy，
 #     只对 MR 改动的 C++ 文件做缺陷/规范检查（无编译数据库，语法级）
 #     编译参数补 -Wshadow（变量遮蔽）/-Wunreachable-code-aggressive（不可达代码）
 #
+# 运行环境（实测 2026-12-31）：
+#   - 构建（container 方式）镜像内含 python3 3.10 + pip3；
+#     clang-tidy/clang-format 15.0.4 位于 /opt/buildtools/llvm15/build/bin
+#   - 宿主机是裸机（无 pip/clang-*），必须走容器
+#
 # 触发：
 #   - MR 打开 / 重开 / 更新时自动执行（文件级增量：merge-base..head）
 #   - 手动触发（workflow_dispatch，兜底用 HEAD vs origin/master）
+#
+# 注意：job 显示名不得含 '+'，否则 GitCode 平台解析注册失败（静默不派发）
 # ============================================================================
 name: Pr_codecheck_check
 
@@ -31,6 +39,9 @@ concurrency:
 permissions:
   repository: read
 
+env:
+  LLVM_BIN: /opt/buildtools/llvm15/build/bin
+
 jobs:
   codecheck:
     name: PreCommit Tidy (PR 增量)
@@ -38,6 +49,9 @@ jobs:
       - self-hosted
       - role=build
       - cpu_arch=x86_64
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_x86:20261203.1
+      options: --user root
     steps:
       - name: Checkout code
         uses: checkout
@@ -53,6 +67,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          export PATH="$LLVM_BIN:$PATH"
           PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
           PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
           if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
@@ -66,12 +81,12 @@ jobs:
             TO=HEAD
           fi
           echo "Incremental range: $FROM..$TO"
-          pip3 install -q pre-commit
+          pre-commit --version || pip3 install -q pre-commit
           pre-commit run --from-ref "$FROM" --to-ref "$TO" --show-diff-on-failure
 
       # ============================================================
       # 第二层：clang-tidy B1（语法级，无需编译数据库）
-      #   读取仓库根 .clang-tidy；-- 后编译参数：
+      #   读取仓库根 .clang-tidy（15.0.4）；-- 后编译参数：
       #   -Wshadow                       ← 变量遮蔽
       #   -Wunreachable-code-aggressive  ← 不可达代码
       # B2 升级路径：CMake configure 生成 compile_commands.json
@@ -81,6 +96,8 @@ jobs:
         shell: bash
         run: |
           set -e
+          TIDY="$LLVM_BIN/clang-tidy"
+          [ -x "$TIDY" ] || TIDY=clang-tidy
           PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
           PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
           if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
@@ -100,7 +117,7 @@ jobs:
           echo "clang-tidy files:"
           echo "$FILES" | sed 's/^/  /'
           # shellcheck disable=SC2086
-          TIDY_OUT=$(clang-tidy --quiet $FILES -- \
+          TIDY_OUT=$("$TIDY" --quiet $FILES -- \
                      -std=c++17 -fsyntax-only \
                      -Wshadow -Wunreachable-code-aggressive \
                      -Ibishengir/include -Ibishengir/include/bishengir 2>&1) || true
