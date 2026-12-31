@@ -18,10 +18,11 @@
 #include "bishengir/Dialect/HIVM/Transforms/InlineFixpipe/InlineFixpipeFallback.h"
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/Transforms/InlineFixpipe/InlineFixpipeUtils.h"
-#include "bishengir/Dialect/Utils/Util.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 #define DEBUG_TYPE "hivm-inline-fixpipe"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
@@ -48,6 +49,11 @@ collectFallbackStoreChain(PatternRewriter &rewriter, Operation *notifyOp,
   FallbackConsumerChain chain;
   Value cur = ifResult;
   while (true) {
+    // Only side users of the if-result are handled when replaying the chain.
+    // An intermediate with another use cannot be erased after sinking.
+    if (cur != ifResult && !cur.hasOneUse())
+      return rewriter.notifyMatchFailure(
+          notifyOp, "fallback_not_exec intermediate has other users");
     Operation *user = getSingleSiftedUser(cur);
     if (!user)
       return rewriter.notifyMatchFailure(
@@ -63,6 +69,8 @@ collectFallbackStoreChain(PatternRewriter &rewriter, Operation *notifyOp,
           user, "fallback_not_exec consumer chain is nested in another region");
 
     if (auto storeOp = dyn_cast<hivm::StoreOp>(user)) {
+      if (storeOp.getSrc() != cur || storeOp.getResultTensor())
+        return failure();
       if (failed(matchFixpipeStoreInlinable(rewriter, fixpipe, storeOp)))
         return failure();
       if (isInsideVectorScope(storeOp))
@@ -71,6 +79,9 @@ collectFallbackStoreChain(PatternRewriter &rewriter, Operation *notifyOp,
       chain.store = storeOp;
       return chain;
     }
+
+    if (user->getNumResults() != 1)
+      return failure();
 
     if (auto castOp = dyn_cast<hivm::VCastOp>(user)) {
       // getQuantMode includes isVCastInlinableIntoFixpipe check
@@ -128,69 +139,6 @@ collectFallbackStoreChain(PatternRewriter &rewriter, Operation *notifyOp,
   }
 }
 
-/// Replay \p chain after \p src (branch-local value) and emit the terminal
-/// store. Used identically for both fallback_not_exec branches.
-void emitSunkChainAndStore(PatternRewriter &rewriter, Location loc, Value src,
-                           const FallbackConsumerChain &chain) {
-  Value cur = src;
-  for (Operation *op : chain.ops) {
-    if (auto castOp = dyn_cast<hivm::VCastOp>(op)) {
-      Value init = utils::createEmptyOp(rewriter, loc, castOp.getResult()[0]);
-      IRMapping mapping;
-      mapping.map(castOp.getSrc()[0], cur);
-      mapping.map(castOp.getDst()[0], init);
-      auto *cloned = rewriter.clone(*castOp, mapping);
-      cur = cloned->getResult(0);
-      continue;
-    }
-    if (auto reluOp = dyn_cast<hivm::VReluOp>(op)) {
-      Value init = utils::createEmptyOp(rewriter, loc, reluOp.getResult()[0]);
-      IRMapping mapping;
-      mapping.map(reluOp.getSrc()[0], cur);
-      mapping.map(reluOp.getDst()[0], init);
-      auto *cloned = rewriter.clone(*reluOp, mapping);
-      cur = cloned->getResult(0);
-      continue;
-    }
-    if (auto transposeOp = dyn_cast<hivm::VTransposeOp>(op)) {
-      Value init =
-          utils::createEmptyOp(rewriter, loc, transposeOp.getResult()[0]);
-      auto newTranspose = rewriter.create<hivm::VTransposeOp>(
-          transposeOp.getLoc(), TypeRange{init.getType()}, cur, init,
-          transposeOp.getPermutationAttr());
-      cur = newTranspose.getResult()[0];
-      continue;
-    }
-    if (auto extractSliceOp = dyn_cast<tensor::ExtractSliceOp>(op)) {
-      auto newExtract = rewriter.create<tensor::ExtractSliceOp>(
-          extractSliceOp.getLoc(), extractSliceOp.getResultType(), cur,
-          extractSliceOp.getMixedOffsets(), extractSliceOp.getMixedSizes(),
-          extractSliceOp.getMixedStrides());
-      cur = newExtract.getResult();
-      continue;
-    }
-    llvm_unreachable("unexpected fallback_not_exec consumer op");
-  }
-
-  auto storeOp = chain.store;
-  auto newStore = rewriter.create<hivm::StoreOp>(storeOp.getLoc(), TypeRange{},
-                                                 cur, storeOp.getDst());
-  if (auto atomicAttr = storeOp.getAtomicKindAttr())
-    newStore.setAtomicKindAttr(atomicAttr);
-}
-
-/// Clone debug users of the old if-result into a sunk branch and retarget
-/// them to the value yielded by that branch. Greedy InlineFixpipe rewriting
-/// will preserve a debug-only fixpipe result on the Cube branch while still
-/// fusing the store consumer chain into the original fixpipe.
-void cloneDebugUsers(PatternRewriter &rewriter, Value oldIfResult,
-                     Value branchValue, ArrayRef<hivm::DebugOp> debugUsers) {
-  IRMapping mapping;
-  mapping.map(oldIfResult, branchValue);
-  for (hivm::DebugOp debugOp : debugUsers)
-    rewriter.clone(*debugOp, mapping);
-}
-
 /// Clone ops from \p srcBlock into the builder's current block, excluding
 /// the terminator. Returns the mapped value of \p yieldedValue.
 Value cloneBlockBodyExceptTerminator(PatternRewriter &rewriter, Block &srcBlock,
@@ -201,26 +149,15 @@ Value cloneBlockBodyExceptTerminator(PatternRewriter &rewriter, Block &srcBlock,
   return mapping.lookupOrDefault(yieldedValue);
 }
 
-/// Values from the sunk chain that are external to the if-result pipeline
-/// (store dst, dynamic extract_slice indices). These must dominate the new
-/// if after the sink.
+/// Each supported op consumes the preceding result as its first operand.
+/// Hoist the other operands, including destination tensors, so both branches
+/// can reuse them without querying dimensions of results about to be erased.
 void collectSunkChainExternalValues(const FallbackConsumerChain &chain,
                                     SmallVectorImpl<Value> &values) {
-  // StoreOp::getDst() is non-const; copy the lightweight handle first.
   hivm::StoreOp storeOp = chain.store;
   values.push_back(storeOp.getDst());
-  for (Operation *op : chain.ops) {
-    auto extractSliceOp = dyn_cast<tensor::ExtractSliceOp>(op);
-    if (!extractSliceOp)
-      continue;
-    // Source is the chain value; only offsets/sizes/strides are external.
-    values.append(extractSliceOp.getOffsets().begin(),
-                  extractSliceOp.getOffsets().end());
-    values.append(extractSliceOp.getSizes().begin(),
-                  extractSliceOp.getSizes().end());
-    values.append(extractSliceOp.getStrides().begin(),
-                  extractSliceOp.getStrides().end());
-  }
+  for (Operation *op : chain.ops)
+    llvm::append_range(values, op->getOperands().drop_front());
 }
 
 /// Hoist effect-free defs of \p values (and their deps) that sit after
@@ -242,9 +179,11 @@ LogicalResult hoistValuesBeforeIf(PatternRewriter &rewriter, scf::IfOp ifOp,
       return success();
     if (!seen.insert(def).second)
       return success();
-    if (!isMemoryEffectFree(def))
+    // Regions may capture values that are absent from def's operand list.
+    if (def->getNumRegions() || !isMemoryEffectFree(def))
       return rewriter.notifyMatchFailure(
-          ifOp, "cannot hoist side-effecting def before fallback_not_exec if");
+          ifOp,
+          "cannot hoist region or effectful op before fallback_not_exec if");
     for (Value operand : def->getOperands())
       if (failed(collect(operand)))
         return failure();
@@ -312,6 +251,36 @@ LogicalResult sinkFixpipeIntoFallbackIf(PatternRewriter &rewriter, Location loc,
     return failure();
   FallbackConsumerChain chain = *maybeChain;
 
+  SmallPtrSet<Operation *, 8> toReplay(chain.ops.begin(), chain.ops.end());
+  for (Operation *user : ifResult.getUsers()) {
+    if (isa<tensor::DimOp>(user) && !user->use_empty())
+      return failure();
+    if (isa<hivm::DebugOp>(user)) {
+      if (user->getBlock() != ifOp->getBlock() ||
+          !user->isBeforeInBlock(chain.store))
+        return failure();
+      toReplay.insert(user);
+    }
+  }
+
+  // Replay prints in block order. Sinking the terminal store must not move
+  // it across a read or write that could alias its destination.
+  SmallVector<Operation *> replay;
+  for (Operation *op = ifOp->getNextNode(); op != chain.store.getOperation();
+       op = op->getNextNode()) {
+    if (toReplay.contains(op)) {
+      replay.push_back(op);
+      continue;
+    }
+    // The existing sink drops marks on the old if-result.
+    if (auto mark = dyn_cast<annotation::MarkOp>(op);
+        mark && mark.getSrc() == ifResult)
+      continue;
+    if (!isMemoryEffectFree(op))
+      return rewriter.notifyMatchFailure(
+          op, "cannot sink fallback_not_exec store across memory effects");
+  }
+
   SmallVector<Value> externalValues;
   collectSunkChainExternalValues(chain, externalValues);
   // Store dst (e.g. memref.subview) and dynamic slice indices often sit
@@ -327,11 +296,6 @@ LogicalResult sinkFixpipeIntoFallbackIf(PatternRewriter &rewriter, Location loc,
   for (Operation *op : llvm::reverse(chain.ops))
     toErase.push_back(op);
 
-  SmallVector<hivm::DebugOp> debugUsers;
-  for (Operation *user : ifResult.getUsers())
-    if (auto debugOp = dyn_cast<hivm::DebugOp>(user))
-      debugUsers.push_back(debugOp);
-
   OpBuilder::InsertionGuard g(rewriter);
   rewriter.setInsertionPoint(ifOp);
   auto newIf = rewriter.create<scf::IfOp>(loc, TypeRange{}, ifOp.getCondition(),
@@ -341,12 +305,15 @@ LogicalResult sinkFixpipeIntoFallbackIf(PatternRewriter &rewriter, Location loc,
   // Resultless scf.if already has empty scf.yield terminators from the
   // builder (ensureTerminator). Insert branch bodies before those yields;
   // do not create a second terminator.
-  auto populateBranch = [&rewriter, &loc, &chain, ifResult, &debugUsers](
+  auto populateBranch = [&rewriter, &chain, ifResult, &replay](
                             Block *destBlock, Block &srcBlock, Value yielded) {
     rewriter.setInsertionPointToStart(destBlock);
     Value mapped = cloneBlockBodyExceptTerminator(rewriter, srcBlock, yielded);
-    cloneDebugUsers(rewriter, ifResult, mapped, debugUsers);
-    emitSunkChainAndStore(rewriter, loc, mapped, chain);
+    IRMapping mapping;
+    mapping.map(ifResult, mapped);
+    for (Operation *op : replay)
+      rewriter.clone(*op, mapping);
+    rewriter.clone(*chain.store, mapping);
   };
 
   populateBranch(newIf.thenBlock(), ifOp.getThenRegion().front(), thenYielded);

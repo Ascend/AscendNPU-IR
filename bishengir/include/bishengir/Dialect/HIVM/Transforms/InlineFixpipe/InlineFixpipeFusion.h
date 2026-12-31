@@ -21,34 +21,15 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/PatternMatch.h"
-#include "llvm/ADT/ArrayRef.h"
 
 namespace mlir::hivm {
 
 bool isUserSliceSwappable(FixpipeOp fixpipe,
                           tensor::ExtractSliceOp extractSlice);
-bool hasQuantScaleCompileHint(VMulOp op);
-bool isUserQuantScaleInlinable(FixpipeOp op, VMulOp vMulOp);
-bool canInlineFixpipeWithQuant(FixpipeOp op, ArrayRef<VCastOp> castChain);
-bool canInlineFixpipeWithRelu(FixpipeOp op, VReluOp reluOp);
 
-/// Returns false, and does not rewrite, when a non-consuming user cannot be
-/// retargeted onto the fused fixpipe.
-bool inlineFixpipeWithQuant(PatternRewriter &rewriter, Location loc,
-                            FixpipeOp op, ArrayRef<VCastOp> castChain,
-                            Value newFixpipeSrcTensor);
-void inlineFixpipeWithRelu(PatternRewriter &rewriter, Location loc,
-                           FixpipeOp op, VReluOp reluOp);
-/// Returns false, and does not rewrite, when a non-consuming user cannot be
-/// retargeted onto the fused fixpipe.
-bool inlineFixpipeWithStore(PatternRewriter &rewriter, FixpipeOp op,
-                            StoreOp storeOp, Value fixpipeSrcTensor);
-/// Returns false, and does not rewrite, when a non-consuming user cannot be
-/// retargeted onto the fused fixpipe.
-bool inlineFixpipeWithQuantScale(PatternRewriter &rewriter, FixpipeOp op,
-                                 VMulOp vMulOp);
-bool inlineFixpipeWithTranspose(PatternRewriter &rewriter, FixpipeOp op,
-                                VTransposeOp transpose);
+/// Fuse a pointwise op, matrix transpose or store through compatible views.
+LogicalResult inlineFixpipeConsumer(PatternRewriter &rewriter, FixpipeOp op,
+                                    Operation *user, bool inlineQuantScale);
 /// Returns true when the IR was rewritten.
 bool swapFixpipeWithExtractSlice(PatternRewriter &rewriter, Location loc,
                                  FixpipeOp op,

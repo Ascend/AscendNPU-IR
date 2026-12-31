@@ -19,7 +19,6 @@
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HACC/Utils/Utils.h"
-#include "bishengir/Dialect/HIVM/IR/Capability/DMA/Fixpipe/FixpipeCapabilityBinding.h"
 #include "bishengir/Dialect/HIVM/IR/Contracts/FixpipePreQuantContract.h"
 #include "bishengir/Dialect/HIVM/IR/HIVMImpl.h"
 #include "bishengir/Dialect/HIVM/Transforms/FixpipeCapabilityQuery.h"
@@ -33,6 +32,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 
@@ -51,10 +51,12 @@ bool isInsideVectorScope(Operation *op) {
 /// stride can be recovered through memref.cast; an unproven stride keeps the
 /// store on the vector-side strided-store path.
 static LogicalResult proveUnitInnermostStride(PatternRewriter &rewriter,
-                                              hivm::StoreOp storeOp) {
+                                              hivm::StoreOp storeOp,
+                                              FixpipeDMAMode dmaMode,
+                                              MemRefType matrixDst) {
   Value dst = storeOp.getDst();
   while (true) {
-    auto dstType = dyn_cast<MemRefType>(dst.getType());
+    auto dstType = matrixDst ? matrixDst : dyn_cast<MemRefType>(dst.getType());
     if (!dstType)
       return rewriter.notifyMatchFailure(
           storeOp, "ND fixpipe destination must be a ranked memref");
@@ -68,6 +70,16 @@ static LogicalResult proveUnitInnermostStride(PatternRewriter &rewriter,
       return rewriter.notifyMatchFailure(
           storeOp, "ND fixpipe destination must have a strided layout");
 
+    // Both NZ2ND and NZ2DN encode the GM row stride in a uint32_t.
+    // A projected layout must prove this bound before dropping the store.
+    if ((dmaMode == FixpipeDMAMode::NZ2ND ||
+         dmaMode == FixpipeDMAMode::NZ2DN) &&
+        strides.size() == 2 &&
+        (matrixDst || !ShapedType::isDynamic(strides.front())) &&
+        !llvm::isUInt<32>(strides.front()))
+      return rewriter.notifyMatchFailure(
+          storeOp, "cannot prove the matrix row stride fits in 32 bits");
+
     int64_t columnStride = strides.back();
     if (!ShapedType::isDynamic(columnStride)) {
       if (columnStride == 1)
@@ -79,7 +91,8 @@ static LogicalResult proveUnitInnermostStride(PatternRewriter &rewriter,
 
     // A cast may erase a known unit stride or refine a dynamic one. Check
     // each type before looking through it for more precise stride information.
-    auto castOp = dst.getDefiningOp<memref::CastOp>();
+    auto castOp =
+        matrixDst ? memref::CastOp{} : dst.getDefiningOp<memref::CastOp>();
     if (!castOp)
       return rewriter.notifyMatchFailure(
           storeOp, "ND fixpipe destination innermost stride is dynamic and "
@@ -90,7 +103,8 @@ static LogicalResult proveUnitInnermostStride(PatternRewriter &rewriter,
 
 LogicalResult matchFixpipeStoreInlinable(PatternRewriter &rewriter,
                                          hivm::FixpipeOp fixpipeOp,
-                                         hivm::StoreOp storeOp) {
+                                         hivm::StoreOp storeOp,
+                                         MemRefType matrixDst) {
   auto attr = storeOp.getAtomicKindAttr();
   auto kind = attr ? attr.getValue() : hivm::AtomicKind::NONE;
   if (kind != AtomicKind::NONE && kind != AtomicKind::ADD &&
@@ -107,143 +121,20 @@ LogicalResult matchFixpipeStoreInlinable(PatternRewriter &rewriter,
   FixpipeDMAMode dmaMode = fixpipeOp.getDmaMode();
   if (dmaMode == FixpipeDMAMode::NZ2NZ || dmaMode == FixpipeDMAMode::NZ2ND ||
       dmaMode == FixpipeDMAMode::NZ2DN)
-    return proveUnitInnermostStride(rewriter, storeOp);
+    return proveUnitInnermostStride(rewriter, storeOp, dmaMode, matrixDst);
   return success();
 }
 
-bool isNonConsumingFixpipeUser(Operation *user) {
-  return isa<annotation::MarkOp, hivm::DebugOp, tensor::DimOp>(user);
-}
-
-Operation *getSingleSiftedUser(Value v) {
+Operation *getSingleSiftedUser(Value v, bool allowRepeatedUses) {
   Operation *singleUser = nullptr;
   for (Operation *user : v.getUsers()) {
-    if (isNonConsumingFixpipeUser(user))
+    if (isa<annotation::MarkOp, hivm::DebugOp, tensor::DimOp>(user))
       continue;
-    if (singleUser)
+    if (singleUser && (!allowRepeatedUses || singleUser != user))
       return nullptr;
     singleUser = user;
   }
   return singleUser;
-}
-
-/// True when `value` executes before `user`.
-static bool valueDominatesOp(Value value, Operation *user) {
-  if (Operation *def = value.getDefiningOp()) {
-    if (def->getBlock() == user->getBlock())
-      return def->isBeforeInBlock(user);
-    for (Operation *parent = user->getParentOp(); parent;
-         parent = parent->getParentOp()) {
-      if (def == parent)
-        return false;
-      if (def->getBlock() == parent->getBlock())
-        return def->isBeforeInBlock(parent);
-    }
-    return false;
-  }
-  Block *block = cast<BlockArgument>(value).getOwner();
-  for (Operation *cursor = user; cursor; cursor = cursor->getParentOp())
-    if (cursor->getBlock() == block)
-      return true;
-  return false;
-}
-
-/// True when `op` executes after `anchor`.
-static bool isAfterAnchor(Operation *op, Operation *anchor) {
-  if (op->getBlock() == anchor->getBlock())
-    return anchor->isBeforeInBlock(op);
-  for (Operation *parent = op->getParentOp(); parent;
-       parent = parent->getParentOp()) {
-    if (parent->getBlock() == anchor->getBlock())
-      return anchor->isBeforeInBlock(parent);
-  }
-  return false;
-}
-
-/// True when every user of `op`'s results executes after `anchor`, so `op` can
-/// be moved to immediately after `anchor` without stranding those users.
-static bool resultUsersAreAfter(Operation *op, Operation *anchor) {
-  return llvm::all_of(op->getResults(), [&](Value result) {
-    return llvm::all_of(result.getUsers(), [&](Operation *user) {
-      return isAfterAnchor(user, anchor);
-    });
-  });
-}
-
-/// Dominance of the replacement. A null `newValue` stands for an op that will
-/// be inserted immediately after `moveAfter`.
-static bool replacementDominates(Value newValue, Operation *moveAfter,
-                                 Operation *user) {
-  if (newValue && valueDominatesOp(newValue, user))
-    return true;
-  if (!newValue && moveAfter)
-    return isAfterAnchor(user, moveAfter);
-  return false;
-}
-
-LogicalResult matchNonConsumingUsersRetargetable(Value oldValue, Value newValue,
-                                                 Operation *moveAfter) {
-  if (!oldValue || oldValue == newValue)
-    return success();
-  for (Operation *user : oldValue.getUsers()) {
-    if (!isNonConsumingFixpipeUser(user))
-      continue;
-    // mark and debug have no results, so moving them after the anchor cannot
-    // strand a user.
-    if (!isa<tensor::DimOp>(user)) {
-      if (moveAfter || replacementDominates(newValue, moveAfter, user))
-        continue;
-      return failure();
-    }
-    bool dominated = replacementDominates(newValue, moveAfter, user);
-    bool canMove = moveAfter && resultUsersAreAfter(user, moveAfter);
-    if (!dominated && !canMove)
-      return failure();
-  }
-  return success();
-}
-
-LogicalResult retargetNonConsumingUsers(PatternRewriter &rewriter,
-                                        Value oldValue, Value newValue,
-                                        Operation *moveAfter) {
-  // Decide before rewriting. A dim that can neither stay nor move keeps its
-  // operand, so the caller can skip the fusion instead of erasing `oldValue`.
-  if (failed(matchNonConsumingUsersRetargetable(oldValue, newValue, moveAfter)))
-    return failure();
-  if (!oldValue || oldValue == newValue)
-    return success();
-  SmallVector<Operation *> users;
-  for (Operation *user : oldValue.getUsers())
-    if (isNonConsumingFixpipeUser(user))
-      users.push_back(user);
-  // mark and debug take an untyped source, so pointing them at a memref is
-  // type-safe. tensor.dim requires a tensor; a memref replacement is rewritten
-  // to memref.dim. A dim has a result, so it stays when the replacement
-  // already dominates it and moves only when its own users are after the
-  // anchor. That decision is the same for a tensor and a memref replacement.
-  Operation *after = moveAfter;
-  for (Operation *user : users) {
-    auto dimOp = dyn_cast<tensor::DimOp>(user);
-    bool dominated = dimOp && valueDominatesOp(newValue, user);
-    bool canMove = dimOp && after && resultUsersAreAfter(user, after);
-    bool move = after && (!dimOp || (!dominated && canMove));
-    if (move) {
-      rewriter.moveOpAfter(user, after);
-      after = user;
-    }
-    if (dimOp && isa<BaseMemRefType>(newValue.getType())) {
-      rewriter.setInsertionPoint(dimOp);
-      auto memrefDim = rewriter.create<memref::DimOp>(dimOp.getLoc(), newValue,
-                                                      dimOp.getIndex());
-      rewriter.replaceOp(dimOp, memrefDim.getResult());
-      if (after == user)
-        after = memrefDim;
-      continue;
-    }
-    rewriter.modifyOpInPlace(
-        user, [&]() { user->replaceUsesOfWith(oldValue, newValue); });
-  }
-  return success();
 }
 
 /// Fixpipe pre-quant cannot implement integer narrowing casts that disable
@@ -264,6 +155,9 @@ static bool isIntegerNarrowingCastInlinable(Type inputType, Type outputType,
 }
 
 static bool isVCastInlinableIntoFixpipe(hivm::VCastOp castOp) {
+  // Pre-quant changes element values only. Check every cast in the chain.
+  if (!castOp.getTranspose().empty() || !castOp.getBroadcast().empty())
+    return false;
   auto inputType = getElementTypeOrSelf(castOp.getSrc()[0].getType());
   auto outputType = getElementTypeOrSelf(castOp.getDst()[0].getType());
   return isIntegerNarrowingCastInlinable(inputType, outputType, castOp);
@@ -277,9 +171,13 @@ SmallVector<hivm::VCastOp> collectVCastChain(hivm::VCastOp firstCast) {
   while (true) {
     chain.push_back(cur);
     Value res = cur.getResult()[0];
-    Operation *nextUser = getSingleSiftedUser(res);
-    auto nextCast = dyn_cast_if_present<hivm::VCastOp>(nextUser);
-    if (!nextCast || nextCast.getSrc()[0] != res)
+    // Every intermediate cast is erased, including its result. Even a mark
+    // or debug print on that result must stop the chain.
+    if (!res.hasOneUse())
+      break;
+    auto nextCast = dyn_cast<hivm::VCastOp>(*res.user_begin());
+    if (!nextCast || nextCast->getBlock() != cur->getBlock() ||
+        nextCast->getNumResults() != 1 || nextCast.getSrc()[0] != res)
       break;
     cur = nextCast;
   }
@@ -382,41 +280,13 @@ std::optional<FixpipePreQuantMode> getQuantMode(hivm::VCastOp castOp) {
 
 bool isUserTransposeStructurallyInlinable(hivm::FixpipeOp op, Operation *user) {
   auto transpose = dyn_cast<hivm::VTransposeOp>(user);
-  if (!transpose || op.getDmaMode() != FixpipeDMAMode::NZ2ND)
+  if (!transpose || op.getDmaMode() != FixpipeDMAMode::NZ2ND ||
+      transpose.getDst() == transpose.getSrc())
     return false;
   ArrayRef<int64_t> permutation = transpose.getPermutation();
   if (permutation.size() != 2 || permutation[0] != 1 || permutation[1] != 0)
     return false;
   return !hasUnmodeledNz2dnConflict(op);
-}
-
-bool isUserTransposeInlinable(hivm::FixpipeOp op, Operation *user) {
-  if (!isUserTransposeStructurallyInlinable(op, user))
-    return false;
-  auto transpose = cast<hivm::VTransposeOp>(user);
-  // A memref destination has no result. The destination operand carries the
-  // element type for both forms.
-  Type dstElementType = getElementTypeOrSelf(transpose.getDst().getType());
-  // Query the candidate Fixpipe, not the current one: same src/pre_quant/
-  // pre_relu/channel_split, dst element type from the transpose destination,
-  // dma_mode forced to NZ2DN.
-  using bishengir::npu::FixpipeCapabilityRequestBuilder;
-  std::optional<FixpipeCapabilityRequestBuilder> builder =
-      FixpipeCapabilityRequestBuilder::from(op);
-  if (!builder)
-    return false;
-  builder->dstElementType(dstElementType);
-  builder->dmaMode(FixpipeDMAMode::NZ2DN);
-  builder->srcAddressSpace(AddressSpace::L0C);
-  builder->dstAddressSpace(AddressSpace::GM);
-  std::optional<bishengir::npu::NPUArchitectureKind> architecture =
-      lookupModuleArchitecture(op);
-  if (!architecture)
-    return false;
-  auto storage = builder->build();
-  return bishengir::npu::queryNativeSupport(*architecture,
-                                            storage.getRequest()) ==
-         bishengir::npu::NativeSupport::Native;
 }
 
 } // namespace mlir::hivm
