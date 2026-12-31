@@ -66,21 +66,16 @@ const BMUBufferInfo *getBMUBufferInfo(Buffer buffer);
 /// BT, whose allocations are scalar i64 values with no address space.
 hivm::AddressSpace getBufferAddressSpace(Buffer buffer);
 
-/// Number of slices of the BMU ring of `buffer`, i.e. the ring geometry in
-/// slices. The count belongs to the BMU hardware unit rather than to the
-/// requested target, so it stays a dialect constant; buffers without a BMU ring
-/// (L0A, L0B, FB, BT) report 0.
+/// Number of physical UB slices on Ascend960.
+constexpr int64_t kAscend960UbNumSlices = 48;
+
+/// Number of physical slices in the ring of `buffer`, or 0 for a buffer
+/// without a BMU ring.
 uint64_t getBufferNumSlices(Buffer buffer);
 
-/// Byte size of one slice of `buffer`, derived from the device spec of `module`
-/// as `buffer size / getBufferNumSlices(buffer)`: UB = (`UbSize` + the 8 KiB
-/// the spec reserves for the compiler) / 48, L1 = `L1Size` / 64, L0C =
-/// `L0cSize` / 64. Deriving the value instead of freezing it keeps the dialect
-/// in step with the target spec.
-///
-/// Returns 0 when the module carries no device spec or the spec has no size for
-/// the buffer, in which case capacity checks that need the slice size are
-/// skipped.
+/// Byte size of one physical slice. UB requires an explicit Ascend960 target
+/// and uses 8 KiB slices; L1 and L0C use their device spec sizes.
+/// Returns 0 when the required device geometry cannot be established.
 uint64_t getBufferSliceBytes(ModuleOp module, Buffer buffer);
 
 /// True when allocations of `buffer` are addressed by a scalar i64 value

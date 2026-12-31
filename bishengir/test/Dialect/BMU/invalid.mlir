@@ -83,7 +83,7 @@ func.func @free_bt_with_memref(%addr : memref<8xf32, #hivm.address_space<ub>>) {
 // size is derived from the device spec, and the A6 UB value (376 KiB plus the
 // 8 KiB compiler reserve, over 48 slices) makes one slice 8 KB, so it cannot
 // hold a 16 KB view.
-module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
     #dlti.dl_entry<"UB_SIZE", 3080192 : i32>>>} {
 func.func @alloc_imm_ub_too_small() {
   // expected-error@+1 {{buffer ubuf reserves 8192 bytes, but the handle type views 16384 bytes}}
@@ -120,15 +120,12 @@ func.func @free_imm_cc_too_small(%addr : memref<2048xf32, #hivm.address_space<cc
 
 // -----
 
-// The slice size follows the device spec, not a number frozen in the dialect:
-// with the UB value the pinned A6 spec carries today (2555904 bit = 312 KiB),
-// one slice is (312 KiB + 8 KiB) / 48 = 6826 bytes, so a 8 KB view no longer
-// fits where it fits under 376 KiB.
-module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
+// The public 312 KiB budget leaves the physical UB slice at 8192 B.
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
     #dlti.dl_entry<"UB_SIZE", 2555904 : i32>>>} {
-func.func @alloc_imm_ub_slice_follows_spec() {
-  // expected-error@+1 {{buffer ubuf reserves 6826 bytes, but the handle type views 8192 bytes}}
-  %addr = bmu.alloc_imm {buffer = #bmu.buffer<ubuf>, pipe = #bmu.pipe<PIPE_V>, seg = 0 : i64, size = 1 : i64} : () -> memref<2048xf32, #hivm.address_space<ub>>
+func.func @alloc_imm_ub_exceeds_physical_slice() {
+  // expected-error@+1 {{buffer ubuf reserves 8192 bytes, but the handle type views 8256 bytes}}
+  %addr = bmu.alloc_imm {buffer = #bmu.buffer<ubuf>, pipe = #bmu.pipe<PIPE_V>, seg = 0 : i64, size = 1 : i64} : () -> memref<2064xf32, #hivm.address_space<ub>>
   return
 }
 }

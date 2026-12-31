@@ -88,7 +88,7 @@ func.func @test_mixing_with_memref_ops(%size : i64) {
 // sizes are derived from the module's device spec: the A6 UB value 3080192 bit
 // (376 KiB) plus the 8 KiB compiler reserve over 48 slices is 8 KB, L1 is
 // 512 KiB / 64 = 8 KB and L0C is 256 KiB / 64 = 4 KB.
-module attributes {dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
+module attributes {hacc.target = #hacc.target<"Ascend960">, dlti.target_system_spec = #dlti.target_system_spec<"NPU" : #hacc.target_device_spec<
     #dlti.dl_entry<"UB_SIZE", 3080192 : i32>,
     #dlti.dl_entry<"L1_SIZE", 4194304 : i32>,
     #dlti.dl_entry<"L0C_SIZE", 2097152 : i32>>>} {
