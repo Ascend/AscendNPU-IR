@@ -1,0 +1,28 @@
+name: Probe_E_env
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: ProbeE
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Checkout code
+        uses: checkout
+      - name: Probe environment
+        shell: bash
+        run: |
+          echo "== PATH =="; echo "$PATH"
+          echo "== which =="; for t in python python3 pip pip3 clang-tidy clang-format git node; do
+            command -v "$t" 2>/dev/null || echo "(missing) $t"
+          done
+          echo "== versions =="
+          python3 --version 2>/dev/null; clang-tidy --version 2>/dev/null | head -2
+          echo "== /opt/buildtools =="
+          ls /opt/buildtools 2>/dev/null || echo "(no /opt/buildtools)"
+          ls /opt/buildtools/llvm15/build/bin 2>/dev/null | grep -E "clang-tidy|clang-format" || true
+          echo "== user =="; id; cat /etc/os-release 2>/dev/null | head -2
