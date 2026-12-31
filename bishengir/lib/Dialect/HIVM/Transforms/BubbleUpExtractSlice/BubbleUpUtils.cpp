@@ -19,7 +19,6 @@
 
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
-#include "bishengir/Dialect/HIVM/Transforms/TightlyCoupledBufferUtils.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/Helper.h"
 #include "bishengir/Dialect/HIVM/Transforms/TileAndBindSubBlock/TileUtils.h"
 #include "bishengir/Dialect/Utils/Util.h"
@@ -117,12 +116,37 @@ UnrealizedConversionCastOp createBubblePropagatorDownWithType(
                                      offset, size, tilingDim, rewriter);
 }
 
-/// The tile origin is carried by the propagator. Preserve the source layout,
-/// including its descriptor offset, when changing the shape.
-MemRefType getSlicedMemRefType(MemRefType oldType, ShapedType slicedType) {
-  assert(oldType.getRank() == slicedType.getRank() &&
+/// Rebuild a memref type for `newShape`.
+/// Identity layouts stay identity (compact for the new extents, matching
+/// `createSlicedAllocLike`). Explicit strided layouts keep their strides so
+/// views into a larger parent buffer (e.g. GM reinterpret_cast / subview)
+/// remain valid when only the viewed size is halved.
+static MemRefType cloneMemRefTypeWithNewShape(MemRefType oldType,
+                                              ArrayRef<int64_t> newShape) {
+  assert(static_cast<int64_t>(newShape.size()) == oldType.getRank() &&
          "rank must be preserved when cloning a sliced memref type");
-  return oldType.clone(slicedType.getShape());
+
+  if (oldType.getLayout().isIdentity())
+    return MemRefType::get(newShape, oldType.getElementType(),
+                           MemRefLayoutAttrInterface{},
+                           oldType.getMemorySpace());
+
+  int64_t offset = 0;
+  SmallVector<int64_t> strides;
+  if (succeeded(getStridesAndOffset(oldType, strides, offset)))
+    return MemRefType::get(
+        newShape, oldType.getElementType(),
+        StridedLayoutAttr::get(oldType.getContext(), offset, strides),
+        oldType.getMemorySpace());
+
+  return MemRefType::get(newShape, oldType.getElementType(),
+                         oldType.getLayout(), oldType.getMemorySpace());
+}
+
+/// Builds a memref type with the sliced tensor shape. Compact layouts are
+/// recomputed for the new extents (see `cloneMemRefTypeWithNewShape`).
+MemRefType getSlicedMemRefType(MemRefType oldType, ShapedType slicedType) {
+  return cloneMemRefTypeWithNewShape(oldType, slicedType.getShape());
 }
 
 /// Halves `tilingDim` in the memref shape (or marks it dynamic when the extent
@@ -140,7 +164,7 @@ FailureOr<MemRefType> getSlicedMemRefType(MemRefType oldType,
       shape[tilingDim] = ShapedType::kDynamic;
   }
 
-  return oldType.clone(shape);
+  return cloneMemRefTypeWithNewShape(oldType, shape);
 }
 
 /// If `memrefValue` traces back to a tightly-coupled alloc, tag that
@@ -149,8 +173,7 @@ void markTiledTightlyCoupledAllocIfNeeded(RewriterBase &rewriter,
                                           Value memrefValue,
                                           int64_t tilingDim) {
   auto maybeAlloc = mlir::utils::tracebackMemRefToAlloc(memrefValue);
-  if (!maybeAlloc ||
-      getOptionalHIVMAddressSpace(maybeAlloc->getType()) == AddressSpace::L1)
+  if (!maybeAlloc)
     return;
   Value allocResult = maybeAlloc->getResult();
   auto maybeMark = mlir::utils::getAnnotateOpWithAttr(
@@ -216,12 +239,6 @@ createSlicedAllocLike(UnrealizedConversionCastOp propagateOp,
   if (!originalType || !originalType.hasStaticShape())
     return failure();
 
-  // Both cores address the same L1 allocation. Materialize the AIV tile as
-  // a subview so it retains the sub-block offset and the full-buffer strides.
-  if (getOptionalHIVMAddressSpace(originalType) == AddressSpace::L1 &&
-      getTightlyCoupledMark(oldAllocOp.getResult()))
-    return failure();
-
   auto slicedMemRefType =
       dyn_cast<MemRefType>(propagateOp.getResult(0).getType());
   if (!slicedMemRefType)
@@ -245,8 +262,6 @@ createSlicedAllocLike(UnrealizedConversionCastOp propagateOp,
                                              newAllocOp.getResult(), tilingDim,
                                              rewriter)))
     return failure();
-  if (auto alignment = oldAllocOp.getAlignmentAttr())
-    newAllocOp.setAlignmentAttr(alignment);
   return newAllocOp;
 }
 
