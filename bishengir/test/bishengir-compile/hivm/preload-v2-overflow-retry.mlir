@@ -61,7 +61,7 @@
 // L0C: error: cc overflow, requires
 
 // Larger tiles overflow even with legacy CV. Keep the terminal error.
-// RUN: sed -e 's/144/152/g' -e 's/20736/23104/g' %s > %t.large.mlir
+// RUN: sed -e 's/144/162/g' -e 's/20736/26244/g' %s > %t.large.mlir
 // RUN: not %{compile} %t.large.mlir --use-pipelinev2=true 2> %t.log
 // RUN: FileCheck %s --check-prefix=LARGE < %t.log
 // LARGE: retrying with legacy CV pipeline
