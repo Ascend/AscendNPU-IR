@@ -293,7 +293,7 @@ module {
 // CumsumFuseSextInput — fold hfusion.cast i32→i64 (cast_signed) into cumsum
 //===----------------------------------------------------------------------===//
 // The pattern folds a cast_signed i32→i64 producer into the following cumsum
-// (1D dim0 i64 only) so the SIMT library call reads i32 directly and the
+// (RegBase 1D dim0 i64 only) so the SIMT library call reads i32 directly and the
 // standalone cast is dropped. Cases below cover each match point.
 
 // Match: cast_signed i32→i64 + cumsum 1D dim0 i64 -> fold + erase dead cast.
@@ -301,11 +301,13 @@ module {
 // CHECK-SAME: (%[[ARG:.*]]: tensor<16xi32>) -> tensor<16xi64>
 // CHECK-NOT: hfusion.cast
 // CHECK: hfusion.cumsum %[[ARG]] : tensor<16xi32> cum_dims = [0] reverse = false -> tensor<16xi64>
-func.func @test_cast_fold_success(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
-  %out_cast = tensor.empty() : tensor<16xi64>
-  %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
-  %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
-  return %r : tensor<16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_cast_fold_success(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
+    %out_cast = tensor.empty() : tensor<16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
+    %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r : tensor<16xi64>
+  }
 }
 
 // -----
@@ -314,11 +316,13 @@ func.func @test_cast_fold_success(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
 // CHECK-LABEL: func.func @test_no_fold_i32_cumsum
 // CHECK: hfusion.cast
 // CHECK: hfusion.cumsum {{.*}} -> tensor<16xi32>
-func.func @test_no_fold_i32_cumsum(%arg0 : tensor<16xi8>) -> tensor<16xi32> {
-  %out_cast = tensor.empty() : tensor<16xi32>
-  %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi8>) outs(%out_cast : tensor<16xi32>) -> tensor<16xi32>
-  %r = hfusion.cumsum %cast : tensor<16xi32> cum_dims = [0] reverse = false -> tensor<16xi32>
-  return %r : tensor<16xi32>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_no_fold_i32_cumsum(%arg0 : tensor<16xi8>) -> tensor<16xi32> {
+    %out_cast = tensor.empty() : tensor<16xi32>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi8>) outs(%out_cast : tensor<16xi32>) -> tensor<16xi32>
+    %r = hfusion.cumsum %cast : tensor<16xi32> cum_dims = [0] reverse = false -> tensor<16xi32>
+    return %r : tensor<16xi32>
+  }
 }
 
 // -----
@@ -327,11 +331,13 @@ func.func @test_no_fold_i32_cumsum(%arg0 : tensor<16xi8>) -> tensor<16xi32> {
 // CHECK-LABEL: func.func @test_no_fold_2d_cumsum
 // CHECK: hfusion.cast
 // CHECK: hfusion.cumsum {{.*}} -> tensor<4x16xi64>
-func.func @test_no_fold_2d_cumsum(%arg0 : tensor<4x16xi32>) -> tensor<4x16xi64> {
-  %out_cast = tensor.empty() : tensor<4x16xi64>
-  %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<4x16xi32>) outs(%out_cast : tensor<4x16xi64>) -> tensor<4x16xi64>
-  %r = hfusion.cumsum %cast : tensor<4x16xi64> cum_dims = [1] reverse = false -> tensor<4x16xi64>
-  return %r : tensor<4x16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_no_fold_2d_cumsum(%arg0 : tensor<4x16xi32>) -> tensor<4x16xi64> {
+    %out_cast = tensor.empty() : tensor<4x16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<4x16xi32>) outs(%out_cast : tensor<4x16xi64>) -> tensor<4x16xi64>
+    %r = hfusion.cumsum %cast : tensor<4x16xi64> cum_dims = [1] reverse = false -> tensor<4x16xi64>
+    return %r : tensor<4x16xi64>
+  }
 }
 
 // -----
@@ -340,9 +346,11 @@ func.func @test_no_fold_2d_cumsum(%arg0 : tensor<4x16xi32>) -> tensor<4x16xi64> 
 // CHECK-LABEL: func.func @test_no_fold_producer_not_cast
 // CHECK-NOT: hfusion.cast
 // CHECK: hfusion.cumsum {{.*}} -> tensor<16xi64>
-func.func @test_no_fold_producer_not_cast(%arg0 : tensor<16xi64>) -> tensor<16xi64> {
-  %r = hfusion.cumsum %arg0 : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
-  return %r : tensor<16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_no_fold_producer_not_cast(%arg0 : tensor<16xi64>) -> tensor<16xi64> {
+    %r = hfusion.cumsum %arg0 : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r : tensor<16xi64>
+  }
 }
 
 // -----
@@ -351,11 +359,13 @@ func.func @test_no_fold_producer_not_cast(%arg0 : tensor<16xi64>) -> tensor<16xi
 // CHECK-LABEL: func.func @test_no_fold_cast_unsigned
 // CHECK: hfusion.cast {{.*type_fn<cast_unsigned>}}
 // CHECK: hfusion.cumsum
-func.func @test_no_fold_cast_unsigned(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
-  %out_cast = tensor.empty() : tensor<16xi64>
-  %cast = hfusion.cast {cast = #hfusion.type_fn<cast_unsigned>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
-  %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
-  return %r : tensor<16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_no_fold_cast_unsigned(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
+    %out_cast = tensor.empty() : tensor<16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_unsigned>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
+    %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r : tensor<16xi64>
+  }
 }
 
 // -----
@@ -364,11 +374,13 @@ func.func @test_no_fold_cast_unsigned(%arg0 : tensor<16xi32>) -> tensor<16xi64> 
 // CHECK-LABEL: func.func @test_no_fold_producer_input_i16
 // CHECK: hfusion.cast
 // CHECK: hfusion.cumsum
-func.func @test_no_fold_producer_input_i16(%arg0 : tensor<16xi16>) -> tensor<16xi64> {
-  %out_cast = tensor.empty() : tensor<16xi64>
-  %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi16>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
-  %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
-  return %r : tensor<16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_no_fold_producer_input_i16(%arg0 : tensor<16xi16>) -> tensor<16xi64> {
+    %out_cast = tensor.empty() : tensor<16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi16>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
+    %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r : tensor<16xi64>
+  }
 }
 
 // -----
@@ -379,9 +391,39 @@ func.func @test_no_fold_producer_input_i16(%arg0 : tensor<16xi16>) -> tensor<16x
 // CHECK-SAME: (%[[ARG:.*]]: tensor<16xi32>) -> (tensor<16xi64>, tensor<16xi64>)
 // CHECK: hfusion.cast {{.*}} ins(%[[ARG]] : tensor<16xi32>) outs({{.*}} : tensor<16xi64>) -> tensor<16xi64>
 // CHECK: hfusion.cumsum %[[ARG]] : tensor<16xi32> cum_dims = [0] reverse = false -> tensor<16xi64>
-func.func @test_cast_fold_keeps_live_producer(%arg0 : tensor<16xi32>) -> (tensor<16xi64>, tensor<16xi64>) {
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @test_cast_fold_keeps_live_producer(%arg0 : tensor<16xi32>) -> (tensor<16xi64>, tensor<16xi64>) {
+    %out_cast = tensor.empty() : tensor<16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
+    %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r, %cast : tensor<16xi64>, tensor<16xi64>
+  }
+}
+
+// -----
+
+// A2 lowers i64 cumsum to a scalar loop. Its input must stay i64.
+// CHECK-LABEL: func.func @test_no_fold_cumsum_membase
+// CHECK: %[[EXT:.*]] = hfusion.cast {{.*}}cast_signed{{.*}} ins({{.*}} : tensor<16xi32>) {{.*}} -> tensor<16xi64>
+// CHECK: hfusion.cumsum %[[EXT]] : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+module attributes {hacc.target = #hacc.target<"Ascend910B2">} {
+  func.func @test_no_fold_cumsum_membase(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
+    %out_cast = tensor.empty() : tensor<16xi64>
+    %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
+    %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+    return %r : tensor<16xi64>
+  }
+}
+
+// -----
+
+// Without a target the SIMT template is not guaranteed to be available.
+// CHECK-LABEL: func.func @test_no_fold_cumsum_unknown_target
+// CHECK: %[[EXT:.*]] = hfusion.cast {{.*}} -> tensor<16xi64>
+// CHECK: hfusion.cumsum %[[EXT]] : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
+func.func @test_no_fold_cumsum_unknown_target(%arg0 : tensor<16xi32>) -> tensor<16xi64> {
   %out_cast = tensor.empty() : tensor<16xi64>
   %cast = hfusion.cast {cast = #hfusion.type_fn<cast_signed>, round_mode = #hfusion.round_mode<rint>} ins(%arg0 : tensor<16xi32>) outs(%out_cast : tensor<16xi64>) -> tensor<16xi64>
   %r = hfusion.cumsum %cast : tensor<16xi64> cum_dims = [0] reverse = false -> tensor<16xi64>
-  return %r, %cast : tensor<16xi64>, tensor<16xi64>
+  return %r : tensor<16xi64>
 }
