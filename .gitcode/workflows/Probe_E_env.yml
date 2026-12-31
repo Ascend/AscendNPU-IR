@@ -10,19 +10,27 @@ jobs:
       - self-hosted
       - role=build
       - cpu_arch=x86_64
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/npuir/ascendnpuir_build_ubuntu_20.04_x86:20261203.1
+      options: --user root
     steps:
       - name: Checkout code
         uses: checkout
-      - name: Probe environment
+      - name: Probe container environment
         shell: bash
         run: |
-          echo "== PATH =="; echo "$PATH"
-          echo "== which =="; for t in python python3 pip pip3 clang-tidy clang-format git node; do
-            command -v "$t" 2>/dev/null || echo "(missing) $t"
+          echo "== which =="
+          for t in python3 pip3 clang-tidy clang-format; do
+            command -v "$t" 2>/dev/null || echo "(missing in PATH) $t"
           done
+          echo "== llvm15 bin =="
+          ls /opt/buildtools/llvm15/build/bin 2>/dev/null | grep -E "^clang-(tidy|format)$" || echo "(llvm15 no tidy/format)"
           echo "== versions =="
-          python3 --version 2>/dev/null; clang-tidy --version 2>/dev/null | head -2
-          echo "== /opt/buildtools =="
-          ls /opt/buildtools 2>/dev/null || echo "(no /opt/buildtools)"
-          ls /opt/buildtools/llvm15/build/bin 2>/dev/null | grep -E "clang-tidy|clang-format" || true
-          echo "== user =="; id; cat /etc/os-release 2>/dev/null | head -2
+          command -v pip3 >/dev/null && pip3 --version
+          for ct in clang-tidy /opt/buildtools/llvm15/build/bin/clang-tidy; do
+            command -v "$ct" >/dev/null 2>&1 && { "$ct" --version | head -2; break; }
+          done
+          echo "== python =="
+          python3 --version
+          python3 -m pip --version 2>/dev/null || echo "(no python3 -m pip)"
+          echo PROBE_OK
