@@ -1,4 +1,4 @@
-// RUN: bishengir-opt %s --hivm-insert-convert-layout --split-input-file | FileCheck %s
+// RUN: bishengir-opt %s --hivm-insert-convert-layout --split-input-file --verify-diagnostics | FileCheck %s
 
 // CHECK-LABEL: func.func @insert_for_mmad_basic(
 // CHECK-SAME: %[[A:.*]]: tensor<64x16xf16>, %[[B:.*]]: tensor<16x32xf16>)
@@ -96,6 +96,60 @@ module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
               tensor<208x2xi8>, tensor<224x2xi8>, i1, index, index, index)
         outs(%out : tensor<208x224xf32>) -> tensor<208x224xf32>
     return %res : tensor<208x224xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @mmadmx_dynamic_m(%a: tensor<?x64xf8E5M2>, %b: tensor<64x16xf8E5M2>,
+                             %sa: tensor<?x2xi8>, %sb: tensor<16x2xi8>,
+                             %out: tensor<?x16xf32>, %m: index) -> tensor<?x16xf32> {
+    %true = arith.constant true
+    %k = arith.constant 64 : index
+    %n = arith.constant 16 : index
+    // expected-error @below {{layout conversion requires static matrix and scale shapes}}
+    %res = hivm.hir.mmadmxL1 ins(%a, %b, %sa, %sb, %true, %m, %k, %n
+        : tensor<?x64xf8E5M2>, tensor<64x16xf8E5M2>, tensor<?x2xi8>, tensor<16x2xi8>,
+          i1, index, index, index) outs(%out : tensor<?x16xf32>) -> tensor<?x16xf32>
+    return %res : tensor<?x16xf32>
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @mmadmx_dynamic_scale(%a: tensor<16x64xf8E5M2>, %b: tensor<64x16xf8E5M2>,
+                                 %sa: tensor<16x2xi8>, %sb: tensor<16x?xi8>,
+                                 %out: tensor<16x16xf32>) -> tensor<16x16xf32> {
+    %true = arith.constant true
+    %k = arith.constant 64 : index
+    %c16 = arith.constant 16 : index
+    // expected-error @below {{layout conversion requires static matrix and scale shapes}}
+    %res = hivm.hir.mmadmxL1 ins(%a, %b, %sa, %sb, %true, %c16, %k, %c16
+        : tensor<16x64xf8E5M2>, tensor<64x16xf8E5M2>, tensor<16x2xi8>, tensor<16x?xi8>,
+          i1, index, index, index) outs(%out : tensor<16x16xf32>) -> tensor<16x16xf32>
+    return %res : tensor<16x16xf32>
+  }
+}
+
+// -----
+
+// C220 has no native load_scale. This pass leaves the dynamic operand alone.
+// CHECK-LABEL: func.func @mmadmx_skip_dynamic_scale(
+// CHECK-NOT: hivm.hir.convert_layout
+// CHECK: hivm.hir.mmadmxL1
+module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
+  func.func @mmadmx_skip_dynamic_scale(%a: tensor<16x64xf8E5M2>, %b: tensor<64x16xf8E5M2>,
+                                      %sa: tensor<16x2xi8>, %sb: tensor<16x?xi8>,
+                                      %out: tensor<16x16xf32>) -> tensor<16x16xf32> {
+    %true = arith.constant true
+    %k = arith.constant 64 : index
+    %c16 = arith.constant 16 : index
+    %res = hivm.hir.mmadmxL1 ins(%a, %b, %sa, %sb, %true, %c16, %k, %c16
+        : tensor<16x64xf8E5M2>, tensor<64x16xf8E5M2>, tensor<16x2xi8>, tensor<16x?xi8>,
+          i1, index, index, index) outs(%out : tensor<16x16xf32>) -> tensor<16x16xf32>
+    return %res : tensor<16x16xf32>
   }
 }
 

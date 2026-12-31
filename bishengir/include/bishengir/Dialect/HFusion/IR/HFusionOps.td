@@ -1274,6 +1274,8 @@ def MatMulMxOp : HFusion_Op<"matmul_mx", [
   );
 
   code hfusionMmadBaseDecls = [{
+    // Check the actual operands, including any candidate bitcast fold.
+    bool canLowerToMmadMx(::mlir::Value a, ::mlir::Value b);
     // Implement functions necessary for DestinationStyleOpInterface.
     ::mlir::MutableOperandRange getDpsInitsMutable() {
       return getAccMutable();

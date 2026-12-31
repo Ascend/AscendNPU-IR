@@ -13,7 +13,10 @@ include "bishengir/Dialect/HIVM/IR/Capability/Cube/Mmad/MmadCapabilityBinding.td
 // CHECK: ::mlir::Float32Type::get(op->getContext())
 // CHECK: ::mlir::hivm::AddressSpace::L1
 // CHECK: class MmadMxCapabilityRequestBuilder
-// K alignment is a divisor check, not a stored attribute.
-// CHECK: % 64
+// Missing formats use the placeholder for unformatted FP8 rows.
+// CHECK-COUNT-2: return ::mlir::hivm::absentMmadMxFormat()
+// The packed formats determine how many logical elements real_k covers.
+// CHECK: ::mlir::hivm::isMmadMxKMultipleOf64(*cst,
+// CHECK-SAME: ::mlir::getElementTypeOrSelf(op.getA().getType()), op.getLhsFormat())
 // CHECK: visitBoundCapabilityOps
 // CHECK: struct CapabilityCatalogue

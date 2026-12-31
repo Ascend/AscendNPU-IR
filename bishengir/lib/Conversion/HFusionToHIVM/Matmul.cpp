@@ -50,6 +50,22 @@ constexpr static llvm::StringLiteral kPostVectorFuncTagName =
 constexpr static llvm::StringLiteral kPostVectorFuncArgsTagName =
     "post_vector_func_args";
 
+// This decides whether the conversion owns MatMulMx on the target. Only
+// isNativeMmadMx can authorize emission for a particular operation.
+bool hasMmadMxSupportCases(Operation *anchor) {
+  using namespace bishengir::npu::mmad;
+  auto arch = hacc::utils::getEnclosingArchitecture(anchor);
+  if (!arch)
+    return false;
+  const auto *profile =
+      bishengir::npu::mmad::lookupArchitectureCapabilityProfile(*arch);
+  return profile &&
+         llvm::any_of(profile->capabilities, [](const auto &coverage) {
+           return coverage.capability == CapabilityKind::MmadMx &&
+                  !coverage.cases.empty();
+         });
+}
+
 bool isI8LikeTensor(Value value) {
   auto tensorType = dyn_cast<RankedTensorType>(value.getType());
   if (!tensorType)
@@ -57,18 +73,6 @@ bool isI8LikeTensor(Value value) {
 
   auto intType = dyn_cast<IntegerType>(tensorType.getElementType());
   return intType && intType.getWidth() == 8;
-}
-
-bool isFormatMatchedFp8Type(Type elementType, hfusion::Dataformat format) {
-  switch (format) {
-  case hfusion::Dataformat::FP8E5M2_T:
-    return elementType.isFloat8E5M2();
-  case hfusion::Dataformat::FP8E4M3_T:
-    return elementType.isFloat8E4M3FN();
-  case hfusion::Dataformat::FP4E2M1_T:
-    return false;
-  }
-  llvm_unreachable("unsupported matmul_mx data format");
 }
 
 Value getBitcastInput(Value value) {
@@ -105,49 +109,11 @@ getFormattedI8Source(Value input, std::optional<hfusion::Dataformat> format) {
   if (inputType.getShape() != sourceType.getShape())
     return failure();
 
-  if (!isFormatMatchedFp8Type(inputType.getElementType(), *format))
+  if (!isa<Float8E4M3FNType, Float8E5M2Type>(inputType.getElementType()))
     return failure();
 
   return bitcastInput;
 }
-
-/// Fold formatted i8 storage through an i8->fp8 bitcast before converting
-/// matmul_mx. This keeps the existing transpose handling in
-/// MmadL1InfoCollector: after this rewrite, a transposed formatted input is
-/// again a direct linalg.transpose operand of matmul_mx.
-struct InlineMatmulMxInputBitcastPattern
-    : public OpRewritePattern<hfusion::MatMulMxOp> {
-  using OpRewritePattern<hfusion::MatMulMxOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(hfusion::MatMulMxOp op,
-                                PatternRewriter &rewriter) const override {
-    if (!hivm::isNativeMmadMxTarget(op))
-      return rewriter.notifyMatchFailure(
-          op, "target does not support native mmadmx");
-
-    FailureOr<Value> lhsSource =
-        getFormattedI8Source(op.getInputA(), op.getLhsFormat());
-    if (failed(lhsSource))
-      return rewriter.notifyMatchFailure(
-          op, "lhs is not a matching i8-to-fp8 bitcast");
-
-    FailureOr<Value> rhsSource =
-        getFormattedI8Source(op.getInputB(), op.getRhsFormat());
-    if (failed(rhsSource))
-      return rewriter.notifyMatchFailure(
-          op, "rhs is not a matching i8-to-fp8 bitcast");
-
-    OperationState state(op.getLoc(), op->getName());
-    state.addOperands(
-        {*lhsSource, *rhsSource, op.getScaleA(), op.getScaleB(), op.getAcc()});
-    state.addTypes(op->getResultTypes());
-    state.addAttributes(op->getAttrs());
-
-    Operation *newOp = rewriter.create(state);
-    rewriter.replaceOp(op, newOp->getResults());
-    return success();
-  }
-};
 
 //===----------------------------------------------------------------------===//
 // Conversion to HIVM Local MatmulOp
@@ -166,34 +132,6 @@ getMatmulInputPrecision(Operation *op) {
   return std::nullopt;
 }
 
-static bool hasEnableI4Mark(Value value) {
-  return utils::getAnnotateOpWithAttr(value, kEnableI4AttrName).has_value();
-}
-
-static bool supportsMmadI4(Operation *op) {
-  auto arch = hivm::mmadArchitecture(op);
-  if (!arch) {
-    // Preserve HACC's legacy dav-c220 default when no target attr is present.
-    auto module = op->getParentOfType<ModuleOp>();
-    if (module && hacc::utils::hasTargetAttr(module))
-      return false;
-    arch = bishengir::npu::NPUArchitectureKind::kDavC220;
-  }
-  MLIRContext *ctx = op->getContext();
-  auto storage =
-      bishengir::npu::mmad::MmadCapabilityRequestBuilder::create(
-          IntegerType::get(ctx, 8), hivm::AddressSpace::L1,
-          IntegerType::get(ctx, 8), hivm::AddressSpace::L1,
-          IntegerType::get(ctx, 32), hivm::AddressSpace::L0C,
-          Float32Type::get(ctx), hivm::AddressSpace::L1,
-          /*aTranspose=*/false, /*bTranspose=*/false, /*enableHF32=*/false,
-          /*enableI4=*/true, /*biasPresent=*/false)
-          .build();
-  return bishengir::npu::mmad::queryNativeSupport(*arch,
-                                                  storage.getRequest()) ==
-         bishengir::npu::mmad::NativeSupport::Native;
-}
-
 template <typename T,
           typename =
               std::enable_if_t<std::is_same_v<T, linalg::MatmulOp> ||
@@ -207,17 +145,17 @@ public:
     mmadL0C_ = op_.getDpsInitOperand(0)->get();
 
     if constexpr (std::is_same_v<T, hfusion::MatMulMxOp>) {
-      // MatMulMx folds linalg.transpose into a_transpose/b_transpose at
-      // HFusion->HIVM (8516d0183). Ordinary matmul on regbase leaves transpose
-      // for NormalizeMatmul instead.
-      if (auto l1ATransposeOp = mmadL1A_.getDefiningOp<linalg::TransposeOp>()) {
-        transposeA_ = true;
-        mmadL1A_ = l1ATransposeOp.getInput();
+      // A paired bitcast fold can expose transposes and change the input
+      // types. Keep the typed FP8 operands if the packed request is not native.
+      auto lhs = getFormattedI8Source(mmadL1A_, op_.getLhsFormat());
+      auto rhs = getFormattedI8Source(mmadL1B_, op_.getRhsFormat());
+      if (succeeded(lhs) && succeeded(rhs) &&
+          op_.canLowerToMmadMx(*lhs, *rhs)) {
+        mmadL1A_ = *lhs;
+        mmadL1B_ = *rhs;
       }
-      if (auto l1BTransposeOp = mmadL1B_.getDefiningOp<linalg::TransposeOp>()) {
-        transposeB_ = true;
-        mmadL1B_ = l1BTransposeOp.getInput();
-      }
+      foldLastAxisTranspose(mmadL1A_, transposeA_);
+      foldLastAxisTranspose(mmadL1B_, transposeB_);
     } else {
       enableHF32_ =
           getMatmulInputPrecision(op_) == hfusion::InputPrecision::HF32;
@@ -231,9 +169,40 @@ public:
         foldLastAxisTranspose(mmadL1A_, transposeA_);
         foldLastAxisTranspose(mmadL1B_, transposeB_);
       }
-      enableI4_ = (hasI4Inputs || hasEnableI4Mark(op_.getResult(0))) &&
-                  supportsMmadI4(op_);
+      resolveI4(hasI4Inputs);
     }
+  }
+
+  void resolveI4(bool hasI4Inputs) {
+    using namespace bishengir::npu::mmad;
+    if (!hasI4Inputs &&
+        !utils::getAnnotateOpWithAttr(op_.getResult(0), kEnableI4AttrName))
+      return;
+
+    // A targetless legacy module assumes C220. C220 unrolls batch
+    // matmuls into ordinary MMADs before library lowering.
+    auto arch = hacc::utils::getEnclosingArchitecture(op_);
+    if (!hacc::utils::getEnclosingTargetModule(op_))
+      arch = bishengir::npu::NPUArchitectureKind::kDavC220;
+    // The capability table describes packed i4 as i8 storage. Keep the
+    // original operand types on the emitted operation.
+    auto storageType = [hasI4Inputs](Value operand) -> Type {
+      Type type = getElementTypeOrSelf(operand);
+      if (hasI4Inputs && type.isInteger(4))
+        return IntegerType::get(type.getContext(), 8);
+      return type;
+    };
+    auto request =
+        MmadCapabilityRequestBuilder::create(
+            storageType(mmadL1A_), hivm::AddressSpace::L1,
+            storageType(mmadL1B_), hivm::AddressSpace::L1,
+            getElementTypeOrSelf(mmadL0C_.getType()), hivm::AddressSpace::L0C,
+            Float32Type::get(op_.getContext()), hivm::AddressSpace::L1,
+            transposeA_, transposeB_, enableHF32_, /*enableI4=*/true,
+            /*biasPresent=*/false)
+            .build();
+    enableI4_ = arch && queryNativeSupport(*arch, request.getRequest()) ==
+                            NativeSupport::Native;
   }
 
   T getSourceMatmulOp() const { return op_; };
@@ -267,8 +236,7 @@ public:
         getMmadL1TransposeAFlag(rewriter), // transpose A
         getMmadL1TransposeBFlag(rewriter), // transpose B
         getMmadL1EnableHF32Flag(rewriter), // enable hf32 mode
-        getMmadL1EnableI4Flag(rewriter)    // enable packed i4 mode
-    );
+        enableI4_ ? rewriter.getUnitAttr() : UnitAttr());
     return newOp.getOperation();
   }
 
@@ -306,8 +274,8 @@ public:
   /// upper_bound).
   void extractInitCondition(PatternRewriter &rewriter);
 
-  /// Judge whether the input of mmad can be trasposed along being loaded
-  std::optional<Value> isTranposeLastAxis(Value v) {
+  /// Get the original input when the last two axes are swapped.
+  std::optional<Value> getLastAxisTransposeInput(Value v) {
     auto l1TransposeOp = v.getDefiningOp<linalg::TransposeOp>();
     if (!l1TransposeOp)
       return std::nullopt;
@@ -356,8 +324,11 @@ private:
                                  PatternRewriter &rewriter);
 
   void foldLastAxisTranspose(Value &input, bool &transpose) {
-    input = stripUnrealizedConversionCast(input);
-    if (auto source = isTranposeLastAxis(input)) {
+    // MX checks the typed operands and only direct transposes. Looking
+    // through a conversion cast here can change the authorized input type.
+    if constexpr (!std::is_same_v<T, hfusion::MatMulMxOp>)
+      input = stripUnrealizedConversionCast(input);
+    if (auto source = getLastAxisTransposeInput(input)) {
       transpose = true;
       input = *source;
     }
@@ -368,7 +339,6 @@ private:
   UnitAttr getMmadL1TransposeAFlag(OpBuilder &rewriter) const;
   UnitAttr getMmadL1TransposeBFlag(OpBuilder &rewriter) const;
   UnitAttr getMmadL1EnableHF32Flag(OpBuilder &rewriter) const;
-  UnitAttr getMmadL1EnableI4Flag(OpBuilder &rewriter) const;
 
   /// Original Op
   T op_;
@@ -406,12 +376,6 @@ template <typename T, typename U>
 UnitAttr
 MmadL1InfoCollector<T, U>::getMmadL1EnableHF32Flag(OpBuilder &rewriter) const {
   return enableHF32_ ? rewriter.getUnitAttr() : UnitAttr();
-}
-
-template <typename T, typename U>
-UnitAttr
-MmadL1InfoCollector<T, U>::getMmadL1EnableI4Flag(OpBuilder &rewriter) const {
-  return enableI4_ ? rewriter.getUnitAttr() : UnitAttr();
 }
 
 template <typename T, typename U>
@@ -893,19 +857,6 @@ struct MatmulOpToHIVMMatmulOp : public OpRewritePattern<SrcOp> {
 
 } // namespace
 
-mlir::hivm::HIVMMatmulDataformat
-convertDataformat(mlir::hfusion::Dataformat fmt) {
-  switch (fmt) {
-  case mlir::hfusion::Dataformat::FP8E5M2_T:
-    return mlir::hivm::HIVMMatmulDataformat::FP8E5M2_T;
-  case mlir::hfusion::Dataformat::FP8E4M3_T:
-    return mlir::hivm::HIVMMatmulDataformat::FP8E4M3_T;
-  case mlir::hfusion::Dataformat::FP4E2M1_T:
-    return mlir::hivm::HIVMMatmulDataformat::FP4E2M1_T;
-  }
-  llvm::report_fatal_error("unsupported Dataformat");
-}
-
 template <>
 struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
     : public OpRewritePattern<hfusion::MatMulMxOp> {
@@ -913,7 +864,12 @@ struct MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>
 
   LogicalResult matchAndRewrite(hfusion::MatMulMxOp op,
                                 PatternRewriter &rewriter) const override {
-    // convert hfusion::MatMulMxOp to hivm::MmadMxL1Op
+    // Decomposition can also leave an op behind when it cannot emulate it.
+    if (!op.canLowerToMmadMx(op.getInputA(), op.getInputB()))
+      return op.emitOpError("no native MMAD MX for ")
+             << op.getInputA().getType() << " x " << op.getInputB().getType()
+             << " with accumulator " << op.getAcc().getType()
+             << ". Check operand formats, scales and logical K alignment";
     OpBuilder::InsertionGuard guard(rewriter);
     MmadL1InfoCollector<hfusion::MatMulMxOp> info(op);
     info.extractInitCondition(rewriter);
@@ -968,9 +924,7 @@ void mlir::populateMatmulPatternsAndLegality(
   // MMADMX capability. Keep it legal on targets without it (e.g. dav-c220 /
   // dav-m300) so partial conversion leaves it untouched.
   target.addDynamicallyLegalOp<hfusion::MatMulMxOp>(
-      [](Operation *op) { return !hivm::isNativeMmadMxTarget(op); });
-  patterns.add<InlineMatmulMxInputBitcastPattern>(patterns.getContext(),
-                                                  PatternBenefit(2));
+      [](Operation *op) { return !hasMmadMxSupportCases(op); });
   patterns.add<MatmulOpToHIVMMatmulOp<hfusion::MatMulMxOp>>(
       patterns.getContext());
 }

@@ -103,7 +103,7 @@ class HIVM_LocalMmadLikeOperandDags {
       double performance of MMAD.F32 but losing precision.
     }]>:$enable_HF32,
     Arg<OptionalAttr<UnitAttr>, [{
-      Was i4 -> i8 conversion
+      Both i8 inputs store two packed signed i4 values per byte.
     }]>:$enable_I4
   );
 

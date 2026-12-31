@@ -84,12 +84,12 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
 
 // -----
 
-// Format 1 is FP8E5M2. Every C310 MMADMX row requires real_k to be a multiple of 64.
+// Format 1 is FP8E5M2. C310 MMADMX requires a multiple of 64 logical K elements.
 module attributes {hacc.target = #hacc.target<"Ascend950">} {
   func.func @native_mmadmx_k64(%a: memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
                                %b: memref<64x16xf8E5M2, #hivm.address_space<cbuf>>,
-                               %sa: memref<16x1xi8, #hivm.address_space<cbuf>>,
-                               %sb: memref<16x1xi8, #hivm.address_space<cbuf>>,
+                               %sa: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %sb: memref<16x2xi8, #hivm.address_space<cbuf>>,
                                %c: memref<16x16xf32, #hivm.address_space<cc>>) {
     %true = arith.constant true
     %c16 = arith.constant 16 : index
@@ -98,8 +98,8 @@ module attributes {hacc.target = #hacc.target<"Ascend950">} {
       ins(%a, %b, %sa, %sb, %true, %c16, %c64, %c16
           : memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
             memref<64x16xf8E5M2, #hivm.address_space<cbuf>>,
-            memref<16x1xi8, #hivm.address_space<cbuf>>,
-            memref<16x1xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
             i1, index, index, index)
       outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
     return
@@ -205,6 +205,146 @@ module attributes {hacc.target = #hacc.target<"Ascend910B1">} {
             memref<16x1xi8, #hivm.address_space<cbuf>>,
             i1, index, index, index)
       outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @packed_fp4_storage_k32(%a: memref<16x32xi8, #hivm.address_space<cbuf>>,
+                               %b: memref<32x16xi8, #hivm.address_space<cbuf>>,
+                               %sa: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %sb: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %short: memref<16x1xi8, #hivm.address_space<cbuf>>,
+                               %c: memref<16x16xf32, #hivm.address_space<cc>>) {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %k = arith.constant 32 : index
+    hivm.hir.mmadmxL1 {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+      ins(%a, %b, %sa, %sb, %true, %c16, %k, %c16
+          : memref<16x32xi8, #hivm.address_space<cbuf>>,
+            memref<32x16xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            i1, index, index, index)
+      outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    // expected-error @below {{scaleA needs at least 2 groups per row}}
+    hivm.hir.mmadmxL1 {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+      ins(%a, %b, %short, %sb, %true, %c16, %k, %c16
+          : memref<16x32xi8, #hivm.address_space<cbuf>>,
+            memref<32x16xi8, #hivm.address_space<cbuf>>,
+            memref<16x1xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            i1, index, index, index)
+      outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @a6_packed_fp4_storage_k32(%a: memref<16x32xi8, #hivm.address_space<cbuf>>,
+                               %b: memref<32x16xi8, #hivm.address_space<cbuf>>,
+                               %sa: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %sb: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %c: memref<16x16xf32, #hivm.address_space<cc>>) {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %k = arith.constant 32 : index
+    hivm.hir.mmadmxL1 {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+      ins(%a, %b, %sa, %sb, %true, %c16, %k, %c16
+          : memref<16x32xi8, #hivm.address_space<cbuf>>,
+            memref<32x16xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            i1, index, index, index)
+      outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @packed_fp4_storage_k16(%a: memref<16x16xi8, #hivm.address_space<cbuf>>,
+                               %b: memref<16x16xi8, #hivm.address_space<cbuf>>,
+                               %sa: memref<16x1xi8, #hivm.address_space<cbuf>>,
+                               %sb: memref<16x1xi8, #hivm.address_space<cbuf>>,
+                               %c: memref<16x16xf32, #hivm.address_space<cc>>) {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %k = arith.constant 16 : index
+    // expected-error @below {{result is unsupported}}
+    hivm.hir.mmadmxL1 {lhsFormat = 3 : i32, rhsFormat = 3 : i32}
+      ins(%a, %b, %sa, %sb, %true, %c16, %k, %c16
+          : memref<16x16xi8, #hivm.address_space<cbuf>>,
+            memref<16x16xi8, #hivm.address_space<cbuf>>,
+            memref<16x1xi8, #hivm.address_space<cbuf>>,
+            memref<16x1xi8, #hivm.address_space<cbuf>>,
+            i1, index, index, index)
+      outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    return
+  }
+}
+
+// -----
+
+module attributes {hacc.target = #hacc.target<"Ascend950">} {
+  func.func @unformatted_fp8_k64(%a: memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
+                               %b: memref<64x16xf8E5M2, #hivm.address_space<cbuf>>,
+                               %sa: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %sb: memref<16x2xi8, #hivm.address_space<cbuf>>,
+                               %c: memref<16x16xf32, #hivm.address_space<cc>>) {
+    %true = arith.constant true
+    %c16 = arith.constant 16 : index
+    %c64 = arith.constant 64 : index
+    hivm.hir.mmadmxL1
+      ins(%a, %b, %sa, %sb, %true, %c16, %c64, %c16
+          : memref<16x64xf8E5M2, #hivm.address_space<cbuf>>,
+            memref<64x16xf8E5M2, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            memref<16x2xi8, #hivm.address_space<cbuf>>,
+            i1, index, index, index)
+      outs(%c : memref<16x16xf32, #hivm.address_space<cc>>)
+    return
+  }
+}
+
+// -----
+
+// Both scale buffers are tiled along rows and groups. The 15 rows of A can
+// use a padded tile. Checking B requires N, independently of M.
+!a = memref<15x128xf8E5M2, #hivm.address_space<cbuf>>
+!b = memref<128x32xf8E5M2, #hivm.address_space<cbuf>>
+!c = memref<15x32xf32, #hivm.address_space<cc>>
+!scaleA = memref<1x2x16x2xi8, #hivm.address_space<cbuf>>
+!scaleB = memref<2x2x16x2xi8, #hivm.address_space<cbuf>>
+!dynamicRows = memref<?x2x16x2xi8, #hivm.address_space<cbuf>>
+!shortGroups = memref<?x1x16x2xi8, #hivm.address_space<cbuf>>
+module attributes {hacc.target = #hacc.target<"Ascend960">} {
+  func.func @tiled_mmadmx_scales(%a: !a, %b: !b, %sa: !scaleA, %sb: !scaleB,
+                                 %dynamic: !dynamicRows, %short: !shortGroups,
+                                 %c: !c) {
+    %true = arith.constant true
+    %m = arith.constant 15 : index
+    %k = arith.constant 128 : index
+    %n = arith.constant 32 : index
+    hivm.hir.mmadmxL1 ins(%a, %b, %sa, %sb, %true, %m, %k, %n
+        : !a, !b, !scaleA, !scaleB, i1, index, index, index)
+      outs(%c : !c)
+    hivm.hir.mmadmxL1 ins(%a, %b, %sa, %dynamic, %true, %m, %k, %n
+        : !a, !b, !scaleA, !dynamicRows, i1, index, index, index)
+      outs(%c : !c)
+    // expected-error @below {{scaleB needs at least 32 rows}}
+    hivm.hir.mmadmxL1 ins(%a, %b, %sa, %sa, %true, %m, %k, %n
+        : !a, !b, !scaleA, !scaleA, i1, index, index, index)
+      outs(%c : !c)
+    // expected-error @below {{scaleB needs at least 4 groups per row}}
+    hivm.hir.mmadmxL1 ins(%a, %b, %sa, %short, %true, %m, %k, %n
+        : !a, !b, !scaleA, !shortGroups, i1, index, index, index)
+      outs(%c : !c)
     return
   }
 }

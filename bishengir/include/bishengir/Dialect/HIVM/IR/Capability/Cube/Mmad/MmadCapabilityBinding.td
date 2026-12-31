@@ -33,12 +33,14 @@ class OptionalAddressSpaceProjection<string fallbackExpr>
   string FallbackExpr = fallbackExpr;
 }
 def MmadAttributePresence : CapabilityProjection<"attribute_presence">;
-class IndexDivisibleProjection<int divisor>
-    : CapabilityProjection<"index_divisible"> {
-  int Divisor = divisor;
+def MmadMxKMultipleOf64Projection : CapabilityProjection<"index_predicate"> {
+  string Predicate = "::mlir::hivm::isMmadMxKMultipleOf64($_self, "
+                     "::mlir::getElementTypeOrSelf(op.getA().getType()), "
+                     "op.getLhsFormat())";
 }
-def MmadMxKMultipleOf64Projection : IndexDivisibleProjection<64>;
-def MmadOptionalEnum : CapabilityProjection<"optional_enum">;
+def MmadOptionalEnum : CapabilityProjection<"optional_enum"> {
+  string FallbackExpr = "::mlir::hivm::absentMmadMxFormat()";
+}
 def MmadOptionalBiasType : OptionalElementTypeProjection<
                                "::mlir::Float32Type::get(op->getContext())">;
 def MmadOptionalBiasSpace

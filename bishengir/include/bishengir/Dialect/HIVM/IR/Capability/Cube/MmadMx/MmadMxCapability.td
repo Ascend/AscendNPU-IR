@@ -53,7 +53,8 @@ def MmadMxLhsFormatPresent
     : BoolAttrCapabilityParameter<"LhsFormatPresent", "lhs_format_present">;
 def MmadMxRhsFormatPresent
     : BoolAttrCapabilityParameter<"RhsFormatPresent", "rhs_format_present">;
-// True when real_k is a positive constant multiple of 64. A dynamic K is false.
+// Logical K must be a positive constant multiple of 64. Packed FP4 has two
+// elements per storage byte in real_k. Dynamic K is unproven.
 def MmadMxKMultipleOf64
     : BoolAttrCapabilityParameter<"KMultipleOf64", "k_multiple_of_64">;
 

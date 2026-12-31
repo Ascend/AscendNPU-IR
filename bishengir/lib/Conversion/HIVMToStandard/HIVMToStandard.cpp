@@ -408,6 +408,11 @@ public:
   using OpRewritePattern<hivm::MmadL1Op>::OpRewritePattern;
   LogicalResult matchAndRewrite(MmadL1Op op,
                                 PatternRewriter &rewriter) const final {
+    // The packed template doubles N for ordinary B and has no loader for
+    // transposed B. Neither path implements the declared output shape.
+    if (op.getEnable_I4())
+      return op.emitOpError(
+          "packed signed i4 MMAD library lowering is unsupported");
     // inputs
     SmallVector<Value> libParams =
         op.getInputOperands(/*includeSyncRelatedArgs=*/false);
