@@ -3291,7 +3291,7 @@ module {
       hivm.hir.store ins(%3 : memref<16xi8, strided<[1]>, #hivm.address_space<ub>>) outs(%arg2 : memref<16xi8, #hivm.address_space<gm>>)
     } else {
       hivm.hir.store ins(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>) outs(%arg2 : memref<16xi8, #hivm.address_space<gm>>)
-    }
+    } {hivm.store_alignment}
     hivm.hir.store ins(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>) outs(%arg1 : memref<16xi8, #hivm.address_space<gm>>)
     return
   }

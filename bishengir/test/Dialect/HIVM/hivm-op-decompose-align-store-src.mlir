@@ -1,7 +1,7 @@
 // RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align}))" -split-input-file %s | FileCheck %s --implicit-check-not=memref.extract_strided_metadata --implicit-check-not=memref.extract_aligned_pointer_as_index
 // RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=after-hivm-recognize-broadcast}))" -split-input-file %s | FileCheck %s --check-prefix=OFF
-// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align},hivm-flatten-ops,hivm-aggregated-decompose-op{decompose-phase=after-hivm-flatten-ops},hivm-guard-store-alignment))" -split-input-file %s | FileCheck %s --check-prefixes=LATE,GUARD --implicit-check-not=hivm.pending_store_alignment
-// RUN: bishengir-opt -hivm-guard-store-alignment -split-input-file %s | FileCheck %s --check-prefixes=OFF,GUARD --implicit-check-not=hivm.pending_store_alignment
+// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align},hivm-flatten-ops,hivm-aggregated-decompose-op{decompose-phase=after-hivm-flatten-ops},hivm-guard-store-alignment))" -split-input-file %s | FileCheck %s --check-prefixes=LATE,GUARD --implicit-check-not='hivm.hir.store{{.*}}hivm.store_alignment'
+// RUN: bishengir-opt -hivm-guard-store-alignment -split-input-file %s | FileCheck %s --check-prefixes=OFF,GUARD --implicit-check-not='hivm.hir.store{{.*}}hivm.store_alignment'
 
 // Only the early phase creates the alignment copy.
 // OFF-LABEL: func.func @other_phase_leaves_misaligned_source
@@ -252,6 +252,7 @@ func.func @static_misaligned_offset_materialized(%dst: memref<16x16xf16, #hivm.a
 // LATE-NEXT: hivm.hir.store ins(%[[TMP]] : {{.*}}) outs(%[[DST:[a-zA-Z0-9_]+]] :
 // LATE-NEXT: } else {
 // LATE-NEXT: hivm.hir.store ins(%[[SRC]] : {{.*}}) outs(%[[DST]] :
+// LATE-NEXT: } {hivm.store_alignment}
 // CHECK-LABEL: func.func @dynamic_shape_materialized_via_root_alloc
 // CHECK: %[[BUF:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
 // The temporary keeps the root's static shape and stays inside the loop.
@@ -1047,6 +1048,7 @@ func.func @matching_collapsed_layout(%src: memref<4x8xf16, #hivm.address_space<u
 // GUARD-NEXT: hivm.hir.store ins(%[[TMP]] :
 // GUARD-NEXT: } else {
 // GUARD-NEXT: hivm.hir.store ins(%[[SRC]] :
+// GUARD-NEXT: } {hivm.store_alignment}
 func.func @multi_buffer_store_temporary(%src: memref<4096xi32, #hivm.address_space<ub>>,
                                         %dst: memref<4096xi32, #hivm.address_space<gm>>) {
   %a = arith.constant 50944 : i64
@@ -1056,6 +1058,6 @@ func.func @multi_buffer_store_temporary(%src: memref<4096xi32, #hivm.address_spa
   hivm.hir.copy ins(%src : memref<4096xi32, #hivm.address_space<ub>>)
                 outs(%tmp : memref<4096xi32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
   hivm.hir.store ins(%tmp : memref<4096xi32, #hivm.address_space<ub>>)
-                 outs(%dst : memref<4096xi32, #hivm.address_space<gm>>) {hivm.pending_store_alignment}
+                 outs(%dst : memref<4096xi32, #hivm.address_space<gm>>) {hivm.store_alignment}
   return
 }

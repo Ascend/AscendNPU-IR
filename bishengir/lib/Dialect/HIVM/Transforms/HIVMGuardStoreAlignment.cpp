@@ -213,10 +213,10 @@ void HIVMGuardStoreAlignmentPass::runOnOperation() {
 
   IRRewriter rewriter(&getContext());
   func.walk([&](StoreOp store) {
-    if (!store->hasAttrOfType<UnitAttr>(kPendingStoreAlignmentAttr))
+    if (!store->hasAttrOfType<UnitAttr>(kStoreAlignmentAttr))
       return;
     // Consume the marker even if flattening made the pair incompatible.
-    store->removeAttr(kPendingStoreAlignmentAttr);
+    store->removeAttr(kStoreAlignmentAttr);
     if (store.isAtomic() || store.getResultTensor())
       return;
     auto dstSpace = GetBufferSpaceAttr(store.getDst());
@@ -233,6 +233,7 @@ void HIVMGuardStoreAlignmentPass::runOnOperation() {
         needsStoreAlignmentCopy(rewriter, loc, src, store.getDst());
     auto branch =
         rewriter.create<scf::IfOp>(loc, needsCopy, /*withElseRegion=*/true);
+    branch->setAttr(kStoreAlignmentAttr, rewriter.getUnitAttr());
     rewriter.moveOpBefore(copy, branch.thenYield());
     rewriter.moveOpBefore(store, branch.thenYield());
     rewriter.setInsertionPoint(branch.elseYield());

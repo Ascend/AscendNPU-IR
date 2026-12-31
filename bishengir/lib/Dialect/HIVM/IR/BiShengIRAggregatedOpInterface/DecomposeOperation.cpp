@@ -1486,7 +1486,7 @@ FailureOr<SmallVector<Value>> StoreOp::decomposeOperation(PatternRewriter &b) {
   if (isAtomic())
     return failure();
   // A marked store already has a private alignment copy.
-  if ((*this)->hasAttrOfType<UnitAttr>(kPendingStoreAlignmentAttr) ||
+  if ((*this)->hasAttrOfType<UnitAttr>(kStoreAlignmentAttr) ||
       isStartProvablyUBAligned(src))
     return failure();
 
@@ -1502,7 +1502,7 @@ FailureOr<SmallVector<Value>> StoreOp::decomposeOperation(PatternRewriter &b) {
   auto newStore = b.create<hivm::StoreOp>(loc, TypeRange(), tmp, getDst());
   for (NamedAttribute attr : getOperation()->getAttrs())
     newStore->setAttr(attr.getName(), attr.getValue());
-  newStore->setAttr(kPendingStoreAlignmentAttr, b.getUnitAttr());
+  newStore->setAttr(kStoreAlignmentAttr, b.getUnitAttr());
   return SmallVector<Value>();
 }
 
