@@ -1,14 +1,16 @@
 # ============================================================================
-# PR CodeCheck — 调用 CodeArts CodeCheck 对 MR 做代码检查
+# PR CodeCheck — 开源工具链版（pre-commit 增量 + clang-tidy B1 语法级）
+#
+# 取代 CodeArts CodeCheck 云端门禁，改为仓库自有工具链：
+#   第一层 pre-commit：读仓库根 .pre-commit-config.yaml，
+#     只把 MR diff 文件喂给 hooks（clang-format / 通用 hooks）
+#   第二层 clang-tidy：读仓库根 .clang-tidy，
+#     只对 MR 改动的 C++ 文件做缺陷/规范检查（无编译数据库，语法级）
+#     编译参数补 -Wshadow（变量遮蔽）/-Wunreachable-code-aggressive（不可达代码）
 #
 # 触发：
-#   - MR 打开 / 重开 / 更新时自动执行
-#   - 手动触发（workflow_dispatch）
-#
-# 依赖：
-#   - secrets: CODECHECK_ACCOUNT / CODECHECK_PASSWORD / CODECHECK_DOMAIN
-#     ACCOUNT = IAM 用户名（需勾选"编程访问"），DOMAIN = 账号名（租户名）
-#   - CodeCheck 控制台已创建对应 project_id 与 task_name
+#   - MR 打开 / 重开 / 更新时自动执行（文件级增量：merge-base..head）
+#   - 手动触发（workflow_dispatch，兜底用 HEAD vs origin/master）
 # ============================================================================
 name: Pr_codecheck_check
 
@@ -31,82 +33,80 @@ permissions:
 
 jobs:
   codecheck:
-    name: CodeCheck (PR 增量)
+    name: PreCommit Tidy (PR 增量)
     runs-on:
       - self-hosted
       - role=build
       - cpu_arch=x86_64
     steps:
-      - name: Login to CodeArts
-        id: login
-        uses: codearts-login
-        with:
-          region: cn-north-4
-          name: ${{ secrets.CODECHECK_ACCOUNT }}
-          password: ${{ secrets.CODECHECK_PASSWORD }}
-          domain-name: ${{ secrets.CODECHECK_DOMAIN }}
+      - name: Checkout code
+        uses: checkout
 
-      - name: Run CodeCheck
-        uses: codecheck_gitcode_v2
-        with:
-          project_id: cc3c7f15757c4b7382b5c6c79fce5379
-          task_name: AscendNPU-IR
-          branch: master
-
-      - name: Print CodeCheck Report
-        if: always()
-        continue-on-error: true
+      # ============================================================
+      # 第一层：pre-commit 增量
+      #   --from-ref/--to-ref 只把 diff 文件喂给 hooks，
+      #   约定自动加载仓库根 .pre-commit-config.yaml
+      # PR 事件用 head/base SHA 求 merge-base；
+      # 手动触发（无 PR 上下文）兜底用 HEAD vs origin/master
+      # ============================================================
+      - name: Run pre-commit (incremental)
         shell: bash
         run: |
-          python3 - <<'PYEOF'
-          import json, os, urllib.request
+          set -e
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
+            git fetch --no-tags origin "$PR_BASE" "$PR_HEAD" || true
+            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
+            TO="$PR_HEAD"
+          else
+            echo "No PR context, fallback HEAD vs origin/master"
+            git fetch --no-tags origin master
+            FROM=$(git merge-base HEAD origin/master)
+            TO=HEAD
+          fi
+          echo "Incremental range: $FROM..$TO"
+          pip3 install -q pre-commit
+          pre-commit run --from-ref "$FROM" --to-ref "$TO" --show-diff-on-failure
 
-          BASE = "https://web-api.gitcode.com/api/v2/projects/Ascend%2FAscendNPU-IR"
-
-          def api(path, data=None):
-              req = urllib.request.Request(
-                  BASE + path,
-                  data=json.dumps(data).encode() if data else None,
-                  headers={"Content-Type": "application/json"},
-                  method="POST" if data else "GET")
-              with urllib.request.urlopen(req, timeout=60) as r:
-                  return json.load(r)
-
-          # 1. 从 WEBHOOK_PAYLOAD 取本 MR 头提交 SHA
-          payload = json.loads(os.environ["WEBHOOK_PAYLOAD"])
-          head_sha = payload["atomgit"]["event"]["pull_request"]["head"]["sha"]
-
-          # 2. 在最近 run 里找本提交触发的 Pr_codecheck_check run
-          runs = api("/actions/workflow-runs/list",
-                     {"page": 1, "per_page": 50, "record_type": "physical"}).get("content") or []
-          rid = None
-          for x in runs:
-              if x.get("head_sha") == head_sha and x.get("workflow_name") == "Pr_codecheck_check":
-                  rid = x["workflow_run_id"]
-                  break
-          if not rid:
-              print("(未找到本 run)")
-              raise SystemExit(0)
-
-          # 3. 找本 run 的 job
-          d = api(f"/actions/workflow-runs/{rid}")
-          jid = None
-          for st in d.get("stages", []):
-              for jb in st.get("jobs", []):
-                  jid = jb["id"]
-          if not jid:
-              print("(未找到本 run 的 job)")
-              raise SystemExit(0)
-
-          # 4. 拉取并打印扫描报告 summary
-          s = api(f"/actions/workflow-runs/{rid}/jobs/{jid}/summary")
-          printed = False
-          for step in s.get("steps", []):
-              summary = step.get("summary") or ""
-              if summary.strip():
-                  print("===== CodeCheck 扫描报告（明细见下，来源：GitCode run summary） =====")
-                  print(summary)
-                  printed = True
-          if not printed:
-              print("(本 run 暂无报告内容)")
-          PYEOF
+      # ============================================================
+      # 第二层：clang-tidy B1（语法级，无需编译数据库）
+      #   读取仓库根 .clang-tidy；-- 后编译参数：
+      #   -Wshadow                       ← 变量遮蔽
+      #   -Wunreachable-code-aggressive  ← 不可达代码
+      # B2 升级路径：CMake configure 生成 compile_commands.json
+      # 后去掉 -fsyntax-only、改用 -p，即可语义级检查
+      # ============================================================
+      - name: Run clang-tidy (B1, syntax-level)
+        shell: bash
+        run: |
+          set -e
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
+            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
+            TO="$PR_HEAD"
+          else
+            git fetch --no-tags origin master
+            FROM=$(git merge-base HEAD origin/master)
+            TO=HEAD
+          fi
+          FILES=$(git diff --name-only --diff-filter=ACM "$FROM" "$TO" -- \
+                  '*.cpp' '*.cc' '*.cxx' '*.h' '*.hpp')
+          if [ -z "$FILES" ]; then
+            echo "No C++ files changed, skip clang-tidy"
+            exit 0
+          fi
+          echo "clang-tidy files:"
+          echo "$FILES" | sed 's/^/  /'
+          # shellcheck disable=SC2086
+          TIDY_OUT=$(clang-tidy --quiet $FILES -- \
+                     -std=c++17 -fsyntax-only \
+                     -Wshadow -Wunreachable-code-aggressive \
+                     -Ibishengir/include -Ibishengir/include/bishengir 2>&1) || true
+          if echo "$TIDY_OUT" | grep -qE 'warning:|error:'; then
+            echo "$TIDY_OUT"
+            echo "::error::clang-tidy found issues (see output above)"
+            exit 1
+          fi
+          echo "clang-tidy passed."

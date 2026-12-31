@@ -5,7 +5,7 @@ on:
     branches: ['*', '**']
 jobs:
   probe:
-    name: PreCommit+Tidy (PR 增量)
+    name: ProbeC (PR 增量)
     runs-on:
       - self-hosted
       - role=build
