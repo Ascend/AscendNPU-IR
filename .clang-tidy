@@ -1,4 +1,10 @@
-Checks: '-*,clang-diagnostic-*,llvm-*,misc-*,-misc-const-correctness,-misc-unused-parameters,-misc-non-private-member-variables-in-classes,-misc-no-recursion,-misc-use-anonymous-namespace,readability-identifier-naming,-misc-include-cleaner'
+# 增补规则（开源等价物，对齐 CodeCheck 实测 9 类问题）：
+#   readability-braces-around-statements  ← if/else 缺大括号
+#   bugprone-unsafe-functions             ← strcpy/sprintf 等危险函数（需 clang-tidy 17+）
+#   bugprone-macro-parentheses             ← 宏参数/结果未加括号
+#   cppcoreguidelines-macro-usage          ← 用宏定义常量
+#   readability-magic-numbers              ← 魔法数字（豁免清单见 CheckOptions 末尾）
+Checks: '-*,clang-diagnostic-*,llvm-*,misc-*,-misc-const-correctness,-misc-unused-parameters,-misc-non-private-member-variables-in-classes,-misc-no-recursion,-misc-use-anonymous-namespace,readability-identifier-naming,readability-braces-around-statements,bugprone-unsafe-functions,bugprone-macro-parentheses,cppcoreguidelines-macro-usage,readability-magic-numbers,-misc-include-cleaner'
 CheckOptions:
   - key:             readability-identifier-naming.ClassCase
     value:           CamelCase
@@ -24,3 +30,9 @@ CheckOptions:
     value:           1
   - key:             modernize-use-default-member-init.UseAssignment
     value:           1
+  # ---- readability-magic-numbers 噪音豁免（首轮实测后可调整）----
+  # 豁免常见小整数，避免循环下标/位宽/对齐等正常用法大量误报
+  - key:             readability-magic-numbers.IgnoredIntegerValues
+    value:           '0;1;2;4;8;16;32;64;100;1000'
+  - key:             readability-magic-numbers.IgnoredFloatingPointValues
+    value:           '0.0;1.0'
