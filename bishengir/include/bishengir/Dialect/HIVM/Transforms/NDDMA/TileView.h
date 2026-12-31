@@ -69,11 +69,9 @@ public:
   /// True when every kept dim except the last already spans the root.
   bool nonLastKeptDimsCoverRoot() const;
 
-  /// True when every kept dim spans the root from offset 0.
-  bool allKeptDimsCoverRoot() const;
-
   /// True when the last kept dim starts at offset 0 (static constant or
-  /// IndexBoundAnalyzer EQ 0). Used by GLA prefix expand.
+  /// IndexBoundAnalyzer EQ 0). GLA prefix expand uses this; last-dim-only pad
+  /// uses it to drop the dest fill.
   bool lastKeptDimOffsetIsZero() const;
 
   /// Offset of the last kept dim in the root, if any.
