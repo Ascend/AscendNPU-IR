@@ -3595,6 +3595,12 @@ struct CumsumFuseSextInput : public OpRewritePattern<CumsumOp> {
 
   LogicalResult matchAndRewrite(CumsumOp op,
                                 PatternRewriter &rewriter) const override {
+    // Only the RegBase SIMT template can consume i32 input directly.
+    // Keep the sign extension for the MemBase i64 scalar loop.
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (!moduleOp || !hacc::utils::isRegBasedArch(moduleOp))
+      return failure();
+
     // Match cumsum(i64) whose producer is cast_signed i32 → i64, same shape.
     auto inputType = dyn_cast<RankedTensorType>(op.getInput().getType());
     auto outputType = dyn_cast<RankedTensorType>(op.getOutput().getType());
