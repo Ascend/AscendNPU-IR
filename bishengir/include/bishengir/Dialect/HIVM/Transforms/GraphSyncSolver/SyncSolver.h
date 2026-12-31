@@ -162,12 +162,6 @@ protected:
                   llvm::DenseSet<std::tuple<CorePipeInfo, CorePipeInfo>>>
       backwardSyncEventsAfterMerge;
 
-  // Cache of getMemoryConflicts results for RWOperation pairs.
-  llvm::DenseMap<
-      std::pair<syncsolver::RWOperation *, syncsolver::RWOperation *>,
-      llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>>
-      checkMemoryConflictsMem;
-
   // Pipe pairs that fell back to barrier-all (event ids exhausted).
   llvm::DenseSet<std::tuple<CorePipeInfo, CorePipeInfo>> barrierAllPairs;
 
@@ -264,6 +258,7 @@ protected:
 
   // Whether the hazard is a backward (cross-iteration) sync operation.
   bool isBackwardSync(Occurrence *occ1, Occurrence *occ2);
+  IterationRelation getIterationRelation(Occurrence *occ1, Occurrence *occ2);
 
   // Returns nullptr if no matching before/after placeholder is found. Asserts
   // that a placeholder exists when occ->op is a Loop.
@@ -363,42 +358,31 @@ protected:
   // constraints.
   bool checkMemInfoConflict(
       RWOperation *rwOp1, RWOperation *rwOp2, const MemInfo &memInfo1,
-      const MemInfo &memInfo2, std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemInfo &memInfo2,
+      const MemConflictContext &context = MemConflictContext());
 
   bool checkMemInfoConflict(
       RWOperation *rwOp1, RWOperation *rwOp2,
       const llvm::SmallVector<MemInfo, 0> &memInfoList1,
       const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemConflictContext &context = MemConflictContext());
 
-  // Whether two RW ops have any memory conflict (cached yes/no).
+  // Whether two RW ops have any memory conflict.
   bool checkMemoryConflicts(
       RWOperation *rwOp1, RWOperation *rwOp2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+      const MemConflictContext &context = MemConflictContext());
 
   // Return conflicting MemInfo pairs between two RW ops (or explicit MemInfo
   // lists).
   llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
-  getMemInfoConflict(
-      RWOperation *rwOp1, RWOperation *rwOp2,
-      const llvm::SmallVector<MemInfo, 0> &memInfoList1,
-      const llvm::SmallVector<MemInfo, 0> &memInfoList2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+  getMemInfoConflict(RWOperation *rwOp1, RWOperation *rwOp2,
+                     const llvm::SmallVector<MemInfo, 0> &memInfoList1,
+                     const llvm::SmallVector<MemInfo, 0> &memInfoList2,
+                     const MemConflictContext &context = MemConflictContext());
 
   llvm::SmallVector<std::pair<const MemInfo *, const MemInfo *>>
-  getMemInfoConflict(
-      RWOperation *rwOp1, RWOperation *rwOp2,
-      std::optional<int64_t> lcmLen = {},
-      std::optional<int64_t> eventIdNum = {},
-      std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
+  getMemInfoConflict(RWOperation *rwOp1, RWOperation *rwOp2,
+                     const MemConflictContext &context = MemConflictContext());
 
   // Whether two RW ops conflict specifically via CV-pipelining buffers.
   bool checkCVPipeliningMemConflict(RWOperation *rwOp1, RWOperation *rwOp2);
@@ -406,10 +390,18 @@ protected:
   bool checkCVPreloadingMemConflict(RWOperation *rwOp1, RWOperation *rwOp2,
                                     int64_t eventIdNum);
 
-  // Return the (corePipeSrc, corePipeDst) edges that need a ConflictPair
-  // between two RW ops.
+  // All possible conflicting pipe pairs, independent of iteration order.
   llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
   getMemoryConflicts(RWOperation *rwOp1, RWOperation *rwOp2);
+
+  // Refine conflicts for the iterations containing these occurrences.
+  llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
+  getMemoryConflicts(Occurrence *occ1, Occurrence *occ2);
+
+  llvm::SmallVector<std::pair<CorePipeInfo, CorePipeInfo>>
+  collectMemoryConflicts(
+      RWOperation *rwOp1, RWOperation *rwOp2,
+      const MemConflictContext &context = MemConflictContext());
 
   // Check conflicts only on CC-relevant buffer combinations for unit-flag:
   //   MmadL1 x MmadL1 -> WAW  (both write same CC)
@@ -436,7 +428,7 @@ protected:
                                              RWOperation *rwOp2);
   // Return the shared multibuffer depth as the number of event ids required.
   std::optional<int64_t> getMultiBufferEventIdNum(
-      RWOperation *rwOp1, RWOperation *rwOp2,
+      Occurrence *occ1, Occurrence *occ2,
       std::optional<std::pair<int64_t, int64_t>> offsetPair = {});
   // Construct and return EventIdInfo for a multibuffer producer/consumer pair.
   std::optional<EventIdInfo> getMultiBufferEventIdInfo(
@@ -875,7 +867,8 @@ protected:
 
   // Process one ProcessingOrderV2 candidate. Returns true when further queue
   // candidates for the same (corePipeSrc, corePipeDst) can be skipped.
-  bool processOrder(ProcessingOrderV2 processingOrder);
+  bool processOrder(ProcessingOrderV2 processingOrder, const MemInfo &memInfo1,
+                    const MemInfo &memInfo2);
 
   // Walk MemInfo trees under (lcaOcc1, lcaOcc2) and process conflicting
   // occurrence pairs in [occs1] x [occs2].

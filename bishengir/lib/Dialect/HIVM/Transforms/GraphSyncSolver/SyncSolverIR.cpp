@@ -20,7 +20,7 @@
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/MemInfo.h"
 #include "bishengir/Dialect/HIVM/Transforms/GraphSyncSolver/Utility.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/IR/AsmState.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Debug.h"
@@ -142,38 +142,23 @@ static std::string valueAsOperandStr(Value value) {
   return ret;
 }
 
-static std::string opFoldResultStr(OpFoldResult ofr) {
-  if (auto attr = dyn_cast<Attribute>(ofr)) {
-    if (auto intAttr = dyn_cast<IntegerAttr>(attr)) {
-      return std::to_string(intAttr.getInt());
-    }
-    std::string ret;
-    llvm::raw_string_ostream os(ret);
-    attr.print(os);
-    return ret;
-  }
-  return valueAsOperandStr(cast<Value>(ofr));
-}
-
-static std::string opFoldResultListStr(ArrayRef<OpFoldResult> values) {
-  std::string ret = "[";
-  Comma comma;
-  for (auto value : values) {
-    ret += comma.get();
-    ret += opFoldResultStr(value);
-  }
-  ret += "]";
-  return ret;
-}
-
 std::string SubviewInfo::str() {
-  std::string ret = "SubviewInfo(";
-  ret += "source=" + valueAsOperandStr(source);
-  ret += ", offsets=" + opFoldResultListStr(getOffsets());
-  ret += ", sizes=" + opFoldResultListStr(getSizes());
-  ret += ", strides=" + opFoldResultListStr(getStrides());
-  ret += ")";
-  return ret;
+  std::string ret = "SubviewInfo(source=" + valueAsOperandStr(source);
+  for (const auto &dim : dimensions) {
+    ret += ", [" + std::to_string(dim.offset);
+    for (auto [value, scale] : dim.terms)
+      ret += " + " + std::to_string(scale) + "*" + valueAsOperandStr(value);
+    ret += ", " + std::to_string(dim.size) + ", " + std::to_string(dim.stride) +
+           "]";
+  }
+  return ret + ")";
+}
+
+std::string PoolSlotInfo::str() {
+  // Show the binding so accesses sharing a backing pool are distinguishable.
+  if (isExplicitSlot)
+    return "pool-slot: " + op2str(binding);
+  return "pool-address: " + op2str(binding);
 }
 
 std::string MemInfo::str() {
@@ -192,6 +177,8 @@ std::string MemInfo::str() {
     ret += comma.get();
     ret += op2str(this->value);
   }
+
+  // Print the backing storage separately from the view used for this access.
   if (this->funcArgInfo) {
     ret += comma.get();
     ret += this->funcArgInfo->str();
@@ -204,13 +191,14 @@ std::string MemInfo::str() {
     ret += comma.get();
     ret += this->allocLikeInfo->str();
   }
-  if (this->poolInfo) {
-    ret += comma.get();
-    ret += "pool-address: " + op2str(this->poolInfo->address);
-  }
+
   if (this->subviewInfo) {
     ret += comma.get();
     ret += this->subviewInfo->str();
+  }
+  if (this->poolSlotInfo) {
+    ret += comma.get();
+    ret += this->poolSlotInfo->str();
   }
   ret += ")";
   return ret;

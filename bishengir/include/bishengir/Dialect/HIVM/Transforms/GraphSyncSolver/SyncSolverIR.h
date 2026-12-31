@@ -349,22 +349,22 @@ public:
               OpType opType = OpType::RW_OPERATION)
       : OperationBase(opType, op, parentOp), coreType(coreType),
         pipeRead(pipeRead), pipeWrite(pipeWrite), readMemInfo(readMemInfo),
-        writeMemInfo(writeMemInfo) {};
-  RWOperation(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
-              hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-              const llvm::SmallVector<Value> &readMemVals,
-              const llvm::SmallVector<Value> &writeMemVals,
-              OpType opType = OpType::RW_OPERATION)
-      : OperationBase(opType, op, parentOp), coreType(coreType),
-        pipeRead(pipeRead), pipeWrite(pipeWrite) {
-    assert(parentOp != nullptr);
-    for (auto &val : readMemVals) {
-      readMemInfo.push_back(MemInfo::getMemInfo(val));
+        writeMemInfo(writeMemInfo) {
+    // Keep each subview's access role when the memory tree copies it.
+    // The same slice can be read and written on different pipes.
+    for (auto &memInfo : this->readMemInfo) {
+      if (memInfo.subviewInfo) {
+        memInfo.pipe = memInfo.pipe.value_or(pipeRead);
+        memInfo.coreType = memInfo.coreType.value_or(coreType);
+      }
     }
-    for (auto &val : writeMemVals) {
-      writeMemInfo.push_back(MemInfo::getMemInfo(val));
+    for (auto &memInfo : this->writeMemInfo) {
+      if (memInfo.subviewInfo) {
+        memInfo.pipe = memInfo.pipe.value_or(pipeWrite);
+        memInfo.coreType = memInfo.coreType.value_or(coreType);
+      }
     }
-  };
+  }
 
   std::string str(int indent, bool recursive) const override;
 
@@ -379,10 +379,10 @@ private:
 public:
   LoadL0AOp(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
             hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-            const llvm::SmallVector<Value> &readMemVals,
-            const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_LOAD_L0A_OPERATION) {}
+            const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+            const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_LOAD_L0A_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_LOAD_L0A_OPERATION;
@@ -394,10 +394,10 @@ private:
 public:
   LoadL0BOp(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
             hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-            const llvm::SmallVector<Value> &readMemVals,
-            const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_LOAD_L0B_OPERATION) {}
+            const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+            const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_LOAD_L0B_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_LOAD_L0B_OPERATION;
@@ -409,10 +409,10 @@ private:
 public:
   LoadBiasOp(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
              hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-             const llvm::SmallVector<Value> &readMemVals,
-             const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_LOAD_BIAS_OPERATION) {}
+             const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+             const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_LOAD_BIAS_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_LOAD_BIAS_OPERATION;
@@ -424,10 +424,10 @@ private:
 public:
   LoadL0AMxOp(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
               hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-              const llvm::SmallVector<Value> &readMemVals,
-              const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_LOAD_L0A_MX_OPERATION) {}
+              const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+              const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_LOAD_L0A_MX_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_LOAD_L0A_MX_OPERATION;
@@ -439,10 +439,10 @@ private:
 public:
   LoadL0BMxOp(Operation *op, OperationBase *parentOp, hivm::TCoreType coreType,
               hivm::PIPE pipeRead, hivm::PIPE pipeWrite,
-              const llvm::SmallVector<Value> &readMemVals,
-              const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_LOAD_L0B_MX_OPERATION) {}
+              const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+              const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_LOAD_L0B_MX_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_LOAD_L0B_MX_OPERATION;
@@ -455,10 +455,10 @@ public:
   MmadL0Operation(Operation *op, OperationBase *parentOp,
                   hivm::TCoreType coreType, hivm::PIPE pipeRead,
                   hivm::PIPE pipeWrite,
-                  const llvm::SmallVector<Value> &readMemVals,
-                  const llvm::SmallVector<Value> &writeMemVals)
-      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemVals,
-                    writeMemVals, OpType::MMAD_OPERATION) {}
+                  const llvm::SmallVector<MemInfo, 0> &readMemInfo,
+                  const llvm::SmallVector<MemInfo, 0> &writeMemInfo)
+      : RWOperation(op, parentOp, coreType, pipeRead, pipeWrite, readMemInfo,
+                    writeMemInfo, OpType::MMAD_OPERATION) {}
 
   static bool classof(const OperationBase *e) {
     return e->opType == OpType::MMAD_OPERATION;

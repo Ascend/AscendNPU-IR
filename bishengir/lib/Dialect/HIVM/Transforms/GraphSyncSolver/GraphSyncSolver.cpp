@@ -83,8 +83,6 @@ void GraphSyncSolverPass::runOnOperation() {
   options.enableUnitFlagFeature = this->enableUnitFlag;
   options.intraCoreIgnoreWorkSpaceFunctionArguments =
       this->ignoreWorkSpaceFunctionArguments;
-  options.enableSubviewConflictRefinement =
-      this->enableSubviewConflictRefinement;
   options.enableSiblingIfSync = this->enableSiblingIfSync;
   options.enableNonRecursiveLoopUnrolling =
       this->enableNonRecursiveLoopUnrolling;
