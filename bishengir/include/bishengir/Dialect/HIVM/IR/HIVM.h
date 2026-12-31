@@ -191,6 +191,8 @@ inferCoreTypeForGlobalMixMatmulOps(GlobalMixMatmulTy *mixMatmulOp);
 constexpr llvm::StringLiteral kCVUnrolledLoopName = "cv_unrolled_loop";
 constexpr llvm::StringLiteral kCVMergedScopeAttrName = "cv_merged_scope";
 constexpr llvm::StringLiteral kVFScopeAttrName = "vf-scope";
+/// Declared VF requirements of a scalar call to a separately compiled object.
+constexpr llvm::StringLiteral kImportVFModeAttrName = "hivm.import_vf_mode";
 constexpr llvm::StringLiteral kMultibufferUnrollAttrName =
     "multibuffer_unroll_factor";
 constexpr llvm::StringLiteral kPipelinedLoopCoreTypeAttrName =
