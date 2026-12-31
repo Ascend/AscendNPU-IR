@@ -1,8 +1,9 @@
-// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align}))" -split-input-file %s | FileCheck %s
+// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align}))" -split-input-file %s | FileCheck %s --implicit-check-not=memref.extract_strided_metadata --implicit-check-not=memref.extract_aligned_pointer_as_index
 // RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=after-hivm-recognize-broadcast}))" -split-input-file %s | FileCheck %s --check-prefix=OFF
-// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align},hivm-flatten-ops))" -split-input-file %s | FileCheck %s --check-prefix=FLATTEN
+// RUN: bishengir-opt -pass-pipeline="builtin.module(func.func(hivm-aggregated-decompose-op{decompose-phase=before-hivm-align},hivm-flatten-ops,hivm-aggregated-decompose-op{decompose-phase=after-hivm-flatten-ops},hivm-guard-store-alignment))" -split-input-file %s | FileCheck %s --check-prefixes=LATE,GUARD --implicit-check-not='hivm.hir.store{{.*}}hivm.store_alignment'
+// RUN: bishengir-opt -hivm-guard-store-alignment -split-input-file %s | FileCheck %s --check-prefixes=OFF,GUARD --implicit-check-not='hivm.hir.store{{.*}}hivm.store_alignment'
 
-// The rewrite only happens in the BEFORE_HIVM_STRIDE_ALIGNMENT phase.
+// Only the early phase creates the alignment copy.
 // OFF-LABEL: func.func @other_phase_leaves_misaligned_source
 // OFF-NOT: hivm.hir.copy
 // OFF: hivm.hir.store ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs({{.*}})
@@ -20,6 +21,13 @@ func.func @other_phase_leaves_misaligned_source(%dst: memref<8xf16, #hivm.addres
 
 // An f16 sub-block whose column offset steps by 8 starts 16 bytes into a
 // 32-byte block on the odd iteration, so the source has to be materialized.
+// LATE-LABEL: func.func @f16_subblock_offset_needs_materialization
+// The compact temporary has row stride 8 while the original uses 16.
+// LATE-NOT: scf.if
+// LATE: hivm.hir.copy {{.*}} {unaligned_scalar_copy}
+// LATE-NEXT: hivm.hir.store
+// LATE-NOT: hivm.hir.store
+// LATE: return
 // CHECK-LABEL: func.func @f16_subblock_offset_needs_materialization
 func.func @f16_subblock_offset_needs_materialization(%dst: memref<16x16xf16, #hivm.address_space<gm>>) {
   %c0 = arith.constant 0 : index
@@ -92,8 +100,8 @@ func.func @whole_buffer_is_aligned(%dst: memref<16x16xf16, #hivm.address_space<g
 // lost writes were reported on: the template would store it element by element
 // through the data cache. The source is copied into a compact buffer, which
 // starts aligned and has a unit stride, so the store takes the DMA path.
-// FLATTEN-LABEL: func.func @plain_1d_misaligned_start_materialized
-// FLATTEN: hivm.hir.copy {{.*}} {unaligned_scalar_copy}
+// LATE-LABEL: func.func @plain_1d_misaligned_start_materialized
+// LATE: hivm.hir.copy {{.*}} {unaligned_scalar_copy}
 // CHECK-LABEL: func.func @plain_1d_misaligned_start_materialized
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<8xf16, #hivm.address_space<ub>>
 // CHECK: hivm.hir.copy ins(%{{.*}} : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%[[TMP]] : memref<8xf16, #hivm.address_space<ub>>) {unaligned_scalar_copy}
@@ -236,6 +244,15 @@ func.func @static_misaligned_offset_materialized(%dst: memref<16x16xf16, #hivm.a
 // Memory planning requires static allocation shapes, so a dynamically shaped
 // source is rewritten onto a clone of its underlying allocation plus a
 // zero-offset subview carrying the dynamic extents.
+// LATE-LABEL: func.func @dynamic_shape_materialized_via_root_alloc
+// LATE: memref.extract_strided_metadata %[[SRC:[a-zA-Z0-9_]+]]
+// LATE: memref.extract_aligned_pointer_as_index %[[SRC]]
+// LATE: scf.if
+// LATE-NEXT: hivm.hir.copy ins(%[[SRC]] : {{.*}}) outs(%[[TMP:[a-zA-Z0-9_]+]] : {{.*}}) {unaligned_scalar_copy}
+// LATE-NEXT: hivm.hir.store ins(%[[TMP]] : {{.*}}) outs(%[[DST:[a-zA-Z0-9_]+]] :
+// LATE-NEXT: } else {
+// LATE-NEXT: hivm.hir.store ins(%[[SRC]] : {{.*}}) outs(%[[DST]] :
+// LATE-NEXT: } {hivm.store_alignment}
 // CHECK-LABEL: func.func @dynamic_shape_materialized_via_root_alloc
 // CHECK: %[[BUF:.*]] = memref.alloc() : memref<16x16xf16, #hivm.address_space<ub>>
 // The temporary keeps the root's static shape and stays inside the loop.
@@ -503,6 +520,13 @@ func.func @strided_1d_src_left_alone(%dst: memref<16xf32, #hivm.address_space<gm
 
 // At rank 3 the offset of the innermost dimension is 4 f32 elements, i.e. 16
 // bytes, so the source is unaligned and is copied into a compact temporary.
+// The collapsed source and temporary have different row strides.
+// LATE-LABEL: func.func @subview_3d_misaligned_offset_materialized
+// LATE-NOT: scf.if
+// LATE: hivm.hir.copy ins({{.*}}memref<16x5xf32
+// LATE: hivm.hir.store
+// LATE-NOT: hivm.hir.store
+// LATE: return
 // CHECK-LABEL: func.func @subview_3d_misaligned_offset_materialized
 // CHECK: memref.alloc() : memref<4x4x8xf32, #hivm.address_space<ub>>
 // CHECK: %[[TMP:.*]] = memref.alloc() : memref<4x4x5xf32, #hivm.address_space<ub>>
@@ -970,5 +994,70 @@ func.func @temporary_placement_for_iter_arg(%dst: memref<8xf16, #hivm.address_sp
     hivm.hir.store ins(%src : memref<8xf16, strided<[1], offset: 8>, #hivm.address_space<ub>>) outs(%dst : memref<8xf16, #hivm.address_space<gm>>)
     scf.yield %iter : memref<16xf16, #hivm.address_space<ub>>
   }
+  return
+}
+
+// -----
+
+// Only the store collapses to 1D. Keep the original copy when its 2D source
+// cannot directly replace the flattened store operand.
+// LATE-LABEL: func.func @different_copy_and_store_ranks
+// LATE-NOT: memref.extract_aligned_pointer_as_index
+// LATE-NOT: scf.if
+// LATE: hivm.hir.copy ins({{.*}}memref<4x8xf16{{.*}} {unaligned_scalar_copy}
+// LATE: hivm.hir.store ins({{.*}}memref<32xf16
+// LATE-NOT: hivm.hir.store
+// LATE: return
+func.func @different_copy_and_store_ranks(%dst: memref<4x8xf16, #hivm.address_space<gm>>) {
+  %buf = memref.alloc() : memref<4x16xf16, #hivm.address_space<ub>>
+  %src = memref.subview %buf[0, 1] [4, 8] [1, 1]
+    : memref<4x16xf16, #hivm.address_space<ub>>
+   to memref<4x8xf16, strided<[16, 1], offset: 1>, #hivm.address_space<ub>>
+  hivm.hir.store ins(%src : memref<4x8xf16, strided<[16, 1], offset: 1>, #hivm.address_space<ub>>)
+                 outs(%dst : memref<4x8xf16, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Equivalent collapses of the temporary allow a direct 1D store.
+// LATE-LABEL: func.func @matching_collapsed_layout
+// LATE: memref.extract_aligned_pointer_as_index %[[FLAT:[a-zA-Z0-9_]+]] : memref<32xf16
+// LATE: scf.if
+// LATE-NEXT: hivm.hir.copy ins(%[[FLAT]] : memref<32xf16
+// LATE-NEXT: hivm.hir.store
+// LATE-NEXT: } else {
+// LATE-NEXT: hivm.hir.store ins(%[[FLAT]] : memref<32xf16
+func.func @matching_collapsed_layout(%src: memref<4x8xf16, #hivm.address_space<ub>>,
+                                     %dst: memref<4x8xf16, #hivm.address_space<gm>>) {
+  hivm.hir.store ins(%src : memref<4x8xf16, #hivm.address_space<ub>>)
+                 outs(%dst : memref<4x8xf16, #hivm.address_space<gm>>)
+  return
+}
+
+// -----
+
+// Issue #1422: AutoBlockify and automatic multi-buffering leave a marker
+// on the temporary before memory planning. Only the copy and store access its data.
+// GUARD-LABEL: func.func @multi_buffer_store_temporary
+// GUARD-NOT: memref.alloc
+// GUARD: annotation.mark %[[TMP:.*]] {hivm.multi_buffer
+// GUARD: memref.extract_aligned_pointer_as_index %[[SRC:[a-zA-Z0-9_]+]]
+// GUARD: scf.if
+// GUARD-NEXT: hivm.hir.copy ins(%[[SRC]] : {{.*}}) outs(%[[TMP]] :
+// GUARD-NEXT: hivm.hir.store ins(%[[TMP]] :
+// GUARD-NEXT: } else {
+// GUARD-NEXT: hivm.hir.store ins(%[[SRC]] :
+// GUARD-NEXT: } {hivm.store_alignment}
+func.func @multi_buffer_store_temporary(%src: memref<4096xi32, #hivm.address_space<ub>>,
+                                        %dst: memref<4096xi32, #hivm.address_space<gm>>) {
+  %a = arith.constant 50944 : i64
+  %b = arith.constant 83712 : i64
+  %tmp = hivm.hir.pointer_cast(%a, %b) : memref<4096xi32, #hivm.address_space<ub>>
+  annotation.mark %tmp {hivm.multi_buffer = 2 : i32} : memref<4096xi32, #hivm.address_space<ub>>
+  hivm.hir.copy ins(%src : memref<4096xi32, #hivm.address_space<ub>>)
+                outs(%tmp : memref<4096xi32, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+  hivm.hir.store ins(%tmp : memref<4096xi32, #hivm.address_space<ub>>)
+                 outs(%dst : memref<4096xi32, #hivm.address_space<gm>>) {hivm.store_alignment}
   return
 }

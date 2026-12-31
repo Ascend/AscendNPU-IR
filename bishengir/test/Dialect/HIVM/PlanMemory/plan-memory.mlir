@@ -3264,3 +3264,35 @@ module {
     return
   }
 }
+
+// -----
+
+module {
+  // The source remains live past the guard, so the copy needs separate storage.
+  // CHECK-LABEL: func.func @guarded_store_live_source
+  // CHECK-DAG: %[[ZERO:.+]] = arith.constant 0 : i64
+  // CHECK-DAG: %[[OTHER:.+]] = arith.constant 64 : i64
+  // CHECK-DAG: hivm.hir.pointer_cast(%[[ZERO]])
+  // CHECK-DAG: hivm.hir.pointer_cast(%[[OTHER]])
+  // CHECK: scf.if
+  // CHECK: hivm.hir.copy
+  // CHECK: } else {
+  // CHECK: hivm.hir.store
+  // CHECK: }
+  // CHECK: hivm.hir.store
+  func.func @guarded_store_live_source(%cond: i1, %arg0: index, %arg1: memref<16xi8, #hivm.address_space<gm>>, %arg2: memref<16xi8, #hivm.address_space<gm>>) {
+    %0 = memref.alloc() : memref<64xi8, #hivm.address_space<ub>>
+    %1 = memref.alloc() : memref<64xi8, #hivm.address_space<ub>>
+    %2 = memref.subview %0[%arg0][16][2] : memref<64xi8, #hivm.address_space<ub>> to memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>
+    %3 = memref.subview %1[0][16][1] : memref<64xi8, #hivm.address_space<ub>> to memref<16xi8, strided<[1]>, #hivm.address_space<ub>>
+    hivm.hir.load ins(%arg1 : memref<16xi8, #hivm.address_space<gm>>) outs(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>)
+    scf.if %cond {
+      hivm.hir.copy ins(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>) outs(%3 : memref<16xi8, strided<[1]>, #hivm.address_space<ub>>) {unaligned_scalar_copy}
+      hivm.hir.store ins(%3 : memref<16xi8, strided<[1]>, #hivm.address_space<ub>>) outs(%arg2 : memref<16xi8, #hivm.address_space<gm>>)
+    } else {
+      hivm.hir.store ins(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>) outs(%arg2 : memref<16xi8, #hivm.address_space<gm>>)
+    } {hivm.store_alignment}
+    hivm.hir.store ins(%2 : memref<16xi8, strided<[2], offset: ?>, #hivm.address_space<ub>>) outs(%arg1 : memref<16xi8, #hivm.address_space<gm>>)
+    return
+  }
+}

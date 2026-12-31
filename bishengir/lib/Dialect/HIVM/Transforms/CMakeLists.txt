@@ -111,6 +111,7 @@ add_bishengir_dialect_library(BiShengIRHIVMTransforms
   FlattenModule.cpp
   FlattenOps.cpp
   HIVMAggregatedDecomposeOp.cpp
+  HIVMGuardStoreAlignment.cpp
   HIVMBubbleUpExtractSlice.cpp
   HIVMDecomposeOp.cpp
   HIVMInlineOTFLoadStore.cpp

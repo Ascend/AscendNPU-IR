@@ -757,7 +757,9 @@ bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
     return isBmuPlannedBuffer(cast.getResult());
 
   return isa<func::ReturnOp, scf::YieldOp, scf::ConditionOp, memref::DimOp,
-             hivm::DCCIOp, scope::ReturnOp>(op);
+             memref::ExtractStridedMetadataOp,
+             memref::ExtractAlignedPointerAsIndexOp, hivm::DCCIOp,
+             scope::ReturnOp>(op);
 }
 
 LogicalResult
@@ -1334,6 +1336,11 @@ bool MemLivenessAnalysis::isParentOpDominate(Operation *op1,
   // enable op kill preload buffer defined out of scopeOp
   if (IsPreloadBuffer(op1->getResult(0)) && isa<scope::ScopeOp>(op2Parent) &&
       op2Parent->hasAttr(hivm::PreloadNumAttr::name)) {
+    op2Parent = op2Parent->getParentOp();
+  }
+  // The direct store reads the source only when the copy does not run.
+  if (isa<scf::IfOp>(op2Parent) &&
+      op2Parent->hasAttrOfType<UnitAttr>(kStoreAlignmentAttr)) {
     op2Parent = op2Parent->getParentOp();
   }
   return op2Parent->isAncestor(op1Parent);

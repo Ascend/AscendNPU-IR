@@ -757,6 +757,14 @@ def HIVMAggregatedDecomposeOp
   ];
 }
 
+def HIVMGuardStoreAlignment
+    : HIVMPass<"hivm-guard-store-alignment", "func::FuncOp"> {
+  let summary = "Bypass alignment copies for DMA-compatible UB stores";
+  let constructor = "mlir::hivm::createHIVMGuardStoreAlignmentPass()";
+  let dependentDialects = ["arith::ArithDialect", "hivm::HIVMDialect",
+                           "memref::MemRefDialect", "scf::SCFDialect"];
+}
+
 def HIVMLowerToLoops : HIVMPass<"hivm-lower-to-loops", "func::FuncOp"> {
   let summary = "lower hivm ops to loops";
   let constructor = "mlir::hivm::createHIVMLowerToLoopsPass()";
