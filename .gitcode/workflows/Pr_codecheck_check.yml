@@ -36,42 +36,37 @@ jobs:
     name: PreCommit+Tidy (PR 增量)
     runs-on:
       - self-hosted
+      - role=build
       - cpu_arch=x86_64
-    env:
-      PR_HEAD: ${{ atomgit.event.pull_request.head.sha }}
-      PR_BASE: ${{ atomgit.event.pull_request.base.sha }}
     steps:
-      - name: Checkout PR merge commit
+      - name: Checkout code
         uses: checkout
-        with:
-          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
-          allow-unsafe-pr-checkout: true
-
-      - name: Fetch PR refs
-        shell: bash
-        run: git fetch --no-tags origin "$PR_BASE" "$PR_HEAD" || true
 
       # ============================================================
       # 第一层：pre-commit 增量
       #   --from-ref/--to-ref 只把 diff 文件喂给 hooks，
       #   约定自动加载仓库根 .pre-commit-config.yaml
-      # 手动触发兜底：PR_HEAD/PR_BASE 为空则用 HEAD vs origin/master
+      # PR 事件用 head/base SHA 求 merge-base；
+      # 手动触发（无 PR 上下文）兜底用 HEAD vs origin/master
       # ============================================================
       - name: Run pre-commit (incremental)
         shell: bash
         run: |
           set -e
-          pip3 install -q pre-commit
-          if [ -z "$PR_HEAD" ] || [ -z "$PR_BASE" ]; then
-            echo "Manual trigger: use HEAD vs origin/master"
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
+            git fetch --no-tags origin "$PR_BASE" "$PR_HEAD" || true
+            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
+            TO="$PR_HEAD"
+          else
+            echo "No PR context, fallback HEAD vs origin/master"
             git fetch --no-tags origin master
             FROM=$(git merge-base HEAD origin/master)
             TO=HEAD
-          else
-            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
-            TO="$PR_HEAD"
           fi
           echo "Incremental range: $FROM..$TO"
+          pip3 install -q pre-commit
           pre-commit run --from-ref "$FROM" --to-ref "$TO" --show-diff-on-failure
 
       # ============================================================
@@ -86,13 +81,15 @@ jobs:
         shell: bash
         run: |
           set -e
-          if [ -z "$PR_HEAD" ] || [ -z "$PR_BASE" ]; then
+          PR_HEAD="${{ atomgit.event.pull_request.head.sha }}"
+          PR_BASE="${{ atomgit.event.pull_request.base.sha }}"
+          if [ -n "$PR_HEAD" ] && [ -n "$PR_BASE" ]; then
+            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
+            TO="$PR_HEAD"
+          else
             git fetch --no-tags origin master
             FROM=$(git merge-base HEAD origin/master)
             TO=HEAD
-          else
-            FROM=$(git merge-base "$PR_BASE" "$PR_HEAD")
-            TO="$PR_HEAD"
           fi
           FILES=$(git diff --name-only --diff-filter=ACM "$FROM" "$TO" -- \
                   '*.cpp' '*.cc' '*.cxx' '*.h' '*.hpp')
