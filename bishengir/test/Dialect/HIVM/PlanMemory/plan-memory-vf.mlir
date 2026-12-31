@@ -684,3 +684,72 @@ func.func @plan_memory_vf_no_inplace_reuse_with_reshape_user(
   }
   return
 }
+
+// -----
+
+func.func @vf_narrowing_column_first(
+    %arg0: memref<2x128xf32, #hivm.address_space<ub>>,
+    %arg1: memref<2x128xbf16, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %pad = arith.constant 0.0 : f32
+  scf.for %arg2 = %c0 to %c128 step %c64 {
+    scf.for %arg3 = %c0 to %c2 step %c1 {
+      %0 = memref.subview %arg0[%arg3, %arg2] [1, 64] [1, 1] : memref<2x128xf32, #hivm.address_space<ub>> to memref<1x64xf32, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+      %1 = memref.subview %arg1[%arg3, %arg2] [1, 64] [1, 1] : memref<2x128xbf16, #hivm.address_space<ub>> to memref<1x64xbf16, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+      %2 = vector.transfer_read %0[%c0, %c0], %pad {in_bounds = [true, true]} : memref<1x64xf32, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>, vector<1x64xf32>
+      %3 = arith.truncf %2 : vector<1x64xf32> to vector<1x64xbf16>
+      vector.transfer_write %3, %1[%c0, %c0] {in_bounds = [true, true]} : vector<1x64xbf16>, memref<1x64xbf16, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+    }
+  }
+  return
+}
+
+// CHECK-LABEL: func.func @plan_memory_vf_narrowing_column_first
+// CHECK-DAG: %[[SRC:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[DST:.*]] = arith.constant 1024 : i64
+// CHECK-DAG: hivm.hir.pointer_cast(%[[SRC]]) : memref<2x128xf32, #hivm.address_space<ub>>
+// CHECK-DAG: hivm.hir.pointer_cast(%[[DST]]) : memref<2x128xbf16, #hivm.address_space<ub>>
+func.func @plan_memory_vf_narrowing_column_first() {
+  %0 = memref.alloc() : memref<2x128xf32, #hivm.address_space<ub>>
+  %1 = memref.alloc() : memref<2x128xbf16, #hivm.address_space<ub>>
+  func.call @vf_narrowing_column_first(%0, %1) {hivm.vector_function} : (memref<2x128xf32, #hivm.address_space<ub>>, memref<2x128xbf16, #hivm.address_space<ub>>) -> ()
+  return
+}
+
+// -----
+
+func.func @vf_narrowing_row_first(
+    %arg0: memref<2x128xf32, #hivm.address_space<ub>>,
+    %arg1: memref<2x128xbf16, #hivm.address_space<ub>>) attributes {hivm.vector_function} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c64 = arith.constant 64 : index
+  %c128 = arith.constant 128 : index
+  %pad = arith.constant 0.0 : f32
+  scf.for %arg2 = %c0 to %c2 step %c1 {
+    scf.for %arg3 = %c0 to %c128 step %c64 {
+      %0 = memref.subview %arg0[%arg2, %arg3] [1, 64] [1, 1] : memref<2x128xf32, #hivm.address_space<ub>> to memref<1x64xf32, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+      %1 = memref.subview %arg1[%arg2, %arg3] [1, 64] [1, 1] : memref<2x128xbf16, #hivm.address_space<ub>> to memref<1x64xbf16, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+      %2 = vector.transfer_read %0[%c0, %c0], %pad {in_bounds = [true, true]} : memref<1x64xf32, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>, vector<1x64xf32>
+      %3 = arith.truncf %2 : vector<1x64xf32> to vector<1x64xbf16>
+      vector.transfer_write %3, %1[%c0, %c0] {in_bounds = [true, true]} : vector<1x64xbf16>, memref<1x64xbf16, strided<[128, 1], offset: ?>, #hivm.address_space<ub>>
+    }
+  }
+  return
+}
+
+// CHECK-LABEL: func.func @plan_memory_vf_narrowing_row_first
+// CHECK-DAG: %[[SHARED:.*]] = arith.constant 0 : i64
+// CHECK-DAG: hivm.hir.pointer_cast(%[[SHARED]]) : memref<2x128xf32, #hivm.address_space<ub>>
+// CHECK-DAG: hivm.hir.pointer_cast(%[[SHARED]]) : memref<2x128xbf16, #hivm.address_space<ub>>
+func.func @plan_memory_vf_narrowing_row_first() {
+  %0 = memref.alloc() : memref<2x128xf32, #hivm.address_space<ub>>
+  %1 = memref.alloc() : memref<2x128xbf16, #hivm.address_space<ub>>
+  func.call @vf_narrowing_row_first(%0, %1) {hivm.vector_function} : (memref<2x128xf32, #hivm.address_space<ub>>, memref<2x128xbf16, #hivm.address_space<ub>>) -> ()
+  return
+}

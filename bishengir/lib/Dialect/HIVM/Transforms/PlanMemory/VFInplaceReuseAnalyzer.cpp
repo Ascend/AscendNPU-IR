@@ -18,7 +18,9 @@
 #include "bishengir/Dialect/HIVM/Transforms/PlanMemory/VFInplaceReuseAnalyzer.h"
 #include "bishengir/Dialect/HIVM/Utils/Utils.h"
 #include "bishengir/Dialect/Utils/Util.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/Support/Debug.h"
 
 using namespace mlir;
@@ -240,27 +242,59 @@ bool hasSameIteration(Value lhs, Value rhs) {
   return false;
 }
 
-bool hasSameIteration(vector::TransferReadOp read,
-                      vector::TransferWriteOp write) {
+// Match the innermost loop to the last varying axis and work outward.
+static bool hasRowMajorIteration(Operation *parent,
+                                 ArrayRef<OpFoldResult> offsets,
+                                 ArrayRef<int64_t> tileShape) {
+  if (offsets.size() != tileShape.size())
+    return false;
+
+  for (unsigned axis : llvm::reverse(llvm::seq<unsigned>(offsets.size()))) {
+    OpFoldResult offset = offsets[axis];
+    if (getConstantIntValue(offset))
+      continue;
+    auto loop = dyn_cast<scf::ForOp>(parent);
+    if (loop && cast<Value>(offset) == loop.getInductionVar() &&
+        getConstantIntValue(loop.getStep()).value_or(0) >= tileShape[axis] &&
+        llvm::all_of(tileShape.take_front(axis),
+                     [](int64_t extent) { return extent == 1; })) {
+      parent = loop->getParentOp();
+    } else {
+      return false;
+    }
+  }
+  return isa<func::FuncOp>(parent);
+}
+
+static bool canReuseTransfer(vector::TransferReadOp read,
+                             vector::TransferWriteOp write) {
   LDBG("- check same iteration for: ");
   LDBG("-- read: " << read);
   LDBG("-- write: " << write);
   assert(read->getBlock() == write->getBlock() &&
          "read and write must be in the same block");
-  Value readV = read.getSource();
-  Value writeV = write.getSource();
-  return hasSameIteration(readV, writeV);
-}
-
-bool isNoWideningWrite(vector::TransferReadOp read,
-                       vector::TransferWriteOp write) {
-  Type readElemType = read.getVectorType().getElementType();
-  Type writeElemType = write.getVectorType().getElementType();
-  if (!readElemType.isIntOrFloat() || !writeElemType.isIntOrFloat()) {
+  Value readBase = read.getSource();
+  Value writeBase = write.getSource();
+  if (!hasSameIteration(readBase, writeBase))
     return false;
-  }
-  return writeElemType.getIntOrFloatBitWidth() <=
-         readElemType.getIntOrFloatBitWidth();
+  auto readType = cast<ShapedType>(readBase.getType());
+  auto writeType = cast<ShapedType>(writeBase.getType());
+  Type readElem = readType.getElementType();
+  Type writeElem = writeType.getElementType();
+  if (!readElem.isIntOrFloat() || !writeElem.isIntOrFloat() ||
+      writeElem.getIntOrFloatBitWidth() > readElem.getIntOrFloatBitWidth())
+    return false;
+  if (writeElem.getIntOrFloatBitWidth() == readElem.getIntOrFloatBitWidth() ||
+      isa<func::FuncOp>(read->getParentOp()))
+    return true;
+
+  // Narrowing writes must advance through memory in row-major order to
+  // avoid overwriting future reads. The slices have already been matched.
+  SmallVector<OpFoldResult> offsets = getAsOpFoldResult(read.getIndices());
+  if (auto readView = readBase.getDefiningOp<memref::SubViewOp>())
+    offsets = readView.getMixedOffsets();
+  return hasRowMajorIteration(read->getParentOp(), offsets,
+                              readType.getShape());
 }
 
 // `read` arg is inplace resuable for `write` arg if
@@ -270,6 +304,7 @@ bool isNoWideningWrite(vector::TransferReadOp read,
 // 4. `read` op must precedes `write` op
 // 5. `read` op should have same subview iterations as `write` op
 // 6. `write` element width should not be wider than `read` element width
+// 7. narrowing writes in loops require row-major iteration
 void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
   ReadMapT arg2reads;
   WriteMapT arg2writes;
@@ -293,8 +328,7 @@ void VFInplaceReuseAnalysis::buildVFCalleeFunc(func::FuncOp vfCalleeFunc) {
         getPrevReadsInSameBlock(write), [&](vector::TransferReadOp read) {
           auto readArg = getReadArg(read, arg2reads);
           if (!readArg.has_value() || !onlyReadOnce(readArg.value()) ||
-              !isNoWideningWrite(read, write) ||
-              !hasSameIteration(read, write)) {
+              !canReuseTransfer(read, write)) {
             return;
           }
           reusableReadArgs.insert(readArg.value());
