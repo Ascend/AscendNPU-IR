@@ -95,6 +95,9 @@ SmallVector<Value> tracebackImpl(Value memrefVal) {
     if (arg.getParentRegion() == nullptr) {
       return result;
     }
+    // TODO: Trace block arguments through cf.br and cf.cond_br, including
+    // multiple predecessors and backedges. Today traceback stops at the
+    // block argument, so callers cannot tell which buffer was forwarded.
     if (auto forOp =
             dyn_cast<scf::ForOp>(arg.getParentRegion()->getParentOp())) {
       if (arg.getArgNumber() > 0 &&
