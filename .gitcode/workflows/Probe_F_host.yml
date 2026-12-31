@@ -1,0 +1,30 @@
+name: Probe_F_host
+on:
+  pull_request:
+    types: [open, reopen, update]
+    branches: ['*', '**']
+jobs:
+  probe:
+    name: ProbeF
+    runs-on:
+      - self-hosted
+      - role=build
+      - cpu_arch=x86_64
+    steps:
+      - name: Checkout code
+        uses: checkout
+      - name: Probe host toolchain installability
+        shell: bash
+        run: |
+          echo "== id =="; id
+          echo "== ensurepip =="
+          python3 -m ensurepip --version 2>&1 | head -1 || echo "(no ensurepip)"
+          echo "== venv =="
+          python3 -m venv /tmp/probe_venv 2>&1 | head -3 && /tmp/probe_venv/bin/pip --version || echo "(no venv)"
+          echo "== sudo =="
+          sudo -n true 2>/dev/null && echo "sudo OK" || echo "(no passwordless sudo)"
+          echo "== apt =="
+          command -v apt-get || echo "(no apt-get)"
+          echo "== network =="
+          timeout 10 curl -sI https://pypi.org/simple/ 2>&1 | head -1 || echo "(no curl or no pypi)"
+          echo PROBE_F_DONE
