@@ -469,6 +469,9 @@ static void hivmPostBufferizationOptimizationPipeline(
   canonicalizationHIVMPipeline(pm);
   pm.nest<func::FuncOp>().addPass(createInlineLoadCopyPass());
 
+  // Guard store copies using the aligned, flattened layout.
+  pm.nest<func::FuncOp>().addPass(createHIVMGuardStoreAlignmentPass());
+
   MarkMultiBufferOptions multiBufferOptions;
   multiBufferOptions.enableAuto = hivmPipelineOptions.enableAutoMultiBuffer;
   // Limit auto multi buffer only work for local buffer at this stage

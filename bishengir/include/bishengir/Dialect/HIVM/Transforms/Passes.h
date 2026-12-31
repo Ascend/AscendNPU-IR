@@ -196,6 +196,9 @@ std::unique_ptr<Pass> createHIVMDecomposeOpPass();
 std::unique_ptr<Pass> createHIVMAggregatedDecomposeOpPass(
     const HIVMAggregatedDecomposeOpOptions &options = {});
 
+/// Guard store alignment copies after flattening and before memory planning.
+std::unique_ptr<Pass> createHIVMGuardStoreAlignmentPass();
+
 /// create a pass to lower hivm ops to loops
 std::unique_ptr<Pass> createHIVMLowerToLoopsPass();
 

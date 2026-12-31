@@ -121,6 +121,9 @@ static constexpr llvm::StringLiteral kMarkDCacheVisitedAttr =
 // vector copy.
 inline constexpr llvm::StringLiteral kUnalignedScalarCopyAttr =
     "unaligned_scalar_copy";
+/// Store whose alignment copy can be guarded after stride alignment.
+inline constexpr llvm::StringLiteral kPendingStoreAlignmentAttr =
+    "hivm.pending_store_alignment";
 
 static constexpr llvm::StringLiteral kHIVMDataLayoutAttrName =
     "hivm_data_layout";

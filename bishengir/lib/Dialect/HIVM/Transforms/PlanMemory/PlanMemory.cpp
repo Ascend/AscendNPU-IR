@@ -757,7 +757,9 @@ bool MemLivenessAnalysis::isSkippableOp(Operation *op) const {
     return isBmuPlannedBuffer(cast.getResult());
 
   return isa<func::ReturnOp, scf::YieldOp, scf::ConditionOp, memref::DimOp,
-             hivm::DCCIOp, scope::ReturnOp>(op);
+             memref::ExtractStridedMetadataOp,
+             memref::ExtractAlignedPointerAsIndexOp, hivm::DCCIOp,
+             scope::ReturnOp>(op);
 }
 
 LogicalResult
@@ -1883,6 +1885,27 @@ bool MemPlan::IsReuseVFCall(Operation *op, Value genBuffer, Value killBuffer) {
          vfInplaceReuseInfo->isInplaceReusable(op, genBuffer, killBuffer);
 }
 
+// In a guarded store the direct store reads the source only on the path
+// where the copy does not execute. Match the complete pair of branches.
+static Value getGuardedStoreSource(Operation *op) {
+  auto copy = dyn_cast<hivm::CopyOp>(op);
+  if (!copy || !copy->hasAttrOfType<UnitAttr>(kUnalignedScalarCopyAttr))
+    return {};
+  auto branch = dyn_cast<scf::IfOp>(op->getParentOp());
+  if (!branch || !branch.elseBlock() || branch.getNumResults() ||
+      &branch.thenBlock()->front() != op)
+    return {};
+  auto fallback = dyn_cast<hivm::StoreOp>(op->getNextNode());
+  auto direct = dyn_cast<hivm::StoreOp>(branch.elseBlock()->front());
+  if (!fallback || !direct || fallback->getNextNode() != branch.thenYield() ||
+      direct->getNextNode() != branch.elseYield() ||
+      fallback.getSrc() != copy.getDst() || direct.getSrc() != copy.getSrc() ||
+      fallback.getDst() != direct.getDst())
+    return {};
+  auto alloc = utils::tracebackMemRefToAlloc(copy.getSrc());
+  return alloc ? alloc->getResult() : Value{};
+}
+
 SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
   SmallVector<ValuePair> inplaceList;
   DenseMap<Operation *, bool> hasTouchOp;
@@ -1903,6 +1926,18 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
              bufferInfos.find(b)->second.constBits;
     });
 
+    // Keep the full live interval, but consider the source for in-place
+    // reuse if its last use is the enclosing store guard.
+    ArrayRef<Value> candidates = it->second.kill;
+    Value source;
+    if (candidates.empty() && sortedGen.size() == 1) {
+      source = getGuardedStoreSource(op);
+      if (source && buffer2Life.contains(source)) {
+        int64_t end = buffer2Life.at(source)->freeTime;
+        if (end >= 0 && linearOperation[end]->operation == op->getParentOp())
+          candidates = ArrayRef<Value>(source);
+      }
+    }
     DenseSet<Value> reusedKill;
     for (const Value &genBuffer : sortedGen) {
       auto *genBufferIter = bufferInfos.find(genBuffer);
@@ -1912,7 +1947,7 @@ SmallVector<ValuePair> MemPlan::GenerateInplaceList() {
           genBufferIter->second.memoryUnique) {
         continue;
       }
-      for (const Value &killBuffer : it->second.kill) {
+      for (const Value &killBuffer : candidates) {
         auto *killBufferIter = bufferInfos.find(killBuffer);
         assert(killBufferIter != bufferInfos.end() &&
                "killBuffer should be find in bufferInfos");
